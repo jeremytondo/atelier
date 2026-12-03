@@ -651,6 +651,55 @@ func TestUncancelable(t *testing.T) {
 	}
 }
 
+// TestTrySetUncancelable refuses to mark an op that op.cancel or shutdown
+// already asked to stop, even when the job hasn't seen its ctx end yet.
+func TestTrySetUncancelable(t *testing.T) {
+	e, _ := newTestEngine(t)
+	try := func(e *Engine, stop func(id string)) (bool, Snapshot) {
+		t.Helper()
+		ready := make(chan struct{})
+		got := make(chan bool, 1)
+		snap, err := e.Start("test.change", func(ctx context.Context, o *Op) (any, error) {
+			<-ready
+			ok := o.TrySetUncancelable()
+			got <- ok
+			if !ok {
+				return nil, ctx.Err()
+			}
+			return "changed", nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stop(snap.OpID)
+		close(ready)
+		return <-got, await(t, e, snap.OpID)
+	}
+
+	// Asked to stop just before marking: not marked, and canceled.
+	ok, s := try(e, func(id string) {
+		if _, err := e.Cancel(context.Background(), id, 0); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if ok || s.State != Canceled {
+		t.Errorf("after op.cancel: marked %v, op %+v", ok, s)
+	}
+	// Not asked: marked, and it ends as its job returns.
+	ok, s = try(e, func(string) {})
+	if !ok || s.State != Succeeded {
+		t.Errorf("unasked: marked %v, op %+v", ok, s)
+	}
+	// The server shutting down just before marking: not marked.
+	ctx, cancel := context.WithCancel(context.Background())
+	e2 := NewEngine(ctx, nil)
+	ok, s = try(e2, func(string) { cancel() })
+	if ok || s.State != Canceled {
+		t.Errorf("after shutdown: marked %v, op %+v", ok, s)
+	}
+	e2.Wait()
+}
+
 func TestLogPacing(t *testing.T) {
 	e, rec := newTestEngine(t)
 	e.logEvery = 10 * time.Millisecond
