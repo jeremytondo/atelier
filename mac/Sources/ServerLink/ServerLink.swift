@@ -23,10 +23,17 @@ public final class ServerLink: Sendable {
   /// Answers one forwarded call.
   public typealias Answer =
     @Sendable (_ method: String, _ params: JSONValue?) async -> Result<JSONValue, RPCError>
-  /// Sets a new connection up; when it throws, the connection ends.
+  /// Sets a new connection up; when it throws, the connection ends. When the
+  /// connection ends first, its task is cancelled, before `onDisconnect`,
+  /// and its calls fail from then on, so it never reaches a later connection.
   public typealias Connected = @Sendable (ServerLink) async throws -> Void
   /// Takes one of the server's notifications, on the link's thread.
   public typealias Notified = @Sendable (_ method: String, _ params: JSONValue?) -> Void
+  /// Told, on the link's thread, that a connection whose handshake was done
+  /// has ended, after its notifications and its `onConnect` cancelled, and
+  /// before the calls it left waiting fail, so whatever it set up can be
+  /// forgotten before any of those failures arrives.
+  public typealias Disconnected = @Sendable () -> Void
 
   /// `$ATELIER_SOCKET` when set, as the `atelier` command reads it, and
   /// otherwise `server.sock` in Atelier's Application Support folder.
@@ -65,6 +72,7 @@ public final class ServerLink: Sendable {
     let answer: Answer
     let onConnect: Connected
     let onNotification: Notified
+    let onDisconnect: Disconnected
   }
 
   public init(path: String = ServerLink.defaultPath) {
@@ -75,14 +83,17 @@ public final class ServerLink: Sendable {
   /// Only the first call starts anything.
   public func start(
     answer: @escaping Answer, onConnect: @escaping Connected,
-    onNotification: @escaping Notified = { _, _ in }
+    onNotification: @escaping Notified = { _, _ in },
+    onDisconnect: @escaping Disconnected = {}
   ) {
     let first: Bool = state.withLock { state in
       defer { state.started = true }
       return !state.started && !state.stopped
     }
     guard first else { return }
-    let handlers = Handlers(answer: answer, onConnect: onConnect, onNotification: onNotification)
+    let handlers = Handlers(
+      answer: answer, onConnect: onConnect, onNotification: onNotification,
+      onDisconnect: onDisconnect)
     Thread.detachNewThread { [self] in
       var backoff = Backoff()
       var reported = false
@@ -105,17 +116,20 @@ public final class ServerLink: Sendable {
       return taken
     }
     connection?.breakOff()
-    for continuation in pending.values {
-      continuation.resume(returning: .failure(Self.notConnected))
-    }
+    Self.fail(pending)
   }
 
   /// Calls `method` on the server over the current connection. Unavailable
-  /// when there is none, or when it ends before the answer.
+  /// when there is none, when it ends before the answer, or when the calling
+  /// task is cancelled, such as an ended connection's `onConnect`.
   public func call(_ method: String, params: JSONValue? = nil) async throws(RPCError) -> JSONValue {
     let outcome = await withCheckedContinuation { (continuation: Waiting) in
       let outgoing: (Connection, Int)? = state.withLock { state in
-        guard !state.stopped, let connection = state.connection else { return nil }
+        // Checked under the lock: an ended connection's `onConnect` is
+        // cancelled before the next connection is attached.
+        guard !state.stopped, !Task.isCancelled, let connection = state.connection else {
+          return nil
+        }
         let id = state.nextID
         state.nextID += 1
         state.pending[id] = continuation
@@ -167,8 +181,7 @@ public final class ServerLink: Sendable {
       return true
     }
     guard attached else { return false }
-    defer { detach(connection) }
-    Task { [self] in
+    let setUp = Task { [self] in
       do {
         try await handlers.onConnect(self)
         connection.markReady()
@@ -179,6 +192,15 @@ public final class ServerLink: Sendable {
         log.error("Setting up the link to the Atelier server failed: \(why, privacy: .public)")
         connection.breakOff()
       }
+    }
+    defer {
+      // In this order: `onConnect`'s calls stop going out, the app forgets
+      // the connection, and only then do the calls left waiting fail, so no
+      // failure is taken for a later sync's.
+      setUp.cancel()
+      let pending = detach(connection)
+      handlers.onDisconnect()
+      Self.fail(pending)
     }
     serve(connection, &decoder, handlers)
     return connection.isReady
@@ -249,17 +271,20 @@ public final class ServerLink: Sendable {
     continuation?.resume(returning: outcome)
   }
 
-  /// Once a connection has ended: no call goes out on it again, and those
-  /// still waiting on it fail.
-  private func detach(_ connection: Connection) {
-    let pending: [Int: Waiting] = state.withLock { state in
+  /// Once a connection has ended, no call goes out on it again. Returns the
+  /// calls still waiting on it, for `fail`.
+  private func detach(_ connection: Connection) -> [Int: Waiting] {
+    state.withLock { state in
       if state.connection === connection { state.connection = nil }
       let taken = state.pending
       state.pending = [:]
       return taken
     }
+  }
+
+  private static func fail(_ pending: [Int: Waiting]) {
     for continuation in pending.values {
-      continuation.resume(returning: .failure(Self.notConnected))
+      continuation.resume(returning: .failure(notConnected))
     }
   }
 }

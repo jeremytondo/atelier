@@ -2,8 +2,9 @@ import AppKit
 import AtelierKit
 
 /// Atelier's menu-bar item and its menu: what is wrong, if anything, with the
-/// means to put it right, reloading or opening the configuration, and the way
-/// to the setup window. The icon says when there is something to read.
+/// means to put it right, reloading or opening the configuration, the fleet's
+/// peers as the Atelier server follows them, and the way to the setup window.
+/// The icon says when there is something to read.
 @MainActor
 public final class MenuBar: NSObject, NSMenuDelegate {
   private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -11,6 +12,8 @@ public final class MenuBar: NSObject, NSMenuDelegate {
   private let atelier: Atelier
   private let showSetup: @MainActor () -> Void
   private var config: ConfigModel!
+  /// Between `menuWillOpen` and `menuDidClose`.
+  private var isOpen = false
 
   public init(atelier: Atelier, showSetup: @escaping @MainActor () -> Void) {
     self.atelier = atelier
@@ -19,12 +22,30 @@ public final class MenuBar: NSObject, NSMenuDelegate {
     config = ConfigModel(atelier: atelier) { [unowned self] in render() }
     menu.delegate = self
     item.menu = menu
+    // Made before the first render, so no change after it is missed.
+    let changes = atelier.fleet.changes()
     render()
+    // The fleet changes only by the server's events, so an open menu
+    // follows them as they come; a closed one renders on opening.
+    Task { [weak self] in
+      for await _ in changes {
+        guard let self else { break }
+        if isOpen { render() }
+      }
+    }
   }
 
   /// macOS does not say when the permission is granted, so each opening asks.
   public func menuNeedsUpdate(_ menu: NSMenu) {
     render()
+  }
+
+  public func menuWillOpen(_ menu: NSMenu) {
+    isOpen = true
+  }
+
+  public func menuDidClose(_ menu: NSMenu) {
+    isOpen = false
   }
 
   private func render() {
@@ -35,12 +56,16 @@ public final class MenuBar: NSObject, NSMenuDelegate {
       accessibilityDescription: missing
         ? "Atelier needs Accessibility permission"
         : troubled ? "Atelier has configuration problems" : "Atelier")
-    menu.items =
-      (missing ? accessibilityItems + [.separator()] : []) + configItems + [
-        .separator(), setupItem, .separator(),
-        NSMenuItem(
-          title: "Quit Atelier", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
-      ]
+    var items: [NSMenuItem] = missing ? accessibilityItems + [.separator()] : []
+    items += configItems
+    items.append(.separator())
+    items += FleetItems.items(atelier.fleet.current)
+    items += [
+      .separator(), setupItem, .separator(),
+      NSMenuItem(
+        title: "Quit Atelier", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
+    ]
+    menu.items = items
   }
 
   private var accessibilityItems: [NSMenuItem] {

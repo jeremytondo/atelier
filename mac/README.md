@@ -98,3 +98,9 @@ log stream --predicate 'subsystem == "com.elevenideas.Atelier" && category == "s
 ```
 
 `mac/Sources/AtelierKit/Provider/provider-register.json` is the one copy of the registration: `provider.register`'s params, bundled as a SwiftPM resource of `AtelierKit` and loaded with `Bundle.module`, and registered as-is by the server's tests, so a change to the methods changes both sides' tests. The Xcode project links the `AtelierKit` package product, and Xcode copies a package's resource bundle into the app.
+
+## The fleet in the menu
+
+The menu bar's menu has a **Fleet** section: one row per peer the Atelier server on this Mac follows (see [Fleet](../docs/operations.md#fleet)), with a dot for its state (green online, yellow connecting, red unreachable) and, under its name, its OS, architecture and Atelier version when online, or when it was last seen and why it can't be reached when not. With no peers the section says why: not connected to the server yet, loading, no peers, or unavailable, with the server's reason, when it has no fleet (no Tailscale, or `--fleet=false`). An open menu follows changes as they come.
+
+Nothing polls. On each connection to `server.sock` the app calls `events.subscribe` with `{"topics": ["fleet.*"]}` and then `fleet.status`, which the server answers from its warm cache; from then on only the server's `fleet.peer.*` events change the section.
