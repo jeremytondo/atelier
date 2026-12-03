@@ -121,11 +121,7 @@ on standard output.`,
 			if wait < 0 || wait > op.MaxWait {
 				return rpc.Errorf(rpc.CodeBadRequest, "--for %s must be from 0 to %s", wait, op.MaxWait)
 			}
-			result, err := g.callWithin(cmd, wait, "op.wait", op.WaitParams{OpID: args[0], Timeout: wait.String()})
-			if err != nil {
-				return err
-			}
-			s, err := decodeSnapshot("op.wait", result)
+			result, s, err := g.callSnapshot(cmd, wait, "op.wait", op.WaitParams{OpID: args[0], Timeout: wait.String()})
 			if err != nil {
 				return err
 			}
@@ -198,13 +194,10 @@ stream is stdout, stderr or info.
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if follow {
-				return g.followLogs(cmd, args[0])
-			}
-			result, err := g.call(cmd, "op.get", op.GetParams{OpID: args[0], IncludeLogs: true})
-			if err != nil {
+				_, err := g.followLogs(cmd, args[0])
 				return err
 			}
-			s, err := decodeSnapshot("op.get", result)
+			_, s, err := g.callSnapshot(cmd, 0, "op.get", op.GetParams{OpID: args[0], IncludeLogs: true})
 			if err != nil {
 				return err
 			}
@@ -215,14 +208,14 @@ stream is stdout, stderr or info.
 	return cmd
 }
 
-// followLogs prints op id's log, then its new lines until it ends. It
-// subscribes before fetching the log, so no line falls between the two, and
-// prints each line once, by its line_no.
-func (g *globalFlags) followLogs(cmd *cobra.Command, id string) error {
+// followLogs prints op id's log, then its new lines until it ends, which
+// ended reports. It subscribes before fetching the log, so no line falls
+// between the two, and prints each line once, by its line_no.
+func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (ended bool, err error) {
 	out := cmd.OutOrStdout()
 	var endpoint string
 	last := 0
-	err := g.follow(cmd, []string{op.LogTopic, op.Topic}, func(ctx context.Context, c *client.Client) (bool, error) {
+	err = g.follow(cmd, []string{op.LogTopic, op.Topic}, func(ctx context.Context, c *client.Client) (bool, error) {
 		endpoint = c.Target().Endpoint
 		params, _ := json.Marshal(op.GetParams{OpID: id, IncludeLogs: true})
 		result, err := c.Call(ctx, "op.get", params)
@@ -240,6 +233,7 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string) error {
 		if !s.Done() {
 			return false, nil
 		}
+		ended = true
 		return true, g.opEnded(cmd, s, "")
 	}, func(ev rpc.Event) (bool, error) {
 		var e op.Event
@@ -254,14 +248,15 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string) error {
 			last = e.LineNo
 			return false, printLogs(out, g.json, []op.LogLine{{LineNo: e.LineNo, Time: ev.Time, Stream: e.Stream, Line: e.Line}})
 		case op.EventDone:
+			ended = true
 			return true, g.opEnded(cmd, op.Snapshot{OpID: id, State: e.State, Error: e.Error}, "")
 		}
 		return false, nil
 	})
 	if errors.Is(err, io.EOF) {
-		return rpc.Errorf(rpc.CodeUnavailable, "%s closed the event stream before op %s ended", endpoint, id)
+		return false, rpc.Errorf(rpc.CodeUnavailable, "%s closed the event stream before op %s ended", endpoint, id)
 	}
-	return err
+	return ended, err
 }
 
 // printLogs prints log lines: as is, or one JSON object per line with
@@ -279,6 +274,17 @@ func printLogs(w io.Writer, asJSON bool, lines []op.LogLine) error {
 		}
 	}
 	return nil
+}
+
+// callSnapshot calls method, as callWithin does, and decodes its result,
+// an op's snapshot.
+func (g *globalFlags) callSnapshot(cmd *cobra.Command, extra time.Duration, method string, params any) (json.RawMessage, op.Snapshot, error) {
+	result, err := g.callWithin(cmd, extra, method, params)
+	if err != nil {
+		return nil, op.Snapshot{}, err
+	}
+	s, err := decodeSnapshot(method, result)
+	return result, s, err
 }
 
 func decodeSnapshot(method string, data json.RawMessage) (op.Snapshot, error) {

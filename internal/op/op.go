@@ -266,6 +266,30 @@ func (e *Engine) Start(kind string, fn Func) (Snapshot, error) {
 func (o *Op) SetUncancelable() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.setUncancelable()
+}
+
+// TrySetUncancelable marks the op uncancelable, as SetUncancelable does,
+// unless it has already been asked to stop, by op.cancel or the server's
+// shutdown: then it leaves the op as it is, reports false, and the job
+// should return without changing anything. Only the job may call it.
+func (o *Op) TrySetUncancelable() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	select {
+	case <-o.stopped:
+		return false
+	default:
+	}
+	if o.snap.CancelRequested {
+		return false
+	}
+	o.setUncancelable()
+	return true
+}
+
+// setUncancelable marks the op uncancelable. o.mu must be held.
+func (o *Op) setUncancelable() {
 	if o.uncancelable || o.snap.State != Running {
 		return
 	}

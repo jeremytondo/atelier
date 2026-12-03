@@ -93,6 +93,30 @@ atelier api call mise.upgrade '{"tools":["node"]}'
 atelier op wait <op_id> --for 15m
 ```
 
+## Services over the API
+
+The server serves `service.*` for the user services Atelier manages: `service.list` reads their state, `service.restart` restarts one as an op, and `service.logs` streams one's log as an op's `op.log` lines. Only these can be named; any other name fails with `not_found` (3) and runs nothing:
+
+| Name | Linux (systemd user unit) | macOS (launchd label, `gui/<uid>`) | Log |
+| -- | -- | -- | -- |
+| `atelier` | `atelier.service` | `dev.atelier.server` | The journal on Linux; `~/Library/Logs/Atelier/server.log` on macOS. |
+| `rex` | `rex.service` | none: unsupported | The journal. |
+| `t3` | `t3code.service` | `com.t3tools.t3code.service` | `$T3CODE_HOME/userdata/logs/boot-service.log` (`~/.t3` unless `$T3CODE_HOME` is absolute); on Linux, the journal until that file exists. |
+
+rex installs no LaunchAgent, so on macOS `service.list` shows it as `unsupported`, and `service.restart` and `service.logs` fail with `not_supported` (4) for it. The methods need the `systemd` capability on Linux, live while systemd's user manager answers, or the `launchd` capability on macOS, live while `launchctl` can read the user's `gui` domain; the server checks again every 30 seconds. Without it, `service.*` fails with `not_supported` (4).
+
+`service.restart` runs `systemctl --user restart <unit>` or `launchctl kickstart -k gui/<uid>/<label>` (bootstrapping a LaunchAgent whose plist is there but launchd hasn't loaded), and ends with the service's state. It never starts a service that isn't installed: that fails with `not_found` (3). One restart of a service runs at a time; another meanwhile fails with `unavailable` (7), naming the running op. Once asked, the restart can't be canceled.
+
+Restarting `atelier` restarts the server itself. The op is returned at once; a second later, unless `op.cancel` stops it first, the server asks its service manager to restart it (`systemctl --user --no-block restart atelier.service` on Linux, so systemctl doesn't wait on the server it's stopping) and the service manager replaces it with a new one. Its ops and connections go with it, so reconnect, and check that `server.status`'s `instance_id` changed. If the server is still running 30 seconds after asking, it doesn't run as the service (such as a server started by hand), and the op fails.
+
+`service.logs` takes `lines` (0 to 2000; 200 by default) and `follow`. Without `follow`, it ends once the lines are read. With it, it keeps streaming new lines until `op.cancel`, which ends it as canceled, or for an hour, when it ends on its own as succeeded; the server's shutdown also ends it.
+
+```sh
+atelier service list
+atelier service restart rex          # waits for the op, up to 2m
+atelier service logs t3 -n 50 -f     # cancels the op when interrupted
+```
+
 ## Fleet
 
 `atelier server run` follows the tailnet's other Atelier servers for `fleet.*` (`--fleet=false` turns it off). Every 30 seconds it reads `tailscale status --json` and follows the online Linux and macOS peers owned by the same tailnet user as this machine, leaving out tagged machines and machines shared in from other tailnets. It keeps one `/ws` connection to each peer's `serve.sock`, at `https://<peer>.<tailnet>.ts.net:8443`: it hydrates the peer's snapshot with `server.status` and `host.status`, follows its `host.*`, `op.event`, `os.*`, `mise.*`, `service.*`, `rex.*` and `t3.*` events (not its ops' `op.log` lines), and checks it with `server.status` every 30 seconds, publishing a change to its capabilities or `api_revision` as `fleet.peer.updated`. A lost peer is marked `unreachable`, with `last_error`, and retried with exponential backoff up to a minute apart; a peer that comes back with a new `instance_id` is announced as `fleet.peer.restarted`. Peers' `fleet.*` events are never followed, so servers that follow each other can't echo them.

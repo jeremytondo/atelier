@@ -13,6 +13,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
+	"github.com/jeremytondo/atelier/internal/serviceapi"
 	"github.com/jeremytondo/atelier/internal/socket"
 )
 
@@ -91,6 +92,7 @@ SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 			}
 			osapi.Register(srv, osapi.Config{})
 			miseapi.Register(srv, miseapi.Config{})
+			serviceapi.Register(srv, serviceapi.Config{})
 			if followFleet {
 				fleet.Register(srv, fleet.Config{})
 			}

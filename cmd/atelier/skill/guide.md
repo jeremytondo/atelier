@@ -59,6 +59,18 @@ atelier fleet call ws1 os.update '{"reboot": false}'
 
 `fleet status` answers from memory, so it's instant even when peers are slow. `fleet call` returns the peer's result, or its error with the matching exit code; it fails with `not_found` (3) for a peer not in the fleet and `unavailable` (7) for one that isn't online. It works only on the local server, never with `-H` to a peer. `atelier events --topic 'fleet.*' --json` streams changes: `fleet.peer.added`, `fleet.peer.updated` and `fleet.peer.removed` carry the peer's snapshot, and `fleet.peer.restarted` its old and new `instance_id`.
 
+## Services
+
+The server manages three user services, `atelier`, `rex` and `t3` (systemd units on Linux, launchd agents on macOS; rex has none on macOS):
+
+```sh
+atelier service list --json                  # each one's state, active, pid and since
+atelier service restart rex --json           # restarts it, and waits for the op, as op wait does
+atelier service logs t3 -n 100               # its latest lines; -f follows until interrupted
+```
+
+Only those names work; any other fails with `not_found` (3). `service restart atelier` restarts the server you're talking to: it returns at once, and the server goes away a second later, so reconnect and check that `atelier status --json` shows a new `instance_id`.
+
 ## Errors and exit codes
 
 A failed command exits non-zero and prints the error on standard error. With `--json`, the error is one line of JSON, the same shape as the API's errors:
