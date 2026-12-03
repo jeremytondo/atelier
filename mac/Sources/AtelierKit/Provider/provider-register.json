@@ -4,7 +4,7 @@
     {
       "name": "mac.notify",
       "summary": "Show a macOS notification from Atelier.",
-      "description": "Posts to Notification Center at once. The first call makes macOS ask whether Atelier may notify; until that's allowed, and while notifications for Atelier are off in System Settings, nothing is shown and the result says why.",
+      "description": "Posts to Notification Center at once. Atelier asks macOS whether it may notify when it starts, or on a call before it has; until that's allowed, and while notifications for Atelier are off in System Settings, nothing is shown and the result says why at once, without waiting for an answer.",
       "safety": "mutating",
       "params_schema": {
         "type": "object",
