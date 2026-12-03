@@ -16,6 +16,12 @@ import (
 	"github.com/jeremytondo/atelier/internal/version"
 )
 
+func init() {
+	// Commands are listed in the order they're added. Set once, as concurrent
+	// runs in tests would race on it.
+	cobra.EnableCommandSorting = false
+}
+
 func main() {
 	if err := run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
 		var exit exitError
@@ -50,7 +56,6 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 // newRootCmd builds the command tree for args, which root-level flag errors
 // are reported for.
 func newRootCmd(args []string) *cobra.Command {
-	cobra.EnableCommandSorting = false
 	root := &cobra.Command{
 		Use:   "atelier",
 		Short: "The Atelier core",
@@ -64,7 +69,7 @@ development environment.`,
 	g := &globalFlags{}
 	g.register(root)
 	root.AddCommand(newSetupCmd(), newOSCmd(), newVersionCmd())
-	g.attach(root, args, newServerCmd(g), newStatusCmd(g), newWhoamiCmd(g), newAPICmd(g), newEventsCmd(g), newSkillCmd(g))
+	g.attach(root, args, newServerCmd(g), newStatusCmd(g), newWhoamiCmd(g), newAPICmd(g), newEventsCmd(g), newOpCmd(g), newSkillCmd(g))
 	return root
 }
 

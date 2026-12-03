@@ -70,6 +70,26 @@ atelier events --topic 'host.*' --topic op.event --json
 
 `events --json` prints one JSON object per line (NDJSON) as each event arrives, flushed immediately: `{"subscription_id", "topic", "seq", "time", "data"}`. Topics are dotted names (`host.*`, `op.*`, `fleet.*`); a filter is a topic, a prefix ending in `.*`, or `*`. `seq` counts from 1, so a gap means events were missed. The command runs until interrupted (exit 0) or the server ends the stream (exit 7, `unavailable`, unless it closed normally). `--timeout` bounds only connecting and subscribing. Read it from a background process, or bound it with `timeout 30s atelier events --json`.
 
+## Long-running operations
+
+Methods that take a while, such as `os.update`, return at once with an op: `{"op_id": "op_01J...", "state": "running", ...}`. Never poll with `sleep`; wait for it:
+
+```sh
+atelier op wait op_01J... --for 15m --json   # waits until the op ends or 15m pass
+atelier op logs op_01J... -f --json          # its output as NDJSON, until it ends
+atelier op get op_01J... --json              # its state, progress, result or error
+atelier op list --state running --json       # what's running
+atelier op cancel op_01J...                  # ask it to stop
+```
+
+`op wait` prints the op as one JSON object: `op_id`, `kind`, `state` (`running`, `succeeded`, `failed` or `canceled`), `result` or `error` (`{"code", "message"}`), and `done`. `--for` may be up to `24h`; `--timeout` only bounds what comes on top of it. Its exit code says how the op ended:
+
+| Exit | `state` | What to do |
+| --- | --- | --- |
+{{op_exit_codes}}
+
+Any other exit code is an error from the table above, with nothing on standard output. `op logs -f` exits the same way when the op ends. Live op events also arrive through `atelier events --topic 'op.*' --json`, as topic `op.event` with `data.kind` `log`, `progress` or `done`. Finished ops are kept for a day, at most 200 of them. Each op keeps its last 2000 log lines, fewer if they come to more than 512 KiB.
+
 ## Keep this skill current
 
 `atelier skill status` shows where this skill is installed for each agent and whether it's current; `atelier skill setup` installs or updates it, and `atelier skill remove` deletes it. The installed skill only points here, so upgrading `atelier` updates this guide.
