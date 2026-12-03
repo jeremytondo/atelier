@@ -91,7 +91,7 @@ atelier -H <mac> api call mac.notify '{"title":"Test"}' # from a peer
 atelier status --json                                   # "mac" is in capabilities while the app runs
 ```
 
-The first `mac.notify` makes macOS ask whether Atelier may send notifications. Until that's allowed, and while notifications for Atelier are off in System Settings, under Notifications, it answers `{"delivered": false, "reason": "…"}` rather than failing.
+When the app starts, macOS asks whether Atelier may send notifications, if it hasn't been answered yet. Until that's allowed, and while notifications for Atelier are off in System Settings, under Notifications, `mac.notify` answers `{"delivered": false, "reason": "…"}` at once rather than failing or waiting for the answer.
 
 The app keeps trying to connect while the server isn't running, half a second after a failure at first and up to every 30 seconds, and reconnects when the server restarts. The server drops `mac.*` and its capability as soon as the connection ends, so they're there only while the app runs. The app logs the link under the `server-link` category of `com.elevenideas.Atelier`:
 

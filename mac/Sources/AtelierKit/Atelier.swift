@@ -98,7 +98,10 @@ public struct Atelier: Sendable {
     // And only it offers mac.* to the Atelier server, for as long as it runs.
     // The server forgets the namespace and the fleet subscription when a
     // connection ends, so each one registers and subscribes again.
-    let provider = MacProvider(atelier: atelier, notifier: LiveNotifier())
+    let notifier = LiveNotifier()
+    // macOS asks the person now, so no mac.notify call waits on their answer.
+    notifier.requestAuthorization()
+    let provider = MacProvider(atelier: atelier, notifier: notifier)
     let log = Logger(subsystem: "com.elevenideas.Atelier", category: "server-link")
     link.start { method, params in
       await provider.answer(method, params)
