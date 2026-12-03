@@ -159,6 +159,18 @@ func (r *Registry) Remove(name string) bool {
 	return ok
 }
 
+// Names are the registered methods' names, sorted.
+func (r *Registry) Names() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	names := make([]string, 0, len(r.methods))
+	for name := range r.methods {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
 func (m *Method) prepare() error {
 	switch {
 	case !methodName.MatchString(m.Name):

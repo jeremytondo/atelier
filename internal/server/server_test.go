@@ -187,11 +187,11 @@ func TestEndpoints(t *testing.T) {
 			var names []string
 			for _, m := range catalog.Methods {
 				names = append(names, m.Name)
-				if wantSafety := map[bool]rpc.Safety{true: rpc.Mutating, false: rpc.ReadOnly}[m.Name == "op.cancel"]; m.Safety != wantSafety {
+				if wantSafety := map[bool]rpc.Safety{true: rpc.Mutating, false: rpc.ReadOnly}[m.Name == "op.cancel" || strings.HasPrefix(m.Name, "provider.")]; m.Safety != wantSafety {
 					t.Errorf("%s is %s, want %s", m.Name, m.Safety, wantSafety)
 				}
 			}
-			want := []string{"events.subscribe", "events.unsubscribe", "help.all", "help.method", "host.status", "op.cancel", "op.get", "op.list", "op.wait", "server.ping", "server.status", "server.whoami"}
+			want := []string{"events.subscribe", "events.unsubscribe", "help.all", "help.method", "host.status", "op.cancel", "op.get", "op.list", "op.wait", "provider.register", "provider.unregister", "server.ping", "server.status", "server.whoami"}
 			if diff := cmp.Diff(want, names); diff != "" {
 				t.Errorf("/api/help methods (-want +got):\n%s", diff)
 			}

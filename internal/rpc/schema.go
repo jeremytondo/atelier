@@ -325,3 +325,145 @@ func article(typ string) string {
 	}
 	return "a"
 }
+
+// The keywords, types and formats ParseSchema accepts: those Schema has and
+// the validator enforces.
+var (
+	schemaTypes   = []string{"object", "array", "string", "integer", "number", "boolean"}
+	schemaFormats = []string{"date-time"}
+)
+
+// maxSchemaDepth bounds how deeply a schema ParseSchema reads may nest.
+const maxSchemaDepth = 32
+
+// ParseSchema reads a JSON Schema that comes from outside the server, such
+// as one a provider registers, strictly: it may use only the keywords Schema
+// has (type, format, description, properties, required,
+// additionalProperties, items and nullable), with values of the right types.
+// Property names must be snake_case, required must name properties, and
+// additionalProperties must be false or a schema. Anything else fails with
+// bad_request, as a keyword the validator would ignore can't be enforced.
+func ParseSchema(data []byte) (*Schema, *Error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, NewError(CodeBadRequest, "invalid JSON: "+err.Error())
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, NewError(CodeBadRequest, "invalid JSON: unexpected data after the value")
+	}
+	if err := checkSchema(v, "", 0); err != nil {
+		return nil, err
+	}
+	var s Schema
+	if err := json.Unmarshal(data, &s); err != nil {
+		return nil, Errorf(CodeBadRequest, "invalid schema: %v", err)
+	}
+	return &s, nil
+}
+
+func checkSchema(v any, path string, depth int) *Error {
+	at := "the schema"
+	if path != "" {
+		at = fmt.Sprintf("schema %q", path)
+	}
+	if depth > maxSchemaDepth {
+		return Errorf(CodeBadRequest, "%s nests more than %d levels deep", at, maxSchemaDepth)
+	}
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return Errorf(CodeBadRequest, "%s must be an object", at)
+	}
+	typ, _ := obj["type"].(string)
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		val := obj[k]
+		bad := func(format string, args ...any) *Error {
+			return Errorf(CodeBadRequest, "%s: %q %s", at, k, fmt.Sprintf(format, args...))
+		}
+		switch k {
+		case "type":
+			if s, ok := val.(string); !ok || !slices.Contains(schemaTypes, s) {
+				return bad("must be one of %s", strings.Join(schemaTypes, ", "))
+			}
+		case "format":
+			if s, ok := val.(string); !ok || !slices.Contains(schemaFormats, s) {
+				return bad("must be one of %s", strings.Join(schemaFormats, ", "))
+			}
+			if typ != "string" {
+				return bad("needs type string")
+			}
+		case "description":
+			if _, ok := val.(string); !ok {
+				return bad("must be a string")
+			}
+		case "nullable":
+			if _, ok := val.(bool); !ok {
+				return bad("must be a boolean")
+			}
+		case "properties":
+			if typ != "object" {
+				return bad("needs type object")
+			}
+			props, ok := val.(map[string]any)
+			if !ok {
+				return bad("must be an object")
+			}
+			for name, prop := range props {
+				if !snakeCase.MatchString(name) {
+					return bad("names %q, which isn't snake_case", name)
+				}
+				if err := checkSchema(prop, joinPath(path, "properties."+name), depth+1); err != nil {
+					return err
+				}
+			}
+		case "required":
+			if typ != "object" {
+				return bad("needs type object")
+			}
+			names, ok := val.([]any)
+			if !ok {
+				return bad("must be an array of property names")
+			}
+			props, _ := obj["properties"].(map[string]any)
+			seen := map[string]bool{}
+			for _, n := range names {
+				name, ok := n.(string)
+				if !ok {
+					return bad("must be an array of property names")
+				}
+				if _, ok := props[name]; !ok || seen[name] {
+					return bad("names %q, which isn't a property or is named twice", name)
+				}
+				seen[name] = true
+			}
+		case "additionalProperties":
+			if typ != "object" {
+				return bad("needs type object")
+			}
+			if val == false {
+				continue
+			}
+			if _, ok := val.(map[string]any); !ok {
+				return bad("must be false or a schema")
+			}
+			if err := checkSchema(val, joinPath(path, "additionalProperties"), depth+1); err != nil {
+				return err
+			}
+		case "items":
+			if typ != "array" {
+				return bad("needs type array")
+			}
+			if err := checkSchema(val, joinPath(path, "items"), depth+1); err != nil {
+				return err
+			}
+		default:
+			return Errorf(CodeBadRequest, "%s uses %q, which isn't supported; use only type, format, description, properties, required, additionalProperties, items and nullable", at, k)
+		}
+	}
+	return nil
+}

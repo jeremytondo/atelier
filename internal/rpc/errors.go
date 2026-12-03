@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // ErrorCode is the readable string code an error carries in error.data.code.
@@ -127,4 +128,9 @@ func AsError(err error) *Error {
 	default:
 		return NewError(CodeInternal, err.Error())
 	}
+}
+
+// Known reports whether c is one of the string codes in the catalog.
+func (c ErrorCode) Known() bool {
+	return slices.ContainsFunc(errorCodes, func(d ErrorCodeDoc) bool { return d.Code == c })
 }

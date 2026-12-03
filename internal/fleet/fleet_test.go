@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
@@ -673,4 +675,65 @@ func TestChattyPeerOp(t *testing.T) {
 		}
 		return s.LastEvent != nil && bytes.Contains(s.LastEvent.Data, []byte(`"op_id":"`+snap.OpID+`","kind":"done"`))
 	})
+}
+
+// TestCallReachesProvider checks fleet.call reaches a method a local client
+// provides on the peer, such as Atelier.app's mac.*.
+func TestCallReachesProvider(t *testing.T) {
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	h := newHarness(t, peerOf("ws1", ws1))
+	h.waitPeer("ws1", online)
+
+	// The provider, on ws1's server.sock.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	local := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "unix", ws1.Socket)
+	}}}
+	defer local.CloseIdleConnections()
+	conn, _, err := websocket.Dial(ctx, "ws://atelier/ws", &websocket.DialOptions{HTTPClient: local})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	read := func() map[string]json.RawMessage {
+		t.Helper()
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(data, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	write := func(msg string) {
+		t.Helper()
+		if err := conn.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"jsonrpc":"2.0","id":1,"method":"provider.register","params":{"namespace":"mac","methods":[{"name":"mac.notify","safety":"mutating","params_schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}}]}}`)
+	if m := read(); m["error"] != nil {
+		t.Fatalf("provider.register = %s", m["error"])
+	}
+
+	type answer struct {
+		raw json.RawMessage
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		raw, err := h.call("fleet.call", fleet.CallParams{Host: "ws1", Method: "mac.notify", Params: json.RawMessage(`{"title":"build done"}`)})
+		done <- answer{raw, err}
+	}()
+	req := read()
+	if string(req["method"]) != `"mac.notify"` || string(req["params"]) != `{"title":"build done"}` {
+		t.Errorf("forwarded %v", req)
+	}
+	write(`{"jsonrpc":"2.0","id":` + string(req["id"]) + `,"result":{"delivered":true}}`)
+	if a := <-done; a.err != nil || string(a.raw) != `{"delivered":true}` {
+		t.Errorf("fleet.call mac.notify = %s, %v", a.raw, a.err)
+	}
 }

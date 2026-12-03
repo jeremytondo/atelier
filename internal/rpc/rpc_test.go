@@ -819,3 +819,62 @@ func TestCatalogDoesNotAlias(t *testing.T) {
 		t.Errorf("changing a catalog changed the registry (-before +after):\n%s", diff)
 	}
 }
+
+func TestParseSchema(t *testing.T) {
+	s, err := ParseSchema([]byte(`{"type":"object","description":"d","properties":{"when":{"type":"string","format":"date-time"},"tags":{"type":"array","items":{"type":"string"},"nullable":true},"env":{"type":"object","additionalProperties":{"type":"string"}}},"required":["when"],"additionalProperties":false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.AdditionalProperties != false || s.Properties["env"].AdditionalProperties.(*Schema).Type != "string" || s.Properties["tags"].Items.Type != "string" {
+		t.Errorf("ParseSchema = %+v", s)
+	}
+	if e := s.validate([]byte(`{"when":"2026-12-02T15:04:05Z","env":{"a":"b"}}`)); e != nil {
+		t.Errorf("valid params: %v", e)
+	}
+	if e := s.validate([]byte(`{"when":"x"}`)); e == nil {
+		t.Error("a bad date-time passed")
+	}
+
+	for _, bad := range []string{
+		`[]`,
+		`{"type":"thing"}`,
+		`{"type":"object","minProperties":1}`,
+		`{"type":"string","format":"email"}`,
+		`{"type":"string","format":"byte"}`,
+		`{"type":"integer","format":"date-time"}`,
+		`{"type":"object","properties":{"fooBar":{}}}`,
+		`{"type":"object","properties":{"a":{"type":"string","enum":["x"]}}}`,
+		`{"type":"object","properties":{"a":{}},"required":["a","a"]}`,
+		`{"type":"object","required":["a"]}`,
+		`{"type":"object","additionalProperties":true}`,
+		`{"type":"array","items":{"type":"nope"}}`,
+		`{"type":"string","items":{}}`,
+		`{"properties":{}}`,
+		`{"description":1}`,
+		`{"nullable":"yes"}`,
+		`{} {}`,
+		strings.Repeat(`{"type":"array","items":`, 40) + `{}` + strings.Repeat(`}`, 40),
+	} {
+		if _, err := ParseSchema([]byte(bad)); err == nil || err.Data.Code != CodeBadRequest {
+			t.Errorf("ParseSchema(%s) = %v, want bad_request", bad, err)
+		}
+	}
+}
+
+func TestErrorCodeKnown(t *testing.T) {
+	for _, doc := range errorCodes {
+		if !doc.Code.Known() {
+			t.Errorf("%s isn't known", doc.Code)
+		}
+	}
+	if ErrorCode("exploded").Known() || ErrorCode("").Known() {
+		t.Error("an unknown code is known")
+	}
+}
+
+func TestNames(t *testing.T) {
+	r := New(nil)
+	if got := r.Names(); !slices.Equal(got, []string{"help.all", "help.method"}) {
+		t.Errorf("Names = %v", got)
+	}
+}
