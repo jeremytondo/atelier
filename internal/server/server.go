@@ -88,11 +88,17 @@ type Server struct {
 	servers []*http.Server
 	serving sync.WaitGroup // the Serve goroutines
 	errc    chan error
-	// closing is closed when Shutdown starts. mu orders it with ws.Add, so
-	// Shutdown's ws.Wait can't race a WebSocket connection starting.
+	// closing is closed when Shutdown starts. mu orders it with ws.Add and
+	// background.Add, so Shutdown's waits can't race a WebSocket connection
+	// or background work starting.
 	mu      sync.Mutex
 	closing chan struct{}
 	ws      sync.WaitGroup
+	// started is set by Start, which starts the work Go queued in pending
+	// before it. background counts the work running.
+	started    bool
+	pending    []func(ctx context.Context)
+	background sync.WaitGroup
 }
 
 // New returns a server for cfg, reading or creating its host_id. It doesn't
@@ -161,6 +167,33 @@ func (s *Server) Ops() *op.Engine { return s.ops }
 // Context is the server's lifetime: it's canceled when Shutdown begins, so
 // background work started for the server stops with it.
 func (s *Server) Context() context.Context { return s.ctx }
+
+// Go runs f in the background with the server's lifetime, Context, which
+// is canceled when Shutdown begins. Before Start, f waits for Start to
+// begin serving; once Shutdown has begun, f never runs. Shutdown waits for
+// f to return, so f must return promptly once its context is done.
+func (s *Server) Go(f func(ctx context.Context)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-s.closing:
+		return
+	default:
+	}
+	if !s.started {
+		s.pending = append(s.pending, f)
+		return
+	}
+	s.goLocked(f)
+}
+
+func (s *Server) goLocked(f func(ctx context.Context)) {
+	s.background.Add(1)
+	go func() {
+		defer s.background.Done()
+		f(s.ctx)
+	}()
+}
 
 // capability is a capability and the probe that says whether it's live.
 type capability struct {
@@ -249,11 +282,23 @@ func (s *Server) Start() error {
 		})
 		s.log.Info("listening", "endpoint", l.Endpoint(), "admission", l.Admission)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.started = true
+	select {
+	case <-s.closing:
+	default:
+		for _, f := range s.pending {
+			s.goLocked(f)
+		}
+	}
+	s.pending = nil
 	return nil
 }
 
 // Shutdown cancels the calls and ops in flight, stops serving, waits for
-// those calls and ops and closes WebSocket connections, until ctx is done.
+// those calls, ops and background work (see Go) and closes WebSocket
+// connections, until ctx is done.
 // It returns once both sockets are closed and their files removed.
 func (s *Server) Shutdown(ctx context.Context) error {
 	// Cancel the lifetime first, so a call that closing stops already sees
@@ -278,6 +323,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		var rest sync.WaitGroup
 		rest.Go(s.ws.Wait)
 		rest.Go(s.ops.Wait)
+		rest.Go(s.background.Wait)
 		rest.Wait()
 		close(done)
 	}()
@@ -292,6 +338,8 @@ func (s *Server) Shutdown(ctx context.Context) error {
 // Run serves until ctx is done or serving fails, then shuts down.
 func (s *Server) Run(ctx context.Context) error {
 	if err := s.Start(); err != nil {
+		// Nothing ran, and nothing tied to the lifetime may outlive it.
+		s.cancel()
 		return err
 	}
 	var err error

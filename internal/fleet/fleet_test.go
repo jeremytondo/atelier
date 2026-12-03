@@ -1,0 +1,617 @@
+package fleet_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/client"
+	"github.com/jeremytondo/atelier/internal/fleet"
+	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
+	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/server"
+	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/testutil/testserver"
+)
+
+const owner = "me@example.com"
+
+// tailnet is a Tailscale status that admits owner on serve.sock.
+func tailnet(context.Context) (tailscale.Status, error) {
+	return tailscale.Status{
+		BackendState: "Running",
+		Self:         &tailscale.Node{DNSName: "mac.example.ts.net.", TailscaleIPs: []string{"100.64.0.1"}, UserID: 1},
+		User:         map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: owner}},
+	}, nil
+}
+
+// source is a Source the test controls.
+type source struct {
+	mu    sync.Mutex
+	peers []fleet.Peer
+	err   error
+}
+
+func (s *source) set(err error, peers ...fleet.Peer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.peers, s.err = peers, err
+}
+
+func (s *source) find(context.Context) ([]fleet.Peer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.peers), s.err
+}
+
+func peerOf(name string, ts *testserver.Server) fleet.Peer {
+	return fleet.Peer{Host: name, DNSName: name + ".example.ts.net", Target: "unix://" + ts.Socket}
+}
+
+// harness is a local server, mac, following its peers.
+type harness struct {
+	t      *testing.T
+	mac    *testserver.Server
+	src    *source
+	client *client.Client
+	events *client.Stream
+}
+
+// newHarness starts mac, subscribes to its fleet.* events, then has it
+// follow what src finds.
+func newHarness(t *testing.T, peers ...fleet.Peer) *harness {
+	t.Helper()
+	return newHarnessWith(t, fleet.Config{
+		Interval:    20 * time.Millisecond,
+		Heartbeat:   50 * time.Millisecond,
+		CallTimeout: 2 * time.Second,
+		MinBackoff:  10 * time.Millisecond,
+		MaxBackoff:  50 * time.Millisecond,
+	}, peers...)
+}
+
+// newHarnessWith is newHarness with cfg, whose Source it sets.
+func newHarnessWith(t *testing.T, cfg fleet.Config, peers ...fleet.Peer) *harness {
+	t.Helper()
+	h := &harness{t: t, src: &source{}}
+	h.src.set(nil, peers...)
+	h.mac = testserver.StartWith(t, testserver.Options{Hostname: "mac", Tailscale: tailnet})
+	target, err := client.Resolve(context.Background(), "unix://"+h.mac.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.client = client.New(target)
+	t.Cleanup(h.client.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if h.events, err = h.client.Subscribe(ctx, []string{"fleet.*"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.events.Close() })
+	cfg.Source = h.src.find
+	fleet.Register(h.mac.Server, cfg)
+	return h
+}
+
+func (h *harness) call(method string, params any) (json.RawMessage, error) {
+	h.t.Helper()
+	data, err := json.Marshal(params)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return h.client.Call(ctx, method, data)
+}
+
+func (h *harness) status() []fleet.Snapshot {
+	h.t.Helper()
+	raw, err := h.call("fleet.status", struct{}{})
+	if err != nil {
+		h.t.Fatalf("fleet.status: %v", err)
+	}
+	var st fleet.Status
+	if err := json.Unmarshal(raw, &st); err != nil {
+		h.t.Fatal(err)
+	}
+	return st.Peers
+}
+
+// waitPeer waits until fleet.status reports the peer named host so that
+// ok holds, and returns its snapshot.
+func (h *harness) waitPeer(host string, ok func(fleet.Snapshot) bool) fleet.Snapshot {
+	h.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	var last []fleet.Snapshot
+	for time.Now().Before(deadline) {
+		raw, err := h.call("fleet.status", struct{}{})
+		if err == nil {
+			var st fleet.Status
+			if err := json.Unmarshal(raw, &st); err != nil {
+				h.t.Fatal(err)
+			}
+			last = st.Peers
+			for _, s := range st.Peers {
+				if s.Host == host && ok(s) {
+					return s
+				}
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	h.t.Fatalf("peer %s never got there; last fleet.status: %+v", host, last)
+	return fleet.Snapshot{}
+}
+
+func online(s fleet.Snapshot) bool { return s.Status == fleet.Online }
+
+// waitEvent reads mac's fleet events until one on topic satisfies ok.
+func (h *harness) waitEvent(topic string, ok func(json.RawMessage) bool) json.RawMessage {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for {
+		ev, err := h.events.Next(ctx)
+		if err != nil {
+			h.t.Fatalf("waiting for %s: %v", topic, err)
+		}
+		if ev.Topic == topic && ok(ev.Data) {
+			return ev.Data
+		}
+	}
+}
+
+func snapshotOf(t *testing.T, data json.RawMessage) fleet.Snapshot {
+	t.Helper()
+	var s fleet.Snapshot
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func serverStatus(t *testing.T, ts *testserver.Server) server.Status {
+	t.Helper()
+	raw, err := ts.Registry().Call(context.Background(), "server.status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st server.Status
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func codeOf(t *testing.T, err error) rpc.ErrorCode {
+	t.Helper()
+	var e *rpc.Error
+	if !errors.As(err, &e) {
+		t.Fatalf("error %v isn't an *rpc.Error", err)
+	}
+	return e.Data.Code
+}
+
+func TestHydration(t *testing.T) {
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	vm1 := testserver.StartWith(t, testserver.Options{Hostname: "vm1"})
+	h := newHarness(t, peerOf("ws1", ws1), peerOf("vm1", vm1))
+
+	for name, ts := range map[string]*testserver.Server{"ws1": ws1, "vm1": vm1} {
+		want := serverStatus(t, ts)
+		s := h.waitPeer(name, online)
+		if s.HostID != want.HostID || s.InstanceID != want.InstanceID || s.APIRevision != want.APIRevision || s.AtelierVersion != "v0.4.0" {
+			t.Errorf("%s snapshot identity = %s/%s/%d/%s, want %s/%s/%d/v0.4.0", name, s.HostID, s.InstanceID, s.APIRevision, s.AtelierVersion, want.HostID, want.InstanceID, want.APIRevision)
+		}
+		if !slices.Contains(s.Capabilities, "server") || !slices.Contains(s.Capabilities, "op") {
+			t.Errorf("%s capabilities = %v", name, s.Capabilities)
+		}
+		if s.HostStatus == nil || s.HostStatus.Hostname != name || s.HostStatus.HostID != want.HostID {
+			t.Errorf("%s host_status = %+v", name, s.HostStatus)
+		}
+		if s.Endpoint != "unix://"+ts.Socket || s.DNSName != name+".example.ts.net" || s.LastSeen == nil || s.LastError != "" {
+			t.Errorf("%s snapshot = %+v", name, s)
+		}
+	}
+
+	// fleet.status is sorted, and filters by host.
+	var hosts []string
+	for _, s := range h.status() {
+		hosts = append(hosts, s.Host)
+	}
+	if !slices.Equal(hosts, []string{"vm1", "ws1"}) {
+		t.Errorf("fleet.status hosts = %v, want [vm1 ws1]", hosts)
+	}
+	raw, err := h.call("fleet.status", fleet.StatusParams{Host: "ws1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var one fleet.Status
+	if err := json.Unmarshal(raw, &one); err != nil || len(one.Peers) != 1 || one.Peers[0].Host != "ws1" {
+		t.Errorf("fleet.status {host: ws1} = %s, %v", raw, err)
+	}
+	if _, err := h.call("fleet.status", fleet.StatusParams{Host: "nope"}); codeOf(t, err) != rpc.CodeNotFound {
+		t.Errorf("fleet.status {host: nope} = %v, want not_found", err)
+	}
+
+	raw, err = h.call("fleet.list", struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list fleet.List
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Peers) != 2 || list.Peers[0].Host != "vm1" || list.Peers[0].Status != fleet.Online || list.Peers[1].InstanceID != serverStatus(t, ws1).InstanceID {
+		t.Errorf("fleet.list = %s", raw)
+	}
+
+	// The peers were announced as they were found, then as they came online.
+	added := map[string]bool{}
+	for len(added) < 2 {
+		s := snapshotOf(t, h.waitEvent(fleet.TopicAdded, func(json.RawMessage) bool { return true }))
+		added[s.Host] = true
+	}
+	if !added["ws1"] || !added["vm1"] {
+		t.Errorf("fleet.peer.added for %v", added)
+	}
+	h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool { return online(snapshotOf(t, d)) })
+}
+
+func TestEventPropagation(t *testing.T) {
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	h := newHarness(t, peerOf("ws1", ws1))
+	h.waitPeer("ws1", online)
+
+	// An op's log lines aren't news; its progress is.
+	if err := ws1.Publish("op.event", map[string]string{"op_id": "op_1", "kind": "log", "line": "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws1.Publish("op.event", map[string]string{"op_id": "op_1", "kind": "progress", "phase": "staging"}); err != nil {
+		t.Fatal(err)
+	}
+	data := h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool {
+		s := snapshotOf(t, d)
+		return s.LastEvent != nil && s.LastEvent.Topic == "op.event"
+	})
+	s := snapshotOf(t, data)
+	if s.Host != "ws1" || !bytes.Contains(s.LastEvent.Data, []byte(`"phase":"staging"`)) {
+		t.Errorf("the first fleet.peer.updated for an op.event = %s, want its progress", data)
+	}
+	got := h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.LastEvent != nil && s.LastEvent.Topic == "op.event" })
+	if !bytes.Contains(got.LastEvent.Data, []byte("staging")) {
+		t.Errorf("cached last_event = %+v", got.LastEvent)
+	}
+
+	// The peer's fleet.* events aren't followed, so fleets that follow each
+	// other can't echo each other's events.
+	if err := ws1.Publish("fleet.peer.updated", map[string]string{"host": "loop"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws1.Publish("host.changed", map[string]string{"why": "test"}); err != nil {
+		t.Fatal(err)
+	}
+	data = h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool {
+		s := snapshotOf(t, d)
+		return s.LastEvent != nil && s.LastEvent.Topic != "op.event"
+	})
+	if s := snapshotOf(t, data); s.LastEvent.Topic != "host.changed" {
+		t.Errorf("the event after op.event was %s, want host.changed", s.LastEvent.Topic)
+	}
+}
+
+func TestReconnect(t *testing.T) {
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	h := newHarness(t, peerOf("ws1", ws1))
+	before := h.waitPeer("ws1", online)
+
+	ws1.Stop(t)
+	gone := h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.Status == fleet.Unreachable })
+	if gone.LastError == "" || gone.InstanceID != before.InstanceID {
+		t.Errorf("unreachable snapshot = %+v", gone)
+	}
+	if _, err := h.call("fleet.call", fleet.CallParams{Host: "ws1", Method: "server.ping"}); codeOf(t, err) != rpc.CodeUnavailable {
+		t.Errorf("fleet.call to an unreachable peer = %v, want unavailable", err)
+	}
+
+	// The same machine comes back as a new instance.
+	again := testserver.StartWith(t, testserver.Options{Dir: ws1.Dir, Hostname: "ws1"})
+	want := serverStatus(t, again)
+	if want.InstanceID == before.InstanceID || want.HostID != before.HostID {
+		t.Fatalf("restarted ws1 is %s/%s, was %s/%s", want.HostID, want.InstanceID, before.HostID, before.InstanceID)
+	}
+	data := h.waitEvent(fleet.TopicRestarted, func(json.RawMessage) bool { return true })
+	var restarted fleet.Restarted
+	if err := json.Unmarshal(data, &restarted); err != nil {
+		t.Fatal(err)
+	}
+	if restarted != (fleet.Restarted{Host: "ws1", PreviousInstanceID: before.InstanceID, InstanceID: want.InstanceID}) {
+		t.Errorf("fleet.peer.restarted = %+v", restarted)
+	}
+	back := h.waitPeer("ws1", online)
+	if back.InstanceID != want.InstanceID || back.LastError != "" {
+		t.Errorf("recovered snapshot = %+v", back)
+	}
+}
+
+// freezer is a Unix socket proxy to a server whose event streams can go
+// silent, as over a connection that died without closing: it stops
+// forwarding GET /ws connections, and only those.
+type freezer struct {
+	path   string
+	frozen chan struct{}
+	once   sync.Once
+}
+
+func newFreezer(t *testing.T, upstream string) *freezer {
+	t.Helper()
+	fz := &freezer{path: filepath.Join(testutil.SocketDir(t), "proxy.sock"), frozen: make(chan struct{})}
+	ln, err := net.Listen("unix", fz.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	track := func(c net.Conn) {
+		mu.Lock()
+		defer mu.Unlock()
+		conns = append(conns, c)
+	}
+	t.Cleanup(func() {
+		ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			c.Close()
+		}
+	})
+	// pipe copies from src to dst, dropping what it reads once the freezer
+	// froze, if the connection is a WebSocket's. Only the client's side
+	// tells, in its first request.
+	pipe := func(dst, src net.Conn, ws *atomic.Bool, client bool) {
+		buf := make([]byte, 32<<10)
+		for first := true; ; first = false {
+			n, err := src.Read(buf)
+			if err != nil {
+				return
+			}
+			if client && first && bytes.Contains(bytes.ToLower(buf[:n]), []byte("upgrade: websocket")) {
+				ws.Store(true)
+			}
+			select {
+			case <-fz.frozen:
+				if ws.Load() {
+					continue
+				}
+			default:
+			}
+			if _, err := dst.Write(buf[:n]); err != nil {
+				return
+			}
+		}
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			track(c)
+			up, err := net.Dial("unix", upstream)
+			if err != nil {
+				c.Close()
+				continue
+			}
+			track(up)
+			ws := new(atomic.Bool)
+			go pipe(up, c, ws, true)
+			go pipe(c, up, ws, false)
+		}
+	}()
+	return fz
+}
+
+func (fz *freezer) freeze() { fz.once.Do(func() { close(fz.frozen) }) }
+
+// TestSilentEventStream checks a peer whose event stream goes silent,
+// though it still answers calls, is noticed within a call timeout, and
+// doesn't hold up shutdown.
+func TestSilentEventStream(t *testing.T) {
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	fz := newFreezer(t, ws1.Socket)
+	const callTimeout = 300 * time.Millisecond
+	h := newHarnessWith(t, fleet.Config{
+		Interval:    time.Hour,
+		Heartbeat:   50 * time.Millisecond,
+		CallTimeout: callTimeout,
+		MinBackoff:  time.Hour,
+	}, fleet.Peer{Host: "ws1", Target: "unix://" + fz.path})
+	h.waitPeer("ws1", online)
+
+	fz.freeze()
+	start := time.Now()
+	gone := h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.Status == fleet.Unreachable })
+	// A heartbeat, a call timeout, and no closing handshake to wait out.
+	if took := time.Since(start); took > callTimeout+2*time.Second {
+		t.Errorf("noticing a silent event stream took %s; last_error %q", took, gone.LastError)
+	}
+
+	start = time.Now()
+	h.mac.Stop(t)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("shutting down beside a silent peer took %s", took)
+	}
+}
+
+func TestDiscovery(t *testing.T) {
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	vm1 := testserver.StartWith(t, testserver.Options{Hostname: "vm1"})
+	h := newHarness(t, peerOf("ws1", ws1), peerOf("vm1", vm1))
+	h.waitPeer("vm1", online)
+
+	h.src.set(nil, peerOf("ws1", ws1))
+	data := h.waitEvent(fleet.TopicRemoved, func(json.RawMessage) bool { return true })
+	if s := snapshotOf(t, data); s.Host != "vm1" {
+		t.Errorf("fleet.peer.removed = %s", data)
+	}
+	if hosts := h.status(); len(hosts) != 1 || hosts[0].Host != "ws1" {
+		t.Errorf("fleet.status after vm1 left = %+v", hosts)
+	}
+
+	// Discovery failing keeps the peers already known.
+	h.src.set(errors.New("tailscale is away"))
+	time.Sleep(60 * time.Millisecond)
+	if hosts := h.status(); len(hosts) != 1 || hosts[0].Host != "ws1" {
+		t.Errorf("fleet.status while discovery fails = %+v", hosts)
+	}
+}
+
+func TestNotSupportedUntilDiscovered(t *testing.T) {
+	mac := testserver.Start(t)
+	fleet.Register(mac.Server, fleet.Config{
+		Source:   func(context.Context) ([]fleet.Peer, error) { return nil, errors.New("no tailscale") },
+		Interval: time.Hour,
+	})
+	for _, m := range []string{"fleet.list", "fleet.status", "fleet.call"} {
+		_, err := mac.Registry().Call(context.Background(), m, json.RawMessage(`{"host":"ws1","method":"server.ping"}`))
+		if m != "fleet.call" {
+			_, err = mac.Registry().Call(context.Background(), m, nil)
+		}
+		if codeOf(t, err) != rpc.CodeNotSupported {
+			t.Errorf("%s without discovery = %v, want not_supported", m, err)
+		}
+	}
+}
+
+func TestCall(t *testing.T) {
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	h := newHarness(t, peerOf("ws1", ws1))
+	h.waitPeer("ws1", online)
+
+	raw, err := h.call("fleet.call", fleet.CallParams{Host: "ws1", Method: "host.status"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hs struct {
+		Hostname string `json:"hostname"`
+		HostID   string `json:"host_id"`
+	}
+	if err := json.Unmarshal(raw, &hs); err != nil || hs.Hostname != "ws1" || hs.HostID != serverStatus(t, ws1).HostID {
+		t.Errorf("fleet.call host.status = %s, %v", raw, err)
+	}
+	raw, err = h.call("fleet.call", fleet.CallParams{Host: "ws1", Method: "help.method", Params: json.RawMessage(`{"method":"server.ping"}`)})
+	if err != nil || !bytes.Contains(raw, []byte(`"name":"server.ping"`)) {
+		t.Errorf("fleet.call help.method = %s, %v", raw, err)
+	}
+
+	// The peer's errors come back unchanged.
+	for name, tt := range map[string]struct {
+		params fleet.CallParams
+		want   rpc.Error
+	}{
+		"unknown method": {fleet.CallParams{Host: "ws1", Method: "nope.nope"}, rpc.Error{Code: -32601, Message: "unknown method \"nope.nope\"; see `atelier api list`", Data: rpc.ErrorData{Code: rpc.CodeNotFound}}},
+		"bad params":     {fleet.CallParams{Host: "ws1", Method: "server.ping", Params: json.RawMessage(`{"x":1}`)}, rpc.Error{Code: -32602, Message: "unknown field \"x\"; see `atelier api describe server.ping`", Data: rpc.ErrorData{Code: rpc.CodeBadRequest, Field: "x"}}},
+		"not supported":  {fleet.CallParams{Host: "ws1", Method: "events.subscribe", Params: json.RawMessage(`{"topics":["*"]}`)}, rpc.Error{Code: -32005, Message: "events.subscribe only works over GET /ws", Data: rpc.ErrorData{Code: rpc.CodeNotSupported}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := h.call("fleet.call", tt.params)
+			var e *rpc.Error
+			if !errors.As(err, &e) || *e != tt.want {
+				t.Errorf("fleet.call = %#v, want %#v", err, tt.want)
+			}
+		})
+	}
+
+	// And fleet.call's own.
+	for name, tt := range map[string]struct {
+		params fleet.CallParams
+		code   rpc.ErrorCode
+	}{
+		"unknown host": {fleet.CallParams{Host: "nope", Method: "server.ping"}, rpc.CodeNotFound},
+		"no host":      {fleet.CallParams{Method: "server.ping"}, rpc.CodeBadRequest},
+		"no method":    {fleet.CallParams{Host: "ws1"}, rpc.CodeBadRequest},
+		"recursion":    {fleet.CallParams{Host: "ws1", Method: "fleet.call"}, rpc.CodeRefused},
+		"array params": {fleet.CallParams{Host: "ws1", Method: "server.ping", Params: json.RawMessage(`[1]`)}, rpc.CodeBadRequest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := h.call("fleet.call", tt.params); codeOf(t, err) != tt.code {
+				t.Errorf("fleet.call = %v, want %s", err, tt.code)
+			}
+		})
+	}
+
+}
+
+// TestCallRefusedOverServe checks fleet.call can't be relayed through
+// serve.sock, though the read-only methods can be read there.
+func TestCallRefusedOverServe(t *testing.T) {
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	h := newHarness(t, peerOf("ws1", ws1))
+	h.waitPeer("ws1", online)
+
+	serve := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "unix", h.mac.Serve)
+	}}}
+	defer serve.CloseIdleConnections()
+	post := func(method string, params any) rpc.Response {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		req, _ := http.NewRequest(http.MethodPost, "http://atelier/rpc", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Tailscale-User-Login", owner)
+		resp, err := serve.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		var r rpc.Response
+		if err := json.Unmarshal(data, &r); err != nil {
+			t.Fatalf("%s over serve.sock: %s", method, data)
+		}
+		return r
+	}
+	if r := post("fleet.call", fleet.CallParams{Host: "ws1", Method: "server.ping"}); r.Error == nil || r.Error.Data.Code != rpc.CodeRefused {
+		t.Errorf("fleet.call over serve.sock = %+v, want refused", r)
+	}
+	if r := post("fleet.status", struct{}{}); r.Error != nil || !bytes.Contains(r.Result, []byte(`"host":"ws1"`)) {
+		t.Errorf("fleet.status over serve.sock = %s, %+v", r.Result, r.Error)
+	}
+}
+
+// TestStatusLatency checks fleet.status answers from memory: its median
+// in-process call takes well under a millisecond.
+func TestStatusLatency(t *testing.T) {
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	vm1 := testserver.StartWith(t, testserver.Options{Hostname: "vm1"})
+	h := newHarness(t, peerOf("ws1", ws1), peerOf("vm1", vm1))
+	h.waitPeer("ws1", online)
+	h.waitPeer("vm1", online)
+
+	reg := h.mac.Registry()
+	const n = 201
+	times := make([]time.Duration, n)
+	for i := range times {
+		start := time.Now()
+		raw, err := reg.Call(context.Background(), "fleet.status", nil)
+		times[i] = time.Since(start)
+		if err != nil || !bytes.Contains(raw, []byte(`"host":"vm1"`)) {
+			t.Fatalf("fleet.status = %s, %v", raw, err)
+		}
+	}
+	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
+	if median := times[n/2]; median >= time.Millisecond {
+		t.Errorf("fleet.status median = %s, want under 1ms", median)
+	}
+}

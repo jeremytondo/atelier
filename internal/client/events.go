@@ -124,3 +124,21 @@ func (s *Stream) ended(err error) error {
 func (s *Stream) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
+
+// CloseNow ends the stream without the closing handshake, so it can't wait
+// on a server that stopped answering.
+func (s *Stream) CloseNow() error {
+	return s.conn.CloseNow()
+}
+
+// Ping pings the server over the stream and waits for its pong, until ctx
+// is done. The pong is only read while a Next is waiting.
+func (s *Stream) Ping(ctx context.Context) error {
+	if err := s.conn.Ping(ctx); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return s.ended(err)
+	}
+	return nil
+}

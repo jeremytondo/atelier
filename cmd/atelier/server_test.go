@@ -21,10 +21,11 @@ func TestServerRunShutsDownCleanly(t *testing.T) {
 	t.Setenv("ATELIER_SERVE_SOCKET", "")
 
 	// A context that's already done starts the server, then shuts it down.
+	// The fleet would read the real Tailscale's status, so it's off.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var stdout, stderr strings.Builder
-	if err := run(ctx, []string{"server", "run"}, strings.NewReader(""), &stdout, &stderr); err != nil {
+	if err := run(ctx, []string{"server", "run", "--fleet=false"}, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("server run: %v\n%s", err, stderr.String())
 	}
 	for _, want := range []string{"server.sock", "serve.sock", "shutting down"} {

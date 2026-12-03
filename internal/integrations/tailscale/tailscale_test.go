@@ -2,6 +2,7 @@ package tailscale
 
 import (
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -35,6 +36,7 @@ func TestOwnerMissing(t *testing.T) {
 		"logged out":  `{"BackendState": "NeedsLogin"}`,
 		"unknown uid": `{"BackendState": "Running", "Self": {"UserID": 9}, "User": {}}`,
 		"tagged":      `{"BackendState": "Running", "Self": {"UserID": 9}, "User": {"9": {"ID": 9, "LoginName": "tagged-devices"}}}`,
+		"self tags":   `{"BackendState": "Running", "Self": {"UserID": 9, "Tags": ["tag:server"]}, "User": {"9": {"ID": 9, "LoginName": "me@example.com"}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			status, err := ParseStatus([]byte(doc))
@@ -74,5 +76,37 @@ func TestNodeByIP(t *testing.T) {
 		case want != "" && (!ok || n.DNSName != want):
 			t.Errorf("NodeByIP(%s) = %v, %v; want %s", ip, n, ok, want)
 		}
+	}
+}
+
+func TestOwnedPeers(t *testing.T) {
+	status, err := ParseStatus([]byte(`{
+		"BackendState": "Running",
+		"Self": {"DNSName": "ws1.example.ts.net.", "UserID": 42},
+		"User": {"42": {"ID": 42, "LoginName": "me@example.com"}, "7": {"ID": 7, "LoginName": "other@example.com"}},
+		"Peer": {
+			"nodekey:2": {"DNSName": "vm1.example.ts.net.", "OS": "linux", "UserID": 42, "Online": true},
+			"nodekey:3": {"DNSName": "mac.example.ts.net.", "OS": "macOS", "UserID": 42, "Online": true},
+			"nodekey:4": {"DNSName": "off.example.ts.net.", "OS": "linux", "UserID": 42, "Online": false},
+			"nodekey:5": {"DNSName": "theirs.example.ts.net.", "OS": "linux", "UserID": 7, "Online": true},
+			"nodekey:6": {"DNSName": "ci.example.ts.net.", "OS": "linux", "UserID": 42, "Online": true, "Tags": ["tag:ci"]},
+			"nodekey:7": {"DNSName": "shared.other.ts.net.", "OS": "linux", "UserID": 42, "Online": true, "ShareeNode": true}
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, n := range status.OwnedPeers() {
+		got = append(got, n.DNSName+" "+n.OS)
+	}
+	want := []string{"mac.example.ts.net. macOS", "vm1.example.ts.net. linux"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("OwnedPeers() = %q, want %q", got, want)
+	}
+
+	status.User["42"] = UserProfile{ID: 42, LoginName: "tagged-devices"}
+	if peers := status.OwnedPeers(); len(peers) != 0 {
+		t.Errorf("OwnedPeers() of a tagged node = %d peers, want none", len(peers))
 	}
 }

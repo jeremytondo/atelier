@@ -787,3 +787,77 @@ func TestStartFailsCleanly(t *testing.T) {
 		t.Errorf("server.sock remains after a failed start: %v", err)
 	}
 }
+
+func TestBackgroundWork(t *testing.T) {
+	dir := testutil.SocketDir(t)
+	s, err := New(Config{SocketPath: filepath.Join(dir, "server.sock"), ServeSocketPath: filepath.Join(dir, "serve.sock"), HostIDPath: filepath.Join(dir, "host_id"), Probes: fakeProbes()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Work added before Start waits for it.
+	started, stopped := make(chan struct{}), make(chan struct{})
+	s.Go(func(ctx context.Context) {
+		close(started)
+		<-ctx.Done()
+		close(stopped)
+	})
+	select {
+	case <-started:
+		t.Fatal("background work ran before Start")
+	case <-time.After(20 * time.Millisecond):
+	}
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background work didn't run after Start")
+	}
+
+	// Shutdown stops it and waits for it.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stopped:
+	default:
+		t.Error("Shutdown returned before the background work did")
+	}
+
+	// Work added once Shutdown has begun never runs.
+	ran := make(chan struct{})
+	s.Go(func(context.Context) { close(ran) })
+	select {
+	case <-ran:
+		t.Error("background work ran after Shutdown")
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+func TestRunFailingToStart(t *testing.T) {
+	dir := testutil.SocketDir(t)
+	serve := filepath.Join(dir, "serve.sock")
+	if err := os.WriteFile(serve, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{SocketPath: filepath.Join(dir, "server.sock"), ServeSocketPath: serve, HostIDPath: filepath.Join(dir, "host_id"), Probes: fakeProbes()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := make(chan struct{})
+	s.Go(func(context.Context) { close(ran) })
+	if err := s.Run(context.Background()); err == nil {
+		t.Fatal("Run succeeded with serve.sock blocked")
+	}
+	if s.Context().Err() == nil {
+		t.Error("the server's lifetime outlived a failed Run")
+	}
+	select {
+	case <-ran:
+		t.Error("background work ran though the server never started")
+	case <-time.After(20 * time.Millisecond):
+	}
+}

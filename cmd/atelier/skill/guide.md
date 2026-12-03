@@ -45,6 +45,20 @@ echo '{"method": "host.status"}' | atelier api call help.method -   # params fro
 
 `api call` prints the method's `result` as JSON: indented on a terminal, on a single line when piped. Params are always a JSON object with `snake_case` fields. A method whose capability isn't `available` on that machine fails with `not_supported`.
 
+## The whole fleet
+
+The local server follows the tailnet's other Atelier servers (the machines its owner owns) and keeps a live snapshot of each, so one call sees them all:
+
+```sh
+atelier fleet list --json                    # peers, and whether the server is connected: status online, connecting or unreachable
+atelier fleet status --json                  # every peer's cached snapshot: host_id, instance_id, capabilities, host_status, last_event
+atelier fleet status ws1 --json              # one peer's
+atelier fleet call ws1 host.status           # forward any method through the local server, as api call does
+atelier fleet call ws1 os.update '{"reboot": false}'
+```
+
+`fleet status` answers from memory, so it's instant even when peers are slow. `fleet call` returns the peer's result, or its error with the matching exit code; it fails with `not_found` (3) for a peer not in the fleet and `unavailable` (7) for one that isn't online. It works only on the local server, never with `-H` to a peer. `atelier events --topic 'fleet.*' --json` streams changes: `fleet.peer.added`, `fleet.peer.updated` and `fleet.peer.removed` carry the peer's snapshot, and `fleet.peer.restarted` its old and new `instance_id`.
+
 ## Errors and exit codes
 
 A failed command exits non-zero and prints the error on standard error. With `--json`, the error is one line of JSON, the same shape as the API's errors:
