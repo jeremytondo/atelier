@@ -78,7 +78,7 @@ enum FleetItems {
   /// State, platform, version, when last seen, and the last error, each a
   /// line that only shows. How long ago is as of when the menu opens.
   private static func details(_ peer: FleetPeer) -> [NSMenuItem] {
-    var lines = ["State: \(peer.state.name)"]
+    var lines = ["State: \(shortState(peer.state))"]
     let platform = [peer.os, peer.arch].compactMap { $0 }
     if !platform.isEmpty { lines.append("OS: \(platform.joined(separator: " "))") }
     if let version = peer.atelierVersion { lines.append("Atelier \(version)") }

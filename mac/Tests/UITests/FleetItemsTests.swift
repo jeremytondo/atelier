@@ -91,7 +91,7 @@ import Testing
     let unreachable = try #require(rows[3].submenu)
     let shown = lines(unreachable)
     #expect(shown.count == 5)
-    #expect(shown[0] == "State: unreachable")
+    #expect(shown[0] == "State: offline")
     #expect(shown[1].hasPrefix("Last seen "))
     #expect(shown[2] == "Last error | connection refused")
     #expect(unreachable.items[2].toolTip == "connection refused")
