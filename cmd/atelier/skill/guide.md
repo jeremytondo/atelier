@@ -75,6 +75,10 @@ Only those names work; any other fails with `not_found` (3). `service restart at
 
 When the machine runs Rex (the `rex` capability), `atelier api call rex.sessions` lists its sessions, windows and terminal blocks, each terminal's title, cwd and `agent` (the OSC 7501 status its programs report: `blocked` means waiting for the user); `rex.status` sums it up. `rex.focus` (mutating) brings a window or block forward, by the IDs `rex.sessions` returns. Rex stays the terminal UI: don't use Atelier to type into terminals.
 
+## T3 Code threads
+
+When the machine runs T3 Code (the `t3` capability), `atelier api call t3.status` gives its version and URL and, once the user has saved Atelier's read-only T3 token, counts of projects and threads; `t3.projects` lists projects; `t3.threads` lists threads (`{"active_only":true}`, or `{"project":"<id or path>"}`) with status, model and a `t3-thread://` link, never messages. All are read-only: T3 Code stays the UI for agents, so open a thread's link to read or answer it. Without a token, `t3.status` says so in `listing`, and the others fail with `refused` (5).
+
 ## Errors and exit codes
 
 A failed command exits non-zero and prints the error on standard error. With `--json`, the error is one line of JSON, the same shape as the API's errors:

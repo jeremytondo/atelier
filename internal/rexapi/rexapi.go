@@ -14,9 +14,9 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
-	"sync"
 	"time"
 
+	"github.com/jeremytondo/atelier/internal/fanout"
 	"github.com/jeremytondo/atelier/internal/integrations/rex"
 	"github.com/jeremytondo/atelier/internal/probe"
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -313,7 +313,7 @@ func (s *svc) sessions(ctx context.Context, details bool) ([]Session, rex.Server
 		return nil, st, err
 	}
 	views := make([]*rex.View, len(list.Sessions))
-	err := each(ctx, len(list.Sessions), func(ctx context.Context, i int) error {
+	err := fanout.Each(ctx, fanOut, len(list.Sessions), func(ctx context.Context, i int) error {
 		var v rex.View
 		err := s.client.Call(ctx, rex.MethodSessionView, rex.SessionArgs{SessionID: list.Sessions[i].SessionID}, &v)
 		if err == nil {
@@ -368,7 +368,7 @@ func (s *svc) sessions(ctx context.Context, details bool) ([]Session, rex.Server
 			}
 		}
 	}
-	if err := each(ctx, len(reads), func(ctx context.Context, i int) error { return reads[i](ctx) }); err != nil {
+	if err := fanout.Each(ctx, fanOut, len(reads), func(ctx context.Context, i int) error { return reads[i](ctx) }); err != nil {
 		return nil, st, s.rpcError(err)
 	}
 	return out, st, nil
@@ -523,38 +523,4 @@ func ignoreGone(err error) error {
 		return nil
 	}
 	return err
-}
-
-// each runs f(ctx, 0) to f(ctx, n-1), fanOut at a time, and returns once
-// all it started have. It starts no more once ctx is done or one fails,
-// which cancels the rest, and returns the first failure, or ctx's error.
-func each(ctx context.Context, n int, f func(ctx context.Context, i int) error) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	sem := make(chan struct{}, fanOut)
-	var (
-		wg    sync.WaitGroup
-		once  sync.Once
-		first error
-	)
-	for i := range n {
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-		}
-		if ctx.Err() != nil {
-			break
-		}
-		wg.Go(func() {
-			defer func() { <-sem }()
-			if err := f(ctx, i); err != nil {
-				once.Do(func() { first = err; cancel() })
-			}
-		})
-	}
-	wg.Wait()
-	if first != nil {
-		return first
-	}
-	return ctx.Err()
 }
