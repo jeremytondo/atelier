@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/testutil"
 )
 
 // fakeProvider is a provider on a /ws connection. It reads in the
@@ -387,7 +388,7 @@ func TestProviderQueueFull(t *testing.T) {
 	first := asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))
 	req := p.next()
 	second := asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))
-	waitFor(t, func() bool { return ts.waiting("mac") == 2 })
+	testutil.WaitFor(t, 5*time.Second, func() bool { return ts.waiting("mac") == 2 })
 	wantCode(t, "a call past the queue", wait(t, asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))), rpc.CodeUnavailable)
 
 	// The queued call goes once the first is answered.
@@ -419,7 +420,7 @@ func TestProviderDisconnect(t *testing.T) {
 	inFlight := asyncCall(ts.serve, "mac.notify", `{"title":"x"}`, ownerHeader(owner))
 	p.next()
 	queued := asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))
-	waitFor(t, func() bool { return ts.waiting("mac") == 2 })
+	testutil.WaitFor(t, 5*time.Second, func() bool { return ts.waiting("mac") == 2 })
 	p.close()
 
 	wantCode(t, "in-flight call", wait(t, inFlight), rpc.CodeUnavailable)
@@ -669,7 +670,7 @@ func TestProviderDisconnectDuringRegister(t *testing.T) {
 	// check and with provMu held.
 	ts.capMu.Lock()
 	p.write(`{"jsonrpc":"2.0","id":1,"method":"provider.register","params":` + macParams + `}`)
-	waitFor(t, func() bool {
+	testutil.WaitFor(t, 5*time.Second, func() bool {
 		if ts.provMu.TryLock() {
 			ts.provMu.Unlock()
 			return false
@@ -682,7 +683,7 @@ func TestProviderDisconnectDuringRegister(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	ts.capMu.Unlock()
 
-	waitFor(t, func() bool { return ts.waiting("mac") == -1 })
+	testutil.WaitFor(t, 5*time.Second, func() bool { return ts.waiting("mac") == -1 })
 	if names := catalogNames(t, ts); slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, "mac.") }) {
 		t.Errorf("help.all lists %v after the provider disconnected", names)
 	}

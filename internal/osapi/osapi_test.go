@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/client"
-	"github.com/jeremytondo/atelier/internal/integrations/bootc"
+	"github.com/jeremytondo/atelier/internal/command"
 	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -62,7 +62,7 @@ type fakeBootc struct {
 }
 
 // runner is the fake's osapi.Config.Runner.
-func (f *fakeBootc) runner(o *op.Op) bootc.Runner { return fakeRunner{f, o} }
+func (f *fakeBootc) runner(o *op.Op) command.Runner { return fakeRunner{f, o} }
 
 // fakeRunner runs the fake's commands in o.
 type fakeRunner struct {

@@ -214,7 +214,7 @@ func newEventsCmd(g *globalFlags) *cobra.Command {
 		Short: "Stream live events from the server until interrupted",
 		Long: `Subscribes to events whose topics match the filters, all of them by default,
 and prints each as it arrives until interrupted or the server closes the
-stream. A filter is a topic such as host.changed, a prefix such as host.*, or *.
+stream. A filter is a topic such as op.event, a prefix such as fleet.*, or *.
 
 --json prints one JSON object per line (NDJSON), each flushed as it arrives:
 {"subscription_id", "topic", "seq", "time", "data"}. seq counts from 1, so a
@@ -246,6 +246,6 @@ server closing the stream normally exits 0, and any other end exits 7
 			return err
 		},
 	}
-	cmd.Flags().StringSliceVar(&topics, "topic", []string{"*"}, "a topic `filter`: host.changed, host.*, or *; repeat it for more")
+	cmd.Flags().StringSliceVar(&topics, "topic", []string{"*"}, "a topic `filter`: op.event, fleet.*, or *; repeat it for more")
 	return cmd
 }

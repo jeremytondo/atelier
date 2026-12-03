@@ -232,17 +232,19 @@ func Register(srv *server.Server, cfg Config) {
 		cfg.SelfRestartWait = selfRestartWait
 	}
 	s := &svc{
-		ops: srv.Ops(), life: srv.Context(), runner: cfg.Runner, manager: "systemd",
+		ops: srv.Ops(), life: srv.Context(), runner: cfg.Runner,
 		selfDelay: cfg.SelfRestartDelay, selfWait: cfg.SelfRestartWait, follows: map[Name][]string{},
-	}
-	if cfg.Platform == service.MacOS {
-		s.manager = "launchd"
 	}
 	m, err := service.New(service.Config{Platform: cfg.Platform, Home: cfg.Home, UID: *cfg.UID, Runner: cfg.Runner})
 	if err == nil {
 		s.supported = true
 		s.services = table(cfg, m)
+	} else {
+		// Nothing to drive, but the capability is still named after the
+		// platform's service manager.
+		m = &service.Manager{Config: service.Config{Platform: cfg.Platform}}
 	}
+	s.manager = m.ServiceManager()
 	// The service manager answers when it can read atelier's state,
 	// installed or not.
 	s.probe = &probe.Cached{TTL: probeTTL, Timeout: probeTimeout, Life: s.life, Check: func(ctx context.Context) bool {

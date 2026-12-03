@@ -40,11 +40,11 @@ Releases are cut by one GitHub Actions workflow, `Linux release`, dispatched fro
 
 | Command | Result |
 | -- | -- |
-| `mise run linux:release:dev` | Builds `main` and pushes it as `:dev`. |
-| `mise run linux:release:dev --ref <branch>` | Builds a pushed branch as `:dev`. |
-| `mise run linux:release:patch` | Cuts the next patch release from `main`. |
-| `mise run linux:release:minor` | Cuts the next minor release. |
-| `mise run linux:release:major` | Cuts the next major release. |
+| `mise run os:release:dev` | Builds `main` and pushes it as `:dev`. |
+| `mise run os:release:dev --ref <branch>` | Builds a pushed branch as `:dev`. |
+| `mise run os:release:patch` | Cuts the next patch release from `main`. |
+| `mise run os:release:minor` | Cuts the next minor release. |
+| `mise run os:release:major` | Cuts the next major release. |
 
 A production release does the following:
 
@@ -68,14 +68,14 @@ Production tags, images and releases are never moved, edited or deleted. If a pr
 
 Every Monday the workflow cuts a patch release from `main`, so Fedora's updates reach `:stable` without anyone remembering. GitHub disables scheduled workflows after 60 days without repository activity. If the weekly releases stop, re-enable `Linux release` in the Actions tab.
 
-To check the image locally before releasing, run `mise run linux:build`. It builds with podman or docker and runs `bootc container lint`.
+To check the image locally before releasing, run `mise run os:build`. It builds with podman or docker and runs `bootc container lint`.
 
-To check a qcow2, run `mise run linux:boot-test <qcow2>`. It boots a throwaway copy in qemu the way Proxmox would, then checks over SSH that it tracks `:stable`, that cloud-init finished cleanly, that the root grew to fill the disk, and the image's settings. It also checks that SSH commands and scp never start first-login setup, while a login with a terminal does. It needs qemu with KVM, xorriso and jq.
+To check a qcow2, run `mise run os:boot-test <qcow2>`. It boots a throwaway copy in qemu the way Proxmox would, then checks over SSH that it tracks `:stable`, that cloud-init finished cleanly, that the root grew to fill the disk, and the image's settings. It also checks that SSH commands and scp never start first-login setup, while a login with a terminal does. It needs qemu with KVM, xorriso and jq.
 
 To run first-login setup for real as well, name the dotfiles repository:
 
 ```sh
-BOOT_TEST_DOTFILES=jeremytondo/dotfiles mise run linux:boot-test <qcow2>
+BOOT_TEST_DOTFILES=jeremytondo/dotfiles mise run os:boot-test <qcow2>
 ```
 
 The VM's user then has the host's user name, since the dotfiles declare their owner's account. It logs in with the host's gh login, adopts the dotfiles, and checks that `atelier version` runs from the tools they list and names the image, and that `atelier os` reads bootc and names the booted version. These use the core release the dotfiles list, so a new core command is checked once it's released. The dotfiles' history watcher may push from the VM until it stops.
@@ -103,12 +103,12 @@ The installed machine tracks `:stable`, like one made from the qcow2.
 For a machine installed by script, write a complete kickstart for it and build it into an installer ISO of its own:
 
 ```sh
-mise run linux:kickstart --hostname ws1 --disk nvme0n1 --output ws1.ks
-mise run linux:installer --kickstart ws1.ks --output ws1.iso
+mise run os:kickstart --hostname ws1 --disk nvme0n1 --output ws1.ks
+mise run os:installer --kickstart ws1.ks --output ws1.iso
 ```
 
 - `--disk` is the disk to erase, as the installer names it. No other disk is touched. A name from `/dev/disk/by-id`, such as `disk/by-id/nvme-Samsung_SSD_990_PRO_2TB_S7KHNJ0X123456`, can't pick the wrong disk.
-- `linux:kickstart` asks twice for the user's password, which is for sudo and the console. SSH takes keys only.
+- `os:kickstart` asks twice for the user's password, which is for sudo and the console. SSH takes keys only.
 - The user is the one running the task. `--user` names another.
 - The SSH keys are the ones on the GitHub account gh is logged in as. `--github LOGIN` names another account, and `--ssh-keys FILE` reads them from a file.
 - The timezone is this machine's. `--timezone` names another.
@@ -117,14 +117,14 @@ The ISO installs as soon as it boots: it erases the disk, installs `:stable` and
 
 ### Building the installer
 
-A production release builds the installer with `mise run linux:installer --output <file>`. The task downloads Fedora's netinstall ISO once into `~/.cache/atelier` and checks it against its pinned checksum. `--fedora-iso` uses one already downloaded. The task runs Fedora's `mkksiso` in a privileged container, so it needs podman or docker.
+A production release builds the installer with `mise run os:installer --output <file>`. The task downloads Fedora's netinstall ISO once into `~/.cache/atelier` and checks it against its pinned checksum. `--fedora-iso` uses one already downloaded. The task runs Fedora's `mkksiso` in a privileged container, so it needs podman or docker.
 
 The installer adds two things to Fedora's ISO:
 
 - **`os/installer/atelier.ks`**, the kickstart. It installs the image with Anaconda's `ostreecontainer` command, as [Fedora's bootc docs](https://docs.fedoraproject.org/en-US/bootc/bare-metal/) and Universal Blue's installers do. Fedora 44's newer `bootc` command writes no `/etc/fstab`, so `/boot` and `/home` aren't mounted, and it leaves the users' homes without SELinux labels.
 - **`os/installer/updates/`**, Anaconda's settings, added as an updates image. They make automatic partitioning lay out an EFI partition, `/boot` and one XFS root, the layout of Fedora's bootc docs and the qcow2. Fedora's default is btrfs, whose root options can't be applied to the image's composefs root, so `systemd-remount-fs` fails at every boot. Universal Blue sets the same Anaconda storage settings for its installers, in its own profile.
 
-To check a change, run `mise run linux:install-test`. It builds an installer with a kickstart from `linux:kickstart`, and in qemu under UEFI, boots it with nothing else attached, the way a real machine does. It then boots the installed disk and checks it over SSH:
+To check a change, run `mise run os:install-test`. It builds an installer with a kickstart from `os:kickstart`, and in qemu under UEFI, boots it with nothing else attached, the way a real machine does. It then boots the installed disk and checks it over SSH:
 
 - that it tracks `:stable` and can check it for updates;
 - the hostname, timezone and user;
@@ -277,10 +277,10 @@ atelier os channel stable
 System packages are never installed on a running machine. dnf refuses to install on bootc anyway.
 
 1. Add the package to the `dnf -y install` list in the `Containerfile`.
-2. Run `mise run linux:build` to check that it builds and lints.
-3. Commit and push, then run `mise run linux:release:dev`.
+2. Run `mise run os:build` to check that it builds and lints.
+3. Commit and push, then run `mise run os:release:dev`.
 4. Switch a machine to `:dev` with `atelier os channel dev`, and check the change.
-5. Run `mise run linux:release:patch`, and switch the test machine back to `:stable`.
+5. Run `mise run os:release:patch`, and switch the test machine back to `:stable`.
 
 Weak dependencies are left out of the image, since on a headless machine they're desktop pieces such as PipeWire and Vulkan drivers. If a package needs one of them, add it to the `Containerfile` by name. Watch the qcow2 size in the release summary: GitHub refuses release assets over 2 GiB.
 
@@ -290,10 +290,10 @@ For a one-off tool, use a distrobox container instead, for example an Arch conta
 
 A new Fedora major version is a change to the base tag in the `Containerfile`, for example from `fedora-bootc:44` to `fedora-bootc:45`.
 
-1. Change the tag, and run `mise run linux:build`.
+1. Change the tag, and run `mise run os:build`.
 2. Release it to `:dev` and test it on one machine.
-3. Point `os/scripts/installer` at the new release's netinstall ISO: its Fedora version, name and checksum. Run `mise run linux:install-test`, and check the interactive install by hand.
-4. Cut a production release. `mise run linux:release:minor` makes the jump visible in the version number.
+3. Point `os/scripts/installer` at the new release's netinstall ISO: its Fedora version, name and checksum. Run `mise run os:install-test`, and check the interactive install by hand.
+4. Cut a production release. `mise run os:release:minor` makes the jump visible in the version number.
 
 Machines receive it through the normal update path. If the new version misbehaves, `atelier os rollback` returns to the previous Fedora.
 
@@ -305,10 +305,10 @@ Paths are from the repository root.
 | -- | -- |
 | `os/Containerfile` | The image: packages, configuration and the release marker |
 | `os/system_files/` | Files copied into the image's root, including the `atelier-setup` bootstrap and its login hook |
-| `os/scripts/boot-test` | The qemu boot test behind `mise run linux:boot-test` |
+| `os/scripts/boot-test` | The qemu boot test behind `mise run os:boot-test` |
 | `os/installer/` | The installer's kickstart and Anaconda's settings |
-| `os/scripts/installer` | Builds the installer ISO, behind `mise run linux:installer` |
-| `os/scripts/kickstart` | Writes a complete kickstart for one machine, behind `mise run linux:kickstart` |
-| `os/scripts/install-test` | The qemu install test behind `mise run linux:install-test` |
-| `mise.toml` | The `linux:` build, test, installer and release tasks |
+| `os/scripts/installer` | Builds the installer ISO, behind `mise run os:installer` |
+| `os/scripts/kickstart` | Writes a complete kickstart for one machine, behind `mise run os:kickstart` |
+| `os/scripts/install-test` | The qemu install test behind `mise run os:install-test` |
+| `mise.toml` | The `os:` build, test, installer and release tasks |
 | `.github/workflows/linux-release.yml` | The release workflow and its weekly schedule |

@@ -19,8 +19,8 @@ Dotfiles stay in their own private repository, since they're personal settings r
 Tasks are run with [mise](https://mise.jdx.dev) from anywhere in the repository, and are named after their part. Run `mise tasks` to list them.
 
 ```sh
-mise run linux:build
-mise run core:test
+mise run os:build
+mise run go:test
 mise run mac:test
 ```
 
@@ -112,17 +112,17 @@ Run from anywhere in the repository:
 
 | Command | Result |
 | -- | -- |
-| `mise run core:build` | Builds `bin/atelier`. |
-| `mise run core:test` | Runs `go vet` and the tests, with the race detector. |
-| `mise run core:release:patch` | Cuts the next patch release from `main`. |
-| `mise run core:release:minor` | Cuts the next minor release. |
-| `mise run core:release:major` | Cuts the next major release. |
+| `mise run go:build` | Builds `bin/atelier`. |
+| `mise run go:test` | Checks `gofmt`, then runs `go vet` and the tests, with the race detector. |
+| `mise run go:release:patch` | Cuts the next patch release from `main`. |
+| `mise run go:release:minor` | Cuts the next minor release. |
+| `mise run go:release:major` | Cuts the next major release. |
 
-The `Core check` workflow runs the tests and the build on pull requests that touch the core.
+The `Go check` workflow runs the tests and the build on pull requests that touch the core.
 
 ### Core releases
 
-Releases are cut by the `Core release` workflow, which the `core:release:*` tasks dispatch. A release does the following:
+Releases are cut by the `Go release` workflow, which the `go:release:*` tasks dispatch. A release does the following:
 
 1. It runs the tests.
 2. It computes the next version from the repository's `core/vX.Y.Z` tags. The first release is `core/v0.1.0`.
@@ -130,7 +130,7 @@ Releases are cut by the `Core release` workflow, which the `core:release:*` task
 4. It tags the commit `core/vX.Y.Z`.
 5. It creates a GitHub Release with an archive per platform, `atelier_<os>_<arch>.tar.gz`, and `checksums.txt`.
 
-Git tags carry the `core/v` prefix because each part of Atelier is released separately; it's a tag prefix, not a directory. Releases must stay full releases with the binaries attached, since mise skips prereleases and releases without assets. The binary reports `vX.Y.Z`, without the tag's prefix. Builds the workflow didn't make report `devel-<commit>`.
+Git tags carry `core/v`, the release tag prefix (kept from the old layout), because each part of Atelier is released separately; it's a tag prefix, not a directory, and installed machines find updates by it, so it stays. Releases must stay full releases with the binaries attached, since mise skips prereleases and releases without assets. The binary reports `vX.Y.Z`, without the tag's prefix. Builds the workflow didn't make report `devel-<commit>`.
 
 Tags and releases are never moved, edited or deleted. If a run fails, re-run it: it resumes the same version rather than skipping to the next one.
 

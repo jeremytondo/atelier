@@ -154,7 +154,32 @@
           "display",
           "spaces"
         ]
-      }
+      },
+      "examples": [
+        {
+          "title": "Two Desktops, showing the first",
+          "params": {},
+          "result": {
+            "display": "first",
+            "spaces": [
+              {
+                "position": 1,
+                "id": 1,
+                "desktop_number": 1,
+                "name": "Desktop 1",
+                "current": true
+              },
+              {
+                "position": 2,
+                "id": 2,
+                "desktop_number": 2,
+                "name": "Desktop 2",
+                "current": false
+              }
+            ]
+          }
+        }
+      ]
     },
     {
       "name": "mac.space.focus",
@@ -252,7 +277,34 @@
           "on_desktop",
           "windows"
         ]
-      }
+      },
+      "examples": [
+        {
+          "title": "Two windows, the first focused",
+          "params": {},
+          "result": {
+            "on_desktop": true,
+            "windows": [
+              {
+                "slot": 1,
+                "id": 1,
+                "app": "App 1",
+                "title": "Window 1",
+                "focused": true,
+                "visible": true
+              },
+              {
+                "slot": 2,
+                "id": 2,
+                "app": "App 2",
+                "title": "Window 2",
+                "focused": false,
+                "visible": true
+              }
+            ]
+          }
+        }
+      ]
     },
     {
       "name": "mac.window.focus",

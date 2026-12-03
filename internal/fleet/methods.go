@@ -54,7 +54,7 @@ func (f *manager) register(r *rpc.Registry) {
 		ListEntry: entry, HostID: "4362a220-5d8e-4b6a-9f0e-0c1d2e3f4a5b",
 		APIRevision: 1, Capabilities: []string{"server", "help", "host", "events", "op", "os", "fleet"}, AtelierVersion: "v0.4.0",
 	}
-	eventsNote := "Changes to the cache are published as events: fleet.peer.added, fleet.peer.updated and fleet.peer.removed carry the peer's full snapshot, as fleet.status returns it; fleet.peer.restarted carries {host, previous_instance_id, instance_id} when a peer's instance_id changes, before the fleet.peer.updated with its new snapshot. Subscribe to fleet.* over GET /ws."
+	eventsNote := "Changes to the cache are published as events: fleet.peer.added, fleet.peer.updated and fleet.peer.removed carry the peer's full snapshot, as fleet.status returns it; fleet.peer.restarted carries {host, previous_instance_id, instance_id} when a peer's instance_id changes, before the fleet.peer.updated with its new snapshot; fleet.ready is published once, with no data, when fleet.* goes live. Subscribe to fleet.* over GET /ws."
 
 	rpc.Register(r, rpc.Spec{
 		Name:        "fleet.list",
