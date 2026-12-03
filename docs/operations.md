@@ -71,7 +71,7 @@ This proves one machine reaches another's server through Tailscale Serve. It nee
 
 - both machines with `atelier server install` done, and `atelier server status` showing `serve.sock` answering and Tailscale serving `:8443` to it;
 - both machines on the same tailnet, owned by the same tailnet user (`serve.sock` only admits the machine's owner);
-- MagicDNS on, so the peer's short name resolves.
+- MagicDNS on: Tailscale Serve's certificate only covers the peer's MagicDNS name, so `atelier` expands a short name such as `ws1` to `ws1.<tailnet>.ts.net` with the local `tailscale status`. A name with dots is used as is, and a tailnet IP address is mapped to its machine's name.
 
 From one machine, with `<peer>` the other's tailnet name, such as `ws1`:
 

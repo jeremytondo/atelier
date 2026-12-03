@@ -27,7 +27,8 @@ import (
 // fetching current state first if it needs to catch up.
 
 const (
-	// capEvents gates events.*, which only work over /ws.
+	// capEvents is events.*'s capability. It's always live; the methods
+	// themselves refuse calls that don't come over /ws.
 	capEvents = "events"
 	// wsEventQueue bounds the events a connection may have waiting for the
 	// client to read them before it's dropped as too slow.
@@ -61,22 +62,6 @@ func matchFilter(f, topic string) bool {
 		return strings.HasPrefix(topic, prefix)
 	}
 	return f == topic
-}
-
-// Event is the params of the event notification the server sends a
-// subscriber.
-type Event struct {
-	SubscriptionID string          `json:"subscription_id" doc:"The subscription the event matched."`
-	Topic          string          `json:"topic" doc:"The event's topic, such as host.changed."`
-	Seq            uint64          `json:"seq" doc:"1 for a subscription's first event, then one more for each; a gap means events were missed."`
-	Time           time.Time       `json:"time" doc:"When the event was published."`
-	Data           json.RawMessage `json:"data" doc:"The event's payload, whose shape depends on the topic."`
-}
-
-type eventNotification struct {
-	JSONRPC string `json:"jsonrpc"`
-	Method  string `json:"method"`
-	Params  Event  `json:"params"`
 }
 
 type subscription struct {
@@ -181,10 +166,10 @@ func (b *bus) publish(topic string, data json.RawMessage) {
 				continue
 			}
 			sub.seq++
-			msg, err := json.Marshal(eventNotification{
+			msg, err := json.Marshal(rpc.EventNotification{
 				JSONRPC: "2.0",
-				Method:  "event",
-				Params:  Event{SubscriptionID: sub.id, Topic: topic, Seq: sub.seq, Time: now, Data: data},
+				Method:  rpc.EventMethod,
+				Params:  rpc.Event{SubscriptionID: sub.id, Topic: topic, Seq: sub.seq, Time: now, Data: data},
 			})
 			if err != nil {
 				continue // data is already valid JSON, so this can't happen

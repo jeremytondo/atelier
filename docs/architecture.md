@@ -151,12 +151,18 @@ Strict field rejection plus readable string codes prevent silent no-ops and let 
 -> { "jsonrpc": "2.0", "id": 7, "method": "os.update", "params": { "reboot": false } }
 <- { "jsonrpc": "2.0", "id": 7, "result": { "op_id": "op_01J...", "state": "running" } }
 
-// Live structured stream over /ws (or deterministic `atelier op wait op_01J... --for 15m --json`)
-<- { "jsonrpc": "2.0", "method": "op.event", "params": {
-     "op_id": "op_01J...", "kind": "log", "stream": "stdout", "line": "Pulling manifest..." } }
-<- { "jsonrpc": "2.0", "method": "op.event", "params": {
-     "op_id": "op_01J...", "kind": "done", "state": "succeeded",
-     "result": { "staged": "v0.9.3", "reboot_required": true } } }
+// Live structured stream over /ws: subscribe to op.*, then each op event
+// arrives as an "event" notification with topic op.event
+// (or deterministic `atelier op wait op_01J... --for 15m --json`)
+-> { "jsonrpc": "2.0", "id": 8, "method": "events.subscribe", "params": { "topics": ["op.*"] } }
+<- { "jsonrpc": "2.0", "id": 8, "result": { "subscription_id": "sub_9f2c..." } }
+<- { "jsonrpc": "2.0", "method": "event", "params": {
+     "subscription_id": "sub_9f2c...", "topic": "op.event", "seq": 1, "time": "2026-12-02T15:04:05Z",
+     "data": { "op_id": "op_01J...", "kind": "log", "stream": "stdout", "line": "Pulling manifest..." } } }
+<- { "jsonrpc": "2.0", "method": "event", "params": {
+     "subscription_id": "sub_9f2c...", "topic": "op.event", "seq": 2, "time": "2026-12-02T15:04:31Z",
+     "data": { "op_id": "op_01J...", "kind": "done", "state": "succeeded",
+               "result": { "staged": "v0.9.3", "reboot_required": true } } } }
 ```
 
 This eliminates fragile `sleep` polling loops for agents and shares one progress and log path with `Atelier.app`.

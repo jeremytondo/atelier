@@ -5,7 +5,10 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
+	"strings"
 
+	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -33,6 +36,9 @@ const (
 const (
 	headerTailscaleLogin = "Tailscale-User-Login"
 	headerTailscaleName  = "Tailscale-User-Name"
+	// headerForwardedFor is the client's tailnet address, as Serve's proxy
+	// sets it.
+	headerForwardedFor = "X-Forwarded-For"
 )
 
 // Listener is one socket the server serves on.
@@ -67,8 +73,6 @@ type Caller struct {
 type Call struct {
 	Listener Listener
 	Caller   Caller
-	// WebSocket means the call came over /ws rather than POST /rpc.
-	WebSocket bool
 }
 
 type callKey struct{}
@@ -120,7 +124,14 @@ func (s *Server) admitPeer(l Listener, uid int, next http.Handler) http.Handler 
 }
 
 // admitOwner admits a request on serve.sock if Tailscale Serve says it comes
-// from the tailnet user who owns this machine.
+// from the tailnet user who owns this machine, from another machine.
+//
+// A request this machine sends to its own tailnet address carries the
+// owner's login whichever local user sent it, so one Serve says comes from
+// one of this machine's own tailnet addresses is refused: local callers use
+// server.sock, whose peer credentials tell users apart. That relies on Serve
+// setting X-Forwarded-For; a request without it is admitted on the login
+// alone.
 func (s *Server) admitOwner(l Listener, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		logins := r.Header.Values(headerTailscaleLogin)
@@ -128,14 +139,19 @@ func (s *Server) admitOwner(l Listener, next http.Handler) http.Handler {
 			writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "serve.sock only admits requests Tailscale Serve proxies from a tailnet user"))
 			return
 		}
-		login := logins[0]
-		want, err := s.host.TailnetOwner(r.Context())
+		login := decodeHeaderWord(logins[0])
+		tailnet, err := s.host.Tailnet(r.Context())
 		if err != nil {
 			s.log.Warn("can't resolve this machine's tailnet owner", "err", err)
 			writeError(w, http.StatusServiceUnavailable, rpc.Errorf(rpc.CodeUnavailable, "this machine's tailnet owner can't be resolved: %v", err))
 			return
 		}
-		if login != want {
+		if fromSelf(r, tailnet.Self) {
+			s.log.Warn("refused a tailnet request from this machine itself", "login", login)
+			writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "serve.sock refuses requests from this machine itself; use the local server.sock (atelier -H local)"))
+			return
+		}
+		if login != tailnet.Owner {
 			s.log.Warn("refused a tailnet user who doesn't own this machine", "login", login)
 			writeError(w, http.StatusForbidden, rpc.Errorf(rpc.CodeRefused, "only this machine's owner on the tailnet may call it, not %s", login))
 			return
@@ -143,6 +159,19 @@ func (s *Server) admitOwner(l Listener, next http.Handler) http.Handler {
 		caller := Caller{Transport: TransportTailscaleServe, Admission: TailscaleOwner, Login: login, Name: decodeHeaderWord(r.Header.Get(headerTailscaleName))}
 		next.ServeHTTP(w, r.WithContext(withCall(r.Context(), Call{Listener: l, Caller: caller})))
 	})
+}
+
+// fromSelf reports whether X-Forwarded-For names one of self's tailnet
+// addresses.
+func fromSelf(r *http.Request, self tailscale.Node) bool {
+	for _, v := range r.Header.Values(headerForwardedFor) {
+		for _, addr := range strings.Split(v, ",") {
+			if ip, err := netip.ParseAddr(strings.TrimSpace(addr)); err == nil && self.HasIP(ip) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // decodeHeaderWord decodes a header value Tailscale may have encoded as an

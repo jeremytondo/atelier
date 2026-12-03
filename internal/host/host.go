@@ -52,10 +52,14 @@ type Host struct {
 	vmOnce sync.Once
 	vm     bool
 
-	// ownerMu guards the cached tailnet owner, never a probe.
-	ownerMu      sync.Mutex
-	owner        string
-	ownerExpires time.Time
+	// tailnetMu guards the cached tailnet and the probe in flight, never a
+	// probe itself.
+	tailnetMu      sync.Mutex
+	tailnet        Tailnet
+	tailnetErr     error
+	tailnetExpires time.Time
+	// tailnetProbe is closed when the probe in flight finishes.
+	tailnetProbe chan struct{}
 }
 
 // New returns the host with the given host_id, read with probes. Any probe
@@ -187,37 +191,76 @@ func (h *Host) tailscale(ctx context.Context) TailscaleStatus {
 	return ts
 }
 
-// ownerTTL is how long TailnetOwner trusts an owner it has read.
-const ownerTTL = time.Minute
+// How long Tailnet trusts what it has read, and a failure to read it.
+const (
+	tailnetTTL     = time.Minute
+	tailnetFailTTL = 5 * time.Second
+)
 
-// TailnetOwner returns the login of the tailnet user who owns this machine.
-// It fails unless Tailscale is running and the machine has an owner, which a
-// tagged machine doesn't. An owner it reads is cached for a minute.
-func (h *Host) TailnetOwner(ctx context.Context) (string, error) {
-	h.ownerMu.Lock()
-	owner, expires := h.owner, h.ownerExpires
-	h.ownerMu.Unlock()
-	if owner != "" && time.Now().Before(expires) {
-		return owner, nil
+// Tailnet is this machine's place on the tailnet, as serve.sock's admission
+// needs it.
+type Tailnet struct {
+	// Owner is the login of the tailnet user who owns this machine.
+	Owner string
+	// Self is this machine's node.
+	Self tailscale.Node
+}
+
+// Tailnet returns this machine's tailnet owner and node. It fails unless
+// Tailscale is running and the machine has an owner, which a tagged machine
+// doesn't. What it reads is cached for a minute, and a failure for five
+// seconds; concurrent callers share one probe.
+func (h *Host) Tailnet(ctx context.Context) (Tailnet, error) {
+	for {
+		h.tailnetMu.Lock()
+		if time.Now().Before(h.tailnetExpires) {
+			t, err := h.tailnet, h.tailnetErr
+			h.tailnetMu.Unlock()
+			return t, err
+		}
+		if probe := h.tailnetProbe; probe != nil {
+			h.tailnetMu.Unlock()
+			select {
+			case <-probe:
+				continue
+			case <-ctx.Done():
+				return Tailnet{}, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		h.tailnetProbe = done
+		h.tailnetMu.Unlock()
+
+		// The result is shared, so this caller's cancellation mustn't fail it.
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
+		t, err := h.readTailnet(probeCtx)
+		cancel()
+		ttl := tailnetTTL
+		if err != nil {
+			ttl = tailnetFailTTL
+		}
+		h.tailnetMu.Lock()
+		h.tailnet, h.tailnetErr, h.tailnetExpires = t, err, time.Now().Add(ttl)
+		h.tailnetProbe = nil
+		h.tailnetMu.Unlock()
+		close(done)
+		return t, err
 	}
+}
 
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
+func (h *Host) readTailnet(ctx context.Context) (Tailnet, error) {
 	status, err := h.probes.Tailscale(ctx)
 	if err != nil {
-		return "", err
+		return Tailnet{}, err
 	}
 	if !status.Running() {
-		return "", fmt.Errorf("tailscale isn't running (its state is %q)", status.BackendState)
+		return Tailnet{}, fmt.Errorf("tailscale isn't running (its state is %q)", status.BackendState)
 	}
 	profile, ok := status.Owner()
 	if !ok {
-		return "", errors.New("this machine has no owner on the tailnet")
+		return Tailnet{}, errors.New("this machine has no owner on the tailnet")
 	}
-	h.ownerMu.Lock()
-	h.owner, h.ownerExpires = profile.LoginName, time.Now().Add(ownerTTL)
-	h.ownerMu.Unlock()
-	return profile.LoginName, nil
+	return Tailnet{Owner: profile.LoginName, Self: *status.Self}, nil
 }
 
 // snakeCase turns Tailscale's CamelCase states, such as NeedsLogin, into

@@ -33,18 +33,18 @@ func (g *globalFlags) register(root *cobra.Command) {
 }
 
 // connect returns a client for the target -H/--host, or ATELIER_HOST,
-// names.
-func (g *globalFlags) connect() (*client.Client, error) {
+// names. ctx, which bounded made, bounds resolving it.
+func (g *globalFlags) connect(ctx context.Context) (*client.Client, error) {
 	if g.timeout < 0 {
-		return nil, usageError{fmt.Errorf("--timeout %s is negative; use 0 to wait forever", g.timeout)}
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "--timeout %s is negative; use 0 to wait forever", g.timeout)
 	}
 	host := g.host
 	if host == "" {
 		host = os.Getenv(client.HostEnv)
 	}
-	target, err := client.Resolve(host)
+	target, err := client.Resolve(ctx, host)
 	if err != nil {
-		return nil, usageError{err}
+		return nil, err
 	}
 	return client.New(target), nil
 }
@@ -59,13 +59,13 @@ func (g *globalFlags) bounded(ctx context.Context) (context.Context, context.Can
 
 // call makes one non-streaming call to the target, within --timeout.
 func (g *globalFlags) call(cmd *cobra.Command, method string, params json.RawMessage) (json.RawMessage, error) {
-	c, err := g.connect()
+	ctx, cancel := g.bounded(cmd.Context())
+	defer cancel()
+	c, err := g.connect(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer c.Close()
-	ctx, cancel := g.bounded(cmd.Context())
-	defer cancel()
 	return c.Call(ctx, method, params)
 }
 
@@ -94,24 +94,10 @@ func exitCode(code rpc.ErrorCode) int {
 	return 1
 }
 
-// usageError is a mistake in the command line, reported as bad_request.
-type usageError struct{ err error }
-
-func (e usageError) Error() string { return e.err.Error() }
-func (e usageError) Unwrap() error { return e.err }
-
-// asRPCError gives any error the shape the API's errors have.
-func asRPCError(err error) *rpc.Error {
-	var rpcErr *rpc.Error
-	var usage usageError
-	switch {
-	case errors.As(err, &rpcErr):
-		return rpcErr
-	case errors.As(err, &usage):
-		return rpc.NewError(rpc.CodeBadRequest, usage.Error())
-	default:
-		return rpc.NewError(rpc.CodeInternal, err.Error())
-	}
+// usage reports a mistake in the command line, such as Cobra's argument
+// and flag errors, as bad_request.
+func usage(err error) *rpc.Error {
+	return rpc.NewError(rpc.CodeBadRequest, err.Error())
 }
 
 // fail reports err once, on standard error, and returns the exit its code
@@ -123,7 +109,7 @@ func (g *globalFlags) fail(cmd *cobra.Command, err error) error {
 	if errors.As(err, &exit) {
 		return err
 	}
-	e := asRPCError(err)
+	e := rpc.AsError(err)
 	stderr := cmd.ErrOrStderr()
 	if g.json {
 		data, _ := json.Marshal(struct {
@@ -155,7 +141,7 @@ func (g *globalFlags) attach(root *cobra.Command, args []string, cmds ...*cobra.
 		if cmd.Annotations[apiErrors] == "" {
 			return err
 		}
-		return g.fail(cmd, usageError{err})
+		return g.fail(cmd, usage(err))
 	})
 	for _, cmd := range cmds {
 		g.wrap(cmd)
@@ -184,7 +170,7 @@ func (g *globalFlags) wrap(cmd *cobra.Command) {
 	if validate := cmd.Args; validate != nil {
 		cmd.Args = func(cmd *cobra.Command, args []string) error {
 			if err := validate(cmd, args); err != nil {
-				return g.fail(cmd, usageError{err})
+				return g.fail(cmd, usage(err))
 			}
 			return nil
 		}
@@ -252,14 +238,14 @@ func readParams(arg string, given bool, stdin io.Reader) (json.RawMessage, error
 		data = []byte(arg)
 	}
 	if err != nil {
-		return nil, usageError{fmt.Errorf("reading params: %w", err)}
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "reading params: %v", err)
 	}
 	data = bytes.TrimSpace(data)
 	if !json.Valid(data) {
-		return nil, usageError{fmt.Errorf("%s isn't valid JSON", source)}
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s isn't valid JSON", source)
 	}
 	if len(data) == 0 || data[0] != '{' {
-		return nil, usageError{fmt.Errorf("%s must be a JSON object, such as {} or {\"method\": \"help.all\"}", source)}
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s must be a JSON object, such as {} or {\"method\": \"help.all\"}", source)
 	}
 	return data, nil
 }

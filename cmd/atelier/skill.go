@@ -183,7 +183,7 @@ func selectAgents(ids []string) ([]skillAgent, error) {
 	}
 	for _, id := range ids {
 		if !slices.ContainsFunc(skillAgents, func(a skillAgent) bool { return a.id == id }) {
-			return nil, usageError{fmt.Errorf("unknown agent %q; use claude or codex", id)}
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "unknown agent %q; use claude or codex", id)
 		}
 	}
 	return agents, nil

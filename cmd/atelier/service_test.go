@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"path/filepath"
@@ -59,24 +58,16 @@ func fakeService(t *testing.T, platform service.Platform) (*fakeRunner, service.
 	return runner, cfg
 }
 
-func runCLI(args ...string) (stdout, stderr string, err error) {
-	var out, errOut strings.Builder
-	err = run(context.Background(), args, strings.NewReader(""), &out, &errOut)
-	return out.String(), errOut.String(), err
-}
-
 func TestServerInstallJSON(t *testing.T) {
 	for _, platform := range []service.Platform{service.Linux, service.MacOS} {
 		t.Run(string(platform), func(t *testing.T) {
 			runner, cfg := fakeService(t, platform)
-			stdout, stderr, err := runCLI("server", "install", "--json")
-			if err != nil {
-				t.Fatalf("install: %v\n%s", err, stderr)
+			stdout, stderr, code := cli(t, "", "server", "install", "--json")
+			if code != 0 {
+				t.Fatalf("install exited %d\n%s", code, stderr)
 			}
 			var result service.InstallResult
-			if err := json.Unmarshal([]byte(stdout), &result); err != nil {
-				t.Fatalf("output isn't an install result: %v\n%s", err, stdout)
-			}
+			oneLine(t, stdout, &result)
 			if result.Platform != platform || result.Serve == nil || result.Serve.Target != "unix:"+cfg.ServeSocket || result.Serve.HTTPSPort != "8443" {
 				t.Errorf("result = %+v", result)
 			}
@@ -90,9 +81,9 @@ func TestServerInstallJSON(t *testing.T) {
 
 func TestServerInstallNoServe(t *testing.T) {
 	runner, _ := fakeService(t, service.Linux)
-	stdout, stderr, err := runCLI("server", "install", "--no-serve")
-	if err != nil {
-		t.Fatalf("install: %v\n%s", err, stderr)
+	stdout, stderr, code := cli(t, "", "server", "install", "--no-serve")
+	if code != 0 {
+		t.Fatalf("install exited %d\n%s", code, stderr)
 	}
 	if !strings.Contains(stdout, "skipped (--no-serve)") {
 		t.Errorf("output doesn't say Tailscale was skipped:\n%s", stdout)
@@ -107,15 +98,12 @@ func TestServerInstallNoServe(t *testing.T) {
 func TestServerInstallTailscaleOperator(t *testing.T) {
 	runner, cfg := fakeService(t, service.MacOS)
 	runner.fail["tailscale serve --bg --yes --https=8443 unix:"+cfg.ServeSocket] = errors.New("tailscale serve: Access denied: serve config denied")
-	_, stderr, err := runCLI("server", "install", "--json")
-	var exit exitError
-	if !errors.As(err, &exit) || exit.code != 5 {
-		t.Fatalf("err = %v, want exit 5", err)
+	_, stderr, code := cli(t, "", "server", "install", "--json")
+	if code != 5 {
+		t.Fatalf("exit %d, want 5\n%s", code, stderr)
 	}
 	var report struct{ Error *rpc.Error }
-	if err := json.Unmarshal([]byte(stderr), &report); err != nil {
-		t.Fatalf("stderr isn't a JSON error: %v\n%s", err, stderr)
-	}
+	oneLine(t, stderr, &report)
 	if report.Error.Data.Code != rpc.CodeRefused || !strings.Contains(report.Error.Message, "sudo tailscale set --operator=$USER") {
 		t.Errorf("error = %+v", report.Error)
 	}
@@ -127,6 +115,10 @@ func TestServerServiceCommandErrors(t *testing.T) {
 		exit int
 	}{
 		"-H":                  {[]string{"-H", "ws1", "server", "status"}, 2},
+		"-H after":            {[]string{"server", "install", "-H", "local"}, 2},
+		"-H run":              {[]string{"server", "run", "-H", "ws1"}, 2},
+		"unknown subcommand":  {[]string{"server", "nope"}, 2},
+		"extra argument":      {[]string{"server", "status", "nope"}, 2},
 		"logs --json":         {[]string{"server", "logs", "--json"}, 2},
 		"start not installed": {[]string{"server", "start"}, 3},
 		"stop not installed":  {[]string{"server", "stop", "--json"}, 3},
@@ -134,10 +126,9 @@ func TestServerServiceCommandErrors(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			runner, _ := fakeService(t, service.Linux)
-			_, stderr, err := runCLI(tc.args...)
-			var exit exitError
-			if !errors.As(err, &exit) || exit.code != tc.exit {
-				t.Fatalf("err = %v, want exit %d\n%s", err, tc.exit, stderr)
+			_, stderr, code := cli(t, "", tc.args...)
+			if code != tc.exit {
+				t.Fatalf("exit %d, want %d\n%s", code, tc.exit, stderr)
 			}
 			if len(runner.calls) != 0 {
 				t.Errorf("ran %q", runner.calls)
@@ -155,8 +146,8 @@ func TestServerLifecycle(t *testing.T) {
 		{"server", "logs", "-n", "5", "-f"},
 		{"server", "uninstall", "--json"},
 	} {
-		if _, stderr, err := runCLI(args...); err != nil {
-			t.Fatalf("%q: %v\n%s", args, err, stderr)
+		if _, stderr, code := cli(t, "", args...); code != 0 {
+			t.Fatalf("%q exited %d\n%s", args, code, stderr)
 		}
 	}
 	var got []string
@@ -164,6 +155,7 @@ func TestServerLifecycle(t *testing.T) {
 		got = append(got, strings.Join(call, " "))
 	}
 	want := []string{
+		"tailscale serve status --json",
 		"systemctl --user daemon-reload",
 		"systemctl --user enable atelier.service",
 		"systemctl --user restart atelier.service",
@@ -184,22 +176,22 @@ func TestServerStatus(t *testing.T) {
 	for _, platform := range []service.Platform{service.Linux, service.MacOS} {
 		t.Run(string(platform), func(t *testing.T) {
 			fakeService(t, platform)
-			stdout, stderr, err := runCLI("server", "status")
-			if err != nil {
-				t.Fatalf("status: %v\n%s", err, stderr)
+			stdout, stderr, code := cli(t, "", "server", "status")
+			if code != 0 {
+				t.Fatalf("status exited %d\n%s", code, stderr)
 			}
 			for _, want := range []string{"Service", "server.sock  answering", "serve.sock   answering", "Tailscale    not serving :8443"} {
 				if !strings.Contains(stdout, want) {
 					t.Errorf("status lacks %q:\n%s", want, stdout)
 				}
 			}
-			stdout, _, err = runCLI("server", "status", "--json")
-			if err != nil {
-				t.Fatal(err)
+			stdout, _, code = cli(t, "", "server", "status", "--json")
+			if code != 0 {
+				t.Fatalf("status --json exited %d", code)
 			}
 			var s service.Status
-			if err := json.Unmarshal([]byte(stdout), &s); err != nil || s.Platform != platform || !s.ServerSocket.Answering {
-				t.Errorf("status --json = %s (%v)", stdout, err)
+			if oneLine(t, stdout, &s); s.Platform != platform || !s.ServerSocket.Answering {
+				t.Errorf("status --json = %s", stdout)
 			}
 		})
 	}
@@ -207,12 +199,12 @@ func TestServerStatus(t *testing.T) {
 
 func TestServerUninstallNoServe(t *testing.T) {
 	runner, _ := fakeService(t, service.Linux)
-	if _, stderr, err := runCLI("server", "install", "--no-serve"); err != nil {
-		t.Fatalf("install: %v\n%s", err, stderr)
+	if _, stderr, code := cli(t, "", "server", "install", "--no-serve"); code != 0 {
+		t.Fatalf("install exited %d\n%s", code, stderr)
 	}
 	runner.calls = nil
-	if _, stderr, err := runCLI("server", "uninstall", "--no-serve"); err != nil {
-		t.Fatalf("uninstall: %v\n%s", err, stderr)
+	if _, stderr, code := cli(t, "", "server", "uninstall", "--no-serve"); code != 0 {
+		t.Fatalf("uninstall exited %d\n%s", code, stderr)
 	}
 	for _, call := range runner.calls {
 		if call[0] == "tailscale" {
@@ -223,6 +215,23 @@ func TestServerUninstallNoServe(t *testing.T) {
 
 // Logs, start and stop don't need the socket paths, so they work without
 // $XDG_RUNTIME_DIR; install and status do.
+func TestServerCommandsWithoutRuntimeDir(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux uses XDG_RUNTIME_DIR")
+	}
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("ATELIER_SOCKET", "")
+	t.Setenv("ATELIER_HOST", "")
+	for _, args := range [][]string{{"status", "--json"}, {"server", "status", "--json"}, {"server", "run", "--json"}} {
+		_, stderr, code := cli(t, "", args...)
+		var report struct{ Error *rpc.Error }
+		oneLine(t, stderr, &report)
+		if code != 7 || report.Error.Data.Code != rpc.CodeUnavailable || !strings.Contains(report.Error.Message, "XDG_RUNTIME_DIR") {
+			t.Errorf("%q = exit %d, %s; want exit 7, unavailable naming XDG_RUNTIME_DIR", args, code, stderr)
+		}
+	}
+}
+
 func TestServiceConfigWithoutRuntimeDir(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", "")
 	t.Setenv("ATELIER_SOCKET", "")

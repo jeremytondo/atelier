@@ -253,7 +253,7 @@ func (r *Registry) Handle(ctx context.Context, body []byte) *Response {
 	}
 	resp := &Response{JSONRPC: "2.0", ID: req.ID}
 	if callErr != nil {
-		resp.Error = asError(callErr)
+		resp.Error = AsError(callErr)
 	} else {
 		resp.Result = result
 	}
@@ -321,7 +321,7 @@ func (r *Registry) Call(ctx context.Context, method string, params json.RawMessa
 	}
 	result, err := m.run(ctx, params)
 	if err != nil {
-		e := asError(err)
+		e := AsError(err)
 		if e.Data.Code == CodeBadRequest {
 			e = describeHint(e, method)
 		}

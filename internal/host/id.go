@@ -43,20 +43,43 @@ func DefaultIDPath() (string, error) {
 
 // LoadOrCreateID returns the host_id stored at path, creating one the first
 // time. It fails rather than replace a file that doesn't hold a UUID, as a
-// new host_id would make the machine look like a different one.
+// new host_id would make the machine look like a different one, and refuses
+// anything but a regular file, such as a symlink.
 func LoadOrCreateID(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err == nil {
-		id := strings.TrimSpace(string(data))
-		if !uuidPattern.MatchString(id) {
-			return "", fmt.Errorf("%s doesn't hold a host ID; remove it to make a new one", path)
-		}
-		return id, nil
-	}
+	id, err := readID(path)
 	if !errors.Is(err, fs.ErrNotExist) {
+		return id, err
+	}
+	id, err = createID(path)
+	if errors.Is(err, fs.ErrExist) {
+		// Another process created it first, so its ID wins.
+		return readID(path)
+	}
+	return id, err
+}
+
+func readID(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
 		return "", err
 	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s isn't a regular file; remove it to make a new host ID", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(data))
+	if !uuidPattern.MatchString(id) {
+		return "", fmt.Errorf("%s doesn't hold a host ID; remove it to make a new one", path)
+	}
+	return id, nil
+}
 
+// createID writes a new host_id to path, failing with fs.ErrExist if
+// something is already there.
+func createID(path string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", err
 	}
@@ -77,12 +100,8 @@ func LoadOrCreateID(path string) (string, error) {
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
-	// A link fails if another process created the file first, whose ID then
-	// wins.
+	// A link fails if something is already at path.
 	if err := os.Link(tmp.Name(), path); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return LoadOrCreateID(path)
-		}
 		return "", err
 	}
 	// Make the new name as durable as the file's contents.

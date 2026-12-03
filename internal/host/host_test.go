@@ -4,10 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -41,6 +46,21 @@ func TestLoadOrCreateID(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Dir(path))
 	if len(entries) != 1 {
 		t.Errorf("state directory holds %d entries, want only host_id", len(entries))
+	}
+}
+
+func TestLoadOrCreateIDRefusesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "host_id")
+	if err := os.Symlink(filepath.Join(dir, "missing"), path); err != nil {
+		t.Fatal(err)
+	}
+	id, err := LoadOrCreateID(path)
+	if err == nil || !strings.Contains(err.Error(), "isn't a regular file") {
+		t.Fatalf("LoadOrCreateID = %q, %v; want a not-a-regular-file error", id, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "missing")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the symlink's target was created: %v", err)
 	}
 }
 
@@ -153,10 +173,10 @@ func TestRole(t *testing.T) {
 	}
 }
 
-func TestTailnetOwner(t *testing.T) {
+func TestTailnet(t *testing.T) {
 	owned := tailscale.Status{
 		BackendState: "Running",
-		Self:         &tailscale.Node{UserID: 1},
+		Self:         &tailscale.Node{UserID: 1, TailscaleIPs: []string{"100.64.0.1"}},
 		User:         map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "me@example.com"}},
 	}
 	for name, tt := range map[string]struct {
@@ -168,26 +188,46 @@ func TestTailnetOwner(t *testing.T) {
 		"tagged":      {status: tailscale.Status{BackendState: "Running", Self: &tailscale.Node{UserID: 2}, User: map[string]tailscale.UserProfile{"2": {ID: 2, LoginName: "tagged-devices"}}}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := New("id", fakeProbes(func(context.Context) (tailscale.Status, error) { return tt.status, tt.err }))
-			if owner, err := h.TailnetOwner(context.Background()); err == nil {
-				t.Errorf("TailnetOwner() = %q, want an error", owner)
+			calls := 0
+			h := New("id", fakeProbes(func(context.Context) (tailscale.Status, error) {
+				calls++
+				return tt.status, tt.err
+			}))
+			for range 2 {
+				if tn, err := h.Tailnet(context.Background()); err == nil {
+					t.Errorf("Tailnet() = %+v, want an error", tn)
+				}
+			}
+			if calls != 1 {
+				t.Errorf("tailscale was read %d times, want once: failures are cached too", calls)
 			}
 		})
 	}
 
-	t.Run("cached", func(t *testing.T) {
-		calls := 0
+	t.Run("cached and shared", func(t *testing.T) {
+		var calls atomic.Int32
+		release := make(chan struct{})
 		h := New("id", fakeProbes(func(context.Context) (tailscale.Status, error) {
-			calls++
+			calls.Add(1)
+			<-release
 			return owned, nil
 		}))
-		for range 2 {
-			if owner, err := h.TailnetOwner(context.Background()); err != nil || owner != "me@example.com" {
-				t.Fatalf("TailnetOwner() = %q, %v", owner, err)
-			}
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				tn, err := h.Tailnet(context.Background())
+				if err != nil || tn.Owner != "me@example.com" || !slices.Equal(tn.Self.TailscaleIPs, []string{"100.64.0.1"}) {
+					t.Errorf("Tailnet() = %+v, %v", tn, err)
+				}
+			})
 		}
-		if calls != 1 {
-			t.Errorf("tailscale was read %d times, want once", calls)
+		close(release)
+		wg.Wait()
+		if _, err := h.Tailnet(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if n := calls.Load(); n != 1 {
+			t.Errorf("tailscale was read %d times, want once", n)
 		}
 	})
 }

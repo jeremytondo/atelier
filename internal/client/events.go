@@ -6,22 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
-
-// Event is one event a subscription delivers, as the server's "event"
-// notifications carry it.
-type Event struct {
-	SubscriptionID string          `json:"subscription_id"`
-	Topic          string          `json:"topic"`
-	Seq            uint64          `json:"seq"`
-	Time           time.Time       `json:"time"`
-	Data           json.RawMessage `json:"data"`
-}
 
 // Stream is an events.subscribe subscription on its own GET /ws connection.
 type Stream struct {
@@ -95,22 +84,19 @@ func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error
 // the stream normally, ctx's error when ctx is done, which also ends the
 // stream, and an *rpc.Error with code unavailable for any other end, such as
 // the server shutting down or dropping a client that fell behind.
-func (s *Stream) Next(ctx context.Context) (Event, error) {
+func (s *Stream) Next(ctx context.Context) (rpc.Event, error) {
 	for {
 		_, data, err := s.conn.Read(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				// A read that never started leaves the connection open.
 				s.conn.CloseNow()
-				return Event{}, ctx.Err()
+				return rpc.Event{}, ctx.Err()
 			}
-			return Event{}, s.ended(err)
+			return rpc.Event{}, s.ended(err)
 		}
-		var msg struct {
-			Method string `json:"method"`
-			Params Event  `json:"params"`
-		}
-		if json.Unmarshal(data, &msg) != nil || msg.Method != "event" {
+		var msg rpc.EventNotification
+		if json.Unmarshal(data, &msg) != nil || msg.Method != rpc.EventMethod {
 			continue
 		}
 		return msg.Params, nil

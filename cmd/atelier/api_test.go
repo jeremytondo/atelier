@@ -14,75 +14,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremytondo/atelier/internal/host"
-	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
+	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
 
-// socketDir is a temporary directory short enough for socket paths, which
-// macOS limits to 104 bytes.
-func socketDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "at")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(dir) > 80 {
-		if short, err := os.MkdirTemp("/tmp", "at"); err == nil {
-			os.Remove(dir)
-			dir = short
-		}
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return dir
-}
-
-type testServer struct {
-	*server.Server
-	socket, serve string
-}
-
-// startServer runs a server on temporary sockets with fake probes, and
-// clears the environment that picks a target, so only the test's flags do.
-func startServer(t *testing.T) *testServer {
+// startServer runs a test server, and clears the environment that picks a
+// target, so only the test's flags do.
+func startServer(t *testing.T) *testserver.Server {
 	t.Helper()
 	t.Setenv("ATELIER_HOST", "")
 	t.Setenv("ATELIER_SOCKET", "")
-	dir := socketDir(t)
-	ts := &testServer{socket: filepath.Join(dir, "server.sock"), serve: filepath.Join(dir, "serve.sock")}
-	s, err := server.New(server.Config{
-		SocketPath:      ts.socket,
-		ServeSocketPath: ts.serve,
-		HostIDPath:      filepath.Join(dir, "host_id"),
-		Probes: host.Probes{
-			Hostname: func() (string, error) { return "ws1", nil },
-			VM:       func(context.Context) bool { return false },
-			OSImage:  func() (string, bool) { return "v0.2.1", true },
-			Tailscale: func(context.Context) (tailscale.Status, error) {
-				return tailscale.Status{}, errors.New("no tailscale here")
-			},
-			Version: func() string { return "v0.4.0" },
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := s.Shutdown(ctx); err != nil {
-			t.Errorf("Shutdown: %v", err)
-		}
-	})
-	ts.Server = s
-	return ts
+	return testserver.Start(t)
 }
-
-func (ts *testServer) host() string { return "unix://" + ts.socket }
 
 // cli runs atelier with args and stdin, returning its output and exit code.
 func cli(t *testing.T, stdin string, args ...string) (stdout, stderr string, code int) {
@@ -117,14 +62,14 @@ func TestHostFlagAnywhere(t *testing.T) {
 		env  map[string]string
 		args []string
 	}{
-		"-H before":             {args: []string{"-H", ts.host(), "whoami", "--json"}},
-		"-H after":              {args: []string{"whoami", "-H", ts.host(), "--json"}},
-		"--host= before":        {args: []string{"--host=" + ts.host(), "--json", "whoami"}},
-		"--host after --json":   {args: []string{"whoami", "--json", "--host", ts.host()}},
-		"ATELIER_HOST":          {env: map[string]string{"ATELIER_HOST": ts.host()}, args: []string{"whoami", "--json"}},
-		"-H beats ATELIER_HOST": {env: map[string]string{"ATELIER_HOST": "unix:///nonexistent/server.sock"}, args: []string{"whoami", "--json", "-H", ts.host()}},
-		"local via socket env":  {env: map[string]string{"ATELIER_SOCKET": ts.socket}, args: []string{"whoami", "--json"}},
-		"-H local":              {env: map[string]string{"ATELIER_SOCKET": ts.socket, "ATELIER_HOST": "ws9"}, args: []string{"-H", "local", "whoami", "--json"}},
+		"-H before":             {args: []string{"-H", "unix://" + ts.Socket, "whoami", "--json"}},
+		"-H after":              {args: []string{"whoami", "-H", "unix://" + ts.Socket, "--json"}},
+		"--host= before":        {args: []string{"--host=" + "unix://" + ts.Socket, "--json", "whoami"}},
+		"--host after --json":   {args: []string{"whoami", "--json", "--host", "unix://" + ts.Socket}},
+		"ATELIER_HOST":          {env: map[string]string{"ATELIER_HOST": "unix://" + ts.Socket}, args: []string{"whoami", "--json"}},
+		"-H beats ATELIER_HOST": {env: map[string]string{"ATELIER_HOST": "unix:///nonexistent/server.sock"}, args: []string{"whoami", "--json", "-H", "unix://" + ts.Socket}},
+		"local via socket env":  {env: map[string]string{"ATELIER_SOCKET": ts.Socket}, args: []string{"whoami", "--json"}},
+		"-H local":              {env: map[string]string{"ATELIER_SOCKET": ts.Socket, "ATELIER_HOST": "ws9"}, args: []string{"-H", "local", "whoami", "--json"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for k, v := range tt.env {
@@ -145,16 +90,16 @@ func TestHostFlagAnywhere(t *testing.T) {
 
 func TestStatusAndWhoamiForHumans(t *testing.T) {
 	ts := startServer(t)
-	stdout, stderr, code := cli(t, "", "status", "-H", ts.host())
+	stdout, stderr, code := cli(t, "", "status", "-H", "unix://"+ts.Socket)
 	if code != 0 {
 		t.Fatalf("status: exit %d: %s", code, stderr)
 	}
-	for _, want := range []string{"Atelier       v0.4.0\n", "Capabilities  server, help, host, events\n", "unix://" + ts.socket + " (peer_credentials, primary)", "admitted by peer_credentials"} {
+	for _, want := range []string{"Atelier       v0.4.0\n", "Capabilities  server, help, host, events\n", "unix://" + ts.Socket + " (peer_credentials, primary)", "admitted by peer_credentials"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("status doesn't say %q:\n%s", want, stdout)
 		}
 	}
-	stdout, stderr, code = cli(t, "", "-H", ts.host(), "whoami")
+	stdout, stderr, code = cli(t, "", "-H", "unix://"+ts.Socket, "whoami")
 	if code != 0 {
 		t.Fatalf("whoami: exit %d: %s", code, stderr)
 	}
@@ -180,7 +125,7 @@ func TestAPICallParams(t *testing.T) {
 		"stdin":  {stdin: "{\n  \"method\": \"server.ping\"\n}\n", args: []string{"help.method", "-"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			stdout, stderr, code := cli(t, tt.stdin, append([]string{"-H", ts.host(), "api", "call"}, tt.args...)...)
+			stdout, stderr, code := cli(t, tt.stdin, append([]string{"-H", "unix://" + ts.Socket, "api", "call"}, tt.args...)...)
 			if code != 0 {
 				t.Fatalf("exit %d: %s", code, stderr)
 			}
@@ -192,7 +137,7 @@ func TestAPICallParams(t *testing.T) {
 		})
 	}
 	t.Run("no params", func(t *testing.T) {
-		stdout, stderr, code := cli(t, "", "-H", ts.host(), "api", "call", "server.ping")
+		stdout, stderr, code := cli(t, "", "-H", "unix://"+ts.Socket, "api", "call", "server.ping")
 		if code != 0 {
 			t.Fatalf("exit %d: %s", code, stderr)
 		}
@@ -210,7 +155,7 @@ func TestJSONIsIndentedOnATerminal(t *testing.T) {
 	t.Cleanup(func() { outputIsTerminal = saved })
 	outputIsTerminal = func(any) bool { return true }
 
-	stdout, stderr, code := cli(t, "", "-H", ts.host(), "api", "call", "server.ping")
+	stdout, stderr, code := cli(t, "", "-H", "unix://"+ts.Socket, "api", "call", "server.ping")
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
@@ -221,7 +166,7 @@ func TestJSONIsIndentedOnATerminal(t *testing.T) {
 
 func TestAPIListAndDescribe(t *testing.T) {
 	ts := startServer(t)
-	stdout, stderr, code := cli(t, "", "-H", ts.host(), "api", "list", "--json")
+	stdout, stderr, code := cli(t, "", "-H", "unix://"+ts.Socket, "api", "list", "--json")
 	if code != 0 {
 		t.Fatalf("api list: exit %d: %s", code, stderr)
 	}
@@ -234,16 +179,16 @@ func TestAPIListAndDescribe(t *testing.T) {
 	if m := found["server.whoami"]; m.Safety != rpc.ReadOnly || !m.Available || m.Summary == "" {
 		t.Errorf("server.whoami listed as %+v", m)
 	}
-	if m := found["events.subscribe"]; m.Capability != "events" || m.Available {
-		t.Errorf("events.subscribe listed as %+v; over POST /rpc it isn't available", m)
+	if m := found["events.subscribe"]; m.Capability != "events" || !m.Available {
+		t.Errorf("events.subscribe listed as %+v; want available, needing events", m)
 	}
 
-	stdout, _, code = cli(t, "", "-H", ts.host(), "api", "list")
+	stdout, _, code = cli(t, "", "-H", "unix://"+ts.Socket, "api", "list")
 	if code != 0 || !strings.HasPrefix(stdout, "METHOD") || !strings.Contains(stdout, "server.whoami") {
 		t.Errorf("api list (exit %d):\n%s", code, stdout)
 	}
 
-	stdout, stderr, code = cli(t, "", "-H", ts.host(), "api", "describe", "server.ping")
+	stdout, stderr, code = cli(t, "", "-H", "unix://"+ts.Socket, "api", "describe", "server.ping")
 	if code != 0 {
 		t.Fatalf("api describe: exit %d: %s", code, stderr)
 	}
@@ -251,7 +196,7 @@ func TestAPIListAndDescribe(t *testing.T) {
 		t.Errorf("api describe:\n%s", stdout)
 	}
 
-	stdout, stderr, code = cli(t, "", "api", "describe", "server.ping", "--json", "-H", ts.host())
+	stdout, stderr, code = cli(t, "", "api", "describe", "server.ping", "--json", "-H", "unix://"+ts.Socket)
 	if code != 0 {
 		t.Fatalf("api describe --json: exit %d: %s", code, stderr)
 	}
@@ -266,7 +211,7 @@ func TestAPIListAndDescribe(t *testing.T) {
 // but never answers.
 func hangingSocket(t *testing.T) string {
 	t.Helper()
-	path := filepath.Join(socketDir(t), "hang.sock")
+	path := filepath.Join(testutil.SocketDir(t), "hang.sock")
 	ln, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
@@ -279,7 +224,7 @@ func TestErrorExitCodes(t *testing.T) {
 	ts := startServer(t)
 	hang := "unix://" + hangingSocket(t)
 	dir := t.TempDir()
-	stale := filepath.Join(socketDir(t), "stale.sock")
+	stale := filepath.Join(testutil.SocketDir(t), "stale.sock")
 	if ln, err := net.Listen("unix", stale); err != nil {
 		t.Fatal(err)
 	} else {
@@ -291,24 +236,24 @@ func TestErrorExitCodes(t *testing.T) {
 		code   int
 		stderr string
 	}{
-		"unknown method":        {[]string{"-H", ts.host(), "api", "call", "no.such"}, 3, "atelier: not_found: unknown method \"no.such\""},
-		"unknown field":         {[]string{"-H", ts.host(), "api", "call", "help.method", `{"name": "x"}`}, 2, "atelier: bad_request: unknown field \"name\""},
-		"describe unknown":      {[]string{"-H", ts.host(), "api", "describe", "no.such"}, 3, "not_found"},
-		"needs a WebSocket":     {[]string{"-H", ts.host(), "api", "call", "events.subscribe", `{"topics": ["*"]}`}, 4, "not_supported"},
-		"refused on serve.sock": {[]string{"-H", "unix://" + ts.serve, "whoami"}, 5, "atelier: refused: "},
+		"unknown method":        {[]string{"-H", "unix://" + ts.Socket, "api", "call", "no.such"}, 3, "atelier: not_found: unknown method \"no.such\""},
+		"unknown field":         {[]string{"-H", "unix://" + ts.Socket, "api", "call", "help.method", `{"name": "x"}`}, 2, "atelier: bad_request: unknown field \"name\""},
+		"describe unknown":      {[]string{"-H", "unix://" + ts.Socket, "api", "describe", "no.such"}, 3, "not_found"},
+		"needs a WebSocket":     {[]string{"-H", "unix://" + ts.Socket, "api", "call", "events.subscribe", `{"topics": ["*"]}`}, 4, "not_supported"},
+		"refused on serve.sock": {[]string{"-H", "unix://" + ts.Serve, "whoami"}, 5, "atelier: refused: "},
 		"call times out":        {[]string{"-H", hang, "--timeout", "200ms", "status"}, 6, "atelier: timeout: unix://"},
-		"no socket":             {[]string{"-H", "unix://" + filepath.Join(socketDir(t), "none.sock"), "status"}, 7, "is it running?"},
+		"no socket":             {[]string{"-H", "unix://" + filepath.Join(testutil.SocketDir(t), "none.sock"), "status"}, 7, "is it running?"},
 		"stale socket":          {[]string{"-H", "unix://" + stale, "whoami"}, 7, "connection refused"},
-		"invalid JSON params":   {[]string{"-H", ts.host(), "api", "call", "server.ping", "{nope"}, 2, "the params isn't valid JSON"},
-		"params not an object":  {[]string{"-H", ts.host(), "api", "call", "server.ping", "[1]"}, 2, "must be a JSON object"},
-		"missing params file":   {[]string{"-H", ts.host(), "api", "call", "server.ping", "@" + filepath.Join(dir, "none.json")}, 2, "reading params"},
+		"invalid JSON params":   {[]string{"-H", "unix://" + ts.Socket, "api", "call", "server.ping", "{nope"}, 2, "the params isn't valid JSON"},
+		"params not an object":  {[]string{"-H", "unix://" + ts.Socket, "api", "call", "server.ping", "[1]"}, 2, "must be a JSON object"},
+		"missing params file":   {[]string{"-H", "unix://" + ts.Socket, "api", "call", "server.ping", "@" + filepath.Join(dir, "none.json")}, 2, "reading params"},
 		"bad host":              {[]string{"-H", "two words", "status"}, 2, "atelier: bad_request: host \"two words\""},
 		"relative unix path":    {[]string{"-H", "unix://server.sock", "status"}, 2, "absolute path"},
 		"extra argument":        {[]string{"status", "extra"}, 2, "atelier: bad_request: unknown command \"extra\""},
 		"unknown flag":          {[]string{"whoami", "--nope"}, 2, "atelier: bad_request: unknown flag: --nope"},
 		"unknown subcommand":    {[]string{"api", "nope"}, 2, "unknown command \"nope\" for \"atelier api\""},
 		"api call needs method": {[]string{"api", "call"}, 2, "bad_request"},
-		"negative timeout":      {[]string{"-H", ts.host(), "--timeout", "-1s", "status"}, 2, "atelier: bad_request: --timeout -1s is negative"},
+		"negative timeout":      {[]string{"-H", "unix://" + ts.Socket, "--timeout", "-1s", "status"}, 2, "atelier: bad_request: --timeout -1s is negative"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()
@@ -331,7 +276,7 @@ func TestErrorExitCodes(t *testing.T) {
 
 func TestJSONErrors(t *testing.T) {
 	ts := startServer(t)
-	stdout, stderr, code := cli(t, "", "-H", ts.host(), "--json", "api", "call", "help.method", `{"name": "x"}`)
+	stdout, stderr, code := cli(t, "", "-H", "unix://"+ts.Socket, "--json", "api", "call", "help.method", `{"name": "x"}`)
 	if code != 2 || stdout != "" {
 		t.Fatalf("exit %d, stdout %q", code, stdout)
 	}
@@ -364,10 +309,11 @@ func TestJSONErrors(t *testing.T) {
 // TestUnreachableTailnetHost checks a tailnet-style target that never
 // answers fails within --timeout. 192.0.2.1 is reserved for documentation, so
 // nothing answers there: connecting times out, or fails at once where the
-// network reports it unreachable.
+// network reports it unreachable. A URL is used as is, so the test never
+// reads Tailscale's status.
 func TestUnreachableTailnetHost(t *testing.T) {
 	t.Setenv("ATELIER_HOST", "")
-	for _, host := range []string{"192.0.2.1", "https://192.0.2.1:8443"} {
+	for _, host := range []string{"https://192.0.2.1:8443"} {
 		start := time.Now()
 		_, stderr, code := cli(t, "", "-H", host, "--timeout", "300ms", "--json", "status")
 		if code != 6 && code != 7 {
@@ -390,7 +336,7 @@ func TestEventsNDJSON(t *testing.T) {
 	var stderr strings.Builder
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, []string{"events", "-H", ts.host(), "--topic", "host.*", "--json"}, strings.NewReader(""), pw, &stderr)
+		done <- run(ctx, []string{"events", "-H", "unix://" + ts.Socket, "--topic", "host.*", "--json"}, strings.NewReader(""), pw, &stderr)
 		pw.Close()
 	}()
 
@@ -415,7 +361,7 @@ func TestEventsNDJSON(t *testing.T) {
 		if !lines.Scan() {
 			t.Fatalf("stream ended early: %v; stderr: %s", lines.Err(), stderr.String())
 		}
-		var ev server.Event
+		var ev rpc.Event
 		if err := json.Unmarshal(lines.Bytes(), &ev); err != nil {
 			t.Fatalf("line %q isn't JSON: %v", lines.Text(), err)
 		}
@@ -454,11 +400,11 @@ func TestEventsErrors(t *testing.T) {
 	if code != 6 || time.Since(start) > 3*time.Second {
 		t.Errorf("subscribing to a socket that never answers: exit %d after %v: %s", code, time.Since(start), stderr)
 	}
-	_, stderr, code = cli(t, "", "events", "-H", ts.host(), "--topic", "Not A Topic")
+	_, stderr, code = cli(t, "", "events", "-H", "unix://"+ts.Socket, "--topic", "Not A Topic")
 	if code != 2 || !strings.Contains(stderr, "bad_request") {
 		t.Errorf("a bad topic: exit %d: %s", code, stderr)
 	}
-	_, stderr, code = cli(t, "", "events", "-H", "unix://"+ts.serve)
+	_, stderr, code = cli(t, "", "events", "-H", "unix://"+ts.Serve)
 	if code != 5 {
 		t.Errorf("events on serve.sock without Tailscale: exit %d: %s", code, stderr)
 	}
@@ -469,7 +415,7 @@ func TestEventsEndWhenServerStops(t *testing.T) {
 	var stdout, stderr lockedBuffer
 	done := make(chan error, 1)
 	go func() {
-		done <- run(context.Background(), []string{"events", "-H", ts.host()}, strings.NewReader(""), &stdout, &stderr)
+		done <- run(context.Background(), []string{"events", "-H", "unix://" + ts.Socket}, strings.NewReader(""), &stdout, &stderr)
 	}()
 	// Shut down once the stream is up, which the notice on stderr shows.
 	deadline := time.Now().Add(5 * time.Second)

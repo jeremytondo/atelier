@@ -1,6 +1,9 @@
 package tailscale
 
-import "testing"
+import (
+	"net/netip"
+	"testing"
+)
 
 func TestParseStatus(t *testing.T) {
 	status, err := ParseStatus([]byte(`{
@@ -42,5 +45,34 @@ func TestOwnerMissing(t *testing.T) {
 				t.Errorf("Owner() = %+v, want none", owner)
 			}
 		})
+	}
+}
+
+func TestNodeByIP(t *testing.T) {
+	status, err := ParseStatus([]byte(`{
+		"BackendState": "Running",
+		"MagicDNSSuffix": "example.ts.net",
+		"Self": {"DNSName": "ws1.example.ts.net.", "TailscaleIPs": ["100.64.0.1", "fd7a:115c:a1e0::1"]},
+		"Peer": {"nodekey:2": {"DNSName": "mac.example.ts.net.", "TailscaleIPs": ["100.64.0.2"]}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.MagicDNSSuffix != "example.ts.net" {
+		t.Errorf("MagicDNSSuffix = %q", status.MagicDNSSuffix)
+	}
+	for ip, want := range map[string]string{
+		"100.64.0.1":        "ws1.example.ts.net.",
+		"fd7a:115c:a1e0::1": "ws1.example.ts.net.",
+		"100.64.0.2":        "mac.example.ts.net.",
+		"100.64.0.9":        "",
+	} {
+		n, ok := status.NodeByIP(netip.MustParseAddr(ip))
+		switch {
+		case want == "" && ok:
+			t.Errorf("NodeByIP(%s) = %s, want none", ip, n.DNSName)
+		case want != "" && (!ok || n.DNSName != want):
+			t.Errorf("NodeByIP(%s) = %v, %v; want %s", ip, n, ok, want)
+		}
 	}
 }

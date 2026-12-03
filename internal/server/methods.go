@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -72,7 +71,7 @@ func (s *Server) register() {
 			InstanceID:     s.instanceID,
 			PID:            s.pid,
 			StartedAt:      s.startedAt,
-			Capabilities:   slices.Clone(s.capabilities),
+			Capabilities:   s.capabilities(ctx),
 			Listeners:      listeners,
 			You:            you(ctx),
 		}, nil
@@ -89,7 +88,7 @@ func (s *Server) register() {
 			Host:         s.host.Hostname(),
 			HostID:       s.host.ID,
 			Role:         s.host.Role(ctx),
-			Capabilities: slices.Clone(s.capabilities),
+			Capabilities: s.capabilities(ctx),
 			You:          you(ctx),
 		}, nil
 	})

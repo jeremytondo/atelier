@@ -219,7 +219,8 @@ type InstallResult struct {
 
 // Install writes the service's definition, (re)starts the service so it runs
 // now and at every login, then, if serve is set, points Tailscale Serve's
-// :8443 at serve.sock. Running it again updates an earlier install.
+// :8443 at serve.sock. It refuses, before changing anything, when :8443
+// already proxies somewhere else. Running it again updates an earlier install.
 func (m *Manager) Install(ctx context.Context, serve bool) (InstallResult, error) {
 	result := InstallResult{Platform: m.Platform, Manager: m.ServiceManager(), Unit: m.Unit(), UnitPath: m.UnitPath(), Command: m.args()}
 	if err := needPaths(map[string]string{"binary": m.Binary, "server.sock": m.Socket, "serve.sock": m.ServeSocket}); err != nil {
@@ -231,6 +232,15 @@ func (m *Manager) Install(ctx context.Context, serve bool) (InstallResult, error
 	}
 	if _, err := m.requireFile(true); err != nil {
 		return result, err
+	}
+	if serve {
+		// Never take :8443 from something else. A config that can't be read
+		// fails the serve command below with a better explanation.
+		if config, err := m.serveConfig(ctx); err == nil {
+			if proxy, ok := config.Proxy(ServePort); ok && proxy != tailscale.UnixTarget(m.ServeSocket) {
+				return result, rpc.Errorf(rpc.CodeRefused, "Tailscale Serve's :%s already points at %s, not this server's serve.sock, so it's left alone; turn it off with `tailscale serve --https=%s off` and run `atelier server install` again, or install with --no-serve", ServePort, proxy, ServePort)
+			}
+		}
 	}
 	if err := m.Controller().Install(ctx, content); err != nil {
 		return result, err
@@ -302,10 +312,7 @@ func joinErrors(errs ...error) error {
 		if err == nil {
 			continue
 		}
-		var rpcErr *rpc.Error
-		if !errors.As(err, &rpcErr) {
-			rpcErr = rpc.NewError(rpc.CodeInternal, err.Error())
-		}
+		rpcErr := rpc.AsError(err)
 		if first == nil {
 			first = rpcErr
 			continue
@@ -491,7 +498,7 @@ func (m *Manager) check(ctx context.Context, path string, refusalAnswers bool) S
 
 // ping calls server.ping on the socket at path.
 func ping(ctx context.Context, path string) error {
-	target, err := client.Resolve("unix://" + path)
+	target, err := client.Resolve(ctx, "unix://"+path)
 	if err != nil {
 		return err
 	}

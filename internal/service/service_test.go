@@ -11,12 +11,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -104,6 +106,8 @@ func testManager(t *testing.T, platform Platform) (*Manager, *fakeRunner) {
 	}
 	return m, runner
 }
+
+var serveStatusCall = []string{"tailscale", "serve", "status", "--json"}
 
 func serveCall(m *Manager) []string {
 	return []string{"tailscale", "serve", "--bg", "--yes", "--https=8443", "unix:" + m.ServeSocket}
@@ -315,6 +319,7 @@ func TestInstall(t *testing.T) {
 	}{
 		{Linux, false, func(m *Manager) [][]string {
 			return [][]string{
+				serveStatusCall,
 				{"systemctl", "--user", "daemon-reload"},
 				{"systemctl", "--user", "enable", "atelier.service"},
 				{"systemctl", "--user", "restart", "atelier.service"},
@@ -323,6 +328,7 @@ func TestInstall(t *testing.T) {
 		}},
 		{MacOS, false, func(m *Manager) [][]string {
 			return [][]string{
+				serveStatusCall,
 				{"launchctl", "print", "gui/501/dev.atelier.server"},
 				{"launchctl", "enable", "gui/501/dev.atelier.server"},
 				{"launchctl", "bootstrap", "gui/501", m.UnitPath()},
@@ -332,6 +338,7 @@ func TestInstall(t *testing.T) {
 		{MacOS, true, func(m *Manager) [][]string {
 			// It waits for bootout to finish before bootstrapping.
 			return [][]string{
+				serveStatusCall,
 				{"launchctl", "print", "gui/501/dev.atelier.server"},
 				{"launchctl", "bootout", "gui/501/dev.atelier.server"},
 				{"launchctl", "print", "gui/501/dev.atelier.server"},
@@ -376,6 +383,29 @@ func TestInstall(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestInstallRefusesOtherServeMapping(t *testing.T) {
+	m, runner := testManager(t, Linux)
+	runner.reply(strings.Join(serveStatusCall, " "), serveStatus("http://127.0.0.1:9999"), nil)
+	_, err := m.Install(context.Background(), true)
+	rpcErr := assertCode(t, err, rpc.CodeRefused)
+	if !strings.Contains(rpcErr.Message, "http://127.0.0.1:9999") {
+		t.Errorf("message = %q", rpcErr.Message)
+	}
+	if diff := cmp.Diff([][]string{serveStatusCall}, runner.calls); diff != "" {
+		t.Errorf("calls (-want +got):\n%s", diff)
+	}
+	if _, err := os.Stat(m.UnitPath()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("wrote the unit: %v", err)
+	}
+
+	// Its own mapping is updated as usual.
+	runner.calls = nil
+	runner.reply(strings.Join(serveStatusCall, " "), serveStatus(tailscale.UnixTarget(m.ServeSocket)), nil)
+	if _, err := m.Install(context.Background(), true); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -882,7 +912,7 @@ func TestInstallLaunchdNeverUnloads(t *testing.T) {
 		t.Errorf("message = %q", rpcErr.Message)
 	}
 	for _, call := range runner.calls {
-		if call[1] == "bootstrap" || call[0] == "tailscale" {
+		if call[1] == "bootstrap" || slices.Equal(call, serveCall(m)) {
 			t.Errorf("ran %q though the old service never unloaded", call)
 		}
 	}

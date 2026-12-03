@@ -8,19 +8,32 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 
-	"github.com/jeremytondo/atelier/internal/host"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
+	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
+
+// fakeStatus is a tailnet with this machine, ws1, and a peer, mac.
+func fakeStatus(context.Context) (tailscale.Status, error) {
+	return tailscale.Status{
+		BackendState:   "Running",
+		MagicDNSSuffix: "example.ts.net",
+		Self:           &tailscale.Node{DNSName: "ws1.example.ts.net.", TailscaleIPs: []string{"100.64.0.1"}},
+		Peer: map[string]*tailscale.Node{
+			"nodekey:2": {DNSName: "mac.example.ts.net.", TailscaleIPs: []string{"100.64.0.7", "fd7a:115c:a1e0::7"}},
+		},
+	}, nil
+}
 
 func TestResolve(t *testing.T) {
 	t.Setenv("ATELIER_SOCKET", "/run/test/server.sock")
@@ -28,19 +41,20 @@ func TestResolve(t *testing.T) {
 		"":                                 "unix:///run/test/server.sock",
 		"local":                            "unix:///run/test/server.sock",
 		"unix:///tmp/a/server.sock":        "unix:///tmp/a/server.sock",
-		"ws1":                              "https://ws1:8443",
+		"ws1":                              "https://ws1.example.ts.net:8443",
+		"mac:9000":                         "https://mac.example.ts.net:9000",
 		"ws1.example.ts.net":               "https://ws1.example.ts.net:8443",
-		"ws1:9000":                         "https://ws1:9000",
-		"100.64.0.7":                       "https://100.64.0.7:8443",
+		"ws1.other.ts.net:9000":            "https://ws1.other.ts.net:9000",
+		"100.64.0.7":                       "https://mac.example.ts.net:8443",
+		"100.64.0.1:9000":                  "https://ws1.example.ts.net:9000",
+		"fd7a:115c:a1e0::7":                "https://mac.example.ts.net:8443",
+		"[fd7a:115c:a1e0::7]:9000":         "https://mac.example.ts.net:9000",
 		"https://ws1.example.ts.net:8443/": "https://ws1.example.ts.net:8443",
 		"https://ws1:8443/atelier//":       "https://ws1:8443/atelier",
 		"http://127.0.0.1:8080":            "http://127.0.0.1:8080",
-		"fd7a:115c:a1e0::1":                "https://[fd7a:115c:a1e0::1]:8443",
-		"[::1]":                            "https://[::1]:8443",
-		"[::1]:9000":                       "https://[::1]:9000",
 		"https://[::1]:8443":               "https://[::1]:8443",
 	} {
-		target, err := Resolve(host)
+		target, err := resolve(context.Background(), host, fakeStatus)
 		if err != nil {
 			t.Errorf("Resolve(%q): %v", host, err)
 			continue
@@ -49,13 +63,56 @@ func TestResolve(t *testing.T) {
 			t.Errorf("Resolve(%q) = %s, want %s", host, target.Endpoint, want)
 		}
 	}
-	if target, _ := Resolve("local"); target.Socket != "/run/test/server.sock" {
+	if target, _ := Resolve(context.Background(), "local"); target.Socket != "/run/test/server.sock" {
 		t.Errorf("local socket = %q", target.Socket)
 	}
-	for _, host := range []string{"two words", "unix://relative.sock", "ftp://ws1", "https://", "https://ws1/?x=1", "-ws1", "ws1:", "https://user@ws1", "https://:8443", "http:///rpc", "[ws1]", "[::1", "fe80::1%eth0", "[::1]:x"} {
-		if _, err := Resolve(host); err == nil {
-			t.Errorf("Resolve(%q) succeeded", host)
+
+	noTailscale := func(context.Context) (tailscale.Status, error) {
+		return tailscale.Status{}, errors.New("tailscale isn't installed")
+	}
+	noMagicDNS := func(ctx context.Context) (tailscale.Status, error) {
+		st, err := fakeStatus(ctx)
+		st.MagicDNSSuffix = ""
+		return st, err
+	}
+	for _, tt := range []struct {
+		host   string
+		status func(context.Context) (tailscale.Status, error)
+		code   rpc.ErrorCode
+		msg    string
+	}{
+		{"ws1", noTailscale, rpc.CodeUnavailable, "pass the full name, such as ws1.<tailnet>.ts.net"},
+		{"100.64.0.7", noTailscale, rpc.CodeUnavailable, "pass the full name"},
+		{"ws1", noMagicDNS, rpc.CodeUnavailable, "pass the full name, such as ws1.<tailnet>.ts.net"},
+		{"100.64.0.9", fakeStatus, rpc.CodeBadRequest, "MagicDNS names"},
+		{"[::1]", fakeStatus, rpc.CodeBadRequest, "MagicDNS names"},
+	} {
+		_, err := resolve(context.Background(), tt.host, tt.status)
+		var rpcErr *rpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Data.Code != tt.code || !strings.Contains(rpcErr.Message, tt.msg) {
+			t.Errorf("Resolve(%q) = %v, want %s mentioning %q", tt.host, err, tt.code, tt.msg)
 		}
+	}
+
+	for _, host := range []string{"two words", "unix://relative.sock", "ftp://ws1", "https://", "https://ws1/?x=1", "-ws1", "ws1:", "https://user@ws1", "https://:8443", "http:///rpc", "[ws1]", "[::1", "fe80::1%eth0", "[::1]:x"} {
+		_, err := resolve(context.Background(), host, fakeStatus)
+		var rpcErr *rpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Data.Code != rpc.CodeBadRequest {
+			t.Errorf("Resolve(%q) = %v, want bad_request", host, err)
+		}
+	}
+}
+
+func TestResolveWithoutRuntimeDir(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS doesn't use XDG_RUNTIME_DIR")
+	}
+	t.Setenv("ATELIER_SOCKET", "")
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	_, err := Resolve(context.Background(), "local")
+	var rpcErr *rpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Data.Code != rpc.CodeUnavailable || !strings.Contains(rpcErr.Message, "ATELIER_SOCKET") {
+		t.Errorf("Resolve(local) = %v, want unavailable naming ATELIER_SOCKET", err)
 	}
 }
 
@@ -63,7 +120,7 @@ func TestResolve(t *testing.T) {
 // and TLS handshake have no timeouts of their own, which would override
 // --timeout.
 func TestTransportLeavesTimeoutsToContext(t *testing.T) {
-	target, err := Resolve("ws1")
+	target, err := Resolve(context.Background(), "ws1.example.ts.net")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,57 +141,16 @@ func TestTransportLeavesTimeoutsToContext(t *testing.T) {
 	conn.Close()
 }
 
-func socketDir(t *testing.T) string {
+func startServer(t *testing.T) (*testserver.Server, *Client) {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "at")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(dir) > 80 {
-		if short, err := os.MkdirTemp("/tmp", "at"); err == nil {
-			os.Remove(dir)
-			dir = short
-		}
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return dir
-}
-
-func startServer(t *testing.T) (*server.Server, *Client) {
-	t.Helper()
-	dir := socketDir(t)
-	s, err := server.New(server.Config{
-		SocketPath:      filepath.Join(dir, "server.sock"),
-		ServeSocketPath: filepath.Join(dir, "serve.sock"),
-		HostIDPath:      filepath.Join(dir, "host_id"),
-		Probes: host.Probes{
-			Hostname: func() (string, error) { return "ws1", nil },
-			VM:       func(context.Context) bool { return false },
-			OSImage:  func() (string, bool) { return "", false },
-			Tailscale: func(context.Context) (tailscale.Status, error) {
-				return tailscale.Status{}, errors.New("no tailscale here")
-			},
-			Version: func() string { return "v0.4.0" },
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		s.Shutdown(ctx)
-	})
-	target, err := Resolve("unix://" + filepath.Join(dir, "server.sock"))
+	ts := testserver.Start(t)
+	target, err := Resolve(context.Background(), "unix://"+ts.Socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := New(target)
 	t.Cleanup(c.Close)
-	return s, c
+	return ts, c
 }
 
 func ctx(t *testing.T) context.Context {
@@ -162,7 +178,7 @@ func TestCall(t *testing.T) {
 }
 
 func TestCallUnreachable(t *testing.T) {
-	dir := socketDir(t)
+	dir := testutil.SocketDir(t)
 	hang := filepath.Join(dir, "hang.sock")
 	ln, err := net.Listen("unix", hang)
 	if err != nil {
@@ -178,7 +194,7 @@ func TestCallUnreachable(t *testing.T) {
 		"never answers":  {"unix://" + hang, rpc.CodeTimeout},
 	} {
 		t.Run(name, func(t *testing.T) {
-			target, err := Resolve(tt.host)
+			target, err := Resolve(context.Background(), tt.host)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -202,7 +218,7 @@ func TestCallUnreachable(t *testing.T) {
 	}
 
 	// A canceled call reports the cancellation, not an error code.
-	target, _ := Resolve("unix://" + hang)
+	target, _ := Resolve(context.Background(), "unix://"+hang)
 	c := New(target)
 	defer c.Close()
 	canceled, cancel := context.WithCancel(context.Background())
@@ -216,6 +232,13 @@ func TestCallUnreachable(t *testing.T) {
 // an answer from something other than an Atelier server.
 func TestCallOverHTTP(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/moved/rpc" {
+			http.Redirect(w, r, "/rpc", http.StatusTemporaryRedirect)
+			return
+		}
+		if ct := r.Header.Get("Content-Type"); ct != "application/json" {
+			t.Errorf("Content-Type = %q, want application/json", ct)
+		}
 		if r.URL.Path != "/rpc" || r.Method != http.MethodPost {
 			http.Error(w, "Bad Gateway", http.StatusBadGateway)
 			return
@@ -237,7 +260,7 @@ func TestCallOverHTTP(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	target, err := Resolve(srv.URL)
+	target, err := Resolve(context.Background(), srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,12 +274,21 @@ func TestCallOverHTTP(t *testing.T) {
 		t.Errorf("refused call = %v", err)
 	}
 
-	bad, _ := Resolve(srv.URL + "/elsewhere")
+	bad, _ := Resolve(context.Background(), srv.URL+"/elsewhere")
 	c = New(bad)
 	defer c.Close()
 	_, err = c.Call(ctx(t), "server.ping", nil)
 	if !errors.As(err, &rpcErr) || rpcErr.Data.Code != rpc.CodeUnavailable || !strings.Contains(rpcErr.Message, "HTTP 502") {
 		t.Errorf("non-JSON-RPC answer = %v", err)
+	}
+
+	// A redirect is reported, never followed.
+	moved, _ := Resolve(context.Background(), srv.URL+"/moved")
+	c = New(moved)
+	defer c.Close()
+	_, err = c.Call(ctx(t), "server.ping", nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Data.Code != rpc.CodeUnavailable || !strings.Contains(rpcErr.Message, "HTTP 307") {
+		t.Errorf("redirected call = %v, want unavailable for HTTP 307", err)
 	}
 }
 
@@ -327,7 +359,7 @@ func TestSubscribeClosedBeforeReply(t *testing.T) {
 		conn.Close(websocket.StatusNormalClosure, "")
 	}))
 	defer srv.Close()
-	target, err := Resolve(srv.URL)
+	target, err := Resolve(context.Background(), srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}

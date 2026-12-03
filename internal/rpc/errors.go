@@ -108,8 +108,9 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s: %s", e.Data.Code, e.Message)
 }
 
-// asError turns whatever a handler returned into a wire error.
-func asError(err error) *Error {
+// AsError turns any error into a wire error: an *Error as is, a context
+// deadline as CodeTimeout, and anything else as CodeInternal.
+func AsError(err error) *Error {
 	var rpcErr *Error
 	switch {
 	case errors.As(err, &rpcErr):

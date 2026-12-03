@@ -1,12 +1,13 @@
-// Package socket knows where the Atelier server's Unix sockets live. It's a
-// leaf, so both the server and its clients can import it.
+// Package socket knows where the Atelier server's Unix sockets live. It
+// imports only rpc, so both the server and its clients can import it.
 package socket
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
 // Environment variables that move the sockets.
@@ -34,7 +35,7 @@ func DefaultPath() (string, error) {
 	}
 	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
 	if !filepath.IsAbs(runtimeDir) {
-		return "", fmt.Errorf("XDG_RUNTIME_DIR isn't set; set %s to the socket's path", Env)
+		return "", rpc.Errorf(rpc.CodeUnavailable, "XDG_RUNTIME_DIR isn't set, so the local server's socket can't be found; set XDG_RUNTIME_DIR, or %s to the socket's path", Env)
 	}
 	return filepath.Join(runtimeDir, "atelier", "server.sock"), nil
 }

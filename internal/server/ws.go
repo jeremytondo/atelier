@@ -161,12 +161,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(maxRequest)
 
 	call, _ := CallFromContext(r.Context())
-	call.WebSocket = true
 	connCtx, cancelConn := context.WithCancel(context.WithoutCancel(r.Context()))
 	defer cancelConn()
 	// Calls get their own context, so shutdown can stop them before it
 	// closes the connection.
-	callCtx, cancelCalls := context.WithCancel(withCall(connCtx, call))
+	callCtx, cancelCalls := context.WithCancel(connCtx)
 	defer cancelCalls()
 	c := &wsConn{
 		conn:    conn,

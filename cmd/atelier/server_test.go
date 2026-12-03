@@ -8,14 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jeremytondo/atelier/internal/testutil"
 )
 
 func TestServerRunShutsDownCleanly(t *testing.T) {
-	sockets, err := os.MkdirTemp("", "at")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(sockets) })
+	sockets := testutil.SocketDir(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))

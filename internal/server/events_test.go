@@ -21,7 +21,7 @@ import (
 // wsMsg is one message a /ws client received: a response or an event.
 type wsMsg struct {
 	resp  *rpc.Response
-	event *Event
+	event *rpc.Event
 }
 
 // eventClient is a /ws client that reads in the background, keeping
@@ -34,7 +34,7 @@ type eventClient struct {
 	err  error // why reading stopped, once done is closed
 	id   int
 	// pending holds events received while waiting for a response.
-	pending []Event
+	pending []rpc.Event
 }
 
 func dialEvents(t *testing.T, c *client, header http.Header) *eventClient {
@@ -72,7 +72,7 @@ func (ec *eventClient) readLoop() {
 				ec.err = fmt.Errorf("unexpected notification %q", data)
 				return
 			}
-			m.event = new(Event)
+			m.event = new(rpc.Event)
 			if err := json.Unmarshal(probe.Params, m.event); err != nil {
 				ec.err = err
 				return
@@ -150,7 +150,7 @@ func (ec *eventClient) subscribe(topics ...string) string {
 	return id
 }
 
-func (ec *eventClient) nextEvent() Event {
+func (ec *eventClient) nextEvent() rpc.Event {
 	ec.t.Helper()
 	if len(ec.pending) > 0 {
 		e := ec.pending[0]
@@ -166,9 +166,9 @@ func (ec *eventClient) nextEvent() Event {
 
 // eventsUntil returns the events received up to and including the first on
 // topic from subscription sub.
-func (ec *eventClient) eventsUntil(sub, topic string) []Event {
+func (ec *eventClient) eventsUntil(sub, topic string) []rpc.Event {
 	ec.t.Helper()
-	var events []Event
+	var events []rpc.Event
 	for {
 		e := ec.nextEvent()
 		events = append(events, e)
@@ -190,7 +190,7 @@ type payload struct {
 	N int `json:"n"`
 }
 
-func data(t *testing.T, e Event) payload {
+func data(t *testing.T, e rpc.Event) payload {
 	t.Helper()
 	var p payload
 	if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -373,7 +373,7 @@ func TestEventsUnsubscribe(t *testing.T) {
 	close(stop)
 	<-spamming
 	events := ec.eventsUntil(syncSub, "sync")
-	want := []Event{{SubscriptionID: exact, Topic: "host.changed", Seq: 1}, {SubscriptionID: syncSub, Topic: "sync", Seq: 1}}
+	want := []rpc.Event{{SubscriptionID: exact, Topic: "host.changed", Seq: 1}, {SubscriptionID: syncSub, Topic: "sync", Seq: 1}}
 	if diff := cmp.Diff(want, events, cmp.FilterPath(func(p cmp.Path) bool {
 		f := p.Last().String()
 		return f == ".Time" || f == ".Data"
@@ -515,7 +515,7 @@ func TestEventsSlowConsumer(t *testing.T) {
 	var seq uint64
 	readEvent := func(data []byte) {
 		t.Helper()
-		var n struct{ Params Event }
+		var n struct{ Params rpc.Event }
 		if err := json.Unmarshal(data, &n); err != nil {
 			t.Fatal(err)
 		}
@@ -586,7 +586,7 @@ func TestEventsNeedWebSocket(t *testing.T) {
 			header http.Header
 		}{{"server.sock", ts.socket, nil}, {"serve.sock", ts.serve, ownerHeader(owner)}} {
 			_, r := c.c.call(t, tt.method, tt.params, c.header)
-			if r.Error == nil || r.Error.Data.Code != rpc.CodeNotSupported {
+			if r.Error == nil || r.Error.Data.Code != rpc.CodeNotSupported || !strings.Contains(r.Error.Message, "only works over GET /ws") {
 				t.Errorf("%s over POST /rpc on %s = %+v, want not_supported", tt.method, c.name, r)
 			}
 		}
@@ -595,15 +595,16 @@ func TestEventsNeedWebSocket(t *testing.T) {
 		t.Errorf("events.subscribe in process = %v, want not_supported", err)
 	}
 
-	// help over /ws says they're available; over HTTP, that they aren't.
+	// events is a plain capability: help says they're available, over /ws
+	// and HTTP alike.
 	ec := dialEvents(t, ts.socket, nil)
 	doc := result[rpc.MethodDoc](t, ec.call("help.method", map[string]string{"method": "events.subscribe"}))
 	if !doc.Available || doc.Capability != "events" || doc.Safety != rpc.ReadOnly {
 		t.Errorf("help.method over /ws = available %v, capability %q, safety %s", doc.Available, doc.Capability, doc.Safety)
 	}
 	_, r := ts.socket.call(t, "help.method", map[string]string{"method": "events.unsubscribe"}, nil)
-	if doc := result[rpc.MethodDoc](t, r); doc.Available {
-		t.Error("help.method over POST /rpc says events.unsubscribe is available")
+	if doc := result[rpc.MethodDoc](t, r); !doc.Available {
+		t.Error("help.method over POST /rpc says events.unsubscribe isn't available")
 	}
 }
 

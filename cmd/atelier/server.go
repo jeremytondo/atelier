@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jeremytondo/atelier/internal/host"
+	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/socket"
 )
@@ -16,10 +17,24 @@ func newServerCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "server",
 		Short: "Run the Atelier server, which serves the API on this machine, or manage its service",
-		Args:  cobra.NoArgs,
+		RunE:  group,
+		// The server and its service are always this machine's.
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if g.host != "" {
+				return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only; -H/--host doesn't apply", cmd.CommandPath()))
+			}
+			return nil
+		},
 	}
-	cmd.AddCommand(newServerRunCmd())
-	cmd.AddCommand(serviceCmds(g)...)
+	cmd.AddCommand(
+		newServerRunCmd(),
+		newServerInstallCmd(g),
+		newServerUninstallCmd(g),
+		newServerStartCmd(g),
+		newServerStopCmd(g),
+		newServerStatusCmd(g),
+		newServerLogsCmd(g),
+	)
 	return cmd
 }
 

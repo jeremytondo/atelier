@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/service"
 	"github.com/jeremytondo/atelier/internal/socket"
 )
@@ -71,30 +71,9 @@ func serviceBinary() (string, error) {
 	return self, nil
 }
 
-// serviceCmds are server's subcommands that manage this machine's service.
-// Their errors are reported as the API commands' are.
-func serviceCmds(g *globalFlags) []*cobra.Command {
-	cmds := []*cobra.Command{
-		newServerInstallCmd(g),
-		newServerUninstallCmd(g),
-		newServerStartCmd(g),
-		newServerStopCmd(g),
-		newServerStatusCmd(g),
-		newServerLogsCmd(g),
-	}
-	for _, cmd := range cmds {
-		g.wrap(cmd)
-	}
-	return cmds
-}
-
 // manager returns this machine's service manager, with the server's binary
-// and socket paths when server is set. The service is always this
-// machine's, so -H doesn't apply.
-func (g *globalFlags) manager(cmd *cobra.Command, server bool) (*service.Manager, error) {
-	if g.host != "" {
-		return nil, usageError{fmt.Errorf("atelier server %s manages this machine's service; -H/--host doesn't apply", cmd.Name())}
-	}
+// and socket paths when server is set.
+func manager(server bool) (*service.Manager, error) {
 	cfg, err := serviceConfig(server)
 	if err != nil {
 		return nil, err
@@ -131,7 +110,7 @@ Running install again updates the service, for example after moving the
 binary.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			m, err := g.manager(cmd, true)
+			m, err := manager(true)
 			if err != nil {
 				return err
 			}
@@ -171,7 +150,7 @@ nothing. --no-serve leaves Tailscale Serve alone. When Tailscale isn't
 running, :8443 isn't served, so uninstall notes that and carries on.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			m, err := g.manager(cmd, !noServe)
+			m, err := manager(!noServe)
 			if err != nil {
 				return err
 			}
@@ -220,7 +199,7 @@ func newServerStartCmd(g *globalFlags) *cobra.Command {
 		Short: "Start the installed service",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			m, err := g.manager(cmd, false)
+			m, err := manager(false)
 			if err != nil {
 				return err
 			}
@@ -238,7 +217,7 @@ func newServerStopCmd(g *globalFlags) *cobra.Command {
 		Short: "Stop the installed service, until start or the next login",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			m, err := g.manager(cmd, false)
+			m, err := manager(false)
 			if err != nil {
 				return err
 			}
@@ -268,7 +247,7 @@ counts as answering), and what Tailscale Serve's :8443 points at. It exits 0
 whenever it can report; read the state from the output.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			m, err := g.manager(cmd, true)
+			m, err := manager(true)
 			if err != nil {
 				return err
 			}
@@ -331,9 +310,9 @@ func newServerLogsCmd(g *globalFlags) *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if g.json {
-				return usageError{errors.New("atelier server logs prints the log as is; --json doesn't apply")}
+				return rpc.NewError(rpc.CodeBadRequest, "atelier server logs prints the log as is; --json doesn't apply")
 			}
-			m, err := g.manager(cmd, false)
+			m, err := manager(false)
 			if err != nil {
 				return err
 			}

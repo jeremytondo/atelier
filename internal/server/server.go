@@ -19,8 +19,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -59,16 +61,23 @@ type Config struct {
 
 // Server is the Atelier daemon.
 type Server struct {
-	reg          *rpc.Registry
-	host         *host.Host
-	log          *slog.Logger
-	uid          int
-	instanceID   string
-	pid          int
-	startedAt    time.Time
-	capabilities []string
-	listeners    []Listener
-	bus          *bus
+	reg        *rpc.Registry
+	host       *host.Host
+	log        *slog.Logger
+	uid        int
+	instanceID string
+	pid        int
+	startedAt  time.Time
+	listeners  []Listener
+	bus        *bus
+
+	capMu sync.RWMutex
+	caps  []capability
+
+	// ctx is the server's lifetime: Shutdown cancels it as it begins, which
+	// cancels the calls in flight over POST /rpc.
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	servers []*http.Server
 	serving sync.WaitGroup // the Serve goroutines
@@ -102,13 +111,12 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("reading the host ID: %w", err)
 	}
 	s := &Server{
-		host:         host.New(id, cfg.Probes),
-		log:          cfg.Logger,
-		uid:          os.Geteuid(),
-		instanceID:   host.NewUUID(),
-		pid:          os.Getpid(),
-		startedAt:    time.Now().UTC().Truncate(time.Second),
-		capabilities: []string{"server", "help", "host", capEvents},
+		host:       host.New(id, cfg.Probes),
+		log:        cfg.Logger,
+		uid:        os.Geteuid(),
+		instanceID: host.NewUUID(),
+		pid:        os.Getpid(),
+		startedAt:  time.Now().UTC().Truncate(time.Second),
 		listeners: []Listener{
 			{Path: socket, Admission: PeerCredentials, Primary: true},
 			{Path: serve, Admission: TailscaleOwner},
@@ -117,17 +125,14 @@ func New(cfg Config) (*Server, error) {
 		errc:    make(chan error, 2),
 		closing: make(chan struct{}),
 	}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
-	s.reg = rpc.New(func(ctx context.Context, capability string) bool {
-		if capability == capEvents {
-			// Events are pushed over a WebSocket, so they need one.
-			call, _ := CallFromContext(ctx)
-			return call.WebSocket
-		}
-		return slices.Contains(s.capabilities, capability)
-	})
+	for _, name := range []string{"server", "help", "host", capEvents} {
+		s.AddCapability(name, func(context.Context) bool { return true })
+	}
+	s.reg = rpc.New(s.hasCapability)
 	s.register()
 	s.registerEvents()
 	host.Register(s.reg, s.host)
@@ -136,6 +141,58 @@ func New(cfg Config) (*Server, error) {
 
 // Registry is the server's method registry, for adding methods before Start.
 func (s *Server) Registry() *rpc.Registry { return s.reg }
+
+// Context is the server's lifetime: it's canceled when Shutdown begins, so
+// background work started for the server stops with it.
+func (s *Server) Context() context.Context { return s.ctx }
+
+// capability is a capability and the probe that says whether it's live.
+type capability struct {
+	name  string
+	probe func(ctx context.Context) bool
+}
+
+// AddCapability adds a capability whose probe reports whether it's live for
+// the call in ctx. It gates the methods that need it and is listed in
+// server.status and server.whoami while live. Adding a name again replaces
+// its probe. Probes must be quick: every gated call and status runs them.
+func (s *Server) AddCapability(name string, probe func(ctx context.Context) bool) {
+	s.capMu.Lock()
+	defer s.capMu.Unlock()
+	for i, c := range s.caps {
+		if c.name == name {
+			s.caps[i].probe = probe
+			return
+		}
+	}
+	s.caps = append(s.caps, capability{name, probe})
+}
+
+func (s *Server) hasCapability(ctx context.Context, name string) bool {
+	s.capMu.RLock()
+	i := slices.IndexFunc(s.caps, func(c capability) bool { return c.name == name })
+	var probe func(context.Context) bool
+	if i >= 0 {
+		probe = s.caps[i].probe
+	}
+	s.capMu.RUnlock()
+	return probe != nil && probe(ctx)
+}
+
+// capabilities are the capabilities live for the call in ctx, in the order
+// they were added.
+func (s *Server) capabilities(ctx context.Context) []string {
+	s.capMu.RLock()
+	caps := slices.Clone(s.caps)
+	s.capMu.RUnlock()
+	live := []string{}
+	for _, c := range caps {
+		if c.probe(ctx) {
+			live = append(live, c.name)
+		}
+	}
+	return live
+}
 
 // Listeners are the sockets the server serves on, server.sock first.
 func (s *Server) Listeners() []Listener { return slices.Clone(s.listeners) }
@@ -157,6 +214,7 @@ func (s *Server) Start() error {
 	routes := s.routes()
 	for i, l := range s.listeners {
 		hs := &http.Server{
+			BaseContext:       func(net.Listener) context.Context { return s.ctx },
 			ReadHeaderTimeout: 10 * time.Second,
 			ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
 		}
@@ -178,8 +236,8 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// Shutdown stops serving, waits for calls in flight and closes WebSocket
-// connections, until ctx is done. It returns once both sockets are closed and
+// Shutdown cancels the calls in flight, stops serving, waits for those
+// calls and closes WebSocket connections, until ctx is done. It returns once both sockets are closed and
 // their files removed.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
@@ -189,6 +247,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		close(s.closing)
 	}
 	s.mu.Unlock()
+	s.cancel()
 	errs := make([]error, len(s.servers))
 	done := make(chan struct{})
 	go func() {
@@ -243,6 +302,10 @@ func (s *Server) routes() http.Handler {
 }
 
 func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
+	if status, e := checkCrossSite(r); e != nil {
+		writeError(w, status, e)
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))
 	if err != nil {
 		var tooBig *http.MaxBytesError
@@ -259,6 +322,25 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// checkCrossSite refuses a POST /rpc a browser could have sent on a web
+// page's behalf: one that isn't JSON, which a form can't send, or that a
+// browser marks as coming from another site.
+func checkCrossSite(r *http.Request) (int, *rpc.Error) {
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		return http.StatusUnsupportedMediaType, rpc.NewError(rpc.CodeBadRequest, "POST /rpc needs Content-Type: application/json")
+	}
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "cross-site", "same-site":
+		return http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "POST /rpc refuses requests from other sites")
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		if u, err := url.Parse(origin); err != nil || u.Host != r.Host {
+			return http.StatusForbidden, rpc.Errorf(rpc.CodeRefused, "POST /rpc refuses requests from other origins, such as %q", origin)
+		}
+	}
+	return 0, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

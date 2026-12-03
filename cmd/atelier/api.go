@@ -124,7 +124,7 @@ method's params and result schemas and examples, and call calls any method.`,
 // rejects an unknown subcommand rather than ignoring it.
 func group(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 {
-		return usageError{fmt.Errorf("unknown command %q for %q; see %s --help", args[0], cmd.CommandPath(), cmd.CommandPath())}
+		return rpc.Errorf(rpc.CodeBadRequest, "unknown command %q for %q; see %s --help", args[0], cmd.CommandPath(), cmd.CommandPath())
 	}
 	return cmd.Help()
 }
@@ -257,12 +257,13 @@ server closing the stream normally exits 0, and any other end exits 7
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			c, err := g.connect()
+			subCtx, cancel := g.bounded(ctx)
+			defer cancel()
+			c, err := g.connect(subCtx)
 			if err != nil {
 				return err
 			}
 			defer c.Close()
-			subCtx, cancel := g.bounded(ctx)
 			stream, err := c.Subscribe(subCtx, topics)
 			cancel()
 			if err != nil {

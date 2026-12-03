@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -22,28 +24,10 @@ import (
 	"github.com/jeremytondo/atelier/internal/host"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/testutil"
 )
 
 const owner = "me@example.com"
-
-// shortTempDir is a temporary directory short enough for socket paths, which
-// macOS limits to 104 bytes. It's under /tmp only if the usual one is too
-// long and /tmp is usable.
-func shortTempDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "at")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(dir) > 80 {
-		if short, err := os.MkdirTemp("/tmp", "at"); err == nil {
-			os.Remove(dir)
-			dir = short
-		}
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return dir
-}
 
 func fakeProbes() host.Probes {
 	return host.Probes{
@@ -53,7 +37,7 @@ func fakeProbes() host.Probes {
 		Tailscale: func(context.Context) (tailscale.Status, error) {
 			return tailscale.Status{
 				BackendState: "Running",
-				Self:         &tailscale.Node{DNSName: "ws1.example.ts.net.", UserID: 1},
+				Self:         &tailscale.Node{DNSName: "ws1.example.ts.net.", TailscaleIPs: []string{"100.64.0.1", "fd7a:115c:a1e0::1"}, UserID: 1},
 				User:         map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: owner}},
 			}, nil
 		},
@@ -72,7 +56,7 @@ type testServer struct {
 // letting configure adjust it before it starts.
 func newTestServer(t *testing.T, configure func(*Config, *Server)) *testServer {
 	t.Helper()
-	dir := shortTempDir(t)
+	dir := testutil.SocketDir(t)
 	cfg := Config{
 		SocketPath:      filepath.Join(dir, "run", "server.sock"),
 		ServeSocketPath: filepath.Join(dir, "run", "serve.sock"),
@@ -138,12 +122,20 @@ func (c *client) do(t *testing.T, method, path string, body []byte, header http.
 	return resp, data
 }
 
-// call makes a JSON-RPC call over POST /rpc and decodes the response.
+// call makes a JSON-RPC call over POST /rpc and decodes the response. It
+// sends Content-Type: application/json unless header sets one.
 func (c *client) call(t *testing.T, method string, params any, header http.Header) (int, rpc.Response) {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 	if err != nil {
 		t.Fatal(err)
+	}
+	header = header.Clone()
+	if header == nil {
+		header = http.Header{}
+	}
+	if _, ok := header["Content-Type"]; !ok {
+		header.Set("Content-Type", "application/json")
 	}
 	resp, data := c.do(t, http.MethodPost, "/rpc", body, header)
 	var r rpc.Response
@@ -277,7 +269,7 @@ func TestServerStatus(t *testing.T) {
 }
 
 func TestInstanceIDChangesHostIDStays(t *testing.T) {
-	dir := shortTempDir(t)
+	dir := testutil.SocketDir(t)
 	idPath := filepath.Join(dir, "host_id")
 	var hostIDs, instanceIDs []string
 	for range 2 {
@@ -329,13 +321,17 @@ func TestHostStatus(t *testing.T) {
 func TestServeSockAdmission(t *testing.T) {
 	ts := newTestServer(t, nil)
 	for name, header := range map[string]http.Header{
-		"no headers":        nil,
-		"another user":      ownerHeader("intruder@example.com"),
-		"only a name":       {"Tailscale-User-Name": {"Me"}},
-		"empty login":       {"Tailscale-User-Login": {""}},
-		"owner with suffix": ownerHeader(owner + ".evil"),
-		"two logins":        {"Tailscale-User-Login": {owner, owner}},
-		"owner then other":  {"Tailscale-User-Login": {owner, "intruder@example.com"}},
+		"no headers":                  nil,
+		"another user":                ownerHeader("intruder@example.com"),
+		"only a name":                 {"Tailscale-User-Name": {"Me"}},
+		"empty login":                 {"Tailscale-User-Login": {""}},
+		"owner with suffix":           ownerHeader(owner + ".evil"),
+		"two logins":                  {"Tailscale-User-Login": {owner, owner}},
+		"owner then other":            {"Tailscale-User-Login": {owner, "intruder@example.com"}},
+		"encoded other":               {"Tailscale-User-Login": {"=?utf-8?q?intruder@example.com?="}},
+		"from this machine":           withHeader(ownerHeader(owner), "X-Forwarded-For", "100.64.0.1"),
+		"from this machine over IPv6": withHeader(ownerHeader(owner), "X-Forwarded-For", "fd7a:115c:a1e0::1"),
+		"through this machine":        withHeader(ownerHeader(owner), "X-Forwarded-For", "100.64.0.2, 100.64.0.1"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, r := ts.serve.call(t, "server.status", nil, header)
@@ -349,14 +345,138 @@ func TestServeSockAdmission(t *testing.T) {
 		})
 	}
 
-	t.Run("owner", func(t *testing.T) {
-		code, r := ts.serve.call(t, "server.status", nil, ownerHeader(owner))
-		st := result[Status](t, r)
-		want := Caller{Transport: "tailscale_serve", Admission: TailscaleOwner, Login: owner, Name: "Me"}
-		if code != http.StatusOK || !cmp.Equal(want, st.You) {
-			t.Errorf("call = %d, you = %+v; want 200, %+v", code, st.You, want)
+	for name, header := range map[string]http.Header{
+		"owner":                    ownerHeader(owner),
+		"owner from another peer":  withHeader(ownerHeader(owner), "X-Forwarded-For", "100.64.0.2"),
+		"owner with encoded login": {"Tailscale-User-Login": {"=?utf-8?q?me@example.com?="}, "Tailscale-User-Name": {"Me"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, r := ts.serve.call(t, "server.status", nil, header)
+			st := result[Status](t, r)
+			want := Caller{Transport: "tailscale_serve", Admission: TailscaleOwner, Login: owner, Name: "Me"}
+			if code != http.StatusOK || !cmp.Equal(want, st.You) {
+				t.Errorf("call = %d, you = %+v; want 200, %+v", code, st.You, want)
+			}
+		})
+	}
+}
+
+func withHeader(h http.Header, key, value string) http.Header {
+	h.Set(key, value)
+	return h
+}
+
+func TestRPCRefusesCrossSite(t *testing.T) {
+	ts := newTestServer(t, nil)
+	for name, tt := range map[string]struct {
+		header http.Header
+		status int
+		code   rpc.ErrorCode
+	}{
+		"no content type":    {http.Header{"Content-Type": nil}, http.StatusUnsupportedMediaType, rpc.CodeBadRequest},
+		"form":               {http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}, http.StatusUnsupportedMediaType, rpc.CodeBadRequest},
+		"text":               {http.Header{"Content-Type": {"text/plain"}}, http.StatusUnsupportedMediaType, rpc.CodeBadRequest},
+		"cross-site fetch":   {http.Header{"Sec-Fetch-Site": {"cross-site"}}, http.StatusForbidden, rpc.CodeRefused},
+		"same-site fetch":    {http.Header{"Sec-Fetch-Site": {"same-site"}}, http.StatusForbidden, rpc.CodeRefused},
+		"other origin":       {http.Header{"Origin": {"https://evil.example.com"}}, http.StatusForbidden, rpc.CodeRefused},
+		"null origin":        {http.Header{"Origin": {"null"}}, http.StatusForbidden, rpc.CodeRefused},
+		"json with charset":  {http.Header{"Content-Type": {"application/json; charset=utf-8"}}, http.StatusOK, ""},
+		"same origin":        {http.Header{"Origin": {"http://atelier"}, "Sec-Fetch-Site": {"same-origin"}}, http.StatusOK, ""},
+		"typed in by a user": {http.Header{"Sec-Fetch-Site": {"none"}}, http.StatusOK, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			header := ownerHeader(owner)
+			for k, v := range tt.header {
+				header[k] = v
+			}
+			code, r := ts.serve.call(t, "server.ping", nil, header)
+			switch {
+			case code != tt.status:
+				t.Errorf("status = %d, want %d: %+v", code, tt.status, r.Error)
+			case tt.code == "" && r.Error != nil:
+				t.Errorf("call failed: %+v", r.Error)
+			case tt.code != "" && (r.Error == nil || r.Error.Data.Code != tt.code):
+				t.Errorf("error = %+v, want %s", r.Error, tt.code)
+			}
+		})
+	}
+}
+
+func TestCapabilityProbes(t *testing.T) {
+	var live atomic.Bool
+	ts := newTestServer(t, func(_ *Config, s *Server) {
+		if s == nil {
+			return
 		}
+		s.AddCapability("widgets", func(context.Context) bool { return live.Load() })
+		rpc.Register(s.Registry(), rpc.Spec{Name: "widgets.count", Summary: "Count widgets.", Safety: rpc.ReadOnly, Capability: "widgets"},
+			func(context.Context, struct{}) (int, error) { return 3, nil })
 	})
+	check := func(want bool) {
+		t.Helper()
+		_, r := ts.socket.call(t, "widgets.count", nil, nil)
+		if got := r.Error == nil; got != want {
+			t.Errorf("widgets.count succeeded = %v, want %v: %+v", got, want, r.Error)
+		}
+		if !want && (r.Error == nil || r.Error.Data.Code != rpc.CodeNotSupported) {
+			t.Errorf("widgets.count error = %+v, want not_supported", r.Error)
+		}
+		_, r = ts.socket.call(t, "server.status", nil, nil)
+		if got := slices.Contains(result[Status](t, r).Capabilities, "widgets"); got != want {
+			t.Errorf("server.status lists widgets = %v, want %v", got, want)
+		}
+		_, r = ts.socket.call(t, "server.whoami", nil, nil)
+		if got := slices.Contains(result[Whoami](t, r).Capabilities, "widgets"); got != want {
+			t.Errorf("server.whoami lists widgets = %v, want %v", got, want)
+		}
+		_, r = ts.socket.call(t, "help.method", map[string]string{"method": "widgets.count"}, nil)
+		if got := result[rpc.MethodDoc](t, r).Available; got != want {
+			t.Errorf("help.method says available = %v, want %v", got, want)
+		}
+	}
+	check(false)
+	live.Store(true)
+	check(true)
+	live.Store(false)
+	check(false)
+}
+
+func TestShutdownCancelsCalls(t *testing.T) {
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	ts := newTestServer(t, func(_ *Config, s *Server) {
+		if s == nil {
+			return
+		}
+		rpc.Register(s.Registry(), rpc.Spec{Name: "test.block", Summary: "Block until canceled.", Safety: rpc.ReadOnly},
+			func(ctx context.Context, _ struct{}) (struct{}, error) {
+				close(started)
+				<-ctx.Done()
+				close(canceled)
+				return struct{}{}, ctx.Err()
+			})
+	})
+	go func() {
+		req, _ := http.NewRequest(http.MethodPost, "http://atelier/rpc", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"test.block"}`))
+		req.Header.Set("Content-Type", "application/json")
+		if resp, err := ts.socket.http.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-started
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := ts.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown = %v, want nil", err)
+	}
+	select {
+	case <-canceled:
+	default:
+		t.Error("the call in flight wasn't canceled")
+	}
+	if ts.Context().Err() == nil {
+		t.Error("Context() isn't canceled after Shutdown")
+	}
 }
 
 func TestServeSockOwnerUnresolvable(t *testing.T) {
@@ -406,7 +526,7 @@ func TestServerSockRejectsOtherUsers(t *testing.T) {
 }
 
 func TestSocketModes(t *testing.T) {
-	dir := shortTempDir(t)
+	dir := testutil.SocketDir(t)
 	run := filepath.Join(dir, "run") // created by the server
 	// A permissive umask mustn't leave the socket open, even briefly.
 	umask := syscall.Umask(0)
@@ -438,7 +558,7 @@ func TestSocketModes(t *testing.T) {
 }
 
 func TestSocketInSharedDir(t *testing.T) {
-	dir := shortTempDir(t)
+	dir := testutil.SocketDir(t)
 	if err := os.Chmod(dir, 0o777|fs.ModeSticky); err != nil {
 		t.Fatal(err)
 	}
@@ -617,7 +737,7 @@ func TestWebSocketSendAfterDisconnect(t *testing.T) {
 }
 
 func TestStaleSocket(t *testing.T) {
-	dir := shortTempDir(t)
+	dir := testutil.SocketDir(t)
 	path := filepath.Join(dir, "server.sock")
 
 	// A socket left by a server that died.
@@ -651,7 +771,7 @@ func TestStaleSocket(t *testing.T) {
 }
 
 func TestStartFailsCleanly(t *testing.T) {
-	dir := shortTempDir(t)
+	dir := testutil.SocketDir(t)
 	serve := filepath.Join(dir, "serve.sock")
 	if err := os.WriteFile(serve, nil, 0o600); err != nil {
 		t.Fatal(err)

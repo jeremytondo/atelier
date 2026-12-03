@@ -17,7 +17,7 @@ Every command talks to one server, chosen by `-H`/`--host`, which works before o
 | Target | Means |
 | --- | --- |
 | `local` or nothing | This machine's server, over its local socket |
-| `ws1` | The tailnet machine `ws1`, at `https://ws1:8443` through Tailscale Serve |
+| `ws1` | The tailnet machine `ws1`, at `https://ws1.<tailnet>.ts.net:8443` through Tailscale Serve. A short name, or a tailnet IP address, is expanded to the machine's MagicDNS name with this machine's `tailscale status`, as Serve's certificate only covers that name; if Tailscale's status can't be read, pass the full `ws1.<tailnet>.ts.net` |
 | `https://ws1.example.ts.net:8443` | That URL, as is |
 | `unix:///path/to/server.sock` | The server listening on that socket |
 
