@@ -65,6 +65,18 @@ It never touches `:443` (T3 Code) or `:7297` (Rex). `--no-serve` skips this step
 
 These commands manage the machine they run on, so `-H` doesn't apply. `start`, `stop` and `logs` don't need the socket paths, so they work even without `$XDG_RUNTIME_DIR`. Errors follow the CLI's exit codes: `refused` (5) for a Tailscale permission problem or a definition atelier didn't write, `not_found` (3) when the service isn't installed, and `unavailable` (7) when systemd, launchd or Tailscale can't be reached.
 
+## OS updates over the API
+
+On Atelier for Linux, the server serves `os.*` (`os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`), the API's `atelier os`; the `os` capability is absent on macOS and on machines without the Atelier for Linux image and `bootc`. Changes run as ops: `os.update`, `os.switch` and `os.rollback` reboot only when called with `"reboot": true`, and `os.reboot` always reboots.
+
+bootc needs root. The server can't answer a password prompt, so it runs `sudo -n`, and where sudo would ask for a password, `os.*` fails with `refused` (5). Let the server's user run bootc and the reboot without a password, once, with `sudo visudo -f /etc/sudoers.d/atelier-os`:
+
+```
+<user> ALL=(root) NOPASSWD: /usr/bin/bootc, /usr/bin/systemctl reboot
+```
+
+Or run the server as root. `atelier os` itself still asks for sudo's password as usual.
+
 ## Cross-host smoke check
 
 This proves one machine reaches another's server through Tailscale Serve. It needs:

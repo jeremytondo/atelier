@@ -1,0 +1,356 @@
+// Package osapi serves os.*: an Atelier for Linux machine's system, which
+// bootc runs, over the API. os.status reads it; os.update, os.switch,
+// os.rollback and os.reboot change it as ops, through the same
+// linux.Machine that runs atelier os.
+//
+// The server has no one to answer a prompt, so nothing ever asks: a change
+// reboots only when its call says reboot: true, and sudo runs with -n, so a
+// machine where it would ask for a password refuses instead.
+package osapi
+
+import (
+	"context"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/command"
+	"github.com/jeremytondo/atelier/internal/integrations/bootc"
+	"github.com/jeremytondo/atelier/internal/linux"
+	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/server"
+	"github.com/jeremytondo/atelier/internal/system"
+)
+
+// Capability is os.*'s capability, live on a Linux machine that runs Atelier
+// for Linux with bootc.
+const Capability = "os"
+
+// Config configures os.*.
+type Config struct {
+	// Available reports whether the machine can serve os.*. It's asked once,
+	// and defaults to Available.
+	Available func() bool
+	// Runner returns what runs bootc's commands, logging into o, which is
+	// nil when only reading the machine's state. It defaults to running them,
+	// with op.Exec; tests replace it, so they never run sudo or bootc.
+	Runner func(o *op.Op) bootc.Runner
+}
+
+// Available reports whether this machine runs Atelier for Linux with bootc
+// on its PATH.
+func Available() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	if _, ok := system.AtelierLinux(); !ok {
+		return false
+	}
+	_, err := exec.LookPath("bootc")
+	return err == nil
+}
+
+// Status is what the machine runs, and what it will run.
+type Status struct {
+	Channel string `json:"channel" doc:"The channel the machine follows: stable, dev or a release such as v0.2.1 it stays on, or the whole image reference when it follows another image."`
+	Booted  string `json:"booted" doc:"The version running now."`
+	// Downloaded and Staged are linux.State's Downloaded and Next.
+	Downloaded       string `json:"downloaded,omitempty" doc:"An update downloaded but not applied; os.update applies it."`
+	Staged           string `json:"staged,omitempty" doc:"The version the next boot starts, when it isn't booted."`
+	StagedIsRollback bool   `json:"staged_is_rollback,omitempty" doc:"Whether staged is the rollback version, queued by os.rollback."`
+	Rollback         string `json:"rollback,omitempty" doc:"The version os.rollback returns to."`
+	RebootRequired   bool   `json:"reboot_required" doc:"Whether the next boot starts a version other than booted: os.reboot, or a change with reboot: true, starts it."`
+}
+
+func statusOf(s linux.State) Status {
+	return Status{
+		Channel:          s.Channel,
+		Booted:           s.Booted,
+		Downloaded:       s.Downloaded,
+		Staged:           s.Next,
+		StagedIsRollback: s.NextIsRollback,
+		Rollback:         s.Rollback,
+		RebootRequired:   s.Next != "",
+	}
+}
+
+// Result is a change's op result: the machine's status once it's made.
+type Result struct {
+	Status
+	Rebooting bool `json:"rebooting" doc:"Whether the machine is rebooting into staged. The rest is then what was known before the change, and the op may not live to report it."`
+}
+
+// ChangeParams is os.update's and os.rollback's params.
+type ChangeParams struct {
+	Reboot bool `json:"reboot,omitempty" doc:"Reboot into the change once it's staged. The default, false, leaves it for the next boot."`
+}
+
+// SwitchParams is os.switch's params.
+type SwitchParams struct {
+	Channel string `json:"channel" doc:"stable for releases, dev for builds of main or a branch, or a release such as v0.2.1, which the machine then stays on."`
+	Reboot  bool   `json:"reboot,omitempty" doc:"Reboot into the new channel once it's staged. The default, false, leaves it for the next boot."`
+}
+
+// service serves os.*.
+type service struct {
+	ops    *op.Engine
+	runner func(*op.Op) bootc.Runner
+
+	// mu is held while a change starts, and guards current: one change runs
+	// at a time, since bootc changes one system.
+	mu      sync.Mutex
+	current string // the running change's op_id
+}
+
+// Register adds os.*, all needing Capability, to srv, with Capability live
+// when cfg.Available says so.
+func Register(srv *server.Server, cfg Config) {
+	if cfg.Available == nil {
+		cfg.Available = Available
+	}
+	if cfg.Runner == nil {
+		cfg.Runner = func(o *op.Op) bootc.Runner { return runner{o} }
+	}
+	available := sync.OnceValue(cfg.Available)
+	srv.AddCapability(Capability, func(context.Context) bool { return available() })
+	s := &service{ops: srv.Ops(), runner: cfg.Runner}
+	s.register(srv.Registry())
+}
+
+func (s *service) register(reg *rpc.Registry) {
+	const exampleID = "op_01JE2Y5Q3M8V7K4N6R9T0W1X2Z"
+	started := func(kind string) op.Snapshot {
+		return op.Snapshot{OpID: exampleID, Kind: kind, State: op.Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)}
+	}
+	status := Status{Channel: "stable", Booted: "v0.9.2", Downloaded: "v0.9.3", Rollback: "v0.9.1"}
+	opNotes := []string{
+		"Returns the op at once, running. op.wait for it (or atelier op wait <op_id> --for 15m), or follow its bootc output live as op.event events. " +
+			`It ends with the machine's status as its result, such as {"channel":"stable","booted":"v0.9.2","staged":"v0.9.3","rollback":"v0.9.1","reboot_required":true,"rebooting":false}.`,
+		"Never reboots unless reboot is true, and then only once the change is staged. Without a reboot, the change starts at the next boot; os.reboot starts it now.",
+		"One os change runs at a time: another while one runs fails with unavailable.",
+		sudoNote,
+	}
+
+	rpc.Register(reg, rpc.Spec{
+		Name:    "os.status",
+		Summary: "Show the version this machine runs, any update waiting, the rollback version and the channel it follows.",
+		Notes:   []string{sudoNote},
+		Examples: []rpc.Example{
+			{Title: "An update downloaded", Params: struct{}{}, Result: status},
+		},
+		Safety:     rpc.ReadOnly,
+		Capability: Capability,
+	}, func(ctx context.Context, _ struct{}) (Status, error) {
+		state, err := s.machine(nil, nil).State(ctx)
+		if err != nil {
+			return Status{}, mapErr(err)
+		}
+		return statusOf(state), nil
+	})
+
+	rpc.Register(reg, rpc.Spec{
+		Name:        "os.update",
+		Summary:     "Apply the downloaded update, downloading one first if none is waiting, as an op.",
+		Description: "A machine that stays on a release isn't updated; os.switch to stable to follow updates again.",
+		Notes:       opNotes,
+		Examples: []rpc.Example{
+			{Title: "Stage the update for the next boot", Params: ChangeParams{}, Result: started("os.update")},
+			{Title: "Update and reboot into it", Params: ChangeParams{Reboot: true}, Result: started("os.update")},
+		},
+		Safety:     rpc.Mutating,
+		Capability: Capability,
+	}, func(ctx context.Context, p ChangeParams) (op.Snapshot, error) {
+		return s.start(ctx, "os.update", p.Reboot, func(ctx context.Context, m linux.Machine) error {
+			return m.Update(ctx)
+		})
+	})
+
+	rpc.Register(reg, rpc.Spec{
+		Name:    "os.switch",
+		Summary: "Switch the channel this machine follows, as an op.",
+		Description: "Stages the newest version on the channel: stable for releases, dev for builds of main or a branch, or a release such as v0.2.1, which the machine then stays on. " +
+			"Switching to the channel it already follows changes nothing.",
+		Notes: opNotes,
+		Examples: []rpc.Example{
+			{Title: "Follow dev from the next boot", Params: SwitchParams{Channel: "dev"}, Result: started("os.switch")},
+			{Title: "Stay on a release, rebooting into it", Params: SwitchParams{Channel: "v0.9.1", Reboot: true}, Result: started("os.switch")},
+		},
+		Safety:     rpc.Mutating,
+		Capability: Capability,
+	}, func(ctx context.Context, p SwitchParams) (op.Snapshot, error) {
+		channel, err := linux.ParseChannel(p.Channel)
+		if err != nil {
+			return op.Snapshot{}, rpc.NewError(rpc.CodeBadRequest, err.Error()).WithField("channel")
+		}
+		return s.start(ctx, "os.switch", p.Reboot, func(ctx context.Context, m linux.Machine) error {
+			return m.Switch(ctx, channel)
+		})
+	})
+
+	rpc.Register(reg, rpc.Spec{
+		Name:    "os.rollback",
+		Summary: "Queue the previous version for the next boot, as an op.",
+		Description: "Discards any update waiting for the next boot. If a rollback is already queued, it's left queued, since rolling back again would undo it. " +
+			"The op fails when there's no previous version.",
+		Notes: opNotes,
+		Examples: []rpc.Example{
+			{Title: "Roll back at the next boot", Params: ChangeParams{}, Result: started("os.rollback")},
+			{Title: "Roll back now", Params: ChangeParams{Reboot: true}, Result: started("os.rollback")},
+		},
+		Safety:     rpc.Mutating,
+		Capability: Capability,
+	}, func(ctx context.Context, p ChangeParams) (op.Snapshot, error) {
+		return s.start(ctx, "os.rollback", p.Reboot, func(ctx context.Context, m linux.Machine) error {
+			return m.Rollback(ctx)
+		})
+	})
+
+	rpc.Register(reg, rpc.Spec{
+		Name:    "os.reboot",
+		Summary: "Reboot the machine now, as an op, into whatever is staged for the next boot.",
+		Description: "The machine, its server and every session on it go down, whether or not anything is staged. " +
+			"The op's result says what the reboot starts, if the op lives to report it; afterwards, server.status shows a new instance_id and os.status what booted.",
+		Notes: []string{sudoNote},
+		Examples: []rpc.Example{
+			{Title: "Reboot", Params: struct{}{}, Result: started("os.reboot")},
+		},
+		Safety:     rpc.Mutating,
+		Capability: Capability,
+	}, func(ctx context.Context, _ struct{}) (op.Snapshot, error) {
+		return s.startJob(ctx, "os.reboot", func(ctx context.Context, o *op.Op, before linux.State) (any, error) {
+			o.Logf("Rebooting into %s.", next(before))
+			if err := s.machine(o, nil).Bootc.Reboot(ctx); err != nil {
+				return nil, mapErr(err)
+			}
+			return Result{Status: statusOf(before), Rebooting: true}, nil
+		})
+	})
+}
+
+// sudoNote is the privilege os.* needs.
+const sudoNote = "bootc needs root: the server runs it with sudo -n, never asking for a password. Where sudo would ask, calls fail with refused until the server's user may run bootc and systemctl reboot without one, or the server runs as root."
+
+// next is the version the next boot starts.
+func next(s linux.State) string {
+	if s.Next != "" {
+		return s.Next
+	}
+	return s.Booted
+}
+
+// start starts change as an op of kind, rebooting into what it stages if
+// reboot, and ending with the machine's status.
+func (s *service) start(ctx context.Context, kind string, reboot bool, change func(context.Context, linux.Machine) error) (op.Snapshot, error) {
+	return s.startJob(ctx, kind, func(ctx context.Context, o *op.Op, before linux.State) (any, error) {
+		ui := &opUI{o: o, reboot: reboot}
+		m := s.machine(o, ui)
+		if err := change(ctx, m); err != nil {
+			return nil, mapErr(err)
+		}
+		if ui.rebooting != "" {
+			// The machine is going down, and bootc may no longer answer, so
+			// report what it's rebooting into from what was known before.
+			// It's rebooting into the rollback only when rolling back: a
+			// switch to the rollback's release stages a new deployment. And
+			// what's staged is never also downloaded.
+			after := before
+			after.Next, after.NextIsRollback, after.Downloaded = ui.rebooting, kind == "os.rollback", ""
+			return Result{Status: statusOf(after), Rebooting: true}, nil
+		}
+		state, err := m.State(ctx)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return Result{Status: statusOf(state)}, nil
+	})
+}
+
+// startJob reads the machine's state, so a call that can't run bootc fails
+// at once, then starts job as an op of kind, unless another change is
+// running. It holds mu throughout, so a call while another starts waits to
+// learn its op_id, and never runs bootc.
+func (s *service) startJob(ctx context.Context, kind string, job func(context.Context, *op.Op, linux.State) (any, error)) (op.Snapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.current != "" {
+		return op.Snapshot{}, rpc.Errorf(rpc.CodeUnavailable, "%s can't start while os change %s runs; op.wait for it first", kind, s.current)
+	}
+	before, err := s.machine(nil, nil).State(ctx)
+	if err != nil {
+		return op.Snapshot{}, mapErr(err)
+	}
+	snap := s.ops.Start(kind, func(ctx context.Context, o *op.Op) (any, error) {
+		defer func() {
+			s.mu.Lock()
+			s.current = ""
+			s.mu.Unlock()
+		}()
+		return job(ctx, o, before)
+	})
+	// A shutting-down engine ends the op at once, without the job.
+	if !snap.Done() {
+		s.current = snap.OpID
+	}
+	return snap, nil
+}
+
+// machine is the machine, whose commands log into o, and which asks ui
+// whether to reboot. o and ui may be nil when only reading its state.
+func (s *service) machine(o *op.Op, ui linux.UI) linux.Machine {
+	return linux.Machine{
+		Bootc: bootc.Bootc{Runner: s.runner(o), NoPrompt: true},
+		UI:    ui,
+	}
+}
+
+// runner runs bootc's commands: those that change the machine in o, so
+// their output streams as its log lines.
+type runner struct{ o *op.Op }
+
+func (r runner) Run(ctx context.Context, name string, args ...string) error {
+	return r.o.Exec(ctx, name, args...)
+}
+
+func (runner) Output(ctx context.Context, name string, args ...string) (string, error) {
+	return command.Output(ctx, name, args...)
+}
+
+// opUI is a change's UI: what it says is logged, and it reboots only when
+// its call said to.
+type opUI struct {
+	o      *op.Op
+	reboot bool
+	// rebooting is the version the change is rebooting into.
+	rebooting string
+}
+
+func (u *opUI) Say(message string) { u.o.Log(op.Info, message) }
+
+func (u *opUI) Reboot(version string) bool {
+	if u.reboot {
+		u.rebooting = version
+		u.o.Logf("Rebooting into %s.", version)
+	}
+	return u.reboot
+}
+
+// sudoRefusals are what sudo -n prints when it would have asked for a
+// password, or won't let the user run the command at all.
+var sudoRefusals = []string{
+	"a password is required", "a terminal is required",
+	"is not allowed to execute", "not in the sudoers file", "may not run sudo",
+}
+
+// mapErr refuses a command sudo wouldn't run without a password.
+func mapErr(err error) error {
+	for _, s := range sudoRefusals {
+		if strings.Contains(err.Error(), s) {
+			return rpc.Errorf(rpc.CodeRefused, "%v: bootc needs root, and sudo won't run it for the server without a password. "+
+				"Let this user run bootc and systemctl reboot with sudo without a password, or run atelier server as root", err)
+		}
+	}
+	return err
+}
