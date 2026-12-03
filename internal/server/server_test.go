@@ -667,19 +667,3 @@ func TestStartFailsCleanly(t *testing.T) {
 		t.Errorf("server.sock remains after a failed start: %v", err)
 	}
 }
-
-func TestDefaultSocketPaths(t *testing.T) {
-	t.Setenv(SocketEnv, "/tmp/x/a.sock")
-	t.Setenv(ServeSocketEnv, "")
-	socket, err := DefaultSocketPath()
-	if err != nil || socket != "/tmp/x/a.sock" {
-		t.Fatalf("DefaultSocketPath() = %q, %v", socket, err)
-	}
-	if serve, _ := DefaultServeSocketPath(socket); serve != "/tmp/x/serve.sock" {
-		t.Errorf("DefaultServeSocketPath() = %q, want it next to server.sock", serve)
-	}
-	t.Setenv(ServeSocketEnv, "/tmp/y/b.sock")
-	if serve, _ := DefaultServeSocketPath(socket); serve != "/tmp/y/b.sock" {
-		t.Errorf("DefaultServeSocketPath() = %q, want the override", serve)
-	}
-}

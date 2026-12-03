@@ -7,49 +7,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"syscall"
 	"time"
 )
-
-// Environment variables that move the sockets.
-const (
-	// SocketEnv overrides server.sock's path. serve.sock sits next to it
-	// unless ServeSocketEnv says otherwise.
-	SocketEnv = "ATELIER_SOCKET"
-	// ServeSocketEnv overrides serve.sock's path.
-	ServeSocketEnv = "ATELIER_SERVE_SOCKET"
-)
-
-// DefaultSocketPath is server.sock's path: $ATELIER_SOCKET if set, otherwise
-// $XDG_RUNTIME_DIR/atelier/server.sock on Linux and
-// ~/Library/Application Support/Atelier/server.sock on macOS.
-func DefaultSocketPath() (string, error) {
-	if path := os.Getenv(SocketEnv); path != "" {
-		return filepath.Abs(path)
-	}
-	if runtime.GOOS == "darwin" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		return filepath.Join(home, "Library", "Application Support", "Atelier", "server.sock"), nil
-	}
-	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
-	if !filepath.IsAbs(runtimeDir) {
-		return "", fmt.Errorf("XDG_RUNTIME_DIR isn't set; set %s to the socket's path", SocketEnv)
-	}
-	return filepath.Join(runtimeDir, "atelier", "server.sock"), nil
-}
-
-// DefaultServeSocketPath is serve.sock's path: $ATELIER_SERVE_SOCKET if set,
-// otherwise serve.sock next to server.sock at socketPath.
-func DefaultServeSocketPath(socketPath string) (string, error) {
-	if path := os.Getenv(ServeSocketEnv); path != "" {
-		return filepath.Abs(path)
-	}
-	return filepath.Join(filepath.Dir(socketPath), "serve.sock"), nil
-}
 
 // listenUnix listens on a Unix socket at path that only its owner can
 // connect to, and replaces a stale socket nothing listens on. It creates the

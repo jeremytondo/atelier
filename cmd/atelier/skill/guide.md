@@ -1,0 +1,75 @@
+# Atelier agent guide
+
+This guide comes from the `atelier` binary ({{version}}), so it always matches the CLI you're running. Atelier manages the machines of a development environment: Linux workstations and VMs, and Macs. Each runs an Atelier server with a self-describing JSON-RPC API, and the `atelier` CLI talks to it.
+
+## Rules
+
+- Never guess a method's params. Run `atelier api describe <method>` first; unknown fields are rejected.
+- Add `--json` to every command whose output you parse. Results go to standard output; errors go to standard error.
+- Branch on the exit code or `error.data.code`, never on message text.
+- Commands never prompt for input, so they can't hang waiting for you. `--timeout` (default `10s`) bounds connecting and each call.
+- Check a method's `safety` before calling it. `read_only` methods change nothing; `mutating` ones change the machine, so call them only when the user asked for that change.
+
+## Choose the machine
+
+Every command talks to one server, chosen by `-H`/`--host`, which works before or after the subcommand:
+
+| Target | Means |
+| --- | --- |
+| `local` or nothing | This machine's server, over its local socket |
+| `ws1` | The tailnet machine `ws1`, at `https://ws1:8443` through Tailscale Serve |
+| `https://ws1.example.ts.net:8443` | That URL, as is |
+| `unix:///path/to/server.sock` | The server listening on that socket |
+
+`$ATELIER_HOST` sets the target when `-H` isn't given.
+
+## Orient first
+
+```sh
+atelier whoami --json          # this machine
+atelier -H ws1 whoami --json   # another one
+```
+
+`whoami` returns the machine's `host` name, its stable `host_id`, its `role` (workstation, vm or mac), its `capabilities`, and `you`: how the server admitted you. Check it before acting, so you never act on the wrong machine. `atelier status --json` adds versions, `api_revision`, `instance_id` (which changes when the server restarts) and listeners.
+
+## Discover and call the API
+
+```sh
+atelier api list --json                                   # every method: name, summary, safety, capability, available
+atelier api describe host.status                          # params and result schemas, notes, examples
+atelier api call host.status                              # no params sends {}
+atelier api call help.method '{"method": "host.status"}'  # inline JSON params
+atelier api call help.method @params.json                 # params from a file
+echo '{"method": "host.status"}' | atelier api call help.method -   # params from standard input
+```
+
+`api call` prints the method's `result` as JSON: indented on a terminal, on a single line when piped. Params are always a JSON object with `snake_case` fields. A method whose capability isn't `available` on that machine fails with `not_supported`.
+
+## Errors and exit codes
+
+A failed command exits non-zero and prints the error on standard error. With `--json`, the error is one line of JSON, the same shape as the API's errors:
+
+```json
+{"error":{"code":-32602,"message":"unknown field \"name\"; see `atelier api describe help.method`","data":{"code":"bad_request","field":"name"}}}
+```
+
+`error.data.code` says what went wrong, and `error.data.field` names the offending param when there is one. The exit code follows `error.data.code`:
+
+| Exit | `error.data.code` | What to do |
+| --- | --- | --- |
+{{exit_codes}}
+
+Errors that come from the CLI itself, such as invalid JSON params or a malformed `-H`, use `bad_request`. When the server can't be reached at all, the error is `unavailable`, or `timeout` if it didn't answer within `--timeout`.
+
+## Live events
+
+```sh
+atelier events --json                              # every topic
+atelier events --topic 'host.*' --topic op.event --json
+```
+
+`events --json` prints one JSON object per line (NDJSON) as each event arrives, flushed immediately: `{"subscription_id", "topic", "seq", "time", "data"}`. Topics are dotted names (`host.*`, `op.*`, `fleet.*`); a filter is a topic, a prefix ending in `.*`, or `*`. `seq` counts from 1, so a gap means events were missed. The command runs until interrupted (exit 0) or the server ends the stream (exit 7, `unavailable`, unless it closed normally). `--timeout` bounds only connecting and subscribing. Read it from a background process, or bound it with `timeout 30s atelier events --json`.
+
+## Keep this skill current
+
+`atelier skill status` shows where this skill is installed for each agent and whether it's current; `atelier skill setup` installs or updates it, and `atelier skill remove` deletes it. The installed skill only points here, so upgrading `atelier` updates this guide.

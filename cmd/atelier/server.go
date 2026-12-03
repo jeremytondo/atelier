@@ -9,6 +9,7 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/host"
 	"github.com/jeremytondo/atelier/internal/server"
+	"github.com/jeremytondo/atelier/internal/socket"
 )
 
 func newServerCmd() *cobra.Command {
@@ -22,7 +23,7 @@ func newServerCmd() *cobra.Command {
 }
 
 func newServerRunCmd() *cobra.Command {
-	var socket, serveSocket string
+	var socketPath, serveSocket string
 	cmd := &cobra.Command{
 		Use:   "run [--socket PATH] [--serve-socket PATH]",
 		Short: "Run the server in the foreground until interrupted",
@@ -39,13 +40,13 @@ SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var err error
-			if socket == "" {
-				if socket, err = server.DefaultSocketPath(); err != nil {
+			if socketPath == "" {
+				if socketPath, err = socket.DefaultPath(); err != nil {
 					return err
 				}
 			}
 			if serveSocket == "" {
-				if serveSocket, err = server.DefaultServeSocketPath(socket); err != nil {
+				if serveSocket, err = socket.DefaultServePath(socketPath); err != nil {
 					return err
 				}
 			}
@@ -54,7 +55,7 @@ SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 				return err
 			}
 			srv, err := server.New(server.Config{
-				SocketPath:      socket,
+				SocketPath:      socketPath,
 				ServeSocketPath: serveSocket,
 				HostIDPath:      hostID,
 				Probes:          host.DefaultProbes(),
@@ -68,7 +69,7 @@ SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 			return srv.Run(ctx)
 		},
 	}
-	cmd.Flags().StringVar(&socket, "socket", "", "server.sock's `path`")
+	cmd.Flags().StringVar(&socketPath, "socket", "", "server.sock's `path`")
 	cmd.Flags().StringVar(&serveSocket, "serve-socket", "", "serve.sock's `path`")
 	return cmd
 }

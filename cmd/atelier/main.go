@@ -35,19 +35,21 @@ func (e exitError) Error() string { return fmt.Sprintf("exit status %d", e.code)
 // run executes the command tree with the standard streams injected, so tests
 // can drive it. Errors return here, so main owns the exit.
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	root := newRootCmd()
-	root.SetIn(stdin)
-	root.SetOut(stdout)
-	root.SetErr(stderr)
 	if args == nil {
 		// SetArgs(nil) would make Cobra fall back to os.Args.
 		args = []string{}
 	}
+	root := newRootCmd(args)
+	root.SetIn(stdin)
+	root.SetOut(stdout)
+	root.SetErr(stderr)
 	root.SetArgs(args)
 	return root.ExecuteContext(ctx)
 }
 
-func newRootCmd() *cobra.Command {
+// newRootCmd builds the command tree for args, which root-level flag errors
+// are reported for.
+func newRootCmd(args []string) *cobra.Command {
 	cobra.EnableCommandSorting = false
 	root := &cobra.Command{
 		Use:   "atelier",
@@ -59,7 +61,10 @@ development environment.`,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
 	}
+	g := &globalFlags{}
+	g.register(root)
 	root.AddCommand(newSetupCmd(), newOSCmd(), newServerCmd(), newVersionCmd())
+	g.attach(root, args, newStatusCmd(g), newWhoamiCmd(g), newAPICmd(g), newEventsCmd(g), newSkillCmd(g))
 	return root
 }
 

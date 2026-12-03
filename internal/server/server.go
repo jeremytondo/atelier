@@ -45,7 +45,7 @@ const maxRequest = 1 << 20
 // Config configures a server.
 type Config struct {
 	// SocketPath and ServeSocketPath are where server.sock and serve.sock
-	// listen. See DefaultSocketPath and DefaultServeSocketPath.
+	// listen. See socket.DefaultPath and socket.DefaultServePath.
 	SocketPath      string
 	ServeSocketPath string
 	// HostIDPath is where the host_id is kept; see host.DefaultIDPath.

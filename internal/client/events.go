@@ -1,0 +1,140 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/jeremytondo/atelier/internal/rpc"
+)
+
+// Event is one event a subscription delivers, as the server's "event"
+// notifications carry it.
+type Event struct {
+	SubscriptionID string          `json:"subscription_id"`
+	Topic          string          `json:"topic"`
+	Seq            uint64          `json:"seq"`
+	Time           time.Time       `json:"time"`
+	Data           json.RawMessage `json:"data"`
+}
+
+// Stream is an events.subscribe subscription on its own GET /ws connection.
+type Stream struct {
+	// SubscriptionID names the subscription in its events.
+	SubscriptionID string
+	conn           *websocket.Conn
+	endpoint       string
+}
+
+// Subscribe connects to the server's /ws and subscribes to the topic
+// filters. ctx bounds connecting and subscribing only; the stream lasts until
+// Close, or until the server ends it.
+func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error) {
+	conn, resp, err := websocket.Dial(ctx, c.target.base+"/ws", &websocket.DialOptions{HTTPClient: c.http})
+	if err != nil {
+		if resp != nil {
+			// The server refused the upgrade, and says why in the body.
+			data, _ := io.ReadAll(resp.Body)
+			if r, ok := decodeResponse(data); ok && r.Error != nil {
+				return nil, r.Error
+			}
+			return nil, c.notRPC(resp.StatusCode, data)
+		}
+		return nil, c.unreachable(ctx, err)
+	}
+	conn.SetReadLimit(maxResponse)
+	s := &Stream{conn: conn, endpoint: c.target.Endpoint}
+	id := c.id()
+	params, _ := json.Marshal(struct {
+		Topics []string `json:"topics"`
+	}{topics})
+	req, _ := json.Marshal(rpc.Request{JSONRPC: "2.0", ID: id, Method: "events.subscribe", Params: params})
+	if err := conn.Write(ctx, websocket.MessageText, req); err != nil {
+		conn.CloseNow()
+		return nil, c.unreachable(ctx, err)
+	}
+	// The response comes before any event.
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			conn.CloseNow()
+			if ctx.Err() != nil {
+				return nil, c.unreachable(ctx, err)
+			}
+			if err := s.ended(err); !errors.Is(err, io.EOF) {
+				return nil, err
+			}
+			return nil, rpc.Errorf(rpc.CodeUnavailable, "%s closed the connection before answering events.subscribe", c.target.Endpoint)
+		}
+		r, ok := decodeResponse(data)
+		if !ok || string(r.ID) != string(id) {
+			continue
+		}
+		if r.Error != nil {
+			s.Close()
+			return nil, r.Error
+		}
+		var sub struct {
+			SubscriptionID string `json:"subscription_id"`
+		}
+		if err := json.Unmarshal(r.Result, &sub); err != nil {
+			s.Close()
+			return nil, rpc.Errorf(rpc.CodeUnavailable, "%s answered events.subscribe with %s", c.target.Endpoint, r.Result)
+		}
+		s.SubscriptionID = sub.SubscriptionID
+		return s, nil
+	}
+}
+
+// Next waits for the next event. It returns io.EOF when the server closes
+// the stream normally, ctx's error when ctx is done, which also ends the
+// stream, and an *rpc.Error with code unavailable for any other end, such as
+// the server shutting down or dropping a client that fell behind.
+func (s *Stream) Next(ctx context.Context) (Event, error) {
+	for {
+		_, data, err := s.conn.Read(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				// A read that never started leaves the connection open.
+				s.conn.CloseNow()
+				return Event{}, ctx.Err()
+			}
+			return Event{}, s.ended(err)
+		}
+		var msg struct {
+			Method string `json:"method"`
+			Params Event  `json:"params"`
+		}
+		if json.Unmarshal(data, &msg) != nil || msg.Method != "event" {
+			continue
+		}
+		return msg.Params, nil
+	}
+}
+
+// ended describes why the stream ended.
+func (s *Stream) ended(err error) error {
+	var ce websocket.CloseError
+	switch {
+	case errors.As(err, &ce) && ce.Code == websocket.StatusNormalClosure:
+		return io.EOF
+	case errors.As(err, &ce):
+		reason := ce.Reason
+		if reason == "" {
+			reason = fmt.Sprintf("close code %d", ce.Code)
+		}
+		return rpc.Errorf(rpc.CodeUnavailable, "%s closed the event stream: %s", s.endpoint, reason)
+	default:
+		return rpc.Errorf(rpc.CodeUnavailable, "lost the event stream from %s: %v", s.endpoint, err)
+	}
+}
+
+// Close ends the stream.
+func (s *Stream) Close() error {
+	return s.conn.Close(websocket.StatusNormalClosure, "")
+}

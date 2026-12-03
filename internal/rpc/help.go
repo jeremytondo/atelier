@@ -166,42 +166,55 @@ func RenderMarkdown(c Catalog) string {
 	}
 
 	for _, m := range c.Methods {
-		fmt.Fprintf(&b, "\n### %s\n\n%s\n\n", m.Name, m.Summary)
-		if m.Description != "" {
-			fmt.Fprintf(&b, "%s\n\n", m.Description)
-		}
-		fmt.Fprintf(&b, "- Safety: `%s`\n", m.Safety)
-		switch {
-		case m.Capability == "":
-			b.WriteString("- Capability: none, always available\n")
-		case m.Available:
-			fmt.Fprintf(&b, "- Capability: `%s` (available)\n", m.Capability)
-		default:
-			fmt.Fprintf(&b, "- Capability: `%s` (not available here; calls fail with not_supported)\n", m.Capability)
-		}
-		if len(m.Notes) > 0 {
-			b.WriteString("\nNotes:\n\n")
-			for _, n := range m.Notes {
-				fmt.Fprintf(&b, "- %s\n", n)
-			}
-		}
-		fmt.Fprintf(&b, "\nParams schema:\n\n```json\n%s\n```\n", indent(m.Params))
-		fmt.Fprintf(&b, "\nResult schema:\n\n```json\n%s\n```\n", indent(m.Result))
-		for _, ex := range m.Examples {
-			title := ex.Title
-			if title == "" {
-				title = "Example"
-			}
-			req, _ := json.Marshal(Request{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: m.Name, Params: ex.Params})
-			fmt.Fprintf(&b, "\n%s:\n\n```json\n%s\n", title, req)
-			if len(ex.Result) > 0 {
-				resp, _ := json.Marshal(Response{JSONRPC: "2.0", ID: json.RawMessage("1"), Result: ex.Result})
-				fmt.Fprintf(&b, "%s\n", resp)
-			}
-			b.WriteString("```\n")
-		}
+		b.WriteString("\n")
+		writeMethod(&b, m)
 	}
 	return b.String()
+}
+
+// RenderMethodMarkdown renders one method as RenderMarkdown does, for
+// `atelier api describe`.
+func RenderMethodMarkdown(m MethodDoc) string {
+	var b strings.Builder
+	writeMethod(&b, m)
+	return b.String()
+}
+
+func writeMethod(b *strings.Builder, m MethodDoc) {
+	fmt.Fprintf(b, "### %s\n\n%s\n\n", m.Name, m.Summary)
+	if m.Description != "" {
+		fmt.Fprintf(b, "%s\n\n", m.Description)
+	}
+	fmt.Fprintf(b, "- Safety: `%s`\n", m.Safety)
+	switch {
+	case m.Capability == "":
+		b.WriteString("- Capability: none, always available\n")
+	case m.Available:
+		fmt.Fprintf(b, "- Capability: `%s` (available)\n", m.Capability)
+	default:
+		fmt.Fprintf(b, "- Capability: `%s` (not available here; calls fail with not_supported)\n", m.Capability)
+	}
+	if len(m.Notes) > 0 {
+		b.WriteString("\nNotes:\n\n")
+		for _, n := range m.Notes {
+			fmt.Fprintf(b, "- %s\n", n)
+		}
+	}
+	fmt.Fprintf(b, "\nParams schema:\n\n```json\n%s\n```\n", indent(m.Params))
+	fmt.Fprintf(b, "\nResult schema:\n\n```json\n%s\n```\n", indent(m.Result))
+	for _, ex := range m.Examples {
+		title := ex.Title
+		if title == "" {
+			title = "Example"
+		}
+		req, _ := json.Marshal(Request{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: m.Name, Params: ex.Params})
+		fmt.Fprintf(b, "\n%s:\n\n```json\n%s\n", title, req)
+		if len(ex.Result) > 0 {
+			resp, _ := json.Marshal(Response{JSONRPC: "2.0", ID: json.RawMessage("1"), Result: ex.Result})
+			fmt.Fprintf(b, "%s\n", resp)
+		}
+		b.WriteString("```\n")
+	}
 }
 
 func indent(v any) string {
