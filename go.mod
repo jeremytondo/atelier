@@ -3,6 +3,7 @@ module github.com/jeremytondo/atelier
 go 1.26.7
 
 require (
+	github.com/coder/websocket v1.8.15
 	github.com/google/go-cmp v0.7.0
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/sys v0.49.0
