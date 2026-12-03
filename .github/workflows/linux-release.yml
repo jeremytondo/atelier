@@ -73,7 +73,7 @@ jobs:
           sudo podman build \
             --build-arg VERSION="dev-${GITHUB_SHA:0:12}" \
             --build-arg REVISION="$GITHUB_SHA" \
-            --file linux/Containerfile --tag "$IMAGE:dev" linux
+            --file os/Containerfile --tag "$IMAGE:dev" os
           sudo podman push "$IMAGE:dev"
 
       - name: Free disk space for the qcow2 build
@@ -150,7 +150,7 @@ jobs:
             sudo podman build \
               --build-arg VERSION="$VERSION" \
               --build-arg REVISION="$GITHUB_SHA" \
-              --file linux/Containerfile --tag "$IMAGE:$VERSION" linux
+              --file os/Containerfile --tag "$IMAGE:$VERSION" os
             echo "PUSH_IMAGE=true" >>"$GITHUB_ENV"
           fi
 
@@ -194,7 +194,7 @@ jobs:
           # device. It installs :stable from the registry, so it doesn't need
           # this release's image.
           iso="atelier-linux-installer-$VERSION.iso"
-          sudo linux/scripts/installer --output "output/$iso"
+          sudo os/scripts/installer --output "output/$iso"
           cd output
           size=$(stat -c %s "$iso")
           percent=$((size * 100 / MAX_ASSET_BYTES))
@@ -228,7 +228,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          base=$(sed -n 's/^FROM //p' linux/Containerfile | head -n1)
+          base=$(sed -n 's/^FROM //p' os/Containerfile | head -n1)
           digest=$(sudo skopeo inspect --format '{{.Digest}}' "docker://$IMAGE:$VERSION")
           changes="First release."
           if [ -n "$PREVIOUS" ]; then

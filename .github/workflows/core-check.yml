@@ -7,13 +7,21 @@ name: Core check
 on:
   pull_request:
     paths:
-      - core/**
+      - cmd/**
+      - internal/**
+      - go.mod
+      - go.sum
+      - install.sh
       - mise.toml
       - .github/workflows/core-check.yml
   push:
     branches: [main]
     paths:
-      - core/**
+      - cmd/**
+      - internal/**
+      - go.mod
+      - go.sum
+      - install.sh
       - mise.toml
       - .github/workflows/core-check.yml
 
@@ -35,7 +43,6 @@ jobs:
       - run: mise run core:test
       - run: mise run core:build
       - name: Check formatting
-        working-directory: core
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
@@ -44,4 +51,4 @@ jobs:
           fi
       - name: Lint install.sh
         if: runner.os == 'Linux'
-        run: shellcheck --shell=sh core/install.sh
+        run: shellcheck --shell=sh install.sh
