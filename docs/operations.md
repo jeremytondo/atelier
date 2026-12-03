@@ -173,6 +173,12 @@ A local client, such as `Atelier.app`, can offer its own namespace of methods (`
 
 While the provider is connected, its methods are in `help.all`, `/api/help` and `/llms.txt`, gated by a capability named after the namespace, which `server.status` lists. A call to one, from either socket with its usual admission (so a peer may call `mac.notify` over Tailscale, or `atelier fleet call mac mac.notify`), is checked against the method's params schema, which is always closed, then sent to the provider as a request with an id such as `fwd_42`; the provider's result or error is the call's. A provider answers at most 16 calls at once, with 64 more queued; past that calls fail with `unavailable` (7), and a call not answered within 30 seconds, or its caller's deadline, fails with `timeout` (6). The provider's own calls over its connection are limited to 16 in flight; past that they fail with `unavailable` rather than wait, so its answers keep being read. When the provider calls `provider.unregister` or disconnects, its methods and capability go and its unanswered calls fail with `unavailable`. The server publishes `provider.registered` and `provider.unregistered` (with `reason`: `unregistered` or `disconnected`) events, and logs both.
 
+On a Mac, `Atelier.app` is that provider: while it runs it registers `mac.*` (`mac.notify`, `mac.app.open`, `mac.space.list`, `mac.space.focus`, `mac.window.list`, `mac.window.focus`), and it reconnects with backoff when the server isn't running or restarts, so `mac` is in `atelier status --json`'s `capabilities` exactly while the app runs and is connected. [`mac/README.md`](../mac/README.md#the-mac-provider) describes the methods, the notification permission, and the app's logs. To check it from a peer:
+
+```sh
+atelier -H <mac> api call mac.notify '{"title":"Test"}'
+```
+
 ## Cross-host smoke check
 
 This proves one machine reaches another's server through Tailscale Serve. It needs:

@@ -1,0 +1,13 @@
+{
+  "request": {
+    "jsonrpc": "2.0",
+    "id": "fwd_1",
+    "method": "mac.notify",
+    "params": { "title": "ws1 build done", "body": "All 42 tests passed" }
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "id": "fwd_1",
+    "result": { "delivered": true }
+  }
+}

@@ -1,0 +1,119 @@
+import Client
+import Foundation
+import MacOS
+import ServerLink
+
+/// Everything Atelier knows and does, with nothing visible: the root the app
+/// makes once, holding one subject per group of commands. Its interface and
+/// the `atelier-mac` command both work through it, so `atelier.windows.select(2)`
+/// here is `atelier-mac windows select 2` in the terminal, and a key bound to
+/// `windows select 2` in the configuration.
+public struct Atelier: Sendable {
+  public let windows: Windows
+  public let spaces: Spaces
+  public let desktops: Desktops
+  public let holds: Holds
+  public let permissions: Permissions
+  public let login: Login
+  public let config: Config
+  public let quickApps: QuickApps
+  public let leader: Leader
+  public let notices: Notices
+  let runner: CommandRunner
+  /// The link to the Atelier server, in the one running app only.
+  let serverLink: ServerLink?
+
+  /// `stateFolder` is where the window lists are kept between runs; without
+  /// one they are not kept. `configFile` is the user's file; without one the
+  /// defaults are all there is. `serverLink` is stopped before quitting.
+  package init(
+    mac: any Mac, stateFolder: URL? = nil, configFile: URL? = nil, patience: Patience = Patience(),
+    serverLink: ServerLink? = nil
+  ) {
+    self.serverLink = serverLink
+    let workspace = Workspace(mac: mac, stateFolder: stateFolder, patience: patience)
+    let store = ConfigStore(mac: mac, file: configFile)
+    windows = Windows(workspace: workspace)
+    spaces = Spaces(workspace: workspace)
+    holds = Holds(mac: mac, config: store)
+    desktops = Desktops(workspace: workspace)
+    permissions = Permissions(mac: mac)
+    login = Login(mac: mac, stateFolder: stateFolder)
+    config = Config(store: store, installation: Task { await store.start() })
+    notices = Notices()
+    quickApps = QuickApps(workspace: workspace, config: store)
+    runner = CommandRunner(
+      mac: mac, workspace: workspace, windows: windows, spaces: spaces, desktops: desktops,
+      config: config, notices: notices,
+      quickApps: quickApps)
+    leader = Leader(
+      session: LeaderSession(mac: mac, workspace: workspace, store: store, runner: runner))
+    Task { await workspace.watch() }
+    let atelier = self
+    Task {
+      // Each press on its own, so one during a slow command is refused as
+      // busy rather than run later against another Desktop.
+      for await chord in mac.hotKeyPresses() { Task { await atelier.pressed(chord) } }
+    }
+  }
+
+  /// For now `config-next.toml`, since `config.toml` may still hold a file in
+  /// the format of an earlier draft; it becomes `config.toml` once that is
+  /// dealt with.
+  static let configFileName = "config-next.toml"
+
+  /// Atelier on the real Mac, answering the `atelier-mac` command from now on.
+  /// Throws `Server.StartError.alreadyRunning` when another Atelier has the job.
+  /// `ATELIER_CONFIG` in the environment names another file, for trying a
+  /// configuration without touching one's own.
+  public static func live() throws -> Atelier {
+    let configFile =
+      ProcessInfo.processInfo.environment["ATELIER_CONFIG"].map { URL(filePath: $0) }
+      ?? FileManager.default.homeDirectoryForCurrentUser.appending(
+        path: ".config/atelier/\(configFileName)")
+    let mac = try LiveMac()
+    let link = ServerLink()
+    let atelier = Atelier(
+      mac: mac,
+      stateFolder: URL(filePath: Socket.defaultPath).deletingLastPathComponent(),
+      configFile: configFile, serverLink: link)
+    try Server.start {
+      await atelier.reply(to: $0)
+    } afterReply: { request, reply, delivered in
+      guard reply.ok, Command(name: request.name, arguments: request.arguments) == .quit else {
+        return
+      }
+      // Asked to quit and agreed. With the answer delivered, now is the time.
+      // An asker that never heard back will say Atelier could not be asked,
+      // and must find it still running, so closing is taken back.
+      if delivered { mac.terminate() } else { Task { await atelier.runner.reopen() } }
+    }
+    // Only the one running Atelier has a first launch.
+    atelier.login.begin()
+    // And only it offers mac.* to the Atelier server, for as long as it runs.
+    // The server forgets the namespace when a connection ends, so each one
+    // registers it again.
+    let provider = MacProvider(atelier: atelier, notifier: LiveNotifier())
+    link.start { method, params in
+      await provider.answer(method, params)
+    } onConnect: { link in
+      _ = try await link.call("provider.register", params: MacProvider.registration)
+    }
+    return atelier
+  }
+
+  /// A global shortcut was pressed: its command runs, or the leader opens,
+  /// and a failure is a notice.
+  private func pressed(_ chord: Chord) async {
+    let current = await config.store.current
+    do {
+      if chord == current.leader.chord {
+        _ = try await leader.open()
+      } else if let command = current.global[chord] {
+        _ = try await perform(command)
+      }
+    } catch {
+      notices.post(error.message)
+    }
+  }
+}

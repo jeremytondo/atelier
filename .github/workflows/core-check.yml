@@ -13,6 +13,8 @@ on:
       - go.sum
       - install.sh
       - mise.toml
+      - mac/Sources/AtelierKit/Provider/provider-register.json
+      - mac/Tests/Fixtures/**
       - .github/workflows/core-check.yml
   push:
     branches: [main]
@@ -23,6 +25,8 @@ on:
       - go.sum
       - install.sh
       - mise.toml
+      - mac/Sources/AtelierKit/Provider/provider-register.json
+      - mac/Tests/Fixtures/**
       - .github/workflows/core-check.yml
 
 permissions:
