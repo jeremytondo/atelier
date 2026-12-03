@@ -1,0 +1,93 @@
+{
+  "go": {
+    "name": "go",
+    "requested": "1.26.7",
+    "current": "1.26.7",
+    "bump": "1.27.4",
+    "latest": "1.27.4",
+    "source": {
+      "type": "mise.toml",
+      "path": "/home/me/src/atelier/mise.toml"
+    }
+  },
+  "http:rex": {
+    "name": "http:rex",
+    "requested": "latest",
+    "current": "0.1.0.2714+165f3ad2b40cf9a11299bd2351530017b275a08b",
+    "bump": null,
+    "latest": "1.0.0.2912+23a3421c71bd8ed580475e0b5cc28a313b0c4d9a",
+    "source": {
+      "type": "mise.toml",
+      "path": "/home/me/.config/mise/config.workstation.toml"
+    }
+  },
+  "neovim": {
+    "name": "neovim",
+    "requested": "latest",
+    "current": "0.12.6",
+    "bump": null,
+    "latest": "0.12.7",
+    "source": {
+      "type": "mise.toml",
+      "path": "/home/me/.config/mise/config.toml"
+    }
+  },
+  "node": {
+    "name": "node",
+    "requested": "lts",
+    "current": "26.13.1",
+    "bump": null,
+    "latest": "26.14.0",
+    "source": {
+      "type": "mise.toml",
+      "path": "/home/me/.config/mise/config.toml"
+    }
+  },
+  "claude": {
+    "name": "claude",
+    "requested": "latest",
+    "current": "2.1.332",
+    "bump": null,
+    "latest": "2.1.334",
+    "release_url": "https://github.com/anthropics/claude-code/releases/tag/v2.1.334",
+    "source": {
+      "type": "mise.toml",
+      "path": "/home/me/.config/mise/config.toml"
+    }
+  },
+  "codex": {
+    "name": "codex",
+    "requested": "latest",
+    "current": "0.172.0",
+    "bump": null,
+    "latest": "0.173.0",
+    "release_url": "https://github.com/openai/codex/releases/tag/rust-v0.173.0",
+    "source": {
+      "type": "mise.toml",
+      "path": "/home/me/.config/mise/config.toml"
+    }
+  },
+  "agy": {
+    "name": "agy",
+    "requested": "latest",
+    "current": "1.5.19",
+    "bump": null,
+    "latest": "1.5.22",
+    "release_url": "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.22",
+    "source": {
+      "type": "mise.toml",
+      "path": "/home/me/.config/mise/config.toml"
+    }
+  },
+  "npm:skills": {
+    "name": "npm:skills",
+    "requested": "latest",
+    "current": "1.9.1",
+    "bump": null,
+    "latest": "1.10.0",
+    "source": {
+      "type": "mise.toml",
+      "path": "/home/me/.config/mise/config.toml"
+    }
+  }
+}

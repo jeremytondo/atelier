@@ -9,6 +9,7 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/host"
+	"github.com/jeremytondo/atelier/internal/miseapi"
 	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
@@ -89,6 +90,7 @@ SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 				return err
 			}
 			osapi.Register(srv, osapi.Config{})
+			miseapi.Register(srv, miseapi.Config{})
 			if followFleet {
 				fleet.Register(srv, fleet.Config{})
 			}

@@ -81,6 +81,18 @@ That rule trusts every caller the server admits to change and reboot the machine
 
 Once an `os.*` op has started running bootc it can't be canceled: `op.cancel` fails with `refused` (5), since stopping bootc midway could leave the system broken, and sudo runs it as root, out of the server's reach. A server that shuts down meanwhile doesn't wait for it; bootc carries on and finishes on its own.
 
+## Tools over the API
+
+The server serves `mise.*`: `mise.status` lists the outdated tools, from `mise outdated --json`, and `mise.upgrade` runs `mise upgrade` as an op, streaming mise's output as `op.log` lines and ending on `op.event` with what it upgraded and what's still outdated. Both take optional `tools` (such as `["node", "go@1.27"]`) and `bump` (look past the configured range, and have the upgrade update the config). One upgrade runs at a time; another meanwhile fails with `unavailable` (7). `op.cancel` stops a running `mise upgrade`, which may leave a tool half-installed until the next upgrade.
+
+The `mise` capability is live while the server finds mise, in `~/.local/bin`, where its installer puts it, or else on the server's `PATH`; it looks again every 30 seconds, so a mise installed while the server runs is soon picked up. Without it, `mise.*` fails with `not_supported` (4). A systemd user service's `PATH` usually lacks `~/.local/bin`, which is why that's checked first; a mise installed anywhere else needs to be on the service's `PATH`. mise always runs with no input and `--cd` set to the server's user's home directory (omitted when `HOME` is unset or relative, in which case only the server's `PATH` is searched), so it reads the global config whatever directory the server started in; `mise.upgrade` adds `--yes`, so it never waits on a prompt.
+
+```sh
+atelier api call mise.status
+atelier api call mise.upgrade '{"tools":["node"]}'
+atelier op wait <op_id> --for 15m
+```
+
 ## Fleet
 
 `atelier server run` follows the tailnet's other Atelier servers for `fleet.*` (`--fleet=false` turns it off). Every 30 seconds it reads `tailscale status --json` and follows the online Linux and macOS peers owned by the same tailnet user as this machine, leaving out tagged machines and machines shared in from other tailnets. It keeps one `/ws` connection to each peer's `serve.sock`, at `https://<peer>.<tailnet>.ts.net:8443`: it hydrates the peer's snapshot with `server.status` and `host.status`, follows its `host.*`, `op.event`, `os.*`, `mise.*`, `service.*`, `rex.*` and `t3.*` events (not its ops' `op.log` lines), and checks it with `server.status` every 30 seconds, publishing a change to its capabilities or `api_revision` as `fleet.peer.updated`. A lost peer is marked `unreachable`, with `last_error`, and retried with exponential backoff up to a minute apart; a peer that comes back with a new `instance_id` is announced as `fleet.peer.restarted`. Peers' `fleet.*` events are never followed, so servers that follow each other can't echo them.
