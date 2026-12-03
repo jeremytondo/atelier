@@ -167,6 +167,8 @@ atelier fleet status ws1 --json
 atelier fleet call ws1 host.status
 ```
 
+`Atelier.app` shows the fleet in its menu from the Mac's own server: on each connection to `server.sock` it subscribes to `fleet.*` before it reads `fleet.status`, then follows the events, with no polling; see [The fleet in the menu](../mac/README.md#the-fleet-in-the-menu).
+
 ## Providers (`provider.*`)
 
 A local client, such as `Atelier.app`, can offer its own namespace of methods (`mac.*`): it connects to `server.sock`'s `GET /ws` and calls `provider.register` with the namespace and each method's `name`, `summary`, `safety` and JSON Schemas (`atelier api describe provider.register` has the full shape). Registration is local-only: over `serve.sock` it's `refused` (5), and over `POST /rpc` it's `not_supported` (4), as the provider answers calls over the same connection. A namespace is one snake_case segment that no built-in namespace, capability or other provider uses, and a connection provides one at a time.

@@ -19,6 +19,9 @@ public struct Atelier: Sendable {
   public let quickApps: QuickApps
   public let leader: Leader
   public let notices: Notices
+  /// The other Atelier servers on the tailnet, as the server on this Mac
+  /// follows them; without `serverLink`, never connected.
+  public let fleet: Fleet
   let runner: CommandRunner
   /// The link to the Atelier server, in the one running app only.
   let serverLink: ServerLink?
@@ -31,6 +34,7 @@ public struct Atelier: Sendable {
     serverLink: ServerLink? = nil
   ) {
     self.serverLink = serverLink
+    fleet = Fleet(link: serverLink)
     let workspace = Workspace(mac: mac, stateFolder: stateFolder, patience: patience)
     let store = ConfigStore(mac: mac, file: configFile)
     windows = Windows(workspace: workspace)
@@ -91,13 +95,19 @@ public struct Atelier: Sendable {
     // Only the one running Atelier has a first launch.
     atelier.login.begin()
     // And only it offers mac.* to the Atelier server, for as long as it runs.
-    // The server forgets the namespace when a connection ends, so each one
-    // registers it again.
+    // The server forgets the namespace and the fleet subscription when a
+    // connection ends, so each one registers and subscribes again.
     let provider = MacProvider(atelier: atelier, notifier: LiveNotifier())
     link.start { method, params in
       await provider.answer(method, params)
     } onConnect: { link in
       _ = try await link.call("provider.register", params: MacProvider.registration)
+      // Never throws: a server without a fleet still takes mac.* calls.
+      await atelier.fleet.connected()
+    } onNotification: { method, params in
+      atelier.fleet.received(method, params)
+    } onDisconnect: {
+      atelier.fleet.disconnected()
     }
     return atelier
   }

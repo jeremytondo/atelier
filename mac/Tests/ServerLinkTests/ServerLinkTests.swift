@@ -1,13 +1,15 @@
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @testable import ServerLink
 
 /// The link end to end, against a stand-in for the Atelier server's `/ws` on
 /// a Unix socket of its own: dialing, the handshake, a call of the link's own
-/// on connecting, a notification, forwarded calls answered concurrently, and
-/// connecting again after the server goes.
+/// on connecting, a notification, forwarded calls answered concurrently,
+/// word that the connection ended, connecting again after the server goes,
+/// and an ended connection's `onConnect` kept off the next one.
 @Suite struct EndToEndTests {
   @Test(.timeLimit(.minutes(1)))
   func theLinkRegistersAnswersAndReconnects() async throws {
@@ -25,7 +27,8 @@ import Testing
       },
       onNotification: { method, params in
         _ = eventSink.yield(["method": .string(method), "params": params ?? .null])
-      })
+      },
+      onDisconnect: { _ = eventSink.yield("disconnected") })
     defer { link.stop() }
 
     let (register, answers) = try await onThread { () throws -> (JSONValue, [JSONValue]) in
@@ -45,6 +48,9 @@ import Testing
     var received = events.makeAsyncIterator()
     let event = await received.next()
     #expect(event == ["method": "event", "params": ["topic": "x"]])
+    // The server hung up, after its notification.
+    let ended = await received.next()
+    #expect(ended == "disconnected")
     // The fast call was answered while the slow one still ran.
     #expect(answers.map { $0["id"] } == ["fwd_2", "fwd_1"])
     #expect(answers[1]["result"] == ["method": "slow", "params": ["n": 1]])
@@ -78,6 +84,72 @@ import Testing
     let methods = try await second
     #expect(methods == ["provider.register", "server.ping"])
     await #expect(throws: RPCError.self) { try await link.call("server.ping") }
+  }
+
+  /// The server hangs up right after the handshake, while `onConnect` still
+  /// runs: the link cancels it before `onDisconnect`, and a call it makes
+  /// once the next connection is up fails rather than reach that one.
+  @Test(.timeLimit(.minutes(1)))
+  func anEndedConnectionsOnConnectNeverReachesTheNext() async throws {
+    let server = try FakeServer()
+    defer { server.close() }
+    let (events, eventSink) = AsyncStream.makeStream(of: String.self)
+    let attempts = Mutex(0)
+    let parked = Mutex<CheckedContinuation<Void, Never>?>(nil)
+    let link = ServerLink(path: server.path)
+    link.start(
+      answer: { _, _ in .success(.null) },
+      onConnect: { link in
+        let attempt = attempts.withLock { count in
+          count += 1
+          return count
+        }
+        guard attempt == 1 else {
+          _ = eventSink.yield("connected again")
+          return
+        }
+        // Held until the test lets it go; a continuation, as cancelling
+        // does not end its wait.
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+          parked.withLock { $0 = continuation }
+          _ = eventSink.yield("setting up")
+        }
+        let outcome: String
+        do throws(RPCError) {
+          _ = try await link.call("stale")
+          outcome = "reached the server"
+        } catch {
+          outcome = error.code == .unavailable ? "unavailable" : error.message
+        }
+        _ = eventSink.yield("cancelled: \(Task.isCancelled), stale call: \(outcome)")
+      },
+      onDisconnect: { _ = eventSink.yield("disconnected") })
+    defer { link.stop() }
+
+    try await onThread { try server.accept().close() }
+    async let next = onThread { () throws -> JSONValue in
+      let peer = try server.accept()
+      defer { peer.close() }
+      let request = try peer.receive()
+      try peer.answer(request, with: ["pong": true])
+      return request
+    }
+    var received = events.makeAsyncIterator()
+    var seen: Set<String> = []
+    while !(seen.contains("setting up") && seen.contains("connected again")),
+      let event = await received.next()
+    {
+      seen.insert(event)
+    }
+    #expect(seen == ["setting up", "disconnected", "connected again"])
+
+    // The next connection is up; the first's onConnect goes on.
+    parked.withLock { $0 }?.resume()
+    let stale = await received.next()
+    #expect(stale == "cancelled: true, stale call: unavailable")
+    #expect(try await link.call("server.ping") == ["pong": true])
+    let request = try await next
+    #expect(request["method"] == "server.ping")
   }
 }
 
