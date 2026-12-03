@@ -1,0 +1,327 @@
+package rpc
+
+import (
+	"bytes"
+	"encoding"
+	"encoding/json"
+	"fmt"
+	"io"
+	"reflect"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Schema is the subset of JSON Schema the registry generates and enforces.
+// Its keys are JSON Schema keywords, so they keep JSON Schema's spelling.
+type Schema struct {
+	Type        string             `json:"type,omitempty"`
+	Format      string             `json:"format,omitempty"`
+	Description string             `json:"description,omitempty"`
+	Properties  map[string]*Schema `json:"properties,omitempty"`
+	Required    []string           `json:"required,omitempty"`
+	// AdditionalProperties is false for a struct, which rejects unknown
+	// fields, or the schema of a map's values.
+	AdditionalProperties any     `json:"additionalProperties,omitempty"`
+	Items                *Schema `json:"items,omitempty"`
+	// Nullable marks an array's items or a map's values as accepting null,
+	// as Go pointers do. It's OpenAPI's keyword, as Type holds one name.
+	Nullable bool `json:"nullable,omitempty"`
+}
+
+// JSONSchema describes Schema itself, which is recursive, wherever the
+// catalog includes one.
+func (Schema) JSONSchema() *Schema {
+	return &Schema{Type: "object", Description: "A JSON Schema."}
+}
+
+// UnmarshalJSON reads a schema back, such as one from a help.all response,
+// keeping additionalProperties as either false or a *Schema.
+func (s *Schema) UnmarshalJSON(data []byte) error {
+	type plain Schema
+	var aux struct {
+		plain
+		AdditionalProperties json.RawMessage `json:"additionalProperties,omitempty"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*s = Schema(aux.plain)
+	switch raw := bytes.TrimSpace(aux.AdditionalProperties); {
+	case len(raw) == 0:
+	case raw[0] == '{':
+		var extra Schema
+		if err := json.Unmarshal(raw, &extra); err != nil {
+			return err
+		}
+		s.AdditionalProperties = &extra
+	default:
+		var allowed bool
+		if err := json.Unmarshal(raw, &allowed); err != nil {
+			return err
+		}
+		if !allowed {
+			s.AdditionalProperties = false
+		}
+	}
+	return nil
+}
+
+// schemaProvider is implemented by types that describe their own schema
+// instead of having it generated from their fields.
+type schemaProvider interface{ JSONSchema() *Schema }
+
+var (
+	snakeCase       = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z0-9]+)*$`)
+	providerType    = reflect.TypeFor[schemaProvider]()
+	timeType        = reflect.TypeFor[time.Time]()
+	rawMessageType  = reflect.TypeFor[json.RawMessage]()
+	numberType      = reflect.TypeFor[json.Number]()
+	textMarshalType = reflect.TypeFor[encoding.TextMarshaler]()
+)
+
+// SchemaFor generates the schema of a Go type from its encoding/json shape.
+//
+// A struct becomes an object with additionalProperties false. Its properties
+// are named by their json tags, which must be snake_case; a field is required
+// unless its tag says omitempty or omitzero. A `doc:"..."` tag becomes the
+// property's description. It panics on a type JSON can't represent, a
+// recursive type, or a field name that isn't snake_case, since those are
+// programming errors found at registration.
+func SchemaFor[T any]() *Schema {
+	return schemaOf(reflect.TypeFor[T](), nil)
+}
+
+func schemaOf(t reflect.Type, seen []reflect.Type) *Schema {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if reflect.PointerTo(t).Implements(providerType) {
+		return reflect.New(t).Interface().(schemaProvider).JSONSchema()
+	}
+	switch t {
+	case timeType:
+		return &Schema{Type: "string", Format: "date-time"}
+	case rawMessageType:
+		return &Schema{}
+	case numberType:
+		return &Schema{Type: "number"}
+	}
+	// encoding/json writes these as strings, as it does []byte in base64.
+	if t.Kind() != reflect.Interface && (t.Implements(textMarshalType) || reflect.PointerTo(t).Implements(textMarshalType)) {
+		return &Schema{Type: "string"}
+	}
+	if t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 {
+		return &Schema{Type: "string", Format: "byte"}
+	}
+	if slices.Contains(seen, t) {
+		panic(fmt.Sprintf("rpc: recursive type %s needs a JSONSchema method", t))
+	}
+	seen = append(seen, t)
+
+	switch t.Kind() {
+	case reflect.Bool:
+		return &Schema{Type: "boolean"}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return &Schema{Type: "integer"}
+	case reflect.Float32, reflect.Float64:
+		return &Schema{Type: "number"}
+	case reflect.String:
+		return &Schema{Type: "string"}
+	case reflect.Interface:
+		return &Schema{}
+	case reflect.Slice, reflect.Array:
+		return &Schema{Type: "array", Items: elemSchema(t.Elem(), seen)}
+	case reflect.Map:
+		if t.Key().Kind() != reflect.String && !t.Key().Implements(textMarshalType) {
+			break
+		}
+		return &Schema{Type: "object", AdditionalProperties: elemSchema(t.Elem(), seen)}
+	case reflect.Struct:
+		s := &Schema{Type: "object", Properties: map[string]*Schema{}, AdditionalProperties: false}
+		addFields(s, t, seen)
+		if len(s.Properties) == 0 {
+			s.Properties = nil // as it reads back from JSON
+		}
+		return s
+	}
+	panic(fmt.Sprintf("rpc: type %s has no JSON schema", t))
+}
+
+// elemSchema is the schema of an array's items or a map's values, which may
+// be null if they're pointers.
+func elemSchema(t reflect.Type, seen []reflect.Type) *Schema {
+	s := schemaOf(t, seen)
+	if t.Kind() == reflect.Pointer && s.Type != "" {
+		c := *s
+		c.Nullable = true
+		s = &c
+	}
+	return s
+}
+
+// addFields adds a struct's fields to an object schema, flattening untagged
+// embedded structs the way encoding/json does. It refuses embedded pointers
+// to structs, which encoding/json can't always decode into.
+func addFields(s *Schema, t reflect.Type, seen []reflect.Type) {
+	for i := range t.NumField() {
+		f := t.Field(i)
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, opts, _ := strings.Cut(tag, ",")
+		if f.Anonymous && name == "" {
+			if f.Type.Kind() == reflect.Pointer && f.Type.Elem().Kind() == reflect.Struct {
+				panic(fmt.Sprintf("rpc: %s embeds pointer %s; embed the struct by value or give it a json name", t, f.Type))
+			}
+			if f.Type.Kind() == reflect.Struct {
+				if slices.Contains(seen, f.Type) {
+					panic(fmt.Sprintf("rpc: recursive type %s needs a JSONSchema method", f.Type))
+				}
+				addFields(s, f.Type, append(seen, f.Type))
+				continue
+			}
+		}
+		if !f.IsExported() {
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		if !snakeCase.MatchString(name) {
+			panic(fmt.Sprintf("rpc: field %s.%s is named %q; JSON names must be snake_case", t, f.Name, name))
+		}
+		if _, dup := s.Properties[name]; dup {
+			panic(fmt.Sprintf("rpc: %s has two fields named %q", t, name))
+		}
+		prop := schemaOf(f.Type, seen)
+		if doc := f.Tag.Get("doc"); doc != "" {
+			c := *prop
+			c.Description = doc
+			prop = &c
+		}
+		s.Properties[name] = prop
+		if !slices.Contains(strings.Split(opts, ","), "omitempty") && !slices.Contains(strings.Split(opts, ","), "omitzero") {
+			s.Required = append(s.Required, name)
+		}
+	}
+}
+
+// validate checks one JSON value against the schema: every object key must
+// be a property spelled exactly as the schema spells it (encoding/json alone
+// would match "Reboot" to "reboot"), every required property must be present
+// and not null, only optional properties and nullable or untyped values may
+// be null, and every value must have its schema's type and format. It returns
+// a bad_request error naming the offending field's path.
+func (s *Schema) validate(data []byte) *Error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return NewError(CodeBadRequest, "invalid JSON: "+err.Error())
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return NewError(CodeBadRequest, "invalid JSON: unexpected data after the value")
+	}
+	return s.check(v, "")
+}
+
+func (s *Schema) check(v any, path string) *Error {
+	at := "params"
+	if path != "" {
+		at = fmt.Sprintf("field %q", path)
+	}
+	if v == nil {
+		if s.Type == "" || s.Nullable {
+			return nil
+		}
+		return Errorf(CodeBadRequest, "%s must be %s %s, not null", at, article(s.Type), s.Type).WithField(path)
+	}
+	if s.Type != "" && !hasType(v, s.Type) {
+		return Errorf(CodeBadRequest, "%s must be %s %s", at, article(s.Type), s.Type).WithField(path)
+	}
+	switch v := v.(type) {
+	case string:
+		if s.Format == "date-time" {
+			if err := new(time.Time).UnmarshalText([]byte(v)); err != nil {
+				return Errorf(CodeBadRequest, "%s must be an RFC 3339 date-time", at).WithField(path)
+			}
+		}
+	case map[string]any:
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			field := joinPath(path, k)
+			prop, ok := s.Properties[k]
+			if !ok {
+				extra, isSchema := s.AdditionalProperties.(*Schema)
+				if !isSchema {
+					if s.AdditionalProperties == false {
+						return Errorf(CodeBadRequest, "unknown field %q", field).WithField(field)
+					}
+					continue
+				}
+				prop = extra
+			} else if v[k] == nil {
+				continue // an optional property may be null; required ones are checked below
+			}
+			if err := prop.check(v[k], field); err != nil {
+				return err
+			}
+		}
+		for _, k := range s.Required {
+			if v[k] == nil {
+				field := joinPath(path, k)
+				return Errorf(CodeBadRequest, "missing required field %q", field).WithField(field)
+			}
+		}
+	case []any:
+		if s.Items == nil {
+			return nil
+		}
+		for i, item := range v {
+			if err := s.Items.check(item, path+"["+strconv.Itoa(i)+"]"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func hasType(v any, typ string) bool {
+	switch v := v.(type) {
+	case map[string]any:
+		return typ == "object"
+	case []any:
+		return typ == "array"
+	case string:
+		return typ == "string"
+	case bool:
+		return typ == "boolean"
+	case json.Number:
+		return typ == "number" || typ == "integer" && !strings.ContainsAny(v.String(), ".eE")
+	}
+	return false
+}
+
+func joinPath(path, key string) string {
+	if path == "" {
+		return key
+	}
+	return path + "." + key
+}
+
+func article(typ string) string {
+	if typ == "object" || typ == "array" || typ == "integer" {
+		return "an"
+	}
+	return "a"
+}

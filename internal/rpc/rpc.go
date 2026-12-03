@@ -1,0 +1,403 @@
+// Package rpc is Atelier's self-describing JSON-RPC 2.0 method registry.
+//
+// One Registry drives everything about a method: dispatch, strict params
+// validation, capability gating, the JSON Schemas of its params and result,
+// and the catalog served by help.all, help.method and /llms.txt. Because all
+// of those read the same registered Method, they can't drift apart.
+//
+// The registry knows nothing about transports. A server decodes nothing
+// itself: it hands each request body to Handle, with a context that carries
+// whatever it knows about the call (the listener, the caller's identity),
+// which the CapabilityFunc and handlers can read back.
+package rpc
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// Safety says whether a method changes anything.
+type Safety string
+
+// Every method is one or the other.
+const (
+	ReadOnly Safety = "read_only"
+	Mutating Safety = "mutating"
+)
+
+// Spec documents a method. It's everything an agent needs to call the method
+// correctly, apart from the schemas, which come from the Go types.
+type Spec struct {
+	// Name is namespace.method in snake_case, such as "os.update".
+	Name string
+	// Summary is one line on what the method does.
+	Summary string
+	// Description says more, when one line isn't enough.
+	Description string
+	// Notes are caveats and conventions worth knowing before calling.
+	Notes []string
+	// Examples are sample calls. Their params and results are checked against
+	// the method's schemas at registration, so they can't go stale.
+	Examples []Example
+	Safety   Safety
+	// Capability must be live for the method to be callable; empty means the
+	// method is always available.
+	Capability string
+}
+
+// Example is a sample call. Params and Result are anything that marshals to
+// JSON, such as the method's own params and result types.
+type Example struct {
+	Title  string
+	Params any
+	Result any
+}
+
+// Method is a registered method. Register builds one from typed Go functions;
+// Add takes one directly, for methods whose schemas aren't Go types, such as
+// those a provider registers at runtime.
+type Method struct {
+	Spec
+	// Params and Result are the JSON Schemas of the params object and the
+	// result. Params must be an object schema.
+	Params *Schema
+	Result *Schema
+	// Handler runs the method. Its params have already been validated
+	// against the Params schema; whatever it returns is marshaled as the
+	// result.
+	Handler func(ctx context.Context, params json.RawMessage) (any, error)
+
+	examples []ExampleDoc
+}
+
+// Handler is a typed method implementation. It gets its params decoded.
+type Handler[P, R any] func(ctx context.Context, params P) (R, error)
+
+// CapabilityFunc reports whether a capability is live for the call in ctx,
+// so the set can change as integrations come and go, and differ by listener.
+type CapabilityFunc func(ctx context.Context, capability string) bool
+
+// Registry holds the methods a server offers. It's safe for concurrent use,
+// including adding and removing methods while calls are dispatched.
+type Registry struct {
+	hasCapability CapabilityFunc
+
+	mu      sync.RWMutex
+	methods map[string]*Method
+}
+
+// New returns a registry that checks capabilities with hasCapability, which
+// may be nil if only always-available methods will be registered. It comes
+// with help.all and help.method registered.
+func New(hasCapability CapabilityFunc) *Registry {
+	if hasCapability == nil {
+		hasCapability = func(context.Context, string) bool { return false }
+	}
+	r := &Registry{hasCapability: hasCapability, methods: map[string]*Method{}}
+	registerHelp(r)
+	return r
+}
+
+// Register adds a method implemented by a typed Go function. Its schemas are
+// generated from P and R (see SchemaFor); P must be a struct. It panics if
+// the method is invalid (see Add), as registration happens at startup.
+func Register[P, R any](r *Registry, spec Spec, h Handler[P, R]) {
+	if t := reflect.TypeFor[P](); t.Kind() != reflect.Struct {
+		panic(fmt.Sprintf("rpc: method %q: params type %s must be a struct", spec.Name, t))
+	}
+	m := Method{
+		Spec:   spec,
+		Params: SchemaFor[P](),
+		Result: SchemaFor[R](),
+		Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var params P
+			if err := decodeStrict(raw, &params); err != nil {
+				return nil, err
+			}
+			return h(ctx, params)
+		},
+	}
+	if err := r.Add(m); err != nil {
+		panic(err)
+	}
+}
+
+var methodName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`)
+
+// Add adds a method. It fails if the name is malformed or taken, the method
+// lacks a summary, safety tag, schema or handler, or an example doesn't match
+// the schemas.
+func (r *Registry) Add(m Method) error {
+	if err := m.prepare(); err != nil {
+		return fmt.Errorf("rpc: method %q: %w", m.Name, err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, taken := r.methods[m.Name]; taken {
+		return fmt.Errorf("rpc: method %q is already registered", m.Name)
+	}
+	r.methods[m.Name] = &m
+	return nil
+}
+
+// Remove removes a method, reporting whether it was registered.
+func (r *Registry) Remove(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.methods[name]
+	delete(r.methods, name)
+	return ok
+}
+
+func (m *Method) prepare() error {
+	switch {
+	case !methodName.MatchString(m.Name):
+		return errors.New("name must be namespace.method in snake_case")
+	case m.Summary == "":
+		return errors.New("summary is missing")
+	case m.Safety != ReadOnly && m.Safety != Mutating:
+		return fmt.Errorf("safety must be %q or %q", ReadOnly, Mutating)
+	case m.Params == nil || m.Params.Type != "object":
+		return errors.New("params schema must be an object")
+	case m.Result == nil:
+		return errors.New("result schema is missing")
+	case m.Handler == nil:
+		return errors.New("handler is missing")
+	}
+	m.Notes = slices.Clone(m.Notes)
+	m.examples = nil
+	for i, ex := range m.Examples {
+		doc := ExampleDoc{Title: ex.Title}
+		var err error
+		if doc.Params, err = marshalExample(ex.Params, m.Params); err != nil {
+			return fmt.Errorf("example %d params: %w", i, err)
+		}
+		if ex.Result != nil {
+			if doc.Result, err = marshalExample(ex.Result, m.Result); err != nil {
+				return fmt.Errorf("example %d result: %w", i, err)
+			}
+		}
+		m.examples = append(m.examples, doc)
+	}
+	return nil
+}
+
+func marshalExample(v any, s *Schema) (json.RawMessage, error) {
+	if v == nil {
+		v = struct{}{}
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.validate(data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// Request is a JSON-RPC 2.0 request. A request without an id is a
+// notification, which gets no response.
+type Request struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+// Response is a JSON-RPC 2.0 response: exactly one of Result and Error is
+// set.
+type Response struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *Error          `json:"error,omitempty"`
+}
+
+var null = json.RawMessage("null")
+
+// requestSchema checks a request's keys exactly, as encoding/json alone would
+// match "JSONRPC" to "jsonrpc".
+var requestSchema = &Schema{
+	Type: "object",
+	Properties: map[string]*Schema{
+		"jsonrpc": {Type: "string"},
+		"id":      {},
+		"method":  {Type: "string"},
+		"params":  {},
+	},
+	AdditionalProperties: false,
+}
+
+// Handle dispatches one JSON-RPC 2.0 request and returns its response, or nil
+// for a notification. Malformed JSON fails with -32700, a malformed request
+// with -32600, both with data.code bad_request. Batches aren't supported.
+func (r *Registry) Handle(ctx context.Context, body []byte) *Response {
+	req, err := parseRequest(body)
+	if err != nil {
+		return &Response{JSONRPC: "2.0", ID: null, Error: err}
+	}
+	result, callErr := r.Call(ctx, req.Method, req.Params)
+	if req.ID == nil {
+		return nil
+	}
+	resp := &Response{JSONRPC: "2.0", ID: req.ID}
+	if callErr != nil {
+		resp.Error = asError(callErr)
+	} else {
+		resp.Result = result
+	}
+	return resp
+}
+
+func parseRequest(body []byte) (*Request, *Error) {
+	if !json.Valid(body) {
+		e := NewError(CodeBadRequest, "parse error: the request isn't valid JSON")
+		e.Code = rpcParseError
+		return nil, e
+	}
+	invalid := func(format string, args ...any) *Error {
+		e := Errorf(CodeBadRequest, "invalid request: "+format, args...)
+		e.Code = rpcInvalidRequest
+		return e
+	}
+	body = bytes.TrimSpace(body)
+	if body[0] == '[' {
+		return nil, invalid("batch requests aren't supported")
+	}
+	if body[0] != '{' {
+		return nil, invalid("a request must be a JSON object")
+	}
+	if err := requestSchema.validate(body); err != nil {
+		return nil, invalid("%s", err.Message).WithField(err.Data.Field)
+	}
+	var req Request
+	if err := decodeStrict(body, &req); err != nil {
+		return nil, invalid("%s", err.Message).WithField(err.Data.Field)
+	}
+	if req.JSONRPC != "2.0" {
+		return nil, invalid(`"jsonrpc" must be "2.0"`).WithField("jsonrpc")
+	}
+	if req.Method == "" {
+		return nil, invalid(`"method" is missing`).WithField("method")
+	}
+	if id := bytes.TrimSpace(req.ID); len(id) > 0 && id[0] != '"' && id[0] != '-' && (id[0] < '0' || id[0] > '9') && !bytes.Equal(id, null) {
+		return nil, invalid(`"id" must be a string, a number or null`).WithField("id")
+	}
+	return &req, nil
+}
+
+// Call runs a method in process, with the same lookup, capability check and
+// validation as Handle. It returns the marshaled result, or an error that is
+// always an *Error.
+func (r *Registry) Call(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
+	r.mu.RLock()
+	m, ok := r.methods[method]
+	r.mu.RUnlock()
+	if !ok {
+		e := Errorf(CodeNotFound, "unknown method %q; see `atelier api list`", method)
+		e.Code = rpcMethodNotFound
+		return nil, e
+	}
+	if m.Capability != "" && !r.hasCapability(ctx, m.Capability) {
+		return nil, Errorf(CodeNotSupported, "%s needs capability %q, which isn't available here", method, m.Capability)
+	}
+
+	if p := bytes.TrimSpace(params); len(p) == 0 || bytes.Equal(p, null) {
+		params = json.RawMessage("{}")
+	}
+	if err := m.Params.validate(params); err != nil {
+		return nil, describeHint(err, method)
+	}
+	result, err := m.run(ctx, params)
+	if err != nil {
+		e := asError(err)
+		if e.Data.Code == CodeBadRequest {
+			e = describeHint(e, method)
+		}
+		return nil, e
+	}
+	data, merr := json.Marshal(result)
+	if merr != nil {
+		return nil, Errorf(CodeInternal, "encoding the result: %v", merr)
+	}
+	return data, nil
+}
+
+// run calls the handler, turning a panic into an internal error so one bad
+// method can't take the server down.
+func (m *Method) run(ctx context.Context, params json.RawMessage) (result any, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = Errorf(CodeInternal, "%s panicked: %v", m.Name, p)
+		}
+	}()
+	return m.Handler(ctx, params)
+}
+
+// describeHint points a bad_request at the method's description, so an agent
+// can correct the call in one turn.
+func describeHint(e *Error, method string) *Error {
+	hint := fmt.Sprintf("; see `atelier api describe %s`", method)
+	if strings.HasSuffix(e.Message, hint) {
+		return e
+	}
+	c := *e
+	c.Message += hint
+	return &c
+}
+
+// decodeStrict decodes one JSON value into v, rejecting unknown fields,
+// mismatched types and trailing data with bad_request errors that name the
+// field.
+func decodeStrict(data []byte, v any) *Error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) {
+			typ := jsonType(typeErr.Type)
+			return Errorf(CodeBadRequest, "field %q must be %s %s, not %s", typeErr.Field, article(typ), typ, typeErr.Value).WithField(typeErr.Field)
+		}
+		if name, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+			if unquoted, uerr := strconv.Unquote(name); uerr == nil {
+				name = unquoted
+			}
+			return Errorf(CodeBadRequest, "unknown field %q", name).WithField(name)
+		}
+		return Errorf(CodeBadRequest, "invalid JSON: %v", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return NewError(CodeBadRequest, "invalid JSON: unexpected data after the value")
+	}
+	return nil
+}
+
+// jsonType names the JSON Schema type a Go type decodes from, for messages
+// such as an overflowing integer's.
+func jsonType(t reflect.Type) string {
+	switch t.Kind() {
+	case reflect.Bool:
+		return "boolean"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return "integer"
+	case reflect.Float32, reflect.Float64:
+		return "number"
+	case reflect.String:
+		return "string"
+	case reflect.Slice, reflect.Array:
+		return "array"
+	}
+	return "object"
+}
