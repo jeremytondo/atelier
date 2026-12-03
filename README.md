@@ -37,6 +37,8 @@ So far it does these things:
 - `atelier status`, `whoami`, `api list|describe|call` and `events` talk to a server's API: this machine's, or a tailnet peer's with `-H`. `atelier skill setup|status|show` installs the guide agents use to drive them.
 - `atelier op list|get|logs|cancel|wait` follows the long-running ops a server runs, such as the API's `os.*` (`os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`), which change an Atelier for Linux machine through bootc; `op wait --for` waits with a deterministic exit code. See [OS updates over the API](docs/operations.md#os-updates-over-the-api).
 - `atelier fleet list|status|call` sees the tailnet's other Atelier servers through this one, from a warm cache, and forwards calls to them. See [Fleet](docs/operations.md#fleet).
+- `atelier service list|restart|logs` manages the user services Atelier manages, `atelier`, `rex` and `t3`, through systemd or launchd, over the API's `service.*`.
+- The API also serves `mise.*` (outdated tools, and upgrades as ops), `rex.*` (Rex's sessions and their OSC 7501 agent status, and focusing them) and `t3.*` (T3 Code's projects and threads, read-only). See [Tools, services, Rex and T3 Code over the API](docs/operations.md#tools-services-rex-and-t3-code-over-the-api), and `atelier api describe <method>`.
 
 Run `atelier --help` for the details.
 
@@ -82,16 +84,22 @@ Unlike on Linux, setup adds no SSH keys to `~/.ssh/authorized_keys`, since a Mac
 | `internal/host` | The machine the server runs on: its `host_id` and `host.status` |
 | `internal/op` | Long-running jobs as ops: `op.*`, their progress and log lines |
 | `internal/osapi` | `os.*`: an Atelier for Linux machine's system, over the API |
+| `internal/miseapi` | `mise.*`: the tools mise manages, over the API |
+| `internal/serviceapi` | `service.*`: the user services Atelier manages (`atelier`, `rex`, `t3`), over the API |
+| `internal/rexapi` | `rex.*`: Rex's sessions, windows and blocks, over the API |
+| `internal/t3api` | `t3.*`: T3 Code's projects and threads, over the API |
+| `internal/probe` | Capability checks, cached so slow dependencies are asked only now and then |
+| `internal/fanout` | Running a bounded number of calls at once |
 | `internal/fleet` | `fleet.*`: the tailnet's other Atelier servers, followed and called through this one |
 | `internal/socket` | Where the server's sockets live |
 | `internal/service` | Running the server as a systemd or launchd service, and its Tailscale Serve mapping |
 | `internal/setup` | Setting up a machine, step by step |
 | `internal/linux` | An Atelier for Linux machine's system: its versions, updates, channel and rollback |
-| `internal/integrations/` | The programs and services the core drives: `mise`, `gh`, `bootc`, `tailscale`, `xcode` (Apple's Command Line Tools), and GitHub's device login (`github`) |
+| `internal/integrations/` | The programs and services the core drives: `mise`, `gh`, `bootc`, `tailscale`, `rex` (Rex's control API), `t3` (T3 Code's local server), `xcode` (Apple's Command Line Tools), and GitHub's device login (`github`) |
 | `internal/command` | Running external programs |
 | `internal/system` | The machine the core runs on |
 | `internal/version` | The build's version |
-| `internal/testutil` | Helpers shared by tests |
+| `internal/testutil` | Helpers shared by tests: a test server (`testserver`) and calling it (`testclient`) |
 | `install.sh` | Sets up a Mac: installs mise and the core, then runs `atelier setup` |
 
 The logic lives in packages that know nothing about flags or terminal output. [docs/architecture.md](docs/architecture.md) describes how the parts fit together.

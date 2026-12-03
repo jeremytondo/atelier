@@ -201,7 +201,8 @@ type capability struct {
 // AddCapability adds a capability whose probe reports whether it's live for
 // the call in ctx. It gates the methods that need it and is listed in
 // server.status and server.whoami while live. Adding a name again replaces
-// its probe. Probes must be quick: every gated call and status runs them.
+// its probe. Probes must be quick, and return once ctx is done: every gated
+// call runs its own, and server.status and server.whoami run them all.
 func (s *Server) AddCapability(name string, probe func(ctx context.Context) bool) {
 	s.capMu.Lock()
 	defer s.capMu.Unlock()
@@ -225,15 +226,45 @@ func (s *Server) hasCapability(ctx context.Context, name string) bool {
 	return probe != nil && probe(ctx)
 }
 
+// probeWait bounds how long listing the capabilities waits for their
+// probes; one that hasn't answered by then isn't listed.
+var probeWait = 5 * time.Second
+
 // capabilities are the capabilities live for the call in ctx, in the order
-// they were added.
+// they were added. Their probes run at once, so listing them takes as long
+// as the slowest, up to probeWait or ctx's deadline.
 func (s *Server) capabilities(ctx context.Context) []string {
 	s.capMu.RLock()
 	caps := slices.Clone(s.caps)
 	s.capMu.RUnlock()
+	ctx, cancel := context.WithTimeout(ctx, probeWait)
+	defer cancel()
+	// answers is buffered, so a probe answering late never blocks.
+	answers := make(chan int, len(caps))
+	for i, c := range caps {
+		go func() {
+			if c.probe(ctx) {
+				answers <- i
+			} else {
+				answers <- -1
+			}
+		}()
+	}
+	isLive := make([]bool, len(caps))
+wait:
+	for range caps {
+		select {
+		case i := <-answers:
+			if i >= 0 {
+				isLive[i] = true
+			}
+		case <-ctx.Done():
+			break wait
+		}
+	}
 	live := []string{}
-	for _, c := range caps {
-		if c.probe(ctx) {
+	for i, c := range caps {
+		if isLive[i] {
 			live = append(live, c.name)
 		}
 	}

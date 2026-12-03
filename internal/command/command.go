@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Streams are what a program shares with the user.
@@ -25,14 +26,23 @@ type Streams struct {
 	Env []string
 }
 
-// Run runs a program on the streams.
+// waitDelay is how long a program ctx killed has to close its output, so a
+// child it left holding it can't keep Run or Output waiting.
+const waitDelay = time.Second
+
+// Run runs a program on the streams. When ctx ends it first, its error
+// wraps ctx's, so a deadline reads as a timeout.
 func (s Streams) Run(ctx context.Context, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = s.Stdin, s.Stdout, s.Stderr
+	cmd.WaitDelay = waitDelay
 	if len(s.Env) > 0 {
 		cmd.Env = append(cmd.Environ(), s.Env...)
 	}
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("%s: %w", describe(name, args), ctx.Err())
+		}
 		return fmt.Errorf("%s: %w", describe(name, args), err)
 	}
 	return nil
@@ -45,11 +55,16 @@ func (s Streams) WithStdin(stdin io.Reader) Streams {
 }
 
 // Output runs a program with no input and returns what it prints, trimmed.
+// When ctx ends it first, its error wraps ctx's, as Run's does.
 func Output(ctx context.Context, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.WaitDelay = waitDelay
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("%s: %w", describe(name, args), ctx.Err())
+		}
 		if detail := strings.TrimSpace(stderr.String()); detail != "" {
 			return "", fmt.Errorf("%s: %s", describe(name, args), detail)
 		}

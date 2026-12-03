@@ -54,7 +54,7 @@ func newServiceListCmd(g *globalFlags) *cobra.Command {
 				if s.PID != 0 {
 					pid = strconv.Itoa(s.PID)
 				}
-				if s.Since != nil {
+				if !s.Since.IsZero() {
 					since = s.Since.Local().Format(time.DateTime)
 				}
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, s.Unit, s.State, pid, since, s.Error)

@@ -72,7 +72,7 @@ func (c ErrorCode) rpcCode() int {
 
 // Error is a JSON-RPC 2.0 error object. Handlers return one, through
 // NewError or Errorf, to fail with a specific code; any other error a handler
-// returns becomes CodeInternal, or CodeTimeout for a context deadline.
+// returns becomes what AsError makes of it.
 type Error struct {
 	Code    int       `json:"code"`
 	Message string    `json:"message"`
@@ -109,7 +109,9 @@ func (e *Error) Error() string {
 }
 
 // AsError turns any error into a wire error: an *Error as is, a context
-// deadline as CodeTimeout, and anything else as CodeInternal.
+// deadline as CodeTimeout, a canceled context, which the server's shutdown
+// or the caller going away causes, as CodeUnavailable, and anything else as
+// CodeInternal.
 func AsError(err error) *Error {
 	var rpcErr *Error
 	switch {
@@ -120,6 +122,8 @@ func AsError(err error) *Error {
 		return rpcErr
 	case errors.Is(err, context.DeadlineExceeded):
 		return NewError(CodeTimeout, err.Error())
+	case errors.Is(err, context.Canceled):
+		return NewError(CodeUnavailable, "the request was canceled, or the server is shutting down: "+err.Error())
 	default:
 		return NewError(CodeInternal, err.Error())
 	}

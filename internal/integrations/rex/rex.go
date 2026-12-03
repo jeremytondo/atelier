@@ -42,12 +42,11 @@ type Error struct {
 
 func (e *Error) Error() string { return fmt.Sprintf("rex: %s (%s)", e.Message, e.Code) }
 
-// Find returns rex on PATH, or else in ~/.local/bin or mise's shims, which
-// a service's PATH usually lacks.
+// Find returns rex from where it's installed for the user, ~/.local/bin or
+// else mise's shims, and only then from PATH: a fixed install location
+// can't be shadowed by whatever directory comes first on the server's PATH,
+// which a service's PATH usually lacks anyway.
 func Find(home string) (string, error) {
-	if path, err := exec.LookPath("rex"); err == nil {
-		return path, nil
-	}
 	if home != "" {
 		for _, dir := range []string{
 			filepath.Join(home, ".local", "bin"),
@@ -58,6 +57,9 @@ func Find(home string) (string, error) {
 				return path, nil
 			}
 		}
+	}
+	if path, err := exec.LookPath("rex"); err == nil {
+		return path, nil
 	}
 	return "", ErrNotInstalled
 }

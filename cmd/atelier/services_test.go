@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -34,6 +35,9 @@ func (f *fakeSystemd) Output(_ context.Context, name string, args ...string) (st
 	switch {
 	case unreadable && strings.Contains(call, " rex.service "):
 		return "", fmt.Errorf("%s: Failed to connect to bus", call)
+	case strings.HasPrefix(call, "systemctl --user show ") && strings.Contains(call, " atelier.service "):
+		// atelier's service runs this server.
+		return fmt.Sprintf("LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nMainPID=%d\nActiveEnterTimestamp=", os.Getpid()), nil
 	case strings.HasPrefix(call, "systemctl --user show "):
 		return "LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nMainPID=4242\nActiveEnterTimestamp=", nil
 	case call == "systemctl --user restart rex.service":

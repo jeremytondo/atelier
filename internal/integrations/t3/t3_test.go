@@ -9,8 +9,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -124,14 +127,22 @@ func withDescriptor(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// home is a T3 data directory whose server-runtime.json points at origin.
+// home is a T3 data directory whose server-runtime.json points at origin,
+// served by this process.
 func home(t *testing.T, origin string) string {
+	t.Helper()
+	return homeOf(t, origin, os.Getpid())
+}
+
+// homeOf is a T3 data directory whose server-runtime.json points at
+// origin, served by pid.
+func homeOf(t *testing.T, origin string, pid int) string {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "userdata"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	rt := fmt.Sprintf(`{"version":1,"pid":4242,"port":3773,"origin":%q,"startedAt":"2026-12-02T16:20:00.000Z","serviceManaged":true,"serverVersion":"0.1.14","ownerId":"00000000-0000-4000-8000-000000000000"}`, origin)
+	rt := fmt.Sprintf(`{"version":1,"pid":%d,"port":3773,"origin":%q,"startedAt":"2026-12-02T16:20:00.000Z","serviceManaged":true,"serverVersion":"0.1.14","ownerId":"00000000-0000-4000-8000-000000000000"}`, pid, origin)
 	if err := os.WriteFile(filepath.Join(dir, "userdata", "server-runtime.json"), []byte(rt), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +173,7 @@ func TestEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rt.PID != 4242 || !rt.ServiceManaged || !rt.StartedAt.Equal(time.Date(2026, 12, 2, 16, 20, 0, 0, time.UTC)) {
+	if rt.PID != os.Getpid() || !rt.ServiceManaged || !rt.StartedAt.Equal(time.Date(2026, 12, 2, 16, 20, 0, 0, time.UTC)) {
 		t.Errorf("runtime = %+v", rt)
 	}
 	if env.EnvironmentID != "2d7e9a1c-5b3f-4e8d-a6c4-1f0b9e8d7c6a" || env.Label != "ws1" || env.Platform.OS != "linux" || env.Platform.Arch != "x64" || env.ServerVersion != "0.1.14" {
@@ -382,6 +393,54 @@ func TestTokenOnlyToT3(t *testing.T) {
 	}
 	if len(auth) != 0 {
 		t.Errorf("sent the token to a server that isn't T3: %q", auth)
+	}
+}
+
+// TestTokenOnlyToOwnServer never sends the token to a server that answers
+// as T3 but isn't plainly the user's own: its runtime file's pid is gone or
+// another user's, or another user's socket listens on its port.
+func TestTokenOnlyToOwnServer(t *testing.T) {
+	gone := exec.Command("true")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct {
+		pid   int
+		owned func(int, *url.URL) error
+	}{
+		"a pid that's gone": {pid: gone.Process.Pid},
+		"no pid":            {pid: 0},
+		"another user's socket": {pid: os.Getpid(), owned: func(int, *url.URL) error {
+			return fmt.Errorf("%w: a socket listening on port 3773 belongs to uid 0, not 1000", t3.ErrNotOwned)
+		}},
+	}
+	// Pid 1 is usually root's, but not inside a user/pid namespace where it
+	// can be ours; only use it when it plainly belongs to someone else.
+	if pid1, err := os.Stat("/proc/1"); err == nil && pid1.Sys().(*syscall.Stat_t).Uid != uint32(os.Getuid()) {
+		cases["another user's pid"] = struct {
+			pid   int
+			owned func(int, *url.URL) error
+		}{pid: 1}
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeT3{}
+			f.t = t
+			srv := httptest.NewServer(f)
+			defer srv.Close()
+			c := &t3.Client{Home: homeOf(t, srv.URL, tc.pid), TokenFile: tokenFile(t, token, 0o600), Owned: tc.owned}
+			if s, err := c.Open(context.Background()); !errors.Is(err, t3.ErrNotOwned) {
+				if s != nil {
+					s.Close(context.Background())
+				}
+				t.Fatalf("Open = %v, want ErrNotOwned", err)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if !slices.Equal(f.requests, []string{"GET descriptor"}) {
+				t.Errorf("requests %q, want only the descriptor read, without the token", f.requests)
+			}
+		})
 	}
 }
 

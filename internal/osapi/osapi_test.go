@@ -20,6 +20,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
 
@@ -139,13 +140,7 @@ func start(t *testing.T, available func() bool, fake *fakeBootc) (*client.Client
 	t.Helper()
 	ts := testserver.Start(t)
 	osapi.Register(ts.Server, osapi.Config{Available: available, Runner: fake.runner})
-	target, err := client.Resolve(context.Background(), "unix://"+ts.Socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := client.New(target)
-	t.Cleanup(c.Close)
-	return c, ts
+	return testclient.New(t, ts), ts
 }
 
 func yes() bool { return true }
@@ -154,48 +149,6 @@ func yes() bool { return true }
 func running(t *testing.T, fake *fakeBootc) {
 	t.Helper()
 	testutil.WaitFor(t, 5*time.Second, func() bool { return len(fake.Calls()) > 0 })
-}
-
-func call(t *testing.T, c *client.Client, method, params string) (json.RawMessage, *rpc.Error) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	res, err := c.Call(ctx, method, json.RawMessage(params))
-	if err != nil {
-		var e *rpc.Error
-		if !errors.As(err, &e) {
-			t.Fatalf("%s: %v", method, err)
-		}
-		return nil, e
-	}
-	return res, nil
-}
-
-// startOp calls a method that starts an op, and returns its op_id.
-func startOp(t *testing.T, c *client.Client, method, params string) string {
-	t.Helper()
-	res, e := call(t, c, method, params)
-	if e != nil {
-		t.Fatalf("%s %s = %v", method, params, e)
-	}
-	var snap op.Snapshot
-	if err := json.Unmarshal(res, &snap); err != nil || snap.OpID == "" || snap.State != op.Running || snap.Kind != method {
-		t.Fatalf("%s returned %s, want a running op", method, res)
-	}
-	return snap.OpID
-}
-
-func wait(t *testing.T, c *client.Client, id string) op.Snapshot {
-	t.Helper()
-	res, e := call(t, c, "op.wait", `{"op_id":"`+id+`","timeout":"5s"}`)
-	if e != nil {
-		t.Fatal(e)
-	}
-	var w op.Waited
-	if err := json.Unmarshal(res, &w); err != nil || !w.Done {
-		t.Fatalf("op.wait = %s", res)
-	}
-	return w.Snapshot
 }
 
 const (
@@ -226,7 +179,7 @@ func TestCapabilityGating(t *testing.T) {
 			var probes atomic.Int32
 			c, _ := start(t, func() bool { probes.Add(1); return available }, fake)
 
-			res, e := call(t, c, "server.status", "")
+			res, e := testclient.Call(t, c, "server.status", "")
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -238,7 +191,7 @@ func TestCapabilityGating(t *testing.T) {
 			for _, m := range []struct{ method, params string }{
 				{"os.status", ""}, {"os.update", ""}, {"os.switch", `{"channel":"dev"}`}, {"os.rollback", ""}, {"os.reboot", ""},
 			} {
-				_, e := call(t, c, m.method, m.params)
+				_, e := testclient.Call(t, c, m.method, m.params)
 				if !available {
 					if e == nil || e.Data.Code != rpc.CodeNotSupported {
 						t.Errorf("%s without bootc = %v, want not_supported", m.method, e)
@@ -250,11 +203,11 @@ func TestCapabilityGating(t *testing.T) {
 				}
 				if m.method != "os.status" {
 					// Let the change finish before the next one starts.
-					res, _ := call(t, c, "op.list", `{"state":"running"}`)
+					res, _ := testclient.Call(t, c, "op.list", `{"state":"running"}`)
 					var l op.List
 					json.Unmarshal(res, &l)
 					for _, s := range l.Ops {
-						wait(t, c, s.OpID)
+						testclient.Wait(t, c, s.OpID)
 					}
 				}
 			}
@@ -272,7 +225,7 @@ func TestStatus(t *testing.T) {
 	fake := updatable()
 	fake.status = hostJSON("stable", "v0.9.2", "v0.9.3", true, "v0.9.1")
 	c, _ := start(t, yes, fake)
-	res, e := call(t, c, "os.status", "{}")
+	res, e := testclient.Call(t, c, "os.status", "{}")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -293,7 +246,7 @@ func TestUpdateStreamsAndNeverRebootsByDefault(t *testing.T) {
 	}
 	defer stream.Close()
 
-	id := startOp(t, c, "os.update", `{}`)
+	id := testclient.StartOp(t, c, "os.update", `{}`)
 	var logs []string
 	var done op.Event
 	for done.Kind != op.EventDone {
@@ -333,7 +286,7 @@ func TestUpdateStreamsAndNeverRebootsByDefault(t *testing.T) {
 func TestUpdateRebootsWhenAsked(t *testing.T) {
 	fake := updatable()
 	c, _ := start(t, yes, fake)
-	s := wait(t, c, startOp(t, c, "os.update", `{"reboot":true}`))
+	s := testclient.Wait(t, c, testclient.StartOp(t, c, "os.update", `{"reboot":true}`))
 	if s.State != op.Succeeded {
 		t.Fatalf("op = %+v", s)
 	}
@@ -351,7 +304,7 @@ func TestUpToDateNeverReboots(t *testing.T) {
 	fake := updatable()
 	fake.steps[downloadOnly] = step{}
 	c, _ := start(t, yes, fake)
-	s := wait(t, c, startOp(t, c, "os.update", `{"reboot":true}`))
+	s := testclient.Wait(t, c, testclient.StartOp(t, c, "os.update", `{"reboot":true}`))
 	var r osapi.Result
 	json.Unmarshal(s.Result, &r)
 	if s.State != op.Succeeded || r.Rebooting || r.RebootRequired {
@@ -397,7 +350,7 @@ func TestSwitchRollbackAndReboot(t *testing.T) {
 		t.Run(tt.method+tt.params, func(t *testing.T) {
 			fake := &fakeBootc{status: hostJSON("stable", "v0.9.2", "", false, "v0.9.1"), steps: tt.steps}
 			c, _ := start(t, yes, fake)
-			s := wait(t, c, startOp(t, c, tt.method, tt.params))
+			s := testclient.Wait(t, c, testclient.StartOp(t, c, tt.method, tt.params))
 			var r osapi.Result
 			json.Unmarshal(s.Result, &r)
 			if s.State != op.Succeeded || r.Rebooting != tt.rebooting {
@@ -423,7 +376,7 @@ func TestBadParams(t *testing.T) {
 		{"os.switch", `{"channel":"stabel"}`, "channel", "unknown channel \"stabel\": use stable, dev or a release such as v0.2.1; see `atelier api describe os.switch`"},
 		{"os.switch", `{"image":"quay.io/x:latest"}`, "image", ""},
 	} {
-		_, e := call(t, c, tt.method, tt.params)
+		_, e := testclient.Call(t, c, tt.method, tt.params)
 		if e == nil || e.Data.Code != rpc.CodeBadRequest || e.Data.Field != tt.field || tt.message != "" && e.Message != tt.message {
 			t.Errorf("%s %s = %+v, want bad_request on %q", tt.method, tt.params, e, tt.field)
 		}
@@ -440,7 +393,7 @@ func TestFailedCommandFailsTheOp(t *testing.T) {
 		err:    errors.New("sudo -n bootc upgrade --download-only: exit status 1: error: pulling image: connection refused"),
 	}
 	c, _ := start(t, yes, fake)
-	s := wait(t, c, startOp(t, c, "os.update", `{}`))
+	s := testclient.Wait(t, c, testclient.StartOp(t, c, "os.update", `{}`))
 	if s.State != op.Failed || s.Error == nil || !strings.Contains(s.Error.Message, "exit status 1: error: pulling image") {
 		t.Errorf("op = %s %+v, want failed with bootc's error", s.State, s.Error)
 	}
@@ -449,7 +402,7 @@ func TestFailedCommandFailsTheOp(t *testing.T) {
 	}
 	// A failed change frees the machine for the next.
 	fake.steps[downloadOnly] = step{}
-	if s := wait(t, c, startOp(t, c, "os.update", `{}`)); s.State != op.Succeeded {
+	if s := testclient.Wait(t, c, testclient.StartOp(t, c, "os.update", `{}`)); s.State != op.Succeeded {
 		t.Errorf("the next update = %s %+v", s.State, s.Error)
 	}
 }
@@ -459,12 +412,12 @@ func TestSudoPasswordRefuses(t *testing.T) {
 	fake.statusErr = errors.New("sudo -n bootc status --json: sudo: a password is required")
 	c, _ := start(t, yes, fake)
 	for _, m := range []string{"os.status", "os.update", "os.reboot"} {
-		_, e := call(t, c, m, "")
+		_, e := testclient.Call(t, c, m, "")
 		if e == nil || e.Data.Code != rpc.CodeRefused || !strings.Contains(e.Message, "without a password") {
 			t.Errorf("%s = %+v, want refused", m, e)
 		}
 	}
-	res, _ := call(t, c, "op.list", "")
+	res, _ := testclient.Call(t, c, "op.list", "")
 	if string(res) != `{"ops":[]}` {
 		t.Errorf("op.list = %s, want no op started", res)
 	}
@@ -473,7 +426,7 @@ func TestSudoPasswordRefuses(t *testing.T) {
 	fake = updatable()
 	fake.steps["sudo -n systemctl reboot"] = step{err: errors.New("sudo -n systemctl reboot: exit status 1: sudo: a password is required")}
 	c, _ = start(t, yes, fake)
-	s := wait(t, c, startOp(t, c, "os.reboot", ""))
+	s := testclient.Wait(t, c, testclient.StartOp(t, c, "os.reboot", ""))
 	if s.State != op.Failed || s.Error == nil || s.Error.Code != rpc.CodeRefused {
 		t.Errorf("os.reboot op = %s %+v, want failed as refused", s.State, s.Error)
 	}
@@ -486,11 +439,11 @@ func TestOneChangeAtATime(t *testing.T) {
 	s.block = release
 	fake.steps[downloadOnly] = s
 	c, _ := start(t, yes, fake)
-	id := startOp(t, c, "os.update", `{}`)
+	id := testclient.StartOp(t, c, "os.update", `{}`)
 	// The op has started once bootc runs.
 	running(t, fake)
 	statuses := fake.Statuses()
-	_, e := call(t, c, "os.rollback", `{}`)
+	_, e := testclient.Call(t, c, "os.rollback", `{}`)
 	if e == nil || e.Data.Code != rpc.CodeUnavailable || !strings.Contains(e.Message, id) {
 		t.Errorf("os.rollback during os.update = %+v, want unavailable naming %s", e, id)
 	}
@@ -498,7 +451,7 @@ func TestOneChangeAtATime(t *testing.T) {
 		t.Errorf("the refused os.rollback ran bootc status %d times", n-statuses)
 	}
 	close(release)
-	if s := wait(t, c, id); s.State != op.Succeeded {
+	if s := testclient.Wait(t, c, id); s.State != op.Succeeded {
 		t.Errorf("os.update = %s %+v", s.State, s.Error)
 	}
 }
@@ -556,7 +509,7 @@ func TestConcurrentChanges(t *testing.T) {
 		t.Errorf("bootc status ran %d times, want 2: the started call's and its job's", n)
 	}
 	close(release)
-	if s := wait(t, c, id); s.State != op.Succeeded {
+	if s := testclient.Wait(t, c, id); s.State != op.Succeeded {
 		t.Errorf("os.update = %s %+v", s.State, s.Error)
 	}
 }
@@ -587,7 +540,7 @@ func TestRebootResult(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := &fakeBootc{status: tt.status, steps: tt.steps}
 			c, _ := start(t, yes, fake)
-			s := wait(t, c, startOp(t, c, tt.method, tt.params))
+			s := testclient.Wait(t, c, testclient.StartOp(t, c, tt.method, tt.params))
 			if s.State != op.Succeeded || string(s.Result) != tt.want {
 				t.Errorf("op = %s %s %+v\nwant result %s", s.State, s.Result, s.Error, tt.want)
 			}
@@ -604,7 +557,7 @@ func TestSudoDenialRefuses(t *testing.T) {
 		fake := updatable()
 		fake.statusErr = errors.New("sudo -n bootc status --json: exit status 1: " + msg)
 		c, _ := start(t, yes, fake)
-		_, e := call(t, c, "os.status", "")
+		_, e := testclient.Call(t, c, "os.status", "")
 		if e == nil || e.Data.Code != rpc.CodeRefused || !strings.Contains(e.Message, "sudo without a password") {
 			t.Errorf("os.status with %q = %+v, want refused with the sudoers hint", msg, e)
 		}
@@ -621,9 +574,9 @@ func TestUncancelable(t *testing.T) {
 	s.block, s.stubborn = release, true
 	fake.steps[downloadOnly] = s
 	c, ts := start(t, yes, fake)
-	id := startOp(t, c, "os.update", `{}`)
+	id := testclient.StartOp(t, c, "os.update", `{}`)
 	running(t, fake)
-	if _, e := call(t, c, "op.cancel", `{"op_id":"`+id+`"}`); e == nil || e.Data.Code != rpc.CodeRefused {
+	if _, e := testclient.Call(t, c, "op.cancel", `{"op_id":"`+id+`"}`); e == nil || e.Data.Code != rpc.CodeRefused {
 		t.Errorf("op.cancel once bootc runs = %+v, want refused", e)
 	}
 
@@ -689,7 +642,7 @@ func TestSudoRules(t *testing.T) {
 	var ran []string
 	run := func(method, params string, fake *fakeBootc) {
 		c, _ := start(t, yes, fake)
-		wait(t, c, startOp(t, c, method, params))
+		testclient.Wait(t, c, testclient.StartOp(t, c, method, params))
 		ran = append(ran, fake.Calls()...)
 	}
 	run("os.update", `{}`, updatable())

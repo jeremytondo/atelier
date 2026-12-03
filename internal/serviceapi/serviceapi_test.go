@@ -20,6 +20,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/service"
 	"github.com/jeremytondo/atelier/internal/serviceapi"
 	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
 
@@ -111,16 +112,20 @@ func (f *fakeRunner) Run(ctx context.Context, stdout, _ io.Writer, name string, 
 	return ctx.Err()
 }
 
-// machine is a fake machine's services, all installed and running.
+// self is this process, which atelier's service runs on a fake machine.
+var self = os.Getpid()
+
+// machine is a fake machine's services, all installed and running, with
+// atelier's service running this server.
 func machine(platform service.Platform) *fakeRunner {
 	f := &fakeRunner{}
 	if platform == service.MacOS {
-		for label, pid := range map[string]int{"dev.atelier.server": 2210, "com.t3tools.t3code.service": 2300} {
+		for label, pid := range map[string]int{"dev.atelier.server": self, "com.t3tools.t3code.service": 2300} {
 			f.reply(printCall(label), fmt.Sprintf("gui/%d/%s = {\n\tstate = running\n\tpid = %d\n}", uid, label, pid), nil)
 		}
 		return f
 	}
-	for unit, pid := range map[string]int{"atelier.service": 2210, "rex.service": 13257, "t3code.service": 2300} {
+	for unit, pid := range map[string]int{"atelier.service": self, "rex.service": 13257, "t3code.service": 2300} {
 		f.reply(showCall(unit), fmt.Sprintf("LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nMainPID=%d\nActiveEnterTimestamp=Sun 2026-11-29 06:55:24 UTC", pid), nil)
 	}
 	return f
@@ -151,33 +156,13 @@ func startWith(t *testing.T, runner *fakeRunner, cfg serviceapi.Config) env {
 		cfg.T3Home = filepath.Join(home, ".t3")
 	}
 	serviceapi.Register(e.ts.Server, cfg)
-	target, err := client.Resolve(context.Background(), "unix://"+e.ts.Socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.c = client.New(target)
-	t.Cleanup(e.c.Close)
+	e.c = testclient.New(t, e.ts)
 	return e
-}
-
-func call(t *testing.T, c *client.Client, method, params string) (json.RawMessage, *rpc.Error) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	res, err := c.Call(ctx, method, json.RawMessage(params))
-	if err != nil {
-		var e *rpc.Error
-		if !errors.As(err, &e) {
-			t.Fatalf("%s: %v", method, err)
-		}
-		return nil, e
-	}
-	return res, nil
 }
 
 func mustCall[T any](t *testing.T, c *client.Client, method, params string) T {
 	t.Helper()
-	res, e := call(t, c, method, params)
+	res, e := testclient.Call(t, c, method, params)
 	if e != nil {
 		t.Fatalf("%s %s = %v", method, params, e)
 	}
@@ -186,24 +171,6 @@ func mustCall[T any](t *testing.T, c *client.Client, method, params string) T {
 		t.Fatalf("%s returned %s: %v", method, res, err)
 	}
 	return v
-}
-
-func startOp(t *testing.T, c *client.Client, method, params string) string {
-	t.Helper()
-	snap := mustCall[op.Snapshot](t, c, method, params)
-	if snap.OpID == "" || snap.State != op.Running || snap.Kind != method {
-		t.Fatalf("%s returned %+v, want a running op", method, snap)
-	}
-	return snap.OpID
-}
-
-func wait(t *testing.T, c *client.Client, id string) op.Snapshot {
-	t.Helper()
-	w := mustCall[op.Waited](t, c, "op.wait", `{"op_id":"`+id+`","timeout":"5s"}`)
-	if !w.Done {
-		t.Fatalf("op %s still running", id)
-	}
-	return w.Snapshot
 }
 
 func getLogs(t *testing.T, c *client.Client, id string) []string {
@@ -229,12 +196,12 @@ func TestList(t *testing.T) {
 	since := time.Date(2026, 11, 29, 6, 55, 24, 0, time.UTC)
 	want := map[service.Platform][]serviceapi.Service{
 		service.Linux: {
-			{Name: "atelier", Manager: "systemd", Unit: "atelier.service", State: "active", Active: true, Detail: "running, enabled", PID: 2210, Since: &since},
+			{Name: "atelier", Manager: "systemd", Unit: "atelier.service", State: "active", Active: true, Detail: "running, enabled", PID: self, Since: since},
 			{Name: "rex", Manager: "systemd", Unit: "rex.service", State: "failed", Detail: "enabled"},
 			{Name: "t3", Manager: "systemd", Unit: "t3code.service", State: "not-found", Detail: "dead"},
 		},
 		service.MacOS: {
-			{Name: "atelier", Manager: "launchd", Unit: "dev.atelier.server", State: "running", Active: true, Detail: "pid 2210", PID: 2210},
+			{Name: "atelier", Manager: "launchd", Unit: "dev.atelier.server", State: "running", Active: true, Detail: fmt.Sprintf("pid %d", self), PID: self},
 			{Name: "rex", Manager: "launchd", State: "unsupported", Error: "rex installs no launchd service on macOS: `rex server install` sets one up on Linux and Windows only"},
 			{Name: "t3", Manager: "launchd", Unit: "com.t3tools.t3code.service", State: "unknown", Error: "launchctl print: Bad request"},
 		},
@@ -254,11 +221,8 @@ func TestList(t *testing.T) {
 				t.Fatalf("service.list = %+v", got)
 			}
 			for i, w := range want[platform] {
-				g := got.Services[i]
-				sameSince := (g.Since == nil) == (w.Since == nil) && (g.Since == nil || g.Since.Equal(*w.Since))
-				g.Since, w.Since = nil, nil
-				if g != w || !sameSince {
-					t.Errorf("service %d = %+v (since %v), want %+v", i, got.Services[i], got.Services[i].Since, want[platform][i])
+				if g := got.Services[i]; !g.Since.Equal(w.Since) || g.Name != w.Name || g.Manager != w.Manager || g.Unit != w.Unit || g.State != w.State || g.Active != w.Active || g.Detail != w.Detail || g.PID != w.PID || g.Error != w.Error {
+					t.Errorf("service %d = %+v, want %+v", i, g, w)
 				}
 			}
 		})
@@ -274,19 +238,19 @@ func TestRestartSafety(t *testing.T) {
 			for _, name := range []string{"nginx", "rex.service", "t3code", "dev.atelier.server", "ATELIER", "", "../rex", "rex --now", "atelier.service"} {
 				params, _ := json.Marshal(map[string]string{"name": name})
 				for _, method := range []string{"service.restart", "service.logs"} {
-					_, err := call(t, e.c, method, string(params))
+					_, err := testclient.Call(t, e.c, method, string(params))
 					wantCode(t, err, rpc.CodeNotFound)
 					if err.Data.Field != "name" {
 						t.Errorf("%s %s: field %q, want name", method, params, err.Data.Field)
 					}
 				}
 			}
-			_, err := call(t, e.c, "service.restart", `{"name":"rex","now":true}`)
+			_, err := testclient.Call(t, e.c, "service.restart", `{"name":"rex","now":true}`)
 			wantCode(t, err, rpc.CodeBadRequest)
 			if platform == service.MacOS {
-				_, err := call(t, e.c, "service.restart", `{"name":"rex"}`)
+				_, err := testclient.Call(t, e.c, "service.restart", `{"name":"rex"}`)
 				wantCode(t, err, rpc.CodeNotSupported)
-				_, err = call(t, e.c, "service.logs", `{"name":"rex"}`)
+				_, err = testclient.Call(t, e.c, "service.logs", `{"name":"rex"}`)
 				wantCode(t, err, rpc.CodeNotSupported)
 			}
 			// Nothing ran but the capability check.
@@ -310,8 +274,8 @@ func TestRestart(t *testing.T) {
 			runner := machine(platform)
 			runner.reply(restart[platform], "", nil)
 			e := start(t, platform, runner, 0)
-			id := startOp(t, e.c, "service.restart", `{"name":"`+name[platform]+`"}`)
-			snap := wait(t, e.c, id)
+			id := testclient.StartOp(t, e.c, "service.restart", `{"name":"`+name[platform]+`"}`)
+			snap := testclient.Wait(t, e.c, id)
 			if snap.State != op.Succeeded {
 				t.Fatalf("op = %+v", snap)
 			}
@@ -355,7 +319,7 @@ func TestRestartNotInstalled(t *testing.T) {
 				runner.reply(showCall("t3code.service"), "LoadState=not-found\nActiveState=inactive\nSubState=dead", nil)
 			}
 			e := start(t, platform, runner, 0)
-			_, err := call(t, e.c, "service.restart", `{"name":"t3"}`)
+			_, err := testclient.Call(t, e.c, "service.restart", `{"name":"t3"}`)
 			wantCode(t, err, rpc.CodeNotFound)
 			for _, c := range runner.Calls() {
 				if !strings.Contains(c, " show ") && !strings.Contains(c, " print ") {
@@ -380,12 +344,12 @@ func TestRestartSelfIsDeferred(t *testing.T) {
 			runner := machine(platform)
 			runner.reply(selfRestart[platform], "", nil)
 			e := start(t, platform, runner, time.Hour)
-			id := startOp(t, e.c, "service.restart", `{"name":"atelier"}`)
+			id := testclient.StartOp(t, e.c, "service.restart", `{"name":"atelier"}`)
 			if n := countCalls(runner, selfRestart[platform]); n != 0 {
 				t.Fatalf("restarted before answering")
 			}
 			// One restart at a time.
-			_, err := call(t, e.c, "service.restart", `{"name":"atelier"}`)
+			_, err := testclient.Call(t, e.c, "service.restart", `{"name":"atelier"}`)
 			wantCode(t, err, rpc.CodeUnavailable)
 			if !strings.Contains(err.Message, id) {
 				t.Errorf("overlapping restart = %v, want it to name %s", err, id)
@@ -398,7 +362,7 @@ func TestRestartSelfIsDeferred(t *testing.T) {
 				t.Errorf("restarted %d times after cancel", n)
 			}
 			// Once it has ended, another may start.
-			id = startOp(t, e.c, "service.restart", `{"name":"atelier"}`)
+			id = testclient.StartOp(t, e.c, "service.restart", `{"name":"atelier"}`)
 			mustCall[op.Snapshot](t, e.c, "op.cancel", `{"op_id":"`+id+`"}`)
 		})
 	}
@@ -420,7 +384,7 @@ func TestRestartSelf(t *testing.T) {
 				runner := machine(platform)
 				runner.reply(selfRestart[platform], "", tc.err)
 				e := startWith(t, runner, serviceapi.Config{Platform: platform, SelfRestartDelay: time.Millisecond, SelfRestartWait: time.Hour})
-				id := startOp(t, e.c, "service.restart", `{"name":"atelier"}`)
+				id := testclient.StartOp(t, e.c, "service.restart", `{"name":"atelier"}`)
 				testutil.WaitFor(t, 5*time.Second, func() bool { return countCalls(runner, selfRestart[platform]) == 1 })
 				if logs := getLogs(t, e.c, id); len(logs) == 0 || !strings.Contains(logs[0], "instance_id") {
 					t.Errorf("logs = %q, want the reconnect note", logs)
@@ -439,7 +403,7 @@ func TestRestartSelf(t *testing.T) {
 			runner := machine(platform)
 			runner.reply(selfRestart[platform], "", nil)
 			e := startWith(t, runner, serviceapi.Config{Platform: platform, SelfRestartDelay: time.Millisecond, SelfRestartWait: time.Millisecond})
-			snap := wait(t, e.c, startOp(t, e.c, "service.restart", `{"name":"atelier"}`))
+			snap := testclient.Wait(t, e.c, testclient.StartOp(t, e.c, "service.restart", `{"name":"atelier"}`))
 			if snap.State != op.Failed || snap.Error == nil || !strings.Contains(snap.Error.Message, "still running") {
 				t.Errorf("op = %+v, want failed as still running", snap)
 			}
@@ -463,7 +427,7 @@ func TestRestartUnloadedLaunchAgent(t *testing.T) {
 	}
 	bootstrap := fmt.Sprintf("launchctl bootstrap gui/%d %s", uid, plist)
 	runner.reply(bootstrap, "", nil)
-	snap := wait(t, e.c, startOp(t, e.c, "service.restart", `{"name":"t3"}`))
+	snap := testclient.Wait(t, e.c, testclient.StartOp(t, e.c, "service.restart", `{"name":"t3"}`))
 	if snap.State != op.Succeeded || countCalls(runner, bootstrap) != 1 {
 		t.Errorf("op = %+v, calls %q; want %q once", snap, runner.Calls(), bootstrap)
 	}
@@ -507,8 +471,8 @@ func TestLogs(t *testing.T) {
 					want = strings.ReplaceAll(want, "{file}", path)
 					source = path
 				}
-				id := startOp(t, e.c, "service.logs", c.params)
-				snap := wait(t, e.c, id)
+				id := testclient.StartOp(t, e.c, "service.logs", c.params)
+				snap := testclient.Wait(t, e.c, id)
 				if snap.State != op.Succeeded {
 					t.Fatalf("op = %+v", snap)
 				}
@@ -530,7 +494,7 @@ func TestLogs(t *testing.T) {
 func TestLogsErrors(t *testing.T) {
 	e := start(t, service.MacOS, machine(service.MacOS), 0)
 	for _, params := range []string{`{"name":"rex","lines":-1}`, `{"name":"t3","lines":2001}`, `{"name":"t3","lines":"10"}`, `{"name":"t3","follow":"yes"}`} {
-		_, err := call(t, e.c, "service.logs", params)
+		_, err := testclient.Call(t, e.c, "service.logs", params)
 		if params == `{"name":"rex","lines":-1}` {
 			// rex isn't managed on macOS, whatever else is asked.
 			wantCode(t, err, rpc.CodeNotSupported)
@@ -539,15 +503,21 @@ func TestLogsErrors(t *testing.T) {
 		wantCode(t, err, rpc.CodeBadRequest)
 	}
 	// On macOS, there's no journal to fall back on.
-	snap := wait(t, e.c, startOp(t, e.c, "service.logs", `{"name":"atelier"}`))
+	snap := testclient.Wait(t, e.c, testclient.StartOp(t, e.c, "service.logs", `{"name":"atelier"}`))
 	if snap.State != op.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeNotFound {
 		t.Errorf("logs without a log file = %+v, want not_found", snap)
 	}
 }
 
-// TestRelativeT3Home ignores a $T3CODE_HOME that isn't an absolute path.
-func TestRelativeT3Home(t *testing.T) {
-	e := startWith(t, machine(service.Linux), serviceapi.Config{Platform: service.Linux, T3Home: "relative/t3"})
+// TestT3Home finds t3's log where t3.Home says, ignoring a $T3CODE_HOME
+// that isn't an absolute path.
+func TestT3Home(t *testing.T) {
+	t.Setenv("T3CODE_HOME", "relative/t3")
+	runner := machine(service.Linux)
+	ts := testserver.Start(t)
+	home := t.TempDir()
+	serviceapi.Register(ts.Server, serviceapi.Config{Platform: service.Linux, Home: home, UID: new(uid), Runner: runner})
+	e := env{ts: ts, c: testclient.New(t, ts), runner: runner, home: home}
 	path := filepath.Join(e.home, ".t3/userdata/logs/boot-service.log")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
@@ -555,7 +525,7 @@ func TestRelativeT3Home(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	snap := wait(t, e.c, startOp(t, e.c, "service.logs", `{"name":"t3"}`))
+	snap := testclient.Wait(t, e.c, testclient.StartOp(t, e.c, "service.logs", `{"name":"t3"}`))
 	var res serviceapi.LogsResult
 	if err := json.Unmarshal(snap.Result, &res); err != nil || res.Source != path {
 		t.Errorf("logs = %+v, want source %s", snap, path)
@@ -584,7 +554,7 @@ func TestLogsFollow(t *testing.T) {
 				}
 				call = strings.ReplaceAll(call, "{file}", path)
 			}
-			id := startOp(t, e.c, "service.logs", `{"name":"`+name[platform]+`","lines":1,"follow":true}`)
+			id := testclient.StartOp(t, e.c, "service.logs", `{"name":"`+name[platform]+`","lines":1,"follow":true}`)
 			testutil.WaitFor(t, 5*time.Second, func() bool { return len(getLogs(t, e.c, id)) == 3 })
 			if logs := getLogs(t, e.c, id); !slices.Equal(logs, []string{"old", "new 1", "new 2"}) {
 				t.Errorf("logs = %q", logs)
@@ -638,7 +608,7 @@ func TestCapabilityGating(t *testing.T) {
 				{"service.restart", `{"name":"atelier"}`},
 				{"service.logs", `{"name":"atelier"}`},
 			} {
-				_, err := call(t, e.c, m.method, m.params)
+				_, err := testclient.Call(t, e.c, m.method, m.params)
 				if c.live {
 					if err != nil && err.Data.Code == rpc.CodeNotSupported {
 						t.Errorf("%s = %v", m.method, err)
@@ -655,5 +625,68 @@ func TestCapabilityGating(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestFollowBounds runs at most 2 follows of a service's log, naming the
+// running ones when it refuses another.
+func TestFollowBounds(t *testing.T) {
+	e := start(t, service.Linux, machine(service.Linux), 0)
+	follow := func(name string) string {
+		return testclient.StartOp(t, e.c, "service.logs", `{"name":"`+name+`","follow":true}`)
+	}
+	rex1, rex2 := follow("rex"), follow("rex")
+	_, err := testclient.Call(t, e.c, "service.logs", `{"name":"rex","follow":true}`)
+	wantCode(t, err, rpc.CodeUnavailable)
+	if !strings.Contains(err.Message, rex1) || !strings.Contains(err.Message, rex2) {
+		t.Errorf("a third follow of rex = %v, want it to name %s and %s", err, rex1, rex2)
+	}
+	// Reading without following, or another service's log, isn't held up.
+	testclient.Wait(t, e.c, testclient.StartOp(t, e.c, "service.logs", `{"name":"rex"}`))
+	follow("t3")
+	// Once one ends, another may start.
+	mustCall[op.Snapshot](t, e.c, "op.cancel", `{"op_id":"`+rex1+`"}`)
+	follow("rex")
+}
+
+// TestRestartSelfChecks refuses to restart an atelier service that doesn't
+// run this server, and one that would cut running ops short unless forced.
+func TestRestartSelfChecks(t *testing.T) {
+	runner := machine(service.Linux)
+	runner.reply(selfRestart[service.Linux], "", nil)
+	e := start(t, service.Linux, runner, time.Hour)
+
+	// force is only for atelier.
+	_, err := testclient.Call(t, e.c, "service.restart", `{"name":"rex","force":true}`)
+	wantCode(t, err, rpc.CodeBadRequest)
+
+	// Another op runs; a follow doesn't count.
+	release := make(chan struct{})
+	defer close(release)
+	busy, startErr := e.ts.Ops().Start("os.update", func(ctx context.Context, _ *op.Op) (any, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil, nil
+	})
+	if startErr != nil {
+		t.Fatal(startErr)
+	}
+	testclient.StartOp(t, e.c, "service.logs", `{"name":"rex","follow":true}`)
+	_, err = testclient.Call(t, e.c, "service.restart", `{"name":"atelier"}`)
+	wantCode(t, err, rpc.CodeUnavailable)
+	if !strings.Contains(err.Message, busy.OpID) || strings.Contains(err.Message, "service.logs") {
+		t.Errorf("restarting atelier during %s = %v, want it named, and no follow", busy.OpID, err)
+	}
+	id := testclient.StartOp(t, e.c, "service.restart", `{"name":"atelier","force":true}`)
+	mustCall[op.Snapshot](t, e.c, "op.cancel", `{"op_id":"`+id+`"}`)
+
+	// atelier's service runs another process.
+	runner.reply(showCall("atelier.service"), "LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nMainPID=1\nActiveEnterTimestamp=", nil)
+	_, err = testclient.Call(t, e.c, "service.restart", `{"name":"atelier","force":true}`)
+	wantCode(t, err, rpc.CodeRefused)
+	if n := countCalls(runner, selfRestart[service.Linux]); n != 0 {
+		t.Errorf("restarted atelier %d times", n)
 	}
 }

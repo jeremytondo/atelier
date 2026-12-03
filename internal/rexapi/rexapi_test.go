@@ -3,7 +3,6 @@ package rexapi_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,14 +10,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
-
-	"github.com/google/go-cmp/cmp"
 
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/integrations/rex"
 	"github.com/jeremytondo/atelier/internal/rexapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
 
@@ -140,43 +138,7 @@ func start(t *testing.T, fake *fakeRex) *client.Client {
 	t.Helper()
 	ts := testserver.Start(t)
 	rexapi.Register(ts.Server, rexapi.Config{Client: fake})
-	target, err := client.Resolve(context.Background(), "unix://"+ts.Socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := client.New(target)
-	t.Cleanup(c.Close)
-	return c
-}
-
-func call(t *testing.T, c *client.Client, method, params string) (json.RawMessage, *rpc.Error) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	res, err := c.Call(ctx, method, json.RawMessage(params))
-	if err != nil {
-		var e *rpc.Error
-		if !errors.As(err, &e) {
-			t.Fatalf("%s: %v", method, err)
-		}
-		return nil, e
-	}
-	return res, nil
-}
-
-// sameJSON fails the test unless got and want are the same JSON value.
-func sameJSON(t *testing.T, what string, got json.RawMessage, want string) {
-	t.Helper()
-	var g, w any
-	if err := json.Unmarshal(got, &g); err != nil {
-		t.Fatalf("%s: %v in %s", what, err, got)
-	}
-	if err := json.Unmarshal([]byte(want), &w); err != nil {
-		t.Fatalf("want: %v", err)
-	}
-	if diff := cmp.Diff(w, g); diff != "" {
-		t.Errorf("%s (-want +got):\n%s\ngot %s", what, diff, got)
-	}
+	return testclient.New(t, ts)
 }
 
 func TestCapabilityGating(t *testing.T) {
@@ -191,7 +153,7 @@ func TestCapabilityGating(t *testing.T) {
 			fake.answers[key(rex.MethodFocusBlock, rex.FocusBlockArgs{SessionID: work, BlockID: shell})] = nil
 			c := start(t, fake)
 
-			res, e := call(t, c, "server.status", "")
+			res, e := testclient.Call(t, c, "server.status", "")
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -205,7 +167,7 @@ func TestCapabilityGating(t *testing.T) {
 				{"rex.status", "{}"},
 				{"rex.focus", `{"session":"` + work + `","block":"` + shell + `"}`},
 			} {
-				res, e := call(t, c, m.method, m.params)
+				res, e := testclient.Call(t, c, m.method, m.params)
 				if down != nil {
 					if e == nil || e.Data.Code != rpc.CodeNotSupported {
 						t.Errorf("%s without Rex = %s, %v; want not_supported", m.method, res, e)
@@ -247,11 +209,11 @@ const wantSessions = `{"sessions":[{
 func TestSessions(t *testing.T) {
 	fake := live()
 	c := start(t, fake)
-	res, e := call(t, c, "rex.sessions", "")
+	res, e := testclient.Call(t, c, "rex.sessions", "")
 	if e != nil {
 		t.Fatal(e)
 	}
-	sameJSON(t, "rex.sessions", res, wantSessions)
+	testutil.SameJSON(t, "rex.sessions", res, wantSessions)
 	// Only terminals' details are read.
 	for _, k := range fake.Calls() {
 		if k == blockKey(work, "block:01a22771-ea37-7ca4-b579-f8f151929c79", rex.BlockTitle) {
@@ -264,7 +226,7 @@ func TestSessionsEmpty(t *testing.T) {
 	fake := live()
 	fake.answers[key(rex.MethodSessionList, nil)] = `{}`
 	c := start(t, fake)
-	res, e := call(t, c, "rex.sessions", "")
+	res, e := testclient.Call(t, c, "rex.sessions", "")
 	if e != nil || string(res) != `{"sessions":[]}` {
 		t.Errorf("rex.sessions with none = %s, %v", res, e)
 	}
@@ -273,11 +235,11 @@ func TestSessionsEmpty(t *testing.T) {
 func TestStatus(t *testing.T) {
 	fake := live()
 	c := start(t, fake)
-	res, e := call(t, c, "rex.status", "")
+	res, e := testclient.Call(t, c, "rex.status", "")
 	if e != nil {
 		t.Fatal(e)
 	}
-	sameJSON(t, "rex.status", res, `{"version":"0.1.0-snapshot.2714","api_revision":27,"platform":"linux_amd64","pid":13257,
+	testutil.SameJSON(t, "rex.status", res, `{"version":"0.1.0-snapshot.2714","api_revision":27,"platform":"linux_amd64","pid":13257,
 		"started_at":"2026-11-29T12:55:24.634772176Z","sessions":1,"windows":2,"blocks":4,
 		"agents":{"working":0,"blocked":1,"error":0,"done":1,"idle":0}}`)
 	// It reads only what it sums up: no cwds or titles.
@@ -291,16 +253,16 @@ func TestStatus(t *testing.T) {
 func TestRexGoneMeanwhile(t *testing.T) {
 	fake := live()
 	c := start(t, fake)
-	if _, e := call(t, c, "server.status", ""); e != nil {
+	if _, e := testclient.Call(t, c, "server.status", ""); e != nil {
 		t.Fatal(e)
 	}
 	// Rex stops after the probe: the call fails unavailable, and the next
 	// call checks again, finding it gone.
 	fake.setDown(rex.ErrNotRunning)
-	if _, e := call(t, c, "rex.sessions", ""); e == nil || e.Data.Code != rpc.CodeUnavailable {
+	if _, e := testclient.Call(t, c, "rex.sessions", ""); e == nil || e.Data.Code != rpc.CodeUnavailable {
 		t.Errorf("rex.sessions once Rex stopped = %v, want unavailable", e)
 	}
-	if _, e := call(t, c, "rex.status", ""); e == nil || e.Data.Code != rpc.CodeNotSupported {
+	if _, e := testclient.Call(t, c, "rex.status", ""); e == nil || e.Data.Code != rpc.CodeNotSupported {
 		t.Errorf("rex.status after that = %v, want not_supported", e)
 	}
 }
@@ -316,10 +278,10 @@ func TestRexGoneMidway(t *testing.T) {
 				return rex.ErrNotRunning
 			}
 			c := start(t, fake)
-			if _, e := call(t, c, method, ""); e == nil || e.Data.Code != rpc.CodeUnavailable {
+			if _, e := testclient.Call(t, c, method, ""); e == nil || e.Data.Code != rpc.CodeUnavailable {
 				t.Errorf("%s with Rex stopping midway = %v, want unavailable", method, e)
 			}
-			if _, e := call(t, c, method, ""); e == nil || e.Data.Code != rpc.CodeNotSupported {
+			if _, e := testclient.Call(t, c, method, ""); e == nil || e.Data.Code != rpc.CodeNotSupported {
 				t.Errorf("%s after that = %v, want not_supported", method, e)
 			}
 		})
@@ -332,7 +294,7 @@ func TestBlockFailureFails(t *testing.T) {
 	fake := live()
 	fake.answers[blockKey(work, logs, rex.BlockPwd)] = &rex.Error{Code: "internal", Message: "boom"}
 	c := start(t, fake)
-	if _, e := call(t, c, "rex.sessions", ""); e == nil || e.Data.Code != rpc.CodeUnavailable {
+	if _, e := testclient.Call(t, c, "rex.sessions", ""); e == nil || e.Data.Code != rpc.CodeUnavailable {
 		t.Errorf("rex.sessions with a block failing = %v, want unavailable", e)
 	}
 }
@@ -345,16 +307,16 @@ func TestFocus(t *testing.T) {
 	fake.answers[focusEditor] = nil
 	c := start(t, fake)
 
-	res, e := call(t, c, "rex.focus", `{"session":"`+work+`","block":"`+shell+`"}`)
+	res, e := testclient.Call(t, c, "rex.focus", `{"session":"`+work+`","block":"`+shell+`"}`)
 	if e != nil {
 		t.Fatal(e)
 	}
-	sameJSON(t, "rex.focus block", res, `{"focused":true,"target":{"session":"`+work+`","block":"`+shell+`"}}`)
-	res, e = call(t, c, "rex.focus", `{"session":"`+work+`","window":"`+editor+`"}`)
+	testutil.SameJSON(t, "rex.focus block", res, `{"focused":true,"target":{"session":"`+work+`","block":"`+shell+`"}}`)
+	res, e = testclient.Call(t, c, "rex.focus", `{"session":"`+work+`","window":"`+editor+`"}`)
 	if e != nil {
 		t.Fatal(e)
 	}
-	sameJSON(t, "rex.focus window", res, `{"focused":true,"target":{"session":"`+work+`","window":"`+editor+`"}}`)
+	testutil.SameJSON(t, "rex.focus window", res, `{"focused":true,"target":{"session":"`+work+`","window":"`+editor+`"}}`)
 
 	calls := slices.DeleteFunc(fake.Calls(), func(k string) bool { return k == key(rex.MethodServerVersion, nil) })
 	if want := []string{focusShell, focusEditor}; !slices.Equal(calls, want) {
@@ -378,7 +340,7 @@ func TestFocusRefusesBadTargets(t *testing.T) {
 		{`{"session":"` + work + `","window":"window:x\n"}`, "window"},
 		{`{"session":"` + work + `","pane":"x"}`, "pane"},
 	} {
-		res, e := call(t, c, "rex.focus", tc.params)
+		res, e := testclient.Call(t, c, "rex.focus", tc.params)
 		if e == nil || e.Data.Code != rpc.CodeBadRequest || e.Data.Field != tc.field {
 			t.Errorf("rex.focus %s = %s, %v; want bad_request on %s", tc.params, res, e, tc.field)
 		}
@@ -400,7 +362,7 @@ func TestFocusNotFound(t *testing.T) {
 		{`{"session":"` + work + `","block":"` + gone + `"}`, "block"},
 		{`{"session":"` + scratch + `","block":"` + shell + `"}`, "session"},
 	} {
-		if _, e := call(t, c, "rex.focus", tc.params); e == nil || e.Data.Code != rpc.CodeNotFound || e.Data.Field != tc.field {
+		if _, e := testclient.Call(t, c, "rex.focus", tc.params); e == nil || e.Data.Code != rpc.CodeNotFound || e.Data.Field != tc.field {
 			t.Errorf("rex.focus %s = %v; want not_found on %s", tc.params, e, tc.field)
 		}
 	}

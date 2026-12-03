@@ -81,11 +81,15 @@ That rule trusts every caller the server admits to change and reboot the machine
 
 Once an `os.*` op has started running bootc it can't be canceled: `op.cancel` fails with `refused` (5), since stopping bootc midway could leave the system broken, and sudo runs it as root, out of the server's reach. A server that shuts down meanwhile doesn't wait for it; bootc carries on and finishes on its own.
 
-## Tools over the API
+## Tools, services, Rex and T3 Code over the API
 
-The server serves `mise.*`: `mise.status` lists the outdated tools, from `mise outdated --json`, and `mise.upgrade` runs `mise upgrade` as an op, streaming mise's output as `op.log` lines and ending on `op.event` with what it upgraded and what's still outdated. Both take optional `tools` (such as `["node", "go@1.27"]`) and `bump` (look past the configured range, and have the upgrade update the config). One upgrade runs at a time; another meanwhile fails with `unavailable` (7). `op.cancel` stops a running `mise upgrade`, which may leave a tool half-installed until the next upgrade.
+The server serves `mise.*`, `service.*`, `rex.*` and `t3.*`. Each method's params, results, errors and examples are in the live catalog: run `atelier api describe <method>`, such as `atelier api describe service.restart`. This section covers only what an operator sets up, and how the server runs them.
 
-The `mise` capability is live while the server finds mise, in `~/.local/bin`, where its installer puts it, or else on the server's `PATH`; it looks again every 30 seconds, so a mise installed while the server runs is soon picked up. Without it, `mise.*` fails with `not_supported` (4). A systemd user service's `PATH` usually lacks `~/.local/bin`, which is why that's checked first; a mise installed anywhere else needs to be on the service's `PATH`. mise always runs with no input and `--cd` set to the server's user's home directory (omitted when `HOME` is unset or relative, in which case only the server's `PATH` is searched), so it reads the global config whatever directory the server started in; `mise.upgrade` adds `--yes`, so it never waits on a prompt.
+**State is read on demand.** Of all the topics, only `op.*` (`op.event`, `op.log`) and `fleet.*` events are published today. mise's, the services', Rex's and T3 Code's state isn't pushed: read it when you need it, with the method itself, `-H <peer>`, or `fleet.call`. The fleet follows its peers' `mise.*`, `service.*`, `rex.*` and `t3.*` topics too, so events added there later reach it without a change.
+
+### mise (`mise.*`)
+
+The `mise` capability is live while the server finds mise in `~/.local/bin`, where its installer puts it, or else on the server's `PATH` (a systemd user service's `PATH` usually lacks `~/.local/bin`). It looks again every 30 seconds, and at once after a call finds mise gone. mise runs with no input, `--cd` the user's home directory (omitted without an absolute one, when only `PATH` is searched), so it reads the global config, and `mise.upgrade` adds `--yes`. `mise.status` reads within 15 seconds, and identical calls meanwhile share one read. `mise.upgrade` runs as an op, one at a time, and only for tools that are outdated, so it never installs a tool no config requests. A mise failure is `unavailable` (7), with mise's message.
 
 ```sh
 atelier api call mise.status
@@ -93,9 +97,9 @@ atelier api call mise.upgrade '{"tools":["node"]}'
 atelier op wait <op_id> --for 15m
 ```
 
-## Services over the API
+### User services (`service.*`)
 
-The server serves `service.*` for the user services Atelier manages: `service.list` reads their state, `service.restart` restarts one as an op, and `service.logs` streams one's log as an op's `op.log` lines. Only these can be named; any other name fails with `not_found` (3) and runs nothing:
+Only these services can be named; any other name fails with `not_found` (3) and runs nothing:
 
 | Name | Linux (systemd user unit) | macOS (launchd label, `gui/<uid>`) | Log |
 | -- | -- | -- | -- |
@@ -103,13 +107,9 @@ The server serves `service.*` for the user services Atelier manages: `service.li
 | `rex` | `rex.service` | none: unsupported | The journal. |
 | `t3` | `t3code.service` | `com.t3tools.t3code.service` | `$T3CODE_HOME/userdata/logs/boot-service.log` (`~/.t3` unless `$T3CODE_HOME` is absolute); on Linux, the journal until that file exists. |
 
-rex installs no LaunchAgent, so on macOS `service.list` shows it as `unsupported`, and `service.restart` and `service.logs` fail with `not_supported` (4) for it. The methods need the `systemd` capability on Linux, live while systemd's user manager answers, or the `launchd` capability on macOS, live while `launchctl` can read the user's `gui` domain; the server checks again every 30 seconds. Without it, `service.*` fails with `not_supported` (4).
+The methods need the `systemd` capability on Linux (systemd's user manager answers) or `launchd` on macOS (`launchctl` reads the user's `gui` domain), checked every 30 seconds. `systemctl` and `journalctl` run from `/usr/bin` or `/bin`, `launchctl` from `/bin` and `tail` from `/usr/bin` or `/bin`, never from `PATH`. `service.list` reads within 15 seconds.
 
-`service.restart` runs `systemctl --user restart <unit>` or `launchctl kickstart -k gui/<uid>/<label>` (bootstrapping a LaunchAgent whose plist is there but launchd hasn't loaded), and ends with the service's state. It never starts a service that isn't installed: that fails with `not_found` (3). One restart of a service runs at a time; another meanwhile fails with `unavailable` (7), naming the running op. Once asked, the restart can't be canceled.
-
-Restarting `atelier` restarts the server itself. The op is returned at once; a second later, unless `op.cancel` stops it first, the server asks its service manager to restart it (`systemctl --user --no-block restart atelier.service` on Linux, so systemctl doesn't wait on the server it's stopping) and the service manager replaces it with a new one. Its ops and connections go with it, so reconnect, and check that `server.status`'s `instance_id` changed. If the server is still running 30 seconds after asking, it doesn't run as the service (such as a server started by hand), and the op fails.
-
-`service.logs` takes `lines` (0 to 2000; 200 by default) and `follow`. Without `follow`, it ends once the lines are read. With it, it keeps streaming new lines until `op.cancel`, which ends it as canceled, or for an hour, when it ends on its own as succeeded; the server's shutdown also ends it.
+A restart, once asked, can't be canceled, and the server's shutdown doesn't cut it short. Restarting `atelier` restarts the server itself, so it's refused (`refused`, 5) unless the atelier service's main pid is this server's, and fails with `unavailable` (7), naming them, while other ops run, unless called with `"force": true`; `service.logs` ops don't count. A second later, unless `op.cancel` stops it first, the server asks its service manager to restart it (`systemctl --user --no-block` on Linux) and goes away: reconnect, and check that `server.status`'s `instance_id` changed. At most 2 `service.logs` follows of a service run at once; each ends on `op.cancel`, after an hour, or at shutdown.
 
 ```sh
 atelier service list
@@ -117,15 +117,9 @@ atelier service restart rex          # waits for the op, up to 2m
 atelier service logs t3 -n 50 -f     # cancels the op when interrupted
 ```
 
-## Rex over the API
+### Rex (`rex.*`)
 
-The server serves `rex.*` from Rex's own control API, `rex api call` (always with `--autostart=false`, so Atelier never starts a Rex server, and without `REX_SERVER`, so it only reads this machine's Rex; rex runs in the user's home directory, so mise's shims read the global config). Rex stays the terminal UI: Atelier only reads it, and focuses.
-
-- `rex.sessions` (read-only) lists each session's windows and the blocks in them (not detached ones): ids, labels, the active window, each window's focused block, whether a block floats or runs on another machine, and for terminals the title, the working directory (OSC 7, a `file://` URL turned into a path) and `agent`. `agent` sums up the OSC 7501 records the terminal's programs reported (`program_status`): the most pressing one, `blocked` (waiting for the user, with `kind` `permission`, `question` or `auth`) first, then `error`, `working`, `done` and `idle`, the newest among equals; with several records, all are under `records`. Rex's `effective_app` becomes `app`, `msg` becomes `message`, and a state Rex doesn't define reads as `idle`. It reads `session.list`, `session.view` for each session and three block methods per terminal, a few at a time, within 15 seconds; a session or block closed meanwhile is left out or listed without its details, but any other failure fails the call.
-- `rex.status` (read-only) gives the server's version, `api_revision`, platform, pid and start time, counts of sessions, windows and blocks, and terminals by agent state. It reads as `rex.sessions` does, without titles and cwds.
-- `rex.focus` (mutating) takes `session` and exactly one of `window` or `block`, as IDs from `rex.sessions` (`session:<uuid>` and so on; labels, positions and directions are refused with `bad_request` naming the field), and calls Rex's `session.focus_window` or `session.focus_block`. An ID Rex doesn't know fails with `not_found` (3).
-
-The `rex` capability is live while a Rex server answers `server.version`; the server checks again every 15 seconds, and at once after a call finds Rex gone. Without Rex installed or running, the capability is simply absent, `rex.*` fails with `not_supported` (4), and nothing is logged. rex is found on the server's `PATH`, or else in `~/.local/bin` or mise's shims (`~/.local/share/mise/shims`), which a service's `PATH` usually lacks. A call that finds Rex gone since the last check fails with `unavailable` (7), and one Rex doesn't answer in time with `timeout` (6). Following Rex's events (`rex events`) as `rex.*` events isn't done yet.
+Everything goes through `rex api call`, with `--autostart=false` (Atelier never starts a Rex server) and without `REX_SERVER` (only this machine's Rex), in the user's home directory. rex is found in `~/.local/bin`, then mise's shims (`~/.local/share/mise/shims`), and only then on the server's `PATH`, so an earlier `PATH` directory can't shadow the installed one. The `rex` capability is live while a Rex server answers `server.version`, checked every 15 seconds and at once after a call finds Rex gone; without Rex installed or running it's simply absent, and nothing is logged. Reads finish within 15 seconds. Rex stays the terminal UI: Atelier only reads it, and focuses.
 
 ```sh
 atelier api call rex.status
@@ -133,15 +127,11 @@ atelier api call rex.sessions
 atelier api call rex.focus '{"session":"session:01a2…","block":"block:01a2…"}'
 ```
 
-## T3 Code over the API
+### T3 Code (`t3.*`)
 
-The server serves `t3.*` from T3 Code's own server on this machine, through its read-only interfaces only: it never starts, messages, settles or archives anything, and never mints tokens. T3 Code stays the UI for agents and worktrees: Atelier only reads it.
+The server reads T3 Code's own server on this machine, through its read-only interfaces only: it never starts, messages, settles or archives anything, and never mints tokens. It finds the server through `$T3CODE_HOME/userdata/server-runtime.json` (`~/.t3` unless `$T3CODE_HOME` is absolute). The `t3` capability is live while that server answers its unauthenticated environment descriptor, checked every 15 seconds and at once after a call finds T3 gone. Reads finish within 15 seconds. Other devices reach T3 Code itself through Tailscale Serve on `:443`, which Atelier leaves alone.
 
-- `t3.status` (read-only) gives the server's version, environment ID and label, platform, URL, pid, start time and whether it runs as T3's background service (`t3code.service`), from `$T3CODE_HOME/userdata/server-runtime.json` (`~/.t3` unless `$T3CODE_HOME` is absolute) and T3's unauthenticated environment descriptor, `GET /.well-known/t3/environment`. With a token (below) it also counts projects and threads (`total`, and `active`: preparing, queued, starting, running or waiting); without a usable one it still answers, with `listing` `no_token`, `token_unsafe` or `token_refused` and `listing_error` saying how to fix it.
-- `t3.projects` (read-only) lists projects, leaving out deleted ones: ID, name, path (the workspace root), `archived`, and how many threads each has and how many are active.
-- `t3.threads` (read-only) lists threads newest first: ID, title, project ID and name, status, `active`, `settled`, `snoozed`, parent and `subagent`, provider and model, open pull requests, and `link`, a `t3-thread://` URL that opens it in T3 Code. Never messages. `project` (an ID or a workspace path from `t3.projects`; one T3 doesn't have fails with `not_found` (3)) and `active_only` filter it on T3's side; `limit` is 1 to 500, 100 by default, and `truncated` says more matched.
-
-Projects and threads come from T3's MCP endpoint (`POST /mcp`, its `t3_project_list` and `t3_thread_list` tools), which needs a bearer token. Atelier reads one from `t3-token` next to its host_id (`~/.local/state/atelier/t3-token` on Linux, `~/Library/Application Support/Atelier/t3-token` on macOS), for every call, so one saved while the server runs is used. Issue a read-only one (scope `orchestration:read` only) once per machine, and keep the file private; Atelier refuses a token file others can read, a symlink, or anything but a regular file. `orchestration:read` is T3's narrowest read scope, but it still lets the token's holder read every thread's full transcript, so treat the file like a password, and prefer a short TTL such as 90 days, issuing a new one when it expires. Write it privately and atomically, so a failed issue never leaves a broken or readable file behind:
+Projects and threads come from T3's MCP endpoint, which needs a bearer token. Atelier reads one from `t3-token` next to its host_id (`~/.local/state/atelier/t3-token` on Linux, `~/Library/Application Support/Atelier/t3-token` on macOS) on every call. Issue one once per machine, with `--scope orchestration:read`: a token issued without `--scope` gets T3's broad default scopes, including operate and write. Even `orchestration:read` lets its holder read every thread's full transcript, so treat the file like a password, and pick a TTL of 30 to 90 days, issuing a new one when it expires. Write it privately and atomically, so a failed issue never leaves a broken or readable file behind:
 
 ```sh
 (
@@ -156,15 +146,11 @@ Projects and threads come from T3's MCP endpoint (`POST /mcp`, its `t3_project_l
 )
 ```
 
-Revoke it with `t3 auth session list` and `t3 auth session revoke`. Without a token, `t3.projects` and `t3.threads` fail with `refused` (5), saying how to issue one. Atelier sends the token only to the origin T3's runtime file names, and only when that is a bare `http` or `https` origin on a loopback host (T3 publishes `http://127.0.0.1:<port>`) that has just answered with T3's environment descriptor, so a stale runtime file and another program on that port never get it. It never goes through a proxy or follows a redirect, so the token goes nowhere else.
-
-The `t3` capability is live while T3's server answers its environment descriptor; the server checks again every 15 seconds, and at once after a call finds T3 gone. Without T3 installed or running, the capability is simply absent, `t3.*` fails with `not_supported` (4), and nothing is logged. A call that finds T3 gone since the last check fails with `unavailable` (7), as does one a T3 tool fails; one T3 doesn't answer within 15 seconds fails with `timeout` (6). Other devices reach T3 Code itself through Tailscale Serve on `:443`, which Atelier leaves alone. Following T3's changes as `t3.*` events isn't done yet.
+Revoke it with `t3 auth session list` and `t3 auth session revoke`. Atelier refuses a token file others can read, a symlink, or anything but a regular file. It sends the token only when all of these hold: the runtime file's origin is a bare `http` or `https` origin on a literal loopback address (`127.0.0.0/8` or `[::1]`, never a name such as `localhost`); that origin has just answered with T3's environment descriptor; the runtime file's pid is alive and runs as the server's user; and, on Linux, every TCP socket listening on the origin's port belongs to that user (from `/proc/net/tcp` and `/proc/net/tcp6`). On macOS there's no listener check: another user's program listening on that port, while a process of the user's runs with the runtime file's pid, would get the token. It never goes through a proxy or follows a redirect.
 
 ```sh
 atelier api call t3.status
-atelier api call t3.projects
 atelier api call t3.threads '{"active_only":true}'
-atelier api call t3.threads '{"project":"/home/me/Projects/webapp","limit":20}'
 ```
 
 ## Fleet

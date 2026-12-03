@@ -105,11 +105,6 @@ type SwitchParams struct {
 type service struct {
 	ops    *op.Engine
 	runner func(*op.Op) bootc.Runner
-
-	// mu is held while a change starts, and guards current: one change runs
-	// at a time, since bootc changes one system.
-	mu      sync.Mutex
-	current string // the running change's op_id
 }
 
 // Register adds os.*, all needing its capability, os, to srv, with os live
@@ -301,31 +296,19 @@ func (s *service) start(ctx context.Context, kind string, reboot bool, change fu
 
 // startJob reads the machine's state, so a call that can't run bootc fails
 // at once, then starts job as an op of kind, unless another change is
-// running. It holds mu throughout, so a call while another starts waits to
-// learn its op_id, and never runs bootc.
+// running: one runs at a time, since bootc changes one system. A call while
+// another starts waits to learn its op_id, and never runs bootc.
 func (s *service) startJob(ctx context.Context, kind string, job func(context.Context, *op.Op, linux.State) (any, error)) (op.Snapshot, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.current != "" {
-		return op.Snapshot{}, rpc.Errorf(rpc.CodeUnavailable, "%s can't start while os change %s runs; op.wait for it first", kind, s.current)
-	}
-	before, err := s.machine(nil, nil).State(ctx)
-	if err != nil {
-		return op.Snapshot{}, mapErr(err)
-	}
-	snap, err := s.ops.Start(kind, func(ctx context.Context, o *op.Op) (any, error) {
-		defer func() {
-			s.mu.Lock()
-			s.current = ""
-			s.mu.Unlock()
-		}()
+	var before linux.State
+	return s.ops.StartExclusive(kind, "os", func() error {
+		var err error
+		if before, err = s.machine(nil, nil).State(ctx); err != nil {
+			return mapErr(err)
+		}
+		return nil
+	}, func(ctx context.Context, o *op.Op) (any, error) {
 		return job(ctx, o, before)
 	})
-	if err != nil {
-		return op.Snapshot{}, err
-	}
-	s.current = snap.OpID
-	return snap, nil
 }
 
 // machine is the machine, whose commands log into o, and which asks ui

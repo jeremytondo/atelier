@@ -48,8 +48,8 @@ func TestOpEventsOverWebSocket(t *testing.T) {
 		got = append(got, n.Params.Topic+" "+string(n.Params.Data))
 	}
 	want := []string{
-		`op.log {"op_id":"` + snap.OpID + `","kind":"log","line_no":1,"stream":"stdout","line":"Pulling manifest..."}`,
-		`op.event {"op_id":"` + snap.OpID + `","kind":"done","state":"succeeded","result":{"staged":"v0.9.3"}}`,
+		`op.log {"op_id":"` + snap.OpID + `","kind":"log","op_kind":"test.steps","line_no":1,"stream":"stdout","line":"Pulling manifest..."}`,
+		`op.event {"op_id":"` + snap.OpID + `","kind":"done","op_kind":"test.steps","state":"succeeded","result":{"staged":"v0.9.3"}}`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

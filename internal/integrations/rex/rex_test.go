@@ -136,11 +136,20 @@ func TestNotInstalled(t *testing.T) {
 }
 
 func TestFind(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
 	home := t.TempDir()
 	if _, err := rex.Find(home); !errors.Is(err, rex.ErrNotInstalled) {
 		t.Errorf("Find with no rex = %v, want ErrNotInstalled", err)
 	}
+	onPath := filepath.Join(bin, "rex")
+	if err := os.WriteFile(onPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := rex.Find(home); got != onPath || err != nil {
+		t.Errorf("Find = %q, %v, want PATH's %q as a last resort", got, err, onPath)
+	}
+	// An install location wins over PATH.
 	shim := filepath.Join(home, ".local", "share", "mise", "shims", "rex")
 	if err := os.MkdirAll(filepath.Dir(shim), 0o755); err != nil {
 		t.Fatal(err)
