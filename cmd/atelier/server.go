@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jeremytondo/atelier/internal/host"
+	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/socket"
@@ -80,6 +81,7 @@ SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 			if err != nil {
 				return err
 			}
+			osapi.Register(srv, osapi.Config{})
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 			return srv.Run(ctx)
