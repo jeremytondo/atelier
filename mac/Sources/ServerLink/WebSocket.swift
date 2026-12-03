@@ -132,8 +132,14 @@ enum WebSocket {
     let limit: Int
     private var buffer: [UInt8] = []
     private var start = 0
-    /// The kind and payload of a fragmented message still arriving.
-    private var partial: (Opcode, [UInt8])?
+    /// The kind of a fragmented message still arriving, its payload so far,
+    /// and how many frames it came in.
+    private var partial: Opcode?
+    private var assembled: [UInt8] = []
+    private var fragments = 0
+
+    /// Far more frames than the server ever splits a message into.
+    static let fragmentLimit = 1024
 
     init(limit: Int) { self.limit = limit }
 
@@ -161,29 +167,38 @@ enum WebSocket {
             return .close(code: code, reason: String(decoding: payload.dropFirst(2), as: UTF8.self))
           }
         }
-        let kind: Opcode
-        let data: [UInt8]
         switch (opcode, partial) {
         case (.continuation, nil):
           throw .protocolError("a continuation frame with no message to continue")
-        case (.continuation, .some(let (started, sofar))):
-          kind = started
-          data = sofar + payload
+        case (.continuation, let kind?):
+          fragments += 1
+          guard fragments <= Self.fragmentLimit else {
+            throw .protocolError("a message came in more than \(Self.fragmentLimit) frames")
+          }
+          guard assembled.count + payload.count <= limit else { throw .tooLarge }
+          assembled.append(contentsOf: payload)
+          guard fin else { continue }
+          let data = assembled
+          partial = nil
+          assembled = []
+          return Self.message(kind, data)
         case (_, nil):
-          kind = opcode
-          data = payload
+          guard fin else {
+            partial = opcode
+            assembled = payload
+            fragments = 1
+            continue
+          }
+          return Self.message(opcode, payload)
         case (_, .some):
           throw .protocolError("a new message began before the last one ended")
         }
-        guard data.count <= limit else { throw .tooLarge }
-        guard fin else {
-          partial = (kind, data)
-          continue
-        }
-        partial = nil
-        return kind == .text ? .text(Data(data)) : .binary(Data(data))
       }
       return nil
+    }
+
+    private static func message(_ kind: Opcode, _ bytes: [UInt8]) -> Message {
+      kind == .text ? .text(Data(bytes)) : .binary(Data(bytes))
     }
 
     /// The next whole frame, consumed, or nil when not all of it is here yet.

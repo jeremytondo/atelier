@@ -442,16 +442,20 @@ func (s *Server) removeCapability(name string) {
 // the answer.
 func (s *Server) forward(ctx context.Context, p *provider, method string, params json.RawMessage) (json.RawMessage, error) {
 	timeout := s.provLimits.timeout
+	caller := ctx
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	gone := func() error {
 		return rpc.Errorf(rpc.CodeUnavailable, "%s's provider disconnected or unregistered before answering", method)
 	}
 	expired := func() error {
-		if ctx.Err() == context.DeadlineExceeded {
-			return rpc.Errorf(rpc.CodeTimeout, "%s's provider didn't answer in time (at most %s)", method, timeout)
+		switch {
+		case ctx.Err() != context.DeadlineExceeded:
+			return rpc.AsError(ctx.Err())
+		case caller.Err() == context.DeadlineExceeded:
+			return rpc.Errorf(rpc.CodeTimeout, "%s's provider didn't answer before the caller's deadline", method)
 		}
-		return rpc.AsError(ctx.Err())
+		return rpc.Errorf(rpc.CodeTimeout, "%s's provider didn't answer in time (at most %s)", method, timeout)
 	}
 
 	if p.closed() {

@@ -48,17 +48,30 @@ public struct FleetPeer: Equatable, Sendable {
   public let os: String?
   public let arch: String?
 
+  package init(
+    host: String, state: State, lastSeen: Date? = nil, lastError: String? = nil,
+    atelierVersion: String? = nil, os: String? = nil, arch: String? = nil
+  ) {
+    self.host = host
+    self.state = state
+    self.lastSeen = lastSeen
+    self.lastError = lastError
+    self.atelierVersion = atelierVersion
+    self.os = os
+    self.arch = arch
+  }
+
   /// A peer from JSON, or nil when it is not one.
   init?(_ json: JSONValue?) {
     guard case .string(let host)? = json?["host"], case .string(let state)? = json?["status"]
     else { return nil }
-    self.host = host
-    self.state = State(state)
-    lastSeen = Self.string(json?["last_seen"]).flatMap(Self.date)
-    lastError = Self.string(json?["last_error"])
-    atelierVersion = Self.string(json?["atelier_version"])
-    os = Self.string(json?["host_status"]?["os"])
-    arch = Self.string(json?["host_status"]?["arch"])
+    self.init(
+      host: host, state: State(state),
+      lastSeen: Self.string(json?["last_seen"]).flatMap(Self.date),
+      lastError: Self.string(json?["last_error"]),
+      atelierVersion: Self.string(json?["atelier_version"]),
+      os: Self.string(json?["host_status"]?["os"]),
+      arch: Self.string(json?["host_status"]?["arch"]))
   }
 
   private static func string(_ json: JSONValue?) -> String? {
@@ -90,8 +103,8 @@ public struct FleetPeer: Equatable, Sendable {
 }
 
 /// One of the server's events on a `fleet.*` subscription.
-public struct FleetEvent: Equatable, Sendable {
-  public enum Change: Equatable, Sendable {
+struct FleetEvent: Equatable, Sendable {
+  enum Change: Equatable, Sendable {
     /// `fleet.peer.added` and `fleet.peer.updated`: the peer's whole snapshot.
     case added(FleetPeer)
     case updated(FleetPeer)
@@ -106,19 +119,17 @@ public struct FleetEvent: Equatable, Sendable {
     case unreadable
   }
 
-  public let subscriptionID: String
-  public let topic: String
-  public let change: Change
+  let subscriptionID: String
+  let change: Change
 
-  public init(subscriptionID: String, topic: String, change: Change) {
+  init(subscriptionID: String, change: Change) {
     self.subscriptionID = subscriptionID
-    self.topic = topic
     self.change = change
   }
 
   /// The event in an `event` notification's params, or nil when it is not
   /// a `fleet.*` event.
-  public init?(params: JSONValue?) {
+  init?(params: JSONValue?) {
     guard let params, case .string(let id)? = params["subscription_id"],
       case .string(let topic)? = params["topic"], topic.hasPrefix("fleet.")
     else { return nil }
@@ -130,7 +141,7 @@ public struct FleetEvent: Equatable, Sendable {
     case "fleet.peer.removed": change = FleetPeer(data).map(Change.removed) ?? .unreadable
     default: change = .other
     }
-    self.init(subscriptionID: id, topic: topic, change: change)
+    self.init(subscriptionID: id, change: change)
   }
 }
 
@@ -153,6 +164,9 @@ public struct FleetEvent: Equatable, Sendable {
 /// behind is cut off, and syncs again on reconnecting. So a new snapshot is
 /// asked for, with `.resync`, only when an event cannot be read, or when the
 /// first event comes after the server had no fleet.
+///
+/// Outside AtelierKit it is read-only: what it shows is `phase` and
+/// `sortedPeers`.
 public struct FleetModel: Equatable, Sendable {
   public enum Phase: Equatable, Sendable {
     /// Not connected to the Atelier server.
@@ -169,23 +183,29 @@ public struct FleetModel: Equatable, Sendable {
   }
 
   /// Whether to load a new snapshot.
-  public enum Next: Equatable, Sendable {
+  enum Next: Equatable, Sendable {
     case upToDate
     case resync
   }
 
   public private(set) var phase = Phase.disconnected
   /// The peers by host.
-  public private(set) var peers: [String: FleetPeer] = [:]
+  private(set) var peers: [String: FleetPeer] = [:]
   /// Counts syncs and resets, so the answer to an older one's call is not
   /// taken for the current one's.
-  public private(set) var generation = 0
+  private(set) var generation = 0
   private var subscriptionID: String?
   /// The events that came while syncing, in order, for whichever
   /// subscription; only the current one's apply.
   private var held: [FleetEvent] = []
 
-  public init() {}
+  init() {}
+
+  /// A fleet as it might stand, for showing it.
+  package init(phase: Phase, peers: [FleetPeer]) {
+    self.phase = phase
+    self.peers = Dictionary(peers.map { ($0.host, $0) }, uniquingKeysWith: { $1 })
+  }
 
   /// The peers by host name.
   public var sortedPeers: [FleetPeer] {
@@ -193,7 +213,7 @@ public struct FleetModel: Equatable, Sendable {
   }
 
   /// Disconnected: nothing is known.
-  public mutating func reset() {
+  mutating func reset() {
     generation += 1
     phase = .disconnected
     peers = [:]
@@ -203,21 +223,21 @@ public struct FleetModel: Equatable, Sendable {
 
   /// A new connection's sync begins. What it returns is the sync's, for
   /// `subscribed`, `load` and `unavailable`.
-  public mutating func connecting() -> Int {
+  mutating func connecting() -> Int {
     reset()
     phase = .syncing
     return generation
   }
 
   /// `events.subscribe` answered.
-  public mutating func subscribed(_ subscriptionID: String, generation: Int) {
+  mutating func subscribed(_ subscriptionID: String, generation: Int) {
     guard generation == self.generation else { return }
     self.subscriptionID = subscriptionID
   }
 
   /// `fleet.status` answered with `peers`. The events held while syncing
   /// apply on top, in order.
-  public mutating func load(_ peers: [FleetPeer], generation: Int) -> Next {
+  mutating func load(_ peers: [FleetPeer], generation: Int) -> Next {
     guard generation == self.generation, phase == .syncing, subscriptionID != nil else {
       return .upToDate
     }
@@ -227,7 +247,7 @@ public struct FleetModel: Equatable, Sendable {
   }
 
   /// Subscribing or `fleet.status` failed, `message` saying why.
-  public mutating func unavailable(_ message: String, generation: Int) -> Next {
+  mutating func unavailable(_ message: String, generation: Int) -> Next {
     guard generation == self.generation, phase == .syncing else { return .upToDate }
     peers = [:]
     phase = .unavailable(message)
@@ -236,7 +256,7 @@ public struct FleetModel: Equatable, Sendable {
   }
 
   /// An event arrived.
-  public mutating func apply(_ event: FleetEvent) -> Next {
+  mutating func apply(_ event: FleetEvent) -> Next {
     switch phase {
     case .disconnected:
       return .upToDate

@@ -40,7 +40,7 @@ let package = Package(
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
       ]),
     .testTarget(name: "AtelierKitTests", dependencies: ["AtelierKit", "ServerLink"]),
-    .testTarget(name: "UITests", dependencies: ["UI"]),
+    .testTarget(name: "UITests", dependencies: ["UI", "AtelierKit"]),
     .testTarget(name: "MacOSTests", dependencies: ["MacOS"]),
     .testTarget(name: "CLITests", dependencies: ["CLI"]),
     .testTarget(name: "ServerLinkTests", dependencies: ["ServerLink"]),

@@ -73,10 +73,10 @@ extension JSONValue: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral,
   }
 }
 
-/// A JSON-RPC error as the Atelier server reads it: the numeric code, and
-/// the readable string code in `data.code` that callers branch on. The
-/// server passes a provider's error through only when `data.code` is one of
-/// its codes, so these are the only ones there are.
+/// A JSON-RPC error as the Atelier server reads it: the readable string code
+/// in `data.code` that callers branch on. The server passes a provider's
+/// error through only when `data.code` is one of its codes, so these are the
+/// only ones there are, and gives it the numeric code that goes with it.
 public struct RPCError: Error, Equatable, Sendable {
   public enum Code: String, Sendable {
     case badRequest = "bad_request"
@@ -86,19 +86,6 @@ public struct RPCError: Error, Equatable, Sendable {
     case timeout
     case unavailable
     case `internal`
-
-    /// The JSON-RPC number the server gives each code.
-    var number: Int {
-      switch self {
-      case .badRequest: -32602
-      case .notFound: -32004
-      case .notSupported: -32005
-      case .refused: -32001
-      case .timeout: -32002
-      case .unavailable: -32003
-      case .internal: -32603
-      }
-    }
   }
 
   public let code: Code
@@ -126,10 +113,12 @@ public struct RPCError: Error, Equatable, Sendable {
     self.init(code, message, field: field)
   }
 
+  /// The numeric code is JSON-RPC's generic server error: the server reads
+  /// `data.code` and gives the caller the number that goes with it.
   var json: JSONValue {
     var data: [String: JSONValue] = ["code": .string(code.rawValue)]
     if let field { data["field"] = .string(field) }
-    return ["code": .int(code.number), "message": .string(message), "data": .object(data)]
+    return ["code": -32000, "message": .string(message), "data": .object(data)]
   }
 }
 

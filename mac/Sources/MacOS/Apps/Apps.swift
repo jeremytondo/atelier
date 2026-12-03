@@ -11,13 +11,20 @@ package struct AppReference: Equatable, Sendable {
     self.bundleID = bundleID
     self.name = name
   }
+
+  /// Whether the app is in one of the folders a name is looked for in, or
+  /// in a folder within one.
+  package var isInAppFolder: Bool {
+    let path = url.standardizedFileURL.path(percentEncoded: false)
+    return Apps.folders.contains { path.hasPrefix($0 + "/") }
+  }
 }
 
 /// Finding, launching, hiding, and unhiding apps through AppKit and Launch
 /// Services. Nothing here activates an app: showing a window is a raise.
 enum Apps {
   /// The folders a name is looked for in, in order.
-  private static let folders = [
+  static let folders = [
     "/Applications", "/Applications/Utilities", "/System/Applications",
     "/System/Applications/Utilities", "/System/Library/CoreServices/Applications",
     NSHomeDirectory() + "/Applications",

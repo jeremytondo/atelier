@@ -1,6 +1,5 @@
 import AppKit
 import AtelierKit
-import ServerLink
 import Testing
 
 @testable import UI
@@ -18,47 +17,33 @@ import Testing
 
   @Test func disconnected() {
     #expect(
-      lines(FleetModel()) == [
+      lines(FleetModel(phase: .disconnected, peers: [])) == [
         "Fleet", "Not connected | Waiting for the Atelier server on this Mac.",
       ])
   }
 
   @Test func loading() {
-    var fleet = FleetModel()
-    _ = fleet.connecting()
-    #expect(lines(fleet) == ["Fleet", "Loading…"])
+    #expect(lines(FleetModel(phase: .syncing, peers: [])) == ["Fleet", "Loading…"])
   }
 
   @Test func unavailable() {
-    var fleet = FleetModel()
-    let generation = fleet.connecting()
-    _ = fleet.unavailable("fleet is not supported here", generation: generation)
+    let fleet = FleetModel(phase: .unavailable("fleet is not supported here"), peers: [])
     #expect(lines(fleet) == ["Fleet", "Unavailable | fleet is not supported here"])
   }
 
   @Test func peers() {
-    var fleet = FleetModel()
-    let generation = fleet.connecting()
-    fleet.subscribed("sub_1", generation: generation)
-    _ = fleet.load([], generation: generation)
-    #expect(lines(fleet) == ["Fleet", "No peers | No other Atelier servers on the tailnet."])
+    #expect(
+      lines(FleetModel(phase: .live, peers: [])) == [
+        "Fleet", "No peers | No other Atelier servers on the tailnet.",
+      ])
 
-    let peers: [JSONValue] = [
-      ["host": "ws2", "status": "unreachable", "last_error": "connection refused"],
-      [
-        "host": "ws1", "status": "online", "atelier_version": "v0.4.0",
-        "host_status": ["os": "linux", "arch": "amd64"],
-      ],
-    ]
-    for peer in peers {
-      let added = FleetEvent(
-        params: ["subscription_id": "sub_1", "topic": "fleet.peer.added", "data": peer])
-      guard let added else {
-        Issue.record("not an event: \(peer)")
-        return
-      }
-      _ = fleet.apply(added)
-    }
+    let fleet = FleetModel(
+      phase: .live,
+      peers: [
+        FleetPeer(host: "ws2", state: .unreachable, lastError: "connection refused"),
+        FleetPeer(
+          host: "ws1", state: .online, atelierVersion: "v0.4.0", os: "linux", arch: "amd64"),
+      ])
     let items = FleetItems.items(fleet)
     #expect(
       lines(fleet) == [

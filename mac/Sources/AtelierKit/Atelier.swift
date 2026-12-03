@@ -2,6 +2,7 @@ import Client
 import Foundation
 import MacOS
 import ServerLink
+import os
 
 /// Everything Atelier knows and does, with nothing visible: the root the app
 /// makes once, holding one subject per group of commands. Its interface and
@@ -98,10 +99,19 @@ public struct Atelier: Sendable {
     // The server forgets the namespace and the fleet subscription when a
     // connection ends, so each one registers and subscribes again.
     let provider = MacProvider(atelier: atelier, notifier: LiveNotifier())
+    let log = Logger(subsystem: "com.elevenideas.Atelier", category: "server-link")
     link.start { method, params in
       await provider.answer(method, params)
     } onConnect: { link in
-      _ = try await link.call("provider.register", params: MacProvider.registration)
+      do throws(RPCError) {
+        _ = try await link.call("provider.register", params: MacProvider.registration)
+      } catch {
+        // The connection is gone, so it ends here and the next one tries again.
+        if error.code == .unavailable { throw error }
+        // Refused: no mac.* on this connection, and the fleet is still worth following.
+        let why = error.message
+        log.error("The Atelier server refused mac.*: \(why, privacy: .public)")
+      }
       // Never throws: a server without a fleet still takes mac.* calls.
       await atelier.fleet.connected()
     } onNotification: { method, params in

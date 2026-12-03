@@ -12,7 +12,7 @@ import Synchronization
 public final class Fleet: Sendable {
   /// Calls a method on the Atelier server.
   typealias Call =
-    @Sendable (_ method: String, _ params: JSONValue?) async -> Result<JSONValue, RPCError>
+    @Sendable (_ method: String, _ params: JSONValue?) async throws(RPCError) -> JSONValue
 
   private let call: Call
   private let model = Mutex(FleetModel())
@@ -24,15 +24,11 @@ public final class Fleet: Sendable {
 
   /// Over `link`, or with no link, never connected.
   convenience init(link: ServerLink?) {
-    self.init { method, params in
+    self.init { (method: String, params: JSONValue?) async throws(RPCError) -> JSONValue in
       guard let link else {
-        return .failure(RPCError(.unavailable, "Atelier has no link to the Atelier server."))
+        throw RPCError(.unavailable, "Atelier has no link to the Atelier server.")
       }
-      do throws(RPCError) {
-        return .success(try await link.call(method, params: params))
-      } catch {
-        return .failure(error)
-      }
+      return try await link.call(method, params: params)
     }
   }
 
@@ -59,17 +55,20 @@ public final class Fleet: Sendable {
       Task.isCancelled ? nil : fleet.connecting()
     }
     guard let generation = started else { return }
-    switch await call("events.subscribe", ["topics": ["fleet.*"]]) {
-    case .success(let result):
+    do throws(RPCError) {
+      let result = try await call("events.subscribe", ["topics": ["fleet.*"]])
       guard case .string(let id)? = result["subscription_id"] else {
-        failed("The Atelier server's events.subscribe answer has no subscription_id.", generation)
-        return
+        throw RPCError(
+          .internal, "The Atelier server's events.subscribe answer has no subscription_id.")
       }
       update { $0.subscribed(id, generation: generation) }
-      await load(generation)
-    case .failure(let error):
-      failed(error.message, generation)
+    } catch {
+      // With no subscription, no event held meanwhile is this sync's, so
+      // there is nothing to load after.
+      update { _ = $0.unavailable(error.message, generation: generation) }
+      return
     }
+    await load(generation)
   }
 
   /// The connection ended.
@@ -90,27 +89,19 @@ public final class Fleet: Sendable {
   private func load(_ generation: Int) async {
     var next = FleetModel.Next.resync
     while next == .resync {
-      switch await call("fleet.status", nil) {
-      case .success(let result):
+      let message: String
+      do throws(RPCError) {
+        let result = try await call("fleet.status", nil)
         if let peers = FleetPeer.peers(inStatus: result) {
           next = update { $0.load(peers, generation: generation) }
-        } else {
-          next = update {
-            $0.unavailable(
-              "The Atelier server's fleet.status answer could not be read.",
-              generation: generation)
-          }
+          continue
         }
-      case .failure(let error):
-        next = update { $0.unavailable(error.message, generation: generation) }
+        message = "The Atelier server's fleet.status answer could not be read."
+      } catch {
+        message = error.message
       }
+      next = update { $0.unavailable(message, generation: generation) }
     }
-  }
-
-  /// Subscribing failed. With no subscription, no event held meanwhile is
-  /// this sync's, so there is nothing to load after.
-  private func failed(_ message: String, _ generation: Int) {
-    update { _ = $0.unavailable(message, generation: generation) }
   }
 
   /// Changes the model, and tells the listeners when what it shows changed.
