@@ -51,7 +51,7 @@ func TestFleetCommands(t *testing.T) {
 		t.Errorf("fleet status --json = %s", stdout)
 	}
 	stdout, _, code = cli(t, "", "-H", host, "fleet", "status")
-	if code != 0 || !strings.Contains(stdout, "workstation") {
+	if code != 0 || !strings.Contains(stdout, testRole()) {
 		t.Errorf("fleet status = %d %q", code, stdout)
 	}
 	if _, stderr, code = cli(t, "", "-H", host, "fleet", "status", "nope"); code != exitCode(rpc.CodeNotFound) {
