@@ -59,7 +59,7 @@ A failed command exits non-zero and prints the error on standard error. With `--
 | --- | --- | --- |
 {{exit_codes}}
 
-Errors that come from the CLI itself, such as invalid JSON params or a malformed `-H`, use `bad_request`. When the server can't be reached at all, the error is `unavailable`, or `timeout` if it didn't answer within `--timeout`.
+Errors that come from the CLI itself, such as invalid JSON params or a malformed `-H`, use `bad_request`. When the server can't be reached at all, the error is `unavailable`, or `timeout` if it didn't answer within `--timeout`. On this machine, `atelier server status --json` shows whether the server's service is installed and running, whether its sockets answer, and its Tailscale Serve mapping; `atelier server logs -n 100` shows its log.
 
 ## Live events
 

@@ -28,11 +28,12 @@ Each part's section or README describes its tasks.
 
 The Atelier core is the part of Atelier that holds its logic and connects the other parts. Its first interface is the `atelier` command, a single Go binary for Linux and macOS.
 
-So far it does three things:
+So far it does these things:
 
 - `atelier setup` sets up a machine for its user: a GitHub login, then the owner's dotfiles. A Linux machine with no SSH keys gets the GitHub account's, bare-metal machines join the tailnet, and Atelier for Linux machines take the `workstation` role. A Mac first installs Apple's Command Line Tools, for git. On Atelier for Linux, the image's `atelier-setup` bootstrap installs the core and runs it on first login. See [Setting up a new machine](os/README.md#setting-up-a-new-machine). On a Mac, `install.sh` does the same. See [Setting up a Mac](#setting-up-a-mac).
 - `atelier os` shows and manages an Atelier for Linux machine's system through bootc: `update`, `channel` and `rollback`, each asking before it reboots. See [Updating a machine](os/README.md#updating-a-machine).
 - `atelier version` prints the versions of the parts of Atelier on the machine: the core, and on Atelier for Linux, the image.
+- `atelier server install` runs the Atelier server as the user's service (systemd on Linux, launchd on macOS) and exposes it to the tailnet through Tailscale Serve on `:8443`; `status`, `start`, `stop`, `logs` and `uninstall` manage it. See [Running the Atelier server](docs/operations.md), which also has the cross-host smoke check, `atelier -H <peer> whoami --json`.
 
 Run `atelier --help` for the details.
 
@@ -74,6 +75,7 @@ Unlike on Linux, setup adds no SSH keys to `~/.ssh/authorized_keys`, since a Mac
 | `cmd/atelier` | The command line. It only parses flags and talks to the terminal. |
 | `internal/setup` | Setting up a machine, step by step |
 | `internal/linux` | An Atelier for Linux machine's system: its versions, updates, channel and rollback |
+| `internal/service` | Running the server as a systemd or launchd service, and its Tailscale Serve mapping |
 | `internal/integrations/` | The programs and services the core drives: `mise`, `gh`, `bootc`, `tailscale`, `xcode` (Apple's Command Line Tools), and GitHub's device login (`github`) |
 | `internal/command` | Running external programs |
 | `internal/system` | The machine the core runs on |

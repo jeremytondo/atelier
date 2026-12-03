@@ -63,7 +63,7 @@ development environment.`,
 	}
 	g := &globalFlags{}
 	g.register(root)
-	root.AddCommand(newSetupCmd(), newOSCmd(), newServerCmd(), newVersionCmd())
+	root.AddCommand(newSetupCmd(), newOSCmd(), newServerCmd(g), newVersionCmd())
 	g.attach(root, args, newStatusCmd(g), newWhoamiCmd(g), newAPICmd(g), newEventsCmd(g), newSkillCmd(g))
 	return root
 }

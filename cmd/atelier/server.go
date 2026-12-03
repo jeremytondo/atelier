@@ -12,13 +12,14 @@ import (
 	"github.com/jeremytondo/atelier/internal/socket"
 )
 
-func newServerCmd() *cobra.Command {
+func newServerCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "server",
-		Short: "Run the Atelier server, which serves the API on this machine",
+		Short: "Run the Atelier server, which serves the API on this machine, or manage its service",
 		Args:  cobra.NoArgs,
 	}
 	cmd.AddCommand(newServerRunCmd())
+	cmd.AddCommand(serviceCmds(g)...)
 	return cmd
 }
 

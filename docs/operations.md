@@ -1,0 +1,88 @@
+# Running the Atelier server
+
+Every machine runs `atelier server` as a service for its user, and exposes its `serve.sock` to the tailnet through Tailscale Serve on `:8443`. See [the architecture](architecture.md#transport--trust) for why there are two sockets.
+
+## Installing the service
+
+```sh
+atelier server install
+```
+
+`install` writes the service definition, starts the server now and at every login, and then points Tailscale Serve at `serve.sock`:
+
+| | Linux | macOS |
+| -- | -- | -- |
+| Service | systemd user unit `atelier.service` | launchd LaunchAgent `dev.atelier.server` |
+| Definition | `$XDG_CONFIG_HOME/systemd/user/atelier.service` (`~/.config/systemd/user/` by default) | `~/Library/LaunchAgents/dev.atelier.server.plist` |
+| Logs | the user journal | `~/Library/Logs/Atelier/server.log` |
+| Restarts | `Restart=on-failure` | `KeepAlive` unless it exits cleanly |
+
+The service runs the `atelier` binary that ran `install` (the one on `PATH`, such as mise's `latest` link, when that's the same binary), with the socket paths spelled out, so the server always listens where Tailscale Serve points. On macOS it also gets the installing shell's `PATH`, since launchd's own can't find `tailscale`. Run `install` again after moving the binary or changing `ATELIER_SOCKET`; it replaces only a definition it wrote itself.
+
+Tailscale Serve then proxies `https://<machine>.<tailnet>.ts.net:8443` to `serve.sock`, which is the same as running:
+
+```sh
+tailscale serve --bg --yes --https=8443 unix:<serve.sock>
+```
+
+It never touches `:443` (T3 Code) or `:7297` (Rex). `--no-serve` skips this step, for a machine that stays off the tailnet, such as a VM.
+
+### Prerequisites
+
+- **Tailscale permission.** Changing Serve's config needs root, or the user being Tailscale's operator, and some `tailscaled` versions may only let root point Serve at a `unix:` socket even then. If `install` exits 5 (`refused`), its error offers both ways out, with the real `serve.sock` path filled in:
+
+  1. Make this user the operator once, then run `install` again:
+
+     ```sh
+     sudo tailscale set --operator=$USER
+     ```
+
+  2. Or set the mapping as root yourself. The service is already installed and running by then, so this is all that's left:
+
+     ```sh
+     sudo tailscale serve --bg --yes --https=8443 unix:<serve.sock>
+     ```
+
+  Installing with `--no-serve` and running that `sudo` command by hand is supported too; `atelier server status` shows the mapping either way.
+
+- **Linger, on a headless Linux host.** systemd stops a user's services when their last session ends, unless linger is on. `install` doesn't turn it on; on a machine nobody logs in to, run once:
+
+  ```sh
+  sudo loginctl enable-linger $USER
+  ```
+
+  `atelier setup` already does this on Atelier for Linux.
+
+## Managing it
+
+| Command | Does |
+| -- | -- |
+| `atelier server status [--json]` | The service's state, whether `server.sock` and `serve.sock` answer `server.ping`, and what Serve's `:8443` points at. `serve.sock` refuses local callers, which counts as answering. |
+| `atelier server start` / `stop` | Starts or stops the installed service. A stopped service starts again at the next login. |
+| `atelier server logs [-n LINES] [-f]` | `journalctl --user -u atelier.service` on Linux; tails `server.log` on macOS. |
+| `atelier server uninstall [--no-serve]` | Turns off Serve's `:8443` if it points at this server's `serve.sock`, stops and disables the service, and removes the definition it installed. Logs are kept. `--no-serve` leaves Tailscale alone. When Tailscale isn't running or logged in, `:8443` isn't served, so uninstall notes that and carries on; check `tailscale serve status` once it's back. If Tailscale refuses, turn the mapping off as root: `sudo tailscale serve --https=8443 off`. |
+| `atelier server run` | Runs the server in the foreground, as the service does. |
+
+These commands manage the machine they run on, so `-H` doesn't apply. `start`, `stop` and `logs` don't need the socket paths, so they work even without `$XDG_RUNTIME_DIR`. Errors follow the CLI's exit codes: `refused` (5) for a Tailscale permission problem or a definition atelier didn't write, `not_found` (3) when the service isn't installed, and `unavailable` (7) when systemd, launchd or Tailscale can't be reached.
+
+## Cross-host smoke check
+
+This proves one machine reaches another's server through Tailscale Serve. It needs:
+
+- both machines with `atelier server install` done, and `atelier server status` showing `serve.sock` answering and Tailscale serving `:8443` to it;
+- both machines on the same tailnet, owned by the same tailnet user (`serve.sock` only admits the machine's owner);
+- MagicDNS on, so the peer's short name resolves.
+
+From one machine, with `<peer>` the other's tailnet name, such as `ws1`:
+
+```sh
+atelier -H <peer> whoami --json
+```
+
+It passes when it exits 0 and prints the peer's `host` and `host_id`, with `you.transport` `tailscale_serve` and `you.admission` `tailscale_owner`:
+
+```json
+{"host":"ws1","host_id":"…","role":"workstation","capabilities":[…],"you":{"transport":"tailscale_serve","admission":"tailscale_owner","login":"you@example.com"}}
+```
+
+When it fails, the exit code says where: 7 (`unavailable`) means the peer or its server can't be reached (check `atelier server status` there), 6 (`timeout`) that the peer is off or asleep, and 5 (`refused`) that the caller isn't the peer's tailnet owner.
