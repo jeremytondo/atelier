@@ -1,23 +1,43 @@
 import AppKit
 import AtelierKit
 
-/// The menu's fleet section: one row per peer the Atelier server on this Mac
-/// follows, with its state and what it runs, or a line saying why there are
-/// none. Rows only show; choosing one does nothing.
+/// The menu's Fleet item: a summary such as "1 of 4 online", and a submenu
+/// with one item per peer the Atelier server on this Mac follows, or a line
+/// saying why there are none. Each peer's own submenu has its details and a
+/// way to copy its host name; nothing else does anything.
 @MainActor
 enum FleetItems {
-  static func items(_ fleet: FleetModel) -> [NSMenuItem] {
+  /// The Fleet item as `fleet` stands.
+  static func item(_ fleet: FleetModel) -> NSMenuItem {
+    let item = NSMenuItem(title: "Fleet", action: nil, keyEquivalent: "")
+    item.badge = NSMenuItemBadge(string: summary(fleet))
+    let menu = NSMenu(title: "Fleet")
     let peers = fleet.sortedPeers
-    var items: [NSMenuItem] = [.sectionHeader(title: "Fleet")]
     if peers.isEmpty {
       let (title, subtitle) = emptyLine(fleet.phase)
       let line = NSMenuItem(title: title, action: nil, keyEquivalent: "")
       line.subtitle = subtitle
       line.isEnabled = false
-      items.append(line)
+      menu.addItem(line)
     }
-    for peer in peers { items.append(row(peer)) }
-    return items
+    for peer in peers { menu.addItem(row(peer)) }
+    item.submenu = menu
+    return item
+  }
+
+  /// Makes `item`, a Fleet item already in a menu, show `fleet`. It and the
+  /// items under it are changed in place where they line up, so a submenu
+  /// open over one of them stays open as the fleet changes.
+  static func refresh(_ item: NSMenuItem, _ fleet: FleetModel) {
+    update(item, to: Self.item(fleet))
+  }
+
+  private static func summary(_ fleet: FleetModel) -> String {
+    let peers = fleet.sortedPeers
+    guard peers.isEmpty else {
+      return "\(peers.count(where: { $0.state == .online })) of \(peers.count) online"
+    }
+    return emptyLine(fleet.phase).0
   }
 
   private static func emptyLine(_ phase: FleetModel.Phase) -> (String, String?) {
@@ -29,31 +49,76 @@ enum FleetItems {
     }
   }
 
+  /// The peer's name, its dot, and its state in a word; the details, with
+  /// why it can't be reached, are in its submenu.
   private static func row(_ peer: FleetPeer) -> NSMenuItem {
     let row = NSMenuItem(title: peer.host, action: nil, keyEquivalent: "")
-    row.subtitle = details(peer)
-    row.toolTip = peer.lastError
+    row.badge = NSMenuItemBadge(string: shortState(peer.state))
     row.image = dot(peer.state)
-    row.isEnabled = false
+    row.representedObject = peer.host
+    let menu = NSMenu(title: peer.host)
+    for detail in details(peer) { menu.addItem(detail) }
+    menu.addItem(.separator())
+    let copy = NSMenuItem(
+      title: "Copy Host Name", action: #selector(Actions.copyHostName), keyEquivalent: "")
+    copy.target = Actions.shared
+    copy.representedObject = peer.host
+    menu.addItem(copy)
+    row.submenu = menu
     return row
   }
 
-  /// online · linux amd64 · v0.4.0, or unreachable · seen 5 min. ago ·
-  /// connection refused. How long ago is as of when the menu opens.
-  private static func details(_ peer: FleetPeer) -> String {
-    var parts = [peer.state.name]
+  /// online, connecting, offline when unreachable, or a newer server's name.
+  static func shortState(_ state: FleetPeer.State) -> String {
+    state == .unreachable ? "offline" : state.name
+  }
+
+  /// State, platform, version, when last seen, and the last error, each a
+  /// line that only shows. How long ago is as of when the menu opens.
+  private static func details(_ peer: FleetPeer) -> [NSMenuItem] {
+    var lines = ["State: \(peer.state.name)"]
     let platform = [peer.os, peer.arch].compactMap { $0 }
-    if peer.state == .online {
-      if !platform.isEmpty { parts.append(platform.joined(separator: " ")) }
-      if let version = peer.atelierVersion { parts.append(version) }
-    } else {
-      if let seen = peer.lastSeen {
-        let ago = seen.formatted(.relative(presentation: .named, unitsStyle: .abbreviated))
-        parts.append("seen \(ago)")
-      }
-      if let error = peer.lastError { parts.append(error) }
+    if !platform.isEmpty { lines.append("OS: \(platform.joined(separator: " "))") }
+    if let version = peer.atelierVersion { lines.append("Atelier \(version)") }
+    if let seen = peer.lastSeen {
+      let ago = seen.formatted(.relative(presentation: .named, unitsStyle: .abbreviated))
+      lines.append("Last seen \(ago)")
     }
-    return parts.joined(separator: " · ")
+    var items = lines.map(info)
+    if let error = peer.lastError {
+      let line = info("Last error")
+      line.subtitle = wrapped(error)
+      line.toolTip = error
+      items.append(line)
+    }
+    return items
+  }
+
+  private static func info(_ title: String) -> NSMenuItem {
+    let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+    item.isEnabled = false
+    return item
+  }
+
+  /// `text` in lines of at most `width` characters, broken between words,
+  /// and at most `lines` of them; the whole is in the tooltip.
+  static func wrapped(_ text: String, width: Int = 50, lines: Int = 4) -> String {
+    var result: [String] = []
+    var line = ""
+    for word in text.split(whereSeparator: \.isWhitespace) {
+      if !line.isEmpty, line.count + 1 + word.count > width {
+        result.append(line)
+        line = ""
+      }
+      line += line.isEmpty ? String(word) : " " + word
+    }
+    if !line.isEmpty { result.append(line) }
+    // A word longer than a line is cut.
+    result = result.map { $0.count > width ? String($0.prefix(width - 1)) + "…" : $0 }
+    guard result.count > lines else { return result.joined(separator: "\n") }
+    var kept = Array(result.prefix(lines))
+    kept[lines - 1] = String(kept[lines - 1].prefix(width - 1)) + "…"
+    return kept.joined(separator: "\n")
   }
 
   private static func dot(_ state: FleetPeer.State) -> NSImage? {
@@ -68,5 +133,51 @@ enum FleetItems {
       .withSymbolConfiguration(
         NSImage.SymbolConfiguration(pointSize: 8, weight: .regular)
           .applying(NSImage.SymbolConfiguration(paletteColors: [color])))
+  }
+
+  /// Makes `old` look and act as `new` does, keeping `old` and, where they
+  /// line up, the items of its submenu.
+  private static func update(_ old: NSMenuItem, to new: NSMenuItem) {
+    old.title = new.title
+    old.subtitle = new.subtitle
+    old.badge = new.badge
+    old.image = new.image
+    old.toolTip = new.toolTip
+    old.action = new.action
+    old.target = new.target
+    old.representedObject = new.representedObject
+    old.isEnabled = new.isEnabled
+    // Taken from `new` first: a menu or an item can be in only one place.
+    let replacement = new.submenu
+    new.submenu = nil
+    guard let menu = old.submenu, let replacement else {
+      old.submenu = replacement
+      return
+    }
+    let items = replacement.items
+    replacement.removeAllItems()
+    for (index, item) in items.enumerated() {
+      if index < menu.numberOfItems, let existing = menu.item(at: index),
+        existing.isSeparatorItem == item.isSeparatorItem,
+        (existing.submenu == nil) == (item.submenu == nil)
+      {
+        if !item.isSeparatorItem { update(existing, to: item) }
+      } else {
+        if index < menu.numberOfItems { menu.removeItem(at: index) }
+        menu.insertItem(item, at: index)
+      }
+    }
+    while menu.numberOfItems > items.count { menu.removeItem(at: items.count) }
+  }
+
+  /// The target of the peers' Copy Host Name, for as long as the app runs.
+  @MainActor final class Actions: NSObject {
+    static let shared = Actions()
+
+    @objc func copyHostName(_ sender: NSMenuItem) {
+      guard let host = sender.representedObject as? String else { return }
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(host, forType: .string)
+    }
   }
 }

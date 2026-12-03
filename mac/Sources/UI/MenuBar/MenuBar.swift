@@ -14,6 +14,9 @@ public final class MenuBar: NSObject, NSMenuDelegate {
   private var config: ConfigModel!
   /// Between `menuWillOpen` and `menuDidClose`.
   private var isOpen = false
+  /// The one Fleet item, changed in place, so its submenus stay open as the
+  /// fleet changes.
+  private let fleetItem = NSMenuItem(title: "Fleet", action: nil, keyEquivalent: "")
 
   public init(atelier: Atelier, showSetup: @escaping @MainActor () -> Void) {
     self.atelier = atelier
@@ -26,11 +29,12 @@ public final class MenuBar: NSObject, NSMenuDelegate {
     let changes = atelier.fleet.changes()
     render()
     // The fleet changes only by the server's events, so an open menu
-    // follows them as they come; a closed one renders on opening.
+    // follows them as they come, its Fleet submenus too; a closed one
+    // renders on opening.
     Task { [weak self] in
       for await _ in changes {
         guard let self else { break }
-        if isOpen { render() }
+        if isOpen { FleetItems.refresh(fleetItem, atelier.fleet.current) }
       }
     }
   }
@@ -59,12 +63,15 @@ public final class MenuBar: NSObject, NSMenuDelegate {
     var items: [NSMenuItem] = missing ? accessibilityItems + [.separator()] : []
     items += configItems
     items.append(.separator())
-    items += FleetItems.items(atelier.fleet.current)
+    FleetItems.refresh(fleetItem, atelier.fleet.current)
+    items.append(fleetItem)
     items += [
       .separator(), setupItem, .separator(),
       NSMenuItem(
         title: "Quit Atelier", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
     ]
+    // The Fleet item is in the menu already, and an item can be in one only.
+    menu.removeAllItems()
     menu.items = items
   }
 
