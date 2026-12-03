@@ -199,7 +199,7 @@ func TestEndpoints(t *testing.T) {
 					t.Errorf("%s is %s, want read_only", m.Name, m.Safety)
 				}
 			}
-			want := []string{"help.all", "help.method", "host.status", "server.ping", "server.status", "server.whoami"}
+			want := []string{"events.subscribe", "events.unsubscribe", "help.all", "help.method", "host.status", "server.ping", "server.status", "server.whoami"}
 			if diff := cmp.Diff(want, names); diff != "" {
 				t.Errorf("/api/help methods (-want +got):\n%s", diff)
 			}
@@ -256,7 +256,7 @@ func TestServerStatus(t *testing.T) {
 	if st.AtelierVersion != "v0.4.0" || st.PID != os.Getpid() || st.StartedAt.IsZero() {
 		t.Errorf("atelier_version = %q, pid = %d, started_at = %v", st.AtelierVersion, st.PID, st.StartedAt)
 	}
-	if diff := cmp.Diff([]string{"server", "help", "host"}, st.Capabilities); diff != "" {
+	if diff := cmp.Diff([]string{"server", "help", "host", "events"}, st.Capabilities); diff != "" {
 		t.Errorf("capabilities (-want +got):\n%s", diff)
 	}
 	wantListeners := []ListenerInfo{

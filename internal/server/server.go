@@ -68,6 +68,7 @@ type Server struct {
 	startedAt    time.Time
 	capabilities []string
 	listeners    []Listener
+	bus          *bus
 
 	servers []*http.Server
 	serving sync.WaitGroup // the Serve goroutines
@@ -107,21 +108,28 @@ func New(cfg Config) (*Server, error) {
 		instanceID:   host.NewUUID(),
 		pid:          os.Getpid(),
 		startedAt:    time.Now().UTC().Truncate(time.Second),
-		capabilities: []string{"server", "help", "host"},
+		capabilities: []string{"server", "help", "host", capEvents},
 		listeners: []Listener{
 			{Path: socket, Admission: PeerCredentials, Primary: true},
 			{Path: serve, Admission: TailscaleOwner},
 		},
+		bus:     newBus(),
 		errc:    make(chan error, 2),
 		closing: make(chan struct{}),
 	}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
-	s.reg = rpc.New(func(_ context.Context, capability string) bool {
+	s.reg = rpc.New(func(ctx context.Context, capability string) bool {
+		if capability == capEvents {
+			// Events are pushed over a WebSocket, so they need one.
+			call, _ := CallFromContext(ctx)
+			return call.WebSocket
+		}
 		return slices.Contains(s.capabilities, capability)
 	})
 	s.register()
+	s.registerEvents()
 	host.Register(s.reg, s.host)
 	return s, nil
 }

@@ -29,14 +29,40 @@ const (
 
 // wsConn is one /ws connection. A reader loop dispatches each request in its
 // own goroutine, and a single writer sends everything the connection says, so
-// responses and, later, server-pushed notifications never interleave.
+// responses and event notifications never interleave and leave in the order
+// they were queued.
 type wsConn struct {
 	conn *websocket.Conn
-	out  chan []byte
+	// out queues responses, which wait for room, and events, which don't.
+	out chan []byte
+	// dropped is closed, by drop, when the bus drops the connection for
+	// falling behind on events.
+	dropped  chan struct{}
+	dropOnce sync.Once
 	// ctx ends with the connection, and cancel ends it. Nothing is sent
 	// after.
 	ctx    context.Context
 	cancel context.CancelFunc
+}
+
+// drop asks the connection to end for falling behind on events.
+func (c *wsConn) drop() {
+	c.dropOnce.Do(func() { close(c.dropped) })
+}
+
+// wsCallState is what a call over /ws knows about its connection.
+type wsCallState struct {
+	conn *wsConn
+	// subscribed is the subscription events.subscribe made, which starts
+	// as its response is queued.
+	subscribed *subscription
+}
+
+type wsCallKey struct{}
+
+func wsCallFromContext(ctx context.Context) (*wsCallState, bool) {
+	wc, ok := ctx.Value(wsCallKey{}).(*wsCallState)
+	return wc, ok
 }
 
 // send queues a message for the client, reporting false if the connection
@@ -52,6 +78,21 @@ func (c *wsConn) send(msg []byte) bool {
 	case c.out <- msg:
 		return true
 	case <-c.ctx.Done():
+		return false
+	}
+}
+
+// trySend queues a message for the client if there's room, without waiting.
+// It reports false only if the queue is full; a message for a connection that
+// has ended is discarded.
+func (c *wsConn) trySend(msg []byte) bool {
+	if c.ctx.Err() != nil {
+		return true
+	}
+	select {
+	case c.out <- msg:
+		return true
+	default:
 		return false
 	}
 }
@@ -127,7 +168,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	// closes the connection.
 	callCtx, cancelCalls := context.WithCancel(withCall(connCtx, call))
 	defer cancelCalls()
-	c := &wsConn{conn: conn, out: make(chan []byte, wsMaxCalls), ctx: connCtx, cancel: cancelConn}
+	c := &wsConn{
+		conn:    conn,
+		out:     make(chan []byte, wsMaxCalls+wsEventQueue),
+		dropped: make(chan struct{}),
+		ctx:     connCtx,
+		cancel:  cancelConn,
+	}
 
 	var loops sync.WaitGroup
 	loops.Go(func() {
@@ -135,6 +182,14 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		case <-s.closing:
 			cancelCalls()
 			closeWithin(conn, hj.conn, websocket.StatusGoingAway, "the server is shutting down")
+			cancelConn()
+		case <-c.dropped:
+			if connCtx.Err() != nil {
+				return
+			}
+			s.log.Warn("dropped a WebSocket client that fell behind on events", "listener", call.Listener.Path)
+			cancelCalls()
+			closeWithin(conn, hj.conn, websocket.StatusPolicyViolation, slowConsumerReason)
 			cancelConn()
 		case <-connCtx.Done():
 		}
@@ -145,6 +200,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	err = s.readLoop(callCtx, c, &calls)
 	cancelConn()
 	calls.Wait()
+	// No call is left to subscribe, so this removes every subscription.
+	s.bus.removeConn(c)
 	loops.Wait()
 
 	switch status := websocket.CloseStatus(err); {
@@ -192,15 +249,18 @@ func (s *Server) readLoop(callCtx context.Context, c *wsConn, calls *sync.WaitGr
 		}
 		calls.Go(func() {
 			defer func() { <-sem }()
-			resp := s.reg.Handle(callCtx, data)
-			if resp == nil {
-				return
+			wc := &wsCallState{conn: c}
+			resp := s.reg.Handle(context.WithValue(callCtx, wsCallKey{}, wc), data)
+			var msg []byte
+			if resp != nil {
+				msg, _ = json.Marshal(resp)
 			}
-			msg, err := json.Marshal(resp)
-			if err != nil {
-				return
+			switch {
+			case wc.subscribed != nil:
+				s.bus.activate(c, wc.subscribed, msg)
+			case msg != nil:
+				c.send(msg)
 			}
-			c.send(msg)
 		})
 	}
 }
