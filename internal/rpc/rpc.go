@@ -346,12 +346,13 @@ func (m *Method) run(ctx context.Context, params json.RawMessage) (result any, e
 }
 
 // describeHint points a bad_request at the method's description, so an agent
-// can correct the call in one turn.
+// can correct the call in one turn. An error that already points at one,
+// such as a peer's that fleet.call passes through, is left as is.
 func describeHint(e *Error, method string) *Error {
-	hint := fmt.Sprintf("; see `atelier api describe %s`", method)
-	if strings.HasSuffix(e.Message, hint) {
+	if strings.Contains(e.Message, "; see `atelier api describe ") {
 		return e
 	}
+	hint := fmt.Sprintf("; see `atelier api describe %s`", method)
 	c := *e
 	c.Message += hint
 	return &c

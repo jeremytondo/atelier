@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/jeremytondo/atelier/internal/command"
 )
@@ -35,6 +37,17 @@ type Node struct {
 	// TailscaleIPs are the node's tailnet addresses.
 	TailscaleIPs []string
 	UserID       int64
+	// OS is the node's operating system as Tailscale names it: linux,
+	// macOS, windows, iOS, android and so on.
+	OS string
+	// Online is whether the node is connected to the tailnet now. Tailscale
+	// doesn't report it for Self.
+	Online bool
+	// Tags are the node's ACL tags. A tagged node belongs to no user.
+	Tags []string
+	// ShareeNode is whether the node was shared into this tailnet from
+	// another.
+	ShareeNode bool
 }
 
 // UserProfile is a tailnet user.
@@ -69,7 +82,8 @@ func (s Status) Running() bool {
 
 // Owner returns the user who owns this node, which a tagged node has none of.
 func (s Status) Owner() (UserProfile, bool) {
-	if s.Self == nil {
+	// A tagged node belongs to no user, whatever its UserID says.
+	if s.Self == nil || len(s.Self.Tags) > 0 {
 		return UserProfile{}, false
 	}
 	owner, ok := s.User[strconv.FormatInt(s.Self.UserID, 10)]
@@ -110,4 +124,23 @@ func (n *Node) HasIP(ip netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+// OwnedPeers returns the online peers the user who owns this node also
+// owns, sorted by MagicDNS name. Tagged nodes, which no user owns, and nodes
+// shared in from another tailnet are left out, as is everything when this
+// node itself has no owner.
+func (s Status) OwnedPeers() []*Node {
+	if _, ok := s.Owner(); !ok {
+		return nil
+	}
+	var nodes []*Node
+	for _, n := range s.Peer {
+		if n == nil || !n.Online || n.ShareeNode || len(n.Tags) > 0 || n.UserID != s.Self.UserID {
+			continue
+		}
+		nodes = append(nodes, n)
+	}
+	slices.SortFunc(nodes, func(a, b *Node) int { return strings.Compare(a.DNSName, b.DNSName) })
+	return nodes
 }

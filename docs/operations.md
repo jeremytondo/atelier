@@ -77,6 +77,20 @@ bootc needs root. The server can't answer a password prompt, so it runs `sudo -n
 
 Or run the server as root. `atelier os` itself still asks for sudo's password as usual.
 
+## Fleet
+
+`atelier server run` follows the tailnet's other Atelier servers for `fleet.*` (`--fleet=false` turns it off). Every 30 seconds it reads `tailscale status --json` and follows the online Linux and macOS peers owned by the same tailnet user as this machine, leaving out tagged machines and machines shared in from other tailnets. It keeps one `/ws` connection to each peer's `serve.sock`, at `https://<peer>.<tailnet>.ts.net:8443`: it hydrates the peer's snapshot with `server.status` and `host.status`, follows its `host.*`, `op.*`, `os.*`, `mise.*`, `service.*`, `rex.*` and `t3.*` events, and pings it every 30 seconds. A lost peer is marked `unreachable`, with `last_error`, and retried with exponential backoff up to a minute apart; a peer that comes back with a new `instance_id` is announced as `fleet.peer.restarted`. Peers' `fleet.*` events are never followed, so servers that follow each other can't echo them.
+
+There's no separate peer authentication: Tailscale Serve on the peer stamps each request with this machine's owner login, which is the peer's owner too, so the peer's `tailscale_owner` admission lets it in. `fleet` is live once `tailscale status` has answered; on a machine without Tailscale, `fleet.*` fails with `not_supported` (4).
+
+`fleet.call` forwards any method to a peer, but only for local callers on `server.sock`: over `serve.sock` it's `refused` (5), so a peer can't relay calls through this server to the rest of the fleet, and it never forwards `fleet.call` itself.
+
+```sh
+atelier fleet list
+atelier fleet status ws1 --json
+atelier fleet call ws1 host.status
+```
+
 ## Cross-host smoke check
 
 This proves one machine reaches another's server through Tailscale Serve. It needs:
