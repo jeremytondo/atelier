@@ -63,7 +63,7 @@ func opServer(t *testing.T) (*testserver.Server, <-chan string) {
 					o.Log(op.Stdout, fmt.Sprintf("tick %d", i))
 				}
 				return map[string]int{"steps": p.Steps}, nil
-			}), nil
+			})
 		})
 	return ts, stopped
 }
@@ -84,12 +84,6 @@ func startOp(t *testing.T, ts *testserver.Server, p stepsParams) string {
 	return s.OpID
 }
 
-// waited is op wait's output.
-type waited struct {
-	op.Snapshot
-	Done bool `json:"done"`
-}
-
 func TestOpWaitSucceeds(t *testing.T) {
 	ts, _ := opServer(t)
 	host := "unix://" + ts.Socket
@@ -98,7 +92,7 @@ func TestOpWaitSucceeds(t *testing.T) {
 	if code != 0 || stderr != "" {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
-	var w waited
+	var w op.Waited
 	oneLine(t, stdout, &w)
 	if !w.Done || w.OpID != id || w.State != op.Succeeded || string(w.Result) != `{"steps":3}` || w.LogLines != 3 || w.EndedAt == nil || w.Progress == nil || *w.Progress.Percent != 100 {
 		t.Errorf("op wait = %s", stdout)
@@ -132,7 +126,7 @@ func TestOpWaitTimeoutAndCancel(t *testing.T) {
 	if elapsed := time.Since(start); elapsed < 100*time.Millisecond || elapsed > 5*time.Second {
 		t.Errorf("--for 100ms waited %v", elapsed)
 	}
-	var w waited
+	var w op.Waited
 	oneLine(t, stdout, &w)
 	if w.Done || w.State != op.Running || w.OpID != id || w.EndedAt != nil {
 		t.Errorf("op wait timing out = %s", stdout)
@@ -186,7 +180,7 @@ func TestOpWaitFails(t *testing.T) {
 	if code != 8 || stderr != "" {
 		t.Fatalf("exit %d, stderr %q; want 8", code, stderr)
 	}
-	var w waited
+	var w op.Waited
 	oneLine(t, stdout, &w)
 	if !w.Done || w.State != op.Failed || w.Error == nil || w.Error.Code != rpc.CodeRefused || w.Error.Message != "step 2 broke" || w.Result != nil {
 		t.Errorf("op wait = %s", stdout)
@@ -372,7 +366,7 @@ func TestOpEventsNDJSON(t *testing.T) {
 		if err := json.Unmarshal(ev.Data, &data); err != nil {
 			t.Fatalf("event data %s: %v", ev.Data, err)
 		}
-		if ev.Topic != op.Topic || data.OpID != id {
+		if ev.Topic != data.Topic() || data.OpID != id {
 			t.Fatalf("event %s", lines.Text())
 		}
 		return ev, data

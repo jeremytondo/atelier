@@ -45,9 +45,11 @@ const (
 // maxRequest bounds a request body or WebSocket message.
 const maxRequest = 1 << 20
 
-// shutdownTimeout bounds Run's shutdown. It's longer than an op's program
-// has to stop (op.Exec's SIGTERM grace) plus the WebSocket close wait.
-const shutdownTimeout = 10 * time.Second
+// shutdownTimeout bounds Run's shutdown. It's longer than twice the time an
+// op's program has to stop (op.Exec's 5s SIGTERM grace), so a program that
+// ignores SIGTERM is killed and its output drained, plus the WebSocket
+// close wait.
+const shutdownTimeout = 12 * time.Second
 
 // Config configures a server.
 type Config struct {
@@ -145,7 +147,7 @@ func New(cfg Config) (*Server, error) {
 		s.AddCapability(name, func(context.Context) bool { return true })
 	}
 	s.ops = op.NewEngine(s.ctx, func(ev op.Event) {
-		if err := s.Publish(op.Topic, ev); err != nil {
+		if err := s.Publish(ev.Topic(), ev); err != nil {
 			s.log.Warn("publishing an op event", "op_id", ev.OpID, "err", err)
 		}
 	})
@@ -163,6 +165,9 @@ func (s *Server) Registry() *rpc.Registry { return s.reg }
 // Ops is the server's op engine, which methods that start long-running jobs
 // use. Its ops are canceled when Shutdown begins.
 func (s *Server) Ops() *op.Engine { return s.ops }
+
+// Logger is the server's logger, for what's registered on it.
+func (s *Server) Logger() *slog.Logger { return s.log }
 
 // Context is the server's lifetime: it's canceled when Shutdown begins, so
 // background work started for the server stops with it.
@@ -184,15 +189,7 @@ func (s *Server) Go(f func(ctx context.Context)) {
 		s.pending = append(s.pending, f)
 		return
 	}
-	s.goLocked(f)
-}
-
-func (s *Server) goLocked(f func(ctx context.Context)) {
-	s.background.Add(1)
-	go func() {
-		defer s.background.Done()
-		f(s.ctx)
-	}()
+	s.background.Go(func() { f(s.ctx) })
 }
 
 // capability is a capability and the probe that says whether it's live.
@@ -289,7 +286,7 @@ func (s *Server) Start() error {
 	case <-s.closing:
 	default:
 		for _, f := range s.pending {
-			s.goLocked(f)
+			s.background.Go(func() { f(s.ctx) })
 		}
 	}
 	s.pending = nil

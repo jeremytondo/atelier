@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"text/tabwriter"
 	"time"
@@ -9,7 +8,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jeremytondo/atelier/internal/fleet"
-	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
 func newFleetCmd(g *globalFlags) *cobra.Command {
@@ -36,16 +34,9 @@ func newFleetListCmd(g *globalFlags) *cobra.Command {
 		Long:  `Calls fleet.list. --json prints {"peers": [...]} as the API returns it.`,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			result, err := g.call(cmd, "fleet.list", nil)
-			if err != nil {
+			list, printed, err := callOrPrint[fleet.List](g, cmd, "fleet.list", nil)
+			if printed || err != nil {
 				return err
-			}
-			if g.json {
-				return printJSON(cmd.OutOrStdout(), result)
-			}
-			var list fleet.List
-			if err := json.Unmarshal(result, &list); err != nil {
-				return rpc.Errorf(rpc.CodeInternal, "decoding fleet.list: %v", err)
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			fmt.Fprintln(tw, "HOST\tSTATUS\tLAST SEEN\tENDPOINT\tERROR")
@@ -70,20 +61,9 @@ capabilities, host.status and last event.`,
 			if len(args) == 1 {
 				p.Host = args[0]
 			}
-			params, err := json.Marshal(p)
-			if err != nil {
+			st, printed, err := callOrPrint[fleet.Status](g, cmd, "fleet.status", p)
+			if printed || err != nil {
 				return err
-			}
-			result, err := g.call(cmd, "fleet.status", params)
-			if err != nil {
-				return err
-			}
-			if g.json {
-				return printJSON(cmd.OutOrStdout(), result)
-			}
-			var st fleet.Status
-			if err := json.Unmarshal(result, &st); err != nil {
-				return rpc.Errorf(rpc.CodeInternal, "decoding fleet.status: %v", err)
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			fmt.Fprintln(tw, "HOST\tSTATUS\tROLE\tOS\tATELIER\tAPI\tLAST SEEN\tLAST EVENT")
@@ -122,19 +102,11 @@ forwards: over Tailscale, fleet.call is refused.`,
   atelier fleet call ws1 op.wait '{"op_id": "op_01J...", "timeout": "15m"}' --timeout 16m`,
 		Args: cobra.RangeArgs(2, 3),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var arg string
-			if len(args) == 3 {
-				arg = args[2]
-			}
-			params, err := readParams(arg, len(args) == 3, cmd.InOrStdin())
+			params, err := readParams(args[2:], cmd.InOrStdin())
 			if err != nil {
 				return err
 			}
-			body, err := json.Marshal(fleet.CallParams{Host: args[0], Method: args[1], Params: params})
-			if err != nil {
-				return err
-			}
-			result, err := g.call(cmd, "fleet.call", body)
+			result, err := g.call(cmd, "fleet.call", fleet.CallParams{Host: args[0], Method: args[1], Params: params})
 			if err != nil {
 				return err
 			}

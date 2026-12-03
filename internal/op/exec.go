@@ -15,17 +15,21 @@ import (
 
 // execGrace is how long a program has to exit after SIGTERM, and its
 // children to let go of its output, once the op is canceled.
-var execGrace = 5 * time.Second
+const execGrace = 5 * time.Second
 
 // Exec runs a program directly, in its own process group, with no terminal
 // and no input, and logs each line it writes to stdout and stderr as it's
 // written. It first logs the command line as an info line. When ctx is done
 // the program's whole process group gets SIGTERM, then SIGKILL if the
-// program hasn't finished within a few seconds. A program that fails
-// returns an error naming it, with its exit status and the last line it
-// wrote to stderr.
+// program hasn't finished within a few seconds; a program the server may not
+// signal, such as one sudo runs as root, is left to finish, and Exec waits
+// for it. A program that fails returns an error naming it, with its exit
+// status and the last line it wrote to stderr.
 func (o *Op) Exec(ctx context.Context, name string, args ...string) error {
 	cmdline := strings.Join(append([]string{filepath.Base(name)}, args...), " ")
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%s: %w", cmdline, err)
+	}
 	o.Log(Info, "$ "+cmdline)
 	cmd := exec.Command(name, args...)
 	stdout := &lineWriter{o: o, stream: Stdout}
@@ -35,7 +39,7 @@ func (o *Op) Exec(ctx context.Context, name string, args ...string) error {
 	// A child that outlives the program, holding its output, can't hold up
 	// Wait for longer than this.
 	cmd.WaitDelay = execGrace
-	err := runGroup(ctx, cmd)
+	err := o.runGroup(ctx, cmd)
 	stdout.Close()
 	stderr.Close()
 	if err == nil {
@@ -52,9 +56,10 @@ func (o *Op) Exec(ctx context.Context, name string, args ...string) error {
 }
 
 // runGroup runs cmd, which leads its own process group. Once ctx is done
-// the group gets SIGTERM, then SIGKILL after execGrace. Nothing is signaled
-// once Wait has returned, when the group's ID may name another one.
-func runGroup(ctx context.Context, cmd *exec.Cmd) error {
+// the group gets SIGTERM, then SIGKILL after execGrace, unless it may not be
+// signaled, which is logged. Nothing is signaled once Wait has returned,
+// when the group's ID may name another one.
+func (o *Op) runGroup(ctx context.Context, cmd *exec.Cmd) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -64,7 +69,17 @@ func runGroup(ctx context.Context, cmd *exec.Cmd) error {
 	signal := func(sig syscall.Signal) bool {
 		mu.Lock()
 		defer mu.Unlock()
-		return !waited && !errors.Is(syscall.Kill(-cmd.Process.Pid, sig), syscall.ESRCH)
+		if waited {
+			return false
+		}
+		switch err := syscall.Kill(-cmd.Process.Pid, sig); {
+		case errors.Is(err, syscall.EPERM):
+			o.Logf("Can't stop %s, which runs as another user; waiting for it to finish.", filepath.Base(cmd.Path))
+			return false
+		case errors.Is(err, syscall.ESRCH):
+			return false
+		}
+		return true
 	}
 	stop := make(chan struct{})
 	go func() {

@@ -28,13 +28,12 @@ import (
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/host"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
-	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 )
 
-// Capability is fleet.*'s capability, live once the Source has answered.
-const Capability = "fleet"
+// capability is fleet.*'s capability, live once the Source has answered.
+const capability = "fleet"
 
 // The topics of the events the fleet publishes.
 const (
@@ -46,8 +45,48 @@ const (
 
 // topics are the topic filters followed on each peer. They never include
 // fleet.*: two servers that follow each other would otherwise echo each
-// other's fleet events forever.
-var topics = []string{"host.*", "op.*", "os.*", "mise.*", "service.*", "rex.*", "t3.*"}
+// other's fleet events forever. Nor op.log: an op's log lines are for those
+// who ask the peer for them, not for every server in the fleet.
+var topics = []string{"host.*", "op.event", "os.*", "mise.*", "service.*", "rex.*", "t3.*"}
+
+// followed reports whether topic is one of topics, so an event a peer sends
+// that wasn't asked for is dropped.
+func followed(topic string) bool {
+	for _, f := range topics {
+		if prefix, ok := strings.CutSuffix(f, "*"); ok && strings.HasPrefix(topic, prefix) || f == topic {
+			return true
+		}
+	}
+	return false
+}
+
+// Timings, which tests lower.
+var (
+	// interval is how often the Source is asked.
+	interval = 30 * time.Second
+	// heartbeat is how often a connected peer is checked, to notice one
+	// that vanished without closing its connection, or whose capabilities
+	// changed.
+	heartbeat = 30 * time.Second
+	// callTimeout bounds discovering, connecting, hydrating and each
+	// heartbeat. It doesn't bound fleet.call, which the caller's context
+	// does.
+	callTimeout = 10 * time.Second
+	// minBackoff and maxBackoff bound the wait before reconnecting to a
+	// peer, which doubles after each failure, with jitter.
+	minBackoff = time.Second
+	maxBackoff = time.Minute
+)
+
+// Bounds on what a peer may send.
+const (
+	// peerReadLimit bounds each response and event message read from a
+	// peer.
+	peerReadLimit = 1 << 20
+	// maxEventData bounds the last event's data kept for a peer; a larger
+	// one is kept as {"truncated": true, "bytes": N}.
+	maxEventData = 16 << 10
+)
 
 // Peer is a server a Source found.
 type Peer struct {
@@ -60,7 +99,7 @@ type Peer struct {
 	Target string
 }
 
-// Source finds the peers to follow. It's asked every Config.Interval.
+// Source finds the peers to follow. It's asked every 30 seconds.
 type Source func(ctx context.Context) ([]Peer, error)
 
 // tailscaleSource finds the peers on the tailnet that read reports: the
@@ -98,50 +137,11 @@ func peersOf(st tailscale.Status) []Peer {
 	return peers
 }
 
-// Config configures the fleet. Zero values take their defaults.
+// Config configures the fleet.
 type Config struct {
 	// Source finds the peers: the tailnet's, from tailscale status, by
 	// default.
 	Source Source
-	// Interval is how often the Source is asked; 30s by default.
-	Interval time.Duration
-	// Heartbeat is how often a connected peer is pinged, to notice one that
-	// vanished without closing its connection; 30s by default.
-	Heartbeat time.Duration
-	// CallTimeout bounds discovering, connecting, hydrating and each ping;
-	// 10s by default. It doesn't bound fleet.call, which the caller's
-	// context does.
-	CallTimeout time.Duration
-	// MinBackoff and MaxBackoff bound the wait before reconnecting to a
-	// peer, which doubles after each failure, with jitter; 1s and 60s by
-	// default.
-	MinBackoff, MaxBackoff time.Duration
-	// Logger defaults to discarding.
-	Logger *slog.Logger
-}
-
-func (c *Config) defaults() {
-	if c.Source == nil {
-		c.Source = tailscaleSource(tailscale.ReadStatus)
-	}
-	if c.Interval <= 0 {
-		c.Interval = 30 * time.Second
-	}
-	if c.Heartbeat <= 0 {
-		c.Heartbeat = 30 * time.Second
-	}
-	if c.CallTimeout <= 0 {
-		c.CallTimeout = 10 * time.Second
-	}
-	if c.MinBackoff <= 0 {
-		c.MinBackoff = time.Second
-	}
-	if c.MaxBackoff < c.MinBackoff {
-		c.MaxBackoff = max(60*time.Second, c.MinBackoff)
-	}
-	if c.Logger == nil {
-		c.Logger = slog.New(slog.DiscardHandler)
-	}
 }
 
 // State is a peer's connection state.
@@ -161,22 +161,17 @@ const (
 type Event struct {
 	Topic string          `json:"topic" doc:"The event's topic on the peer, such as op.event."`
 	Time  time.Time       `json:"time" doc:"When the peer published it."`
-	Data  json.RawMessage `json:"data" doc:"The event's payload, as the peer sent it."`
+	Data  json.RawMessage `json:"data" doc:"The event's payload, as the peer sent it, or {\"truncated\": true, \"bytes\": N} if it was larger than 16 KiB."`
 }
 
-// Snapshot is what this server knows about a peer.
+// Snapshot is what this server knows about a peer: its fleet.list entry,
+// and more.
 type Snapshot struct {
-	Host           string       `json:"host" doc:"The peer's short name, such as ws1, which fleet.status and fleet.call take."`
-	DNSName        string       `json:"dns_name,omitempty" doc:"The peer's MagicDNS name."`
-	Endpoint       string       `json:"endpoint" doc:"Where this server reaches the peer, such as https://ws1.tailnet.ts.net:8443."`
-	Status         State        `json:"status" doc:"online, connecting or unreachable."`
+	ListEntry
 	HostID         string       `json:"host_id,omitempty" doc:"The peer's stable host_id, once reached."`
-	InstanceID     string       `json:"instance_id,omitempty" doc:"The peer server's instance_id; it changes when the peer restarts."`
 	APIRevision    int          `json:"api_revision,omitempty" doc:"The API revision the peer speaks."`
 	Capabilities   []string     `json:"capabilities,omitempty" doc:"The peer's capabilities, as its server.status lists them for this server."`
 	AtelierVersion string       `json:"atelier_version,omitempty"`
-	LastSeen       *time.Time   `json:"last_seen,omitempty" doc:"When the peer last answered or sent an event."`
-	LastError      string       `json:"last_error,omitempty" doc:"Why the peer is unreachable."`
 	HostStatus     *host.Status `json:"host_status,omitempty" doc:"The peer's host.status, refreshed on each host.* event it sends."`
 	LastEvent      *Event       `json:"last_event,omitempty" doc:"The last event the peer sent."`
 }
@@ -190,7 +185,7 @@ type Restarted struct {
 
 // manager follows a server's peers.
 type manager struct {
-	cfg     Config
+	source  Source
 	log     *slog.Logger
 	publish func(topic string, data any) error
 
@@ -214,31 +209,34 @@ type peer struct {
 }
 
 // Register adds fleet.* to srv and follows the peers cfg.Source finds, until
-// srv shuts down. fleet.*'s capability is live once the Source has answered.
+// srv shuts down, logging to srv's logger. fleet.*'s capability, fleet, is
+// live once the Source has answered.
 func Register(srv *server.Server, cfg Config) {
-	f := newManager(cfg, srv.Publish)
-	srv.AddCapability(Capability, func(context.Context) bool { return f.discovered.Load() })
+	if cfg.Source == nil {
+		cfg.Source = tailscaleSource(tailscale.ReadStatus)
+	}
+	f := newManager(cfg.Source, srv.Publish, srv.Logger())
+	srv.AddCapability(capability, func(context.Context) bool { return f.discovered.Load() })
 	f.register(srv.Registry())
 	srv.Go(f.run)
 }
 
-// newManager returns a manager that publishes its events with publish. run
-// starts it.
-func newManager(cfg Config, publish func(topic string, data any) error) *manager {
-	cfg.defaults()
-	return &manager{cfg: cfg, log: cfg.Logger, publish: publish, peers: map[string]*peer{}}
+// newManager returns a manager that follows the peers source finds,
+// publishes its events with publish and logs to log. run starts it.
+func newManager(source Source, publish func(topic string, data any) error, log *slog.Logger) *manager {
+	return &manager{source: source, log: log, publish: publish, peers: map[string]*peer{}}
 }
 
-// run discovers peers every Interval and follows them until ctx is done,
+// run discovers peers every interval and follows them until ctx is done,
 // then waits for the peers' connections to close.
 func (f *manager) run(ctx context.Context) {
 	defer f.followers.Wait()
-	ticker := time.NewTicker(f.cfg.Interval)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	var lastErr string
 	for {
-		dctx, cancel := context.WithTimeout(ctx, f.cfg.CallTimeout)
-		peers, err := f.cfg.Source(dctx)
+		dctx, cancel := context.WithTimeout(ctx, callTimeout)
+		peers, err := f.source(dctx)
 		cancel()
 		switch {
 		case ctx.Err() != nil:
@@ -285,7 +283,7 @@ func (f *manager) sync(ctx context.Context, found []Peer) {
 	}
 	f.mu.RUnlock()
 	for name := range resolved {
-		rctx, cancel := context.WithTimeout(ctx, f.cfg.CallTimeout)
+		rctx, cancel := context.WithTimeout(ctx, callTimeout)
 		target, err := client.Resolve(rctx, want[name].Target)
 		cancel()
 		resolved[name] = resolution{target, err}
@@ -309,7 +307,7 @@ type resolution struct {
 }
 
 func (f *manager) addLocked(ctx context.Context, w Peer, r resolution) {
-	p := &peer{target: w.Target, snap: Snapshot{Host: w.Host, DNSName: w.DNSName, Endpoint: w.Target, Status: Connecting}}
+	p := &peer{target: w.Target, snap: Snapshot{ListEntry: ListEntry{Host: w.Host, DNSName: w.DNSName, Endpoint: w.Target, Status: Connecting}}}
 	target, err := r.target, r.err
 	if err != nil {
 		// A target that can't resolve won't later; there's nothing to retry.
@@ -319,6 +317,7 @@ func (f *manager) addLocked(ctx context.Context, w Peer, r resolution) {
 		return
 	}
 	p.client = client.New(target)
+	p.client.SetReadLimit(peerReadLimit)
 	p.snap.Endpoint = target.Endpoint
 	pctx, cancel := context.WithCancel(ctx)
 	p.cancel = cancel
@@ -360,20 +359,20 @@ func (f *manager) update(p *peer, change func(s *Snapshot) bool) {
 // backoff whenever it's lost.
 func (f *manager) follow(ctx context.Context, p *peer) {
 	defer p.client.Close()
-	backoff := f.cfg.MinBackoff
+	backoff := minBackoff
 	for {
 		hydrated, err := f.session(ctx, p)
 		if ctx.Err() != nil {
 			return
 		}
 		if hydrated {
-			backoff = f.cfg.MinBackoff
+			backoff = minBackoff
 		}
 		f.unreachable(p, err)
 		// Wait between half the backoff and all of it, so peers that went
 		// away together don't all come back at once.
 		wait := backoff/2 + rand.N(backoff/2+1)
-		backoff = min(backoff*2, f.cfg.MaxBackoff)
+		backoff = min(backoff*2, maxBackoff)
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -389,12 +388,12 @@ func (f *manager) follow(ctx context.Context, p *peer) {
 // why it ended.
 func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err error) {
 	sctx, cancel := context.WithCancelCause(ctx)
-	var heartbeat sync.WaitGroup
-	defer heartbeat.Wait()
+	var beating sync.WaitGroup
+	defer beating.Wait()
 	defer cancel(nil)
 
 	// Subscribe before hydrating, so no event between the two is missed.
-	setup, cancelSetup := context.WithTimeout(sctx, f.cfg.CallTimeout)
+	setup, cancelSetup := context.WithTimeout(sctx, callTimeout)
 	defer cancelSetup()
 	stream, err := p.client.Subscribe(setup, topics)
 	if err != nil {
@@ -414,7 +413,7 @@ func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err erro
 	cancelSetup()
 	f.online(p, st, &hs)
 
-	heartbeat.Go(func() { f.heartbeat(sctx, cancel, p, stream, st.InstanceID) })
+	beating.Go(func() { f.heartbeat(sctx, cancel, p, stream, st.InstanceID) })
 	for {
 		ev, err := stream.Next(sctx)
 		if err != nil {
@@ -426,9 +425,12 @@ func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err erro
 			}
 			return true, err
 		}
+		if !followed(ev.Topic) {
+			continue
+		}
 		var hs *host.Status
 		if strings.HasPrefix(ev.Topic, "host.") {
-			cctx, cancelCall := context.WithTimeout(sctx, f.cfg.CallTimeout)
+			cctx, cancelCall := context.WithTimeout(sctx, callTimeout)
 			if st, err := callAs[host.Status](cctx, p.client, "host.status"); err == nil {
 				hs = &st
 			}
@@ -438,10 +440,12 @@ func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err erro
 	}
 }
 
-// heartbeat pings p's event stream and calls its server.ping every
-// Heartbeat, ending the session if either goes unanswered or p restarted.
+// heartbeat pings p's event stream and calls its server.status every
+// heartbeat, ending the session if either goes unanswered or p restarted,
+// and publishing the peer's snapshot if its API revision or capabilities
+// changed.
 func (f *manager) heartbeat(ctx context.Context, end context.CancelCauseFunc, p *peer, stream *client.Stream, instanceID string) {
-	ticker := time.NewTicker(f.cfg.Heartbeat)
+	ticker := time.NewTicker(heartbeat)
 	defer ticker.Stop()
 	for {
 		select {
@@ -449,11 +453,11 @@ func (f *manager) heartbeat(ctx context.Context, end context.CancelCauseFunc, p 
 			return
 		case <-ticker.C:
 		}
-		cctx, cancel := context.WithTimeout(ctx, f.cfg.CallTimeout)
+		cctx, cancel := context.WithTimeout(ctx, callTimeout)
 		err := stream.Ping(cctx)
-		var pong server.Pong
+		var st server.Status
 		if err == nil {
-			pong, err = callAs[server.Pong](cctx, p.client, "server.ping")
+			st, err = callAs[server.Status](cctx, p.client, "server.status")
 		}
 		cancel()
 		switch {
@@ -462,12 +466,19 @@ func (f *manager) heartbeat(ctx context.Context, end context.CancelCauseFunc, p 
 		case err != nil:
 			end(fmt.Errorf("the peer stopped answering: %w", err))
 			return
-		case pong.InstanceID != instanceID:
+		case st.InstanceID != instanceID:
 			end(errors.New("the peer restarted"))
 			return
 		}
-		// Seen, silently: a heartbeat isn't news.
-		f.update(p, func(s *Snapshot) bool { now := time.Now().UTC(); s.LastSeen = &now; return false })
+		f.update(p, func(s *Snapshot) bool {
+			now := time.Now().UTC()
+			s.LastSeen = &now
+			if s.APIRevision == st.APIRevision && slices.Equal(s.Capabilities, st.Capabilities) && s.AtelierVersion == st.AtelierVersion {
+				return false // seen, silently: a heartbeat isn't news
+			}
+			s.APIRevision, s.Capabilities, s.AtelierVersion = st.APIRevision, slices.Clone(st.Capabilities), st.AtelierVersion
+			return true
+		})
 	}
 }
 
@@ -529,30 +540,22 @@ func (f *manager) unreachable(p *peer, err error) {
 }
 
 // event records an event p sent, with p's host.status as it stands after
-// it, if it was fetched. An op's log lines only refresh last_seen: they
-// come too fast to be news.
+// it, if it was fetched. Data larger than maxEventData is kept as a marker
+// saying how large it was.
 func (f *manager) event(p *peer, ev rpc.Event, hs *host.Status) {
-	quiet := ev.Topic == op.Topic && isLog(ev.Data)
+	data := ev.Data
+	if len(data) > maxEventData {
+		data = fmt.Appendf(nil, `{"truncated":true,"bytes":%d}`, len(data))
+	}
 	f.update(p, func(s *Snapshot) bool {
 		now := time.Now().UTC()
 		s.LastSeen = &now
-		if quiet {
-			return false
-		}
-		s.LastEvent = &Event{Topic: ev.Topic, Time: ev.Time, Data: ev.Data}
+		s.LastEvent = &Event{Topic: ev.Topic, Time: ev.Time, Data: data}
 		if hs != nil {
 			s.HostStatus = hs
 		}
 		return true
 	})
-}
-
-// isLog reports whether an op.event's data is a log line.
-func isLog(data json.RawMessage) bool {
-	var ev struct {
-		Kind op.EventKind `json:"kind"`
-	}
-	return json.Unmarshal(data, &ev) == nil && ev.Kind == op.EventLog
 }
 
 // clone copies s deeply, so the copy shares nothing with the cache.

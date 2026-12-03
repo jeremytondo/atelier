@@ -5,12 +5,15 @@
 //
 // The server has no one to answer a prompt, so nothing ever asks: a change
 // reboots only when its call says reboot: true, and sudo runs with -n, so a
-// machine where it would ask for a password refuses instead.
+// machine where it would ask for a password refuses instead. Once a change
+// has started running bootc, its op can't be canceled: stopping bootc
+// midway could leave the system broken.
 package osapi
 
 import (
 	"context"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -25,14 +28,18 @@ import (
 	"github.com/jeremytondo/atelier/internal/system"
 )
 
-// Capability is os.*'s capability, live on a Linux machine that runs Atelier
+// capability is os.*'s capability, live on a Linux machine that runs Atelier
 // for Linux with bootc.
-const Capability = "os"
+const capability = "os"
+
+// stateTimeout bounds reading the machine's state once a change is made,
+// which happens even if the op was asked to stop meanwhile.
+const stateTimeout = time.Minute
 
 // Config configures os.*.
 type Config struct {
 	// Available reports whether the machine can serve os.*. It's asked once,
-	// and defaults to Available.
+	// and defaults to checking for Atelier for Linux and bootc.
 	Available func() bool
 	// Runner returns what runs bootc's commands, logging into o, which is
 	// nil when only reading the machine's state. It defaults to running them,
@@ -40,9 +47,9 @@ type Config struct {
 	Runner func(o *op.Op) bootc.Runner
 }
 
-// Available reports whether this machine runs Atelier for Linux with bootc
+// available reports whether this machine runs Atelier for Linux with bootc
 // on its PATH.
-func Available() bool {
+func available() bool {
 	if runtime.GOOS != "linux" {
 		return false
 	}
@@ -105,17 +112,17 @@ type service struct {
 	current string // the running change's op_id
 }
 
-// Register adds os.*, all needing Capability, to srv, with Capability live
+// Register adds os.*, all needing its capability, os, to srv, with os live
 // when cfg.Available says so.
 func Register(srv *server.Server, cfg Config) {
 	if cfg.Available == nil {
-		cfg.Available = Available
+		cfg.Available = available
 	}
 	if cfg.Runner == nil {
 		cfg.Runner = func(o *op.Op) bootc.Runner { return runner{o} }
 	}
-	available := sync.OnceValue(cfg.Available)
-	srv.AddCapability(Capability, func(context.Context) bool { return available() })
+	live := sync.OnceValue(cfg.Available)
+	srv.AddCapability(capability, func(context.Context) bool { return live() })
 	s := &service{ops: srv.Ops(), runner: cfg.Runner}
 	s.register(srv.Registry())
 }
@@ -131,6 +138,7 @@ func (s *service) register(reg *rpc.Registry) {
 			`It ends with the machine's status as its result, such as {"channel":"stable","booted":"v0.9.2","staged":"v0.9.3","rollback":"v0.9.1","reboot_required":true,"rebooting":false}.`,
 		"Never reboots unless reboot is true, and then only once the change is staged. Without a reboot, the change starts at the next boot; os.reboot starts it now.",
 		"One os change runs at a time: another while one runs fails with unavailable.",
+		"Once it has started running bootc, the op can't be canceled: op.cancel fails with refused, since stopping bootc midway could leave the system broken.",
 		sudoNote,
 	}
 
@@ -142,7 +150,7 @@ func (s *service) register(reg *rpc.Registry) {
 			{Title: "An update downloaded", Params: struct{}{}, Result: status},
 		},
 		Safety:     rpc.ReadOnly,
-		Capability: Capability,
+		Capability: capability,
 	}, func(ctx context.Context, _ struct{}) (Status, error) {
 		state, err := s.machine(nil, nil).State(ctx)
 		if err != nil {
@@ -161,7 +169,7 @@ func (s *service) register(reg *rpc.Registry) {
 			{Title: "Update and reboot into it", Params: ChangeParams{Reboot: true}, Result: started("os.update")},
 		},
 		Safety:     rpc.Mutating,
-		Capability: Capability,
+		Capability: capability,
 	}, func(ctx context.Context, p ChangeParams) (op.Snapshot, error) {
 		return s.start(ctx, "os.update", p.Reboot, func(ctx context.Context, m linux.Machine) error {
 			return m.Update(ctx)
@@ -179,7 +187,7 @@ func (s *service) register(reg *rpc.Registry) {
 			{Title: "Stay on a release, rebooting into it", Params: SwitchParams{Channel: "v0.9.1", Reboot: true}, Result: started("os.switch")},
 		},
 		Safety:     rpc.Mutating,
-		Capability: Capability,
+		Capability: capability,
 	}, func(ctx context.Context, p SwitchParams) (op.Snapshot, error) {
 		channel, err := linux.ParseChannel(p.Channel)
 		if err != nil {
@@ -201,7 +209,7 @@ func (s *service) register(reg *rpc.Registry) {
 			{Title: "Roll back now", Params: ChangeParams{Reboot: true}, Result: started("os.rollback")},
 		},
 		Safety:     rpc.Mutating,
-		Capability: Capability,
+		Capability: capability,
 	}, func(ctx context.Context, p ChangeParams) (op.Snapshot, error) {
 		return s.start(ctx, "os.rollback", p.Reboot, func(ctx context.Context, m linux.Machine) error {
 			return m.Rollback(ctx)
@@ -218,7 +226,7 @@ func (s *service) register(reg *rpc.Registry) {
 			{Title: "Reboot", Params: struct{}{}, Result: started("os.reboot")},
 		},
 		Safety:     rpc.Mutating,
-		Capability: Capability,
+		Capability: capability,
 	}, func(ctx context.Context, _ struct{}) (op.Snapshot, error) {
 		return s.startJob(ctx, "os.reboot", func(ctx context.Context, o *op.Op, before linux.State) (any, error) {
 			o.Logf("Rebooting into %s.", next(before))
@@ -230,8 +238,26 @@ func (s *service) register(reg *rpc.Registry) {
 	})
 }
 
+// sudoRules are the sudoers command specs for exactly the commands os.*
+// runs with sudo -n, as `bootc`'s and `systemctl`'s paths on Atelier for
+// Linux. The last is a regular expression (sudo 1.9.10 or later) for the
+// channels os.switch takes.
+var sudoRules = []string{
+	"/usr/bin/bootc status --json",
+	"/usr/bin/bootc upgrade --download-only",
+	"/usr/bin/bootc upgrade --from-downloaded",
+	"/usr/bin/bootc upgrade --from-downloaded --apply",
+	"/usr/bin/bootc rollback",
+	"/usr/bin/bootc rollback --apply",
+	"/usr/bin/systemctl reboot",
+	"/usr/bin/bootc ^switch --download-only " + regexp.QuoteMeta(linux.Image+":") + `(stable|dev|v[0-9]+\.[0-9]+\.[0-9]+)$`,
+}
+
+// sudoersHint says how to let the server's user run sudoRules.
+var sudoersHint = "Add this line, with the server's user, to /etc/sudoers.d/atelier-os with sudo visudo -f /etc/sudoers.d/atelier-os: <user> ALL=(root) NOPASSWD: " + strings.Join(sudoRules, ", ")
+
 // sudoNote is the privilege os.* needs.
-const sudoNote = "bootc needs root: the server runs it with sudo -n, never asking for a password. Where sudo would ask, calls fail with refused until the server's user may run bootc and systemctl reboot without one, or the server runs as root."
+var sudoNote = "bootc needs root: the server runs it with sudo -n, never asking for a password. Where sudo would ask, calls fail with refused until the server's user may run exactly the commands os.* runs without one, or the server runs as root. " + sudoersHint
 
 // next is the version the next boot starts.
 func next(s linux.State) string {
@@ -260,9 +286,14 @@ func (s *service) start(ctx context.Context, kind string, reboot bool, change fu
 			after.Next, after.NextIsRollback, after.Downloaded = ui.rebooting, kind == "os.rollback", ""
 			return Result{Status: statusOf(after), Rebooting: true}, nil
 		}
-		state, err := m.State(ctx)
+		// The change is made, so the op succeeds even if it was asked to
+		// stop meanwhile; read what it left whatever happens to ctx.
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stateTimeout)
+		defer cancel()
+		state, err := m.State(sctx)
 		if err != nil {
-			return nil, mapErr(err)
+			o.Logf("The change is made, but reading the machine's state afterwards failed: %v", mapErr(err))
+			return nil, nil
 		}
 		return Result{Status: statusOf(state)}, nil
 	})
@@ -282,7 +313,7 @@ func (s *service) startJob(ctx context.Context, kind string, job func(context.Co
 	if err != nil {
 		return op.Snapshot{}, mapErr(err)
 	}
-	snap := s.ops.Start(kind, func(ctx context.Context, o *op.Op) (any, error) {
+	snap, err := s.ops.Start(kind, func(ctx context.Context, o *op.Op) (any, error) {
 		defer func() {
 			s.mu.Lock()
 			s.current = ""
@@ -290,20 +321,37 @@ func (s *service) startJob(ctx context.Context, kind string, job func(context.Co
 		}()
 		return job(ctx, o, before)
 	})
-	// A shutting-down engine ends the op at once, without the job.
-	if !snap.Done() {
-		s.current = snap.OpID
+	if err != nil {
+		return op.Snapshot{}, err
 	}
+	s.current = snap.OpID
 	return snap, nil
 }
 
 // machine is the machine, whose commands log into o, and which asks ui
 // whether to reboot. o and ui may be nil when only reading its state.
 func (s *service) machine(o *op.Op, ui linux.UI) linux.Machine {
+	r := s.runner(o)
+	if o != nil {
+		r = changing{r, o}
+	}
 	return linux.Machine{
-		Bootc: bootc.Bootc{Runner: s.runner(o), NoPrompt: true},
+		Bootc: bootc.Bootc{Runner: r, NoPrompt: true},
 		UI:    ui,
 	}
+}
+
+// changing marks o uncancelable before it runs a command that changes the
+// machine: stopping bootc midway could leave the system broken, and sudo
+// runs it as root, out of the server's reach anyway.
+type changing struct {
+	bootc.Runner
+	o *op.Op
+}
+
+func (c changing) Run(ctx context.Context, name string, args ...string) error {
+	c.o.SetUncancelable()
+	return c.Runner.Run(ctx, name, args...)
 }
 
 // runner runs bootc's commands: those that change the machine in o, so
@@ -349,7 +397,7 @@ func mapErr(err error) error {
 	for _, s := range sudoRefusals {
 		if strings.Contains(err.Error(), s) {
 			return rpc.Errorf(rpc.CodeRefused, "%v: bootc needs root, and sudo won't run it for the server without a password. "+
-				"Let this user run bootc and systemctl reboot with sudo without a password, or run atelier server as root", err)
+				"Let this user run exactly the commands os.* runs with sudo without a password, or run atelier server as root. %s", err, sudoersHint)
 		}
 	}
 	return err

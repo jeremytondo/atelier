@@ -90,7 +90,7 @@ SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 			}
 			osapi.Register(srv, osapi.Config{})
 			if followFleet {
-				fleet.Register(srv, fleet.Config{Logger: logger})
+				fleet.Register(srv, fleet.Config{})
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()

@@ -102,7 +102,7 @@ atelier op cancel op_01J...                  # ask it to stop
 | --- | --- | --- |
 {{op_exit_codes}}
 
-Any other exit code is an error from the table above, with nothing on standard output. `op logs -f` exits the same way when the op ends. Live op events also arrive through `atelier events --topic 'op.*' --json`, as topic `op.event` with `data.kind` `log`, `progress` or `done`. Finished ops are kept for a day, at most 200 of them. Each op keeps its last 2000 log lines, fewer if they come to more than 512 KiB.
+Any other exit code is an error from the table above, with nothing on standard output. `op logs -f` exits the same way when the op ends. Live op events also arrive through `atelier events --topic op.event --json`, with `data.kind` `progress` or `done`; add `--topic op.log` for their log lines, `data.kind` `log`. Finished ops, and each op's log, are kept within bounds `atelier api describe op.get` states.
 
 ## Keep this skill current
 

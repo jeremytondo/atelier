@@ -7,6 +7,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/integrations/bootc"
 	"github.com/jeremytondo/atelier/internal/linux"
 	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
 // statusOnly answers bootc status, and fails anything else.
@@ -30,11 +31,11 @@ func TestClosedEngineFreesTheLock(t *testing.T) {
 			t.Error("the change ran on a closed engine")
 			return nil
 		})
-		if err != nil || !snap.Done() {
-			t.Fatalf("start = %+v, %v; want an op ended at once", snap, err)
+		if rpc.AsError(err).Data.Code != rpc.CodeUnavailable {
+			t.Fatalf("start = %+v, %v; want unavailable", snap, err)
 		}
 		if s.current != "" {
-			t.Fatalf("current = %q after a closed engine's op", s.current)
+			t.Fatalf("current = %q after a closed engine refused the op", s.current)
 		}
 	}
 }
