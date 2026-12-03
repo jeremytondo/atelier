@@ -55,6 +55,8 @@ enum FleetItems {
     let row = NSMenuItem(title: peer.host, action: nil, keyEquivalent: "")
     row.badge = NSMenuItemBadge(string: shortState(peer.state))
     row.image = dot(peer.state)
+    // macOS 27 hides menu items' images unless asked; the dot is the state.
+    if #available(macOS 27, *) { row.preferredImageVisibility = .visible }
     row.representedObject = peer.host
     let menu = NSMenu(title: peer.host)
     for detail in details(peer) { menu.addItem(detail) }
@@ -142,6 +144,7 @@ enum FleetItems {
     old.subtitle = new.subtitle
     old.badge = new.badge
     old.image = new.image
+    if #available(macOS 27, *) { old.preferredImageVisibility = new.preferredImageVisibility }
     old.toolTip = new.toolTip
     old.action = new.action
     old.target = new.target

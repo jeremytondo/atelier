@@ -75,6 +75,11 @@ import Testing
         "mini | connecting", "vm3 | restarting", "ws1 | online", "ws2 | offline",
       ])
     #expect(menu?.items.allSatisfy { $0.toolTip == nil && $0.submenu != nil } == true)
+    // The dots show, though macOS 27 hides menu items' images by default.
+    #expect(menu?.items.allSatisfy { $0.image != nil } == true)
+    if #available(macOS 27, *) {
+      #expect(menu?.items.allSatisfy { $0.preferredImageVisibility == .visible } == true)
+    }
   }
 
   @Test func details() throws {
