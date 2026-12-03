@@ -59,7 +59,7 @@ import Testing
 
   /// `event`, as another subscription's.
   private func elsewhere(_ event: FleetEvent) -> FleetEvent {
-    FleetEvent(subscriptionID: "sub_other", topic: event.topic, change: event.change)
+    FleetEvent(subscriptionID: "sub_other", change: event.change)
   }
 
   @Test func theFixturesDecode() throws {
@@ -85,7 +85,6 @@ import Testing
     #expect(added.host == "ws3" && added.state == .connecting)
     #expect(online.host == "ws3" && online.state == .online)
     // fleet.peer.restarted shows nothing; the update after it does.
-    #expect(events[2].topic == "fleet.peer.restarted")
     #expect(restarted.host == "ws1" && restarted.state == .online)
     #expect(removed.host == "ws2")
   }
@@ -211,12 +210,12 @@ import Testing
     let calls = Mutex<[String]>([])
     let status = self.status
     let subscription = self.subscription
-    let fleet = Fleet { method, _ in
+    let fleet = Fleet { (method: String, _: JSONValue?) async throws(RPCError) -> JSONValue in
       calls.withLock { $0.append(method) }
       switch method {
-      case "events.subscribe": return .success(["subscription_id": .string(subscription)])
-      case "fleet.status": return .success(status)
-      default: return .failure(RPCError(.notFound, method))
+      case "events.subscribe": return ["subscription_id": .string(subscription)]
+      case "fleet.status": return status
+      default: throw RPCError(.notFound, method)
       }
     }
     let changes = fleet.changes()
@@ -242,10 +241,11 @@ import Testing
   }
 
   @Test func aServerWithoutAFleetIsUnavailable() async {
-    let fleet = Fleet { method, _ in
-      method == "events.subscribe"
-        ? .success(["subscription_id": "sub_1"])
-        : .failure(RPCError(.notSupported, "fleet is not supported here"))
+    let fleet = Fleet { (method: String, _: JSONValue?) async throws(RPCError) -> JSONValue in
+      guard method == "events.subscribe" else {
+        throw RPCError(.notSupported, "fleet is not supported here")
+      }
+      return ["subscription_id": "sub_1"]
     }
     await fleet.connected()
     #expect(fleet.current.phase == .unavailable("fleet is not supported here"))
@@ -256,9 +256,9 @@ import Testing
   @Test(.timeLimit(.minutes(1)))
   func aCancelledConnectStartsNoSync() async {
     let calls = Mutex<[String]>([])
-    let fleet = Fleet { method, _ in
+    let fleet = Fleet { (method: String, _: JSONValue?) async throws(RPCError) -> JSONValue in
       calls.withLock { $0.append(method) }
-      return .failure(RPCError(.unavailable, "not connected"))
+      throw RPCError(.unavailable, "not connected")
     }
     let (gate, opener) = AsyncStream.makeStream(of: Void.self)
     defer { opener.finish() }
@@ -279,8 +279,9 @@ import Testing
   func aSyncCutOffByTheConnectionEndingStaysDisconnected() async {
     typealias Waiting = CheckedContinuation<Result<JSONValue, RPCError>, Never>
     let (asked, ask) = AsyncStream.makeStream(of: Waiting.self)
-    let fleet = Fleet { _, _ in
-      await withCheckedContinuation { (continuation: Waiting) in _ = ask.yield(continuation) }
+    let fleet = Fleet { (_: String, _: JSONValue?) async throws(RPCError) -> JSONValue in
+      try await withCheckedContinuation { (continuation: Waiting) in _ = ask.yield(continuation) }
+        .get()
     }
     async let sync: Void = fleet.connected()
     var pending = asked.makeAsyncIterator()

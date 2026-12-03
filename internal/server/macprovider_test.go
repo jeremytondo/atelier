@@ -33,28 +33,15 @@ func compactJSON(t *testing.T, data []byte) json.RawMessage {
 }
 
 // TestMacAppProvider registers mac.* exactly as Atelier.app does, then
-// forwards a mac.notify from a peer and answers it as the app does.
+// forwards each method's examples from a peer and answers them with the
+// examples' results, as the app does.
 func TestMacAppProvider(t *testing.T) {
 	ts := newTestServer(t, nil)
 	p := dialProvider(t, ts.socket, nil)
 
 	// The app sends its bundled registration as provider.register's params.
 	params := compactJSON(t, macFile(t, "Sources", "AtelierKit", "Provider", "provider-register.json"))
-	register, err := json.Marshal(rpc.Request{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: "provider.register", Params: params})
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.write(string(register))
-	var resp rpc.Response
-	select {
-	case resp = <-p.resps:
-	case <-p.done:
-		t.Fatal("the connection ended before provider.register answered")
-	}
-	if string(resp.ID) != "1" {
-		t.Fatalf("response id %s, want 1", resp.ID)
-	}
-	got := result[Registered](t, resp)
+	got := result[Registered](t, p.register(string(params)))
 	want := []string{"mac.app.open", "mac.notify", "mac.space.focus", "mac.space.list", "mac.window.focus", "mac.window.list"}
 	if !got.Registered || got.Namespace != "mac" || !slices.Equal(got.Methods, want) {
 		t.Fatalf("provider.register = %+v, want %v", got, want)
@@ -73,34 +60,37 @@ func TestMacAppProvider(t *testing.T) {
 		}
 	}
 
-	// A peer's mac.notify reaches the app with its params unchanged, and
-	// the app's answer is the call's.
-	var notify struct {
-		Request  rpc.Request     `json:"request"`
-		Response json.RawMessage `json:"response"`
+	// A peer's call reaches the app with its params unchanged, and the
+	// app's answer is the call's.
+	var reg struct {
+		Methods []struct {
+			Name     string `json:"name"`
+			Examples []struct {
+				Params json.RawMessage `json:"params"`
+				Result json.RawMessage `json:"result"`
+			} `json:"examples"`
+		} `json:"methods"`
 	}
-	if err := json.Unmarshal(macFile(t, "Tests", "Fixtures", "mac-notify.json"), &notify); err != nil {
+	if err := json.Unmarshal(params, &reg); err != nil {
 		t.Fatal(err)
 	}
-	notify.Request.Params = compactJSON(t, notify.Request.Params)
-	call := asyncCall(ts.serve, "mac.notify", string(notify.Request.Params), ownerHeader(owner))
-	fwd := p.next()
-	if fwd.Method != "mac.notify" || !bytes.Equal(fwd.Params, notify.Request.Params) {
-		t.Errorf("forwarded %s %s, want mac.notify %s", fwd.Method, fwd.Params, notify.Request.Params)
+	examples := 0
+	for _, m := range reg.Methods {
+		for _, ex := range m.Examples {
+			examples++
+			call := asyncCall(ts.serve, m.Name, string(ex.Params), ownerHeader(owner))
+			fwd := p.next()
+			if fwd.Method != m.Name || !bytes.Equal(fwd.Params, ex.Params) {
+				t.Errorf("forwarded %s %s, want %s %s", fwd.Method, fwd.Params, m.Name, ex.Params)
+			}
+			p.answer(fwd, "result", string(ex.Result))
+			if r := wait(t, call); r.Error != nil || string(r.Result) != string(ex.Result) {
+				t.Errorf("%s = %s %+v, want %s", m.Name, r.Result, r.Error, ex.Result)
+			}
+		}
 	}
-	var answer map[string]json.RawMessage
-	if err := json.Unmarshal(notify.Response, &answer); err != nil {
-		t.Fatal(err)
-	}
-	answer["id"] = fwd.ID
-	answer["result"] = compactJSON(t, answer["result"])
-	msg, err := json.Marshal(answer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.write(string(msg))
-	if r := wait(t, call); r.Error != nil || string(r.Result) != string(answer["result"]) {
-		t.Errorf("mac.notify = %s %+v, want %s", r.Result, r.Error, answer["result"])
+	if examples == 0 {
+		t.Error("provider-register.json has no examples")
 	}
 
 	// The app checks "exactly one of" itself, but the closed schemas stop

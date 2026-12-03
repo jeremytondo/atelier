@@ -42,3 +42,9 @@ jobs:
           DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
       - run: swift build
       - run: swift test
+      # The app target too, so its sources and the embedding of AtelierKit's
+      # resource bundle are compiled. Unsigned: CI has no certificate.
+      - name: Build Atelier.app
+        run: >-
+          xcodebuild build -project App/Atelier.xcodeproj -scheme Atelier
+          -configuration Debug CODE_SIGNING_ALLOWED=NO

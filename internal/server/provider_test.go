@@ -345,6 +345,9 @@ func TestProviderTimeout(t *testing.T) {
 	req := p.next()
 	r := wait(t, call)
 	wantCode(t, "unanswered call", r, rpc.CodeTimeout)
+	if r.Error == nil || !strings.Contains(r.Error.Message, "at most 200ms") {
+		t.Errorf("timeout error = %+v, want the server's bound", r.Error)
+	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Errorf("timed out after %s", elapsed)
 	}
@@ -358,6 +361,18 @@ func TestProviderTimeout(t *testing.T) {
 	p.answer(p.next(), "result", `{"focused":true}`)
 	if r := wait(t, call); r.Error != nil || string(r.Result) != `{"focused":true}` {
 		t.Errorf("mac.space.focus = %s %+v", r.Result, r.Error)
+	}
+
+	// A caller's earlier deadline isn't reported as the server's bound.
+	ts.provMu.Lock()
+	prov := ts.providers["mac"]
+	ts.provMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err := ts.forward(ctx, prov, "mac.space.focus", json.RawMessage(`{}`))
+	p.next()
+	if e := rpc.AsError(err); e.Data.Code != rpc.CodeTimeout || strings.Contains(e.Message, "at most") {
+		t.Errorf("forward past the caller's deadline = %+v", e)
 	}
 }
 

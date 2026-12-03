@@ -52,6 +52,10 @@ public final class ServerLink: Sendable {
   /// Seconds the server has to answer the opening handshake.
   static let handshakeTimeout = 10
 
+  /// Forwarded calls answered at once, as many as the server sends; one
+  /// past that is answered unavailable at once rather than run.
+  static let answerLimit = 16
+
   let path: String
   private let state = Mutex(State())
   private let log = Logger(subsystem: "com.elevenideas.Atelier", category: "server-link")
@@ -64,6 +68,8 @@ public final class ServerLink: Sendable {
     var nextID = 1
     /// The link's calls still waiting for an answer, by id.
     var pending: [Int: Waiting] = [:]
+    /// Forwarded calls being answered now.
+    var answering = 0
   }
 
   private typealias Waiting = CheckedContinuation<Result<JSONValue, RPCError>, Never>
@@ -149,6 +155,9 @@ public final class ServerLink: Sendable {
   private static let notConnected = RPCError(
     .unavailable, "Atelier is not connected to the Atelier server.")
 
+  private static let busy = RPCError(
+    .unavailable, "Atelier is answering too many calls; try again shortly.")
+
   private var isStopped: Bool { state.withLock { $0.stopped } }
 
   /// One connection, from dialing to its end. True when `onConnect`
@@ -163,6 +172,16 @@ public final class ServerLink: Sendable {
         reported = true
         let at = path
         log.error("The Atelier server's socket path is too long for macOS: \(at, privacy: .public)")
+      }
+      return false
+    } catch .notOurs(let owner) {
+      // Another user's server would get this user's Mac to drive; said once.
+      if !reported {
+        reported = true
+        let at = path
+        log.error(
+          "Not connecting to \(at, privacy: .public), which is user \(owner, privacy: .public)'s."
+        )
       }
       return false
     } catch {
@@ -247,9 +266,19 @@ public final class ServerLink: Sendable {
       case .text(let data):
         switch RPCMessage(data) {
         case .request(let id, let method, let params)?:
+          let admitted: Bool = state.withLock { state in
+            guard state.answering < Self.answerLimit else { return false }
+            state.answering += 1
+            return true
+          }
+          guard admitted else {
+            connection.send(.text, RPCMessage.encodeResponse(id: id, .failure(Self.busy)))
+            continue
+          }
           let answer = handlers.answer
-          Task {
+          Task { [self] in
             let outcome = await answer(method, params)
+            state.withLock { $0.answering -= 1 }
             connection.send(.text, RPCMessage.encodeResponse(id: id, outcome))
           }
         case .response(.int(let id), let result, let error)?:
@@ -308,6 +337,8 @@ struct Backoff {
 enum DialError: Error {
   /// Longer than a Unix socket address holds, so it never will.
   case pathTooLong
+  /// The socket is another user's, named by its user id.
+  case notOurs(String)
   case failed(String)
 
   /// Names the failed call and reads `errno`, so make it right after the call.
@@ -361,6 +392,18 @@ final class Connection: Sendable {
       let error = DialError.system("connect")
       Darwin.close(descriptor)
       throw error
+    }
+    // Only this user's own server: anyone else's would be handed this Mac.
+    var owner = uid_t(0)
+    var group = gid_t(0)
+    guard getpeereid(descriptor, &owner, &group) == 0 else {
+      let error = DialError.system("getpeereid")
+      Darwin.close(descriptor)
+      throw error
+    }
+    guard owner == geteuid() else {
+      Darwin.close(descriptor)
+      throw DialError.notOurs(String(owner))
     }
     return Connection(descriptor)
   }

@@ -6,16 +6,9 @@ import Testing
 @testable import AtelierKit
 @testable import ServerLink
 
-/// The `mac.*` methods Atelier offers the Atelier server, on a FakeMac.
-/// `Tests/Fixtures` holds JSON the server's own tests use too, as they do the
-/// registration resource.
+/// The `mac.*` methods Atelier offers the Atelier server, on a FakeMac. The
+/// registration resource's examples are what the server's own tests forward.
 @Suite struct MacProviderTests {
-  private static func fixture(_ name: String) throws -> JSONValue {
-    let url = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-      .appending(path: "Fixtures/\(name)")
-    return try JSONValue(parsing: Data(contentsOf: url))
-  }
-
   private let notifier = FakeNotifier()
   private let mac = FakeMac(focusedWindow: 1, windows: [window(1), window(2)])
   /// One Atelier per FakeMac, as in the app.
@@ -50,21 +43,51 @@ import Testing
       return
     }
     for case .string(let name)? in methods.map({ $0["name"] }) {
-      #expect(code(await call(name, ["no_such_param": 1])) == .badRequest, "\(name)")
+      #expect(code(await call(name)) != .notFound, "\(name)")
     }
   }
 
-  @Test func aForwardedNotifyRoundTrips() async throws {
-    let fixture = try Self.fixture("mac-notify.json")
-    guard let request = fixture["request"], let expected = fixture["response"],
-      case .request(let id, let method, let params)? = RPCMessage(request.encoded)
-    else {
-      Issue.record("the fixture's request is not a request")
+  /// Each example in the registration answers with its result, on a Mac
+  /// of its own.
+  @Test func theRegistrationsExamplesHold() async throws {
+    let safari = AppReference(
+      url: URL(filePath: "/Applications/Safari.app"), bundleID: "com.apple.Safari", name: "Safari")
+    guard case .array(let methods)? = MacProvider.registration["methods"] else {
+      Issue.record("no methods")
       return
     }
-    let answer = RPCMessage.encodeResponse(id: id, await call(method, params))
-    #expect(try JSONValue(parsing: answer) == expected)
-    #expect(notifier.posted == [["ws1 build done", nil, "All 42 tests passed"]])
+    var examples = 0
+    for method in methods {
+      guard case .string(let name)? = method["name"], case .array(let list)? = method["examples"]
+      else { continue }
+      for example in list {
+        examples += 1
+        let mac = FakeMac(focusedWindow: 1, windows: [window(1), window(2)])
+        mac.change { $0.installed = [safari] }
+        let provider = MacProvider(atelier: Atelier(mac), notifier: FakeNotifier())
+        let answer = try await provider.answer(name, example["params"]).get()
+        #expect(answer == example["result"], "\(name)")
+      }
+    }
+    #expect(examples > 0)
+  }
+
+  @Test func notificationsPastABurstWaitForTheBucketToRefill() async {
+    let seconds = Mutex(0.0)
+    let provider = MacProvider(
+      atelier: Atelier(FakeMac()), notifier: notifier, now: { seconds.withLock { $0 } })
+    for _ in 0..<5 { #expect(code(await provider.answer("mac.notify", ["title": "hi"])) == nil) }
+    #expect(code(await provider.answer("mac.notify", ["title": "hi"])) == .unavailable)
+    seconds.withLock { $0 = 2 }
+    #expect(code(await provider.answer("mac.notify", ["title": "hi"])) == nil)
+    #expect(code(await provider.answer("mac.notify", ["title": "hi"])) == .unavailable)
+    #expect(notifier.posted.count == 6)
+  }
+
+  @Test func nullParamsAreLeftOut() async throws {
+    #expect(
+      try await call("mac.notify", ["title": "hi", "subtitle": .null]).get() == ["delivered": true])
+    #expect(notifier.posted == [["hi", nil, nil]])
   }
 
   @Test func anUndeliveredNotificationSaysWhy() async throws {
@@ -103,6 +126,17 @@ import Testing
     #expect(code(await call("mac.app.open", ["name": "Notes", "bundle_id": "x"])) == .badRequest)
     // A bundle identifier given as a name is not that app's either.
     #expect(code(await call("mac.app.open", ["name": "com.apple.Notes"])) == .notFound)
+    // Nor is an app outside the usual folders, such as one just downloaded,
+    // until it is running.
+    let downloaded = AppReference(
+      url: URL(filePath: "/Users/Shared/Downloads/Evil.app"), bundleID: "com.example.Evil",
+      name: "Evil")
+    mac.change { $0.installed.append(downloaded) }
+    #expect(code(await call("mac.app.open", ["bundle_id": "com.example.Evil"])) == .notFound)
+    #expect(mac.state.withLock(\.launches) == ["Notes", "Notes"])
+    mac.change { $0.apps[90] = (downloaded, false) }
+    let evil = try await call("mac.app.open", ["bundle_id": "com.example.Evil"]).get()
+    #expect(evil["opened"] == true)
     mac.change { $0.refusesLaunch = true }
     #expect(code(await call("mac.app.open", ["name": "Notes"])) == .unavailable)
   }

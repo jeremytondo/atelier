@@ -1,24 +1,37 @@
 import Foundation
 import MacOS
 import ServerLink
+import Synchronization
 
 /// The `mac.*` methods Atelier offers the Atelier server on this Mac, and
 /// their answers. Each runs the same command the keys and `atelier-mac` do,
 /// so a remote host or an agent calling `mac.window.focus` gets what
 /// `atelier-mac windows select` would. The server checks params against the
-/// closed schemas in `registration` before forwarding a call; they are
-/// checked again here, since a schema cannot say "exactly one of".
-package struct MacProvider: Sendable {
+/// closed schemas in `registration` before forwarding a call, so only what a
+/// schema cannot say, such as "exactly one of", is checked here.
+///
+/// Any device on the tailnet its owner admits can call these, and the server
+/// does not say which, so each call is taken as coming from any of them.
+final class MacProvider: Sendable {
   let atelier: Atelier
   let notifier: any Notifier
+  /// Seconds, for `notifications`.
+  private let now: @Sendable () -> Double
+  /// `mac.notify` takes a burst of 5, then one every 2 seconds, so no caller
+  /// can bury the Mac in notifications.
+  private let notifications = Mutex(TokenBucket(burst: 5, interval: 2))
 
-  package init(atelier: Atelier, notifier: any Notifier) {
+  init(
+    atelier: Atelier, notifier: any Notifier,
+    now: @escaping @Sendable () -> Double = { Date.now.timeIntervalSinceReferenceDate }
+  ) {
     self.atelier = atelier
     self.notifier = notifier
+    self.now = now
   }
 
   /// Answers one forwarded call.
-  package func answer(_ method: String, _ params: JSONValue?) async -> Result<JSONValue, RPCError> {
+  func answer(_ method: String, _ params: JSONValue?) async -> Result<JSONValue, RPCError> {
     do throws(RPCError) {
       return .success(try await run(method, params))
     } catch {
@@ -29,21 +42,26 @@ package struct MacProvider: Sendable {
   private func run(_ method: String, _ params: JSONValue?) async throws(RPCError) -> JSONValue {
     switch method {
     case "mac.notify":
-      let p = try Params(params, allowed: ["title", "subtitle", "body"])
+      let p = try Params(params)
       let title = try p.string("title")
       guard let title, !title.isEmpty else {
         throw RPCError(.badRequest, "title must not be empty", field: "title")
       }
       let subtitle = try p.string("subtitle")
       let body = try p.string("body")
+      let at = now()
+      guard notifications.withLock({ $0.take(at: at) }) else {
+        throw RPCError(
+          .unavailable, "Atelier has posted too many notifications; try again shortly.")
+      }
       switch await notifier.notify(title: title, subtitle: subtitle, body: body) {
       case .delivered: return ["delivered": true]
       case .notDelivered(let reason): return ["delivered": false, "reason": .string(reason)]
       }
 
     case "mac.app.open":
-      let p = try Params(params, allowed: ["bundle_id", "name"])
-      let (field, reference) = try p.exactlyOne("bundle_id", "name")
+      let p = try Params(params)
+      let (field, reference) = try p.exactlyOne("bundle_id", "name", p.string)
       let mac = atelier.runner.mac
       let found: AppReference?
       if field == "name" {
@@ -53,7 +71,11 @@ package struct MacProvider: Sendable {
         }
         found = mac.findApp(named: reference)
       } else {
-        found = mac.findApp(bundleID: reference)
+        // Launch Services knows apps anywhere on disk, such as one just
+        // downloaded, so only one in the usual folders or already running.
+        found = mac.findApp(bundleID: reference).flatMap { app in
+          app.isInAppFolder || mac.runningApp(app) != nil ? app : nil
+        }
       }
       guard let app = found else {
         throw RPCError(.notFound, "No app \(reference) was found on this Mac.", field: field)
@@ -66,13 +88,12 @@ package struct MacProvider: Sendable {
       return .object(result)
 
     case "mac.space.list":
-      _ = try Params(params, allowed: [])
       let list = try await kit { () async throws(AtelierError) in try await atelier.spaces.list() }
       return Self.json(list)
 
     case "mac.space.focus":
-      let p = try Params(params, allowed: ["position", "desktop"])
-      let (field, target) = try p.exactlyOneInt("position", "desktop")
+      let p = try Params(params)
+      let (field, target) = try p.exactlyOne("position", "desktop", p.int)
       guard target >= 1 else {
         throw RPCError(.badRequest, "\(field) counts from 1", field: field)
       }
@@ -98,12 +119,11 @@ package struct MacProvider: Sendable {
       return ["changed": .bool(outcome == .changed)]
 
     case "mac.window.list":
-      _ = try Params(params, allowed: [])
       let list = try await kit { () async throws(AtelierError) in try await atelier.windows.list() }
       return Self.json(list)
 
     case "mac.window.focus":
-      let p = try Params(params, allowed: ["slot"])
+      let p = try Params(params)
       guard let slot = try p.int("slot") else {
         throw RPCError(.badRequest, "slot is required", field: "slot")
       }
@@ -184,7 +204,7 @@ extension MacProvider {
   /// beside this file, a resource of the package, which the Go server's tests
   /// register too. A bundle without it, or with it broken, is a build gone
   /// wrong, so it stops the app at once.
-  package static let registration: JSONValue = {
+  static let registration: JSONValue = {
     guard let url = Bundle.module.url(forResource: "provider-register", withExtension: "json")
     else { fatalError("Atelier's resources lack provider-register.json.") }
     let registration: JSONValue
@@ -202,18 +222,15 @@ extension MacProvider {
   }()
 }
 
-/// A forwarded call's params: an object with only the allowed keys.
+/// A forwarded call's params. A null is taken for a param left out.
 private struct Params {
   let values: [String: JSONValue]
 
-  init(_ params: JSONValue?, allowed: Set<String>) throws(RPCError) {
+  init(_ params: JSONValue?) throws(RPCError) {
     switch params {
     case nil, .null?: values = [:]
-    case .object(let object)?: values = object
+    case .object(let object)?: values = object.filter { $0.value != .null }
     default: throw RPCError(.badRequest, "params must be an object")
-    }
-    if let unknown = values.keys.sorted().first(where: { !allowed.contains($0) }) {
-      throw RPCError(.badRequest, "unknown param \(unknown)", field: unknown)
     }
   }
 
@@ -233,25 +250,42 @@ private struct Params {
     }
   }
 
-  /// Which of two string params was given, and its value, when exactly one was.
-  func exactlyOne(_ a: String, _ b: String) throws(RPCError) -> (String, String) {
-    let first = try string(a)
-    let second = try string(b)
+  /// Which of two params was given, and its value read with `read`, when
+  /// exactly one was.
+  func exactlyOne<T>(
+    _ a: String, _ b: String, _ read: (String) throws(RPCError) -> T?
+  ) throws(RPCError) -> (String, T) {
+    let first = try read(a)
+    let second = try read(b)
     switch (first, second) {
-    case (let value?, nil): return (a, value)
-    case (nil, let value?): return (b, value)
+    case (let value?, .none): return (a, value)
+    case (.none, let value?): return (b, value)
     default: throw RPCError(.badRequest, "give exactly one of \(a) and \(b)", field: a)
     }
   }
+}
 
-  /// Which of two integer params was given, and its value, when exactly one was.
-  func exactlyOneInt(_ a: String, _ b: String) throws(RPCError) -> (String, Int) {
-    let first = try int(a)
-    let second = try int(b)
-    switch (first, second) {
-    case (let value?, nil): return (a, value)
-    case (nil, let value?): return (b, value)
-    default: throw RPCError(.badRequest, "give exactly one of \(a) and \(b)", field: a)
-    }
+/// A token bucket with no timer: what was spent comes back by the time
+/// between takes.
+struct TokenBucket {
+  let burst: Double
+  /// Seconds for one token to come back.
+  let interval: Double
+  private var tokens: Double
+  private var last: Double?
+
+  init(burst: Double, interval: Double) {
+    self.burst = burst
+    self.interval = interval
+    tokens = burst
+  }
+
+  /// Takes a token at `now`, in seconds, when there is one.
+  mutating func take(at now: Double) -> Bool {
+    if let last { tokens = min(burst, tokens + max(0, now - last) / interval) }
+    last = now
+    guard tokens >= 1 else { return false }
+    tokens -= 1
+    return true
   }
 }

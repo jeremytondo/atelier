@@ -159,6 +159,15 @@ import Testing
     #expect(throws: WebSocket.FrameError.tooLarge) { try fragmented.next() }
   }
 
+  @Test func aMessageInTooManyFramesIsRefused() {
+    // A text frame that isn't the last, then empty continuations past the limit.
+    var decoder = WebSocket.Decoder(limit: 1 << 20)
+    decoder.append([0x01, 0x00] + [UInt8](repeating: 0, count: 2 * WebSocket.Decoder.fragmentLimit))
+    #expect(throws: WebSocket.FrameError.protocolError("a message came in more than 1024 frames")) {
+      try decoder.next()
+    }
+  }
+
   @Test func reconnectingWaitsLongerEachTimeUpToACeiling() {
     var backoff = Backoff()
     #expect((0..<9).map { _ in backoff.next() } == [0.5, 1, 2, 4, 8, 16, 30, 30, 30])

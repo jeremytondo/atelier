@@ -42,26 +42,16 @@ import Testing
     #expect(try JSONValue(parsing: result) == ["jsonrpc": "2.0", "id": "fwd_42", "result": ["delivered": true]])
   }
 
-  @Test func errorsCarryTheServersCodes() throws {
-    let cases: [(RPCError, Int)] = [
-      (RPCError(.badRequest, "no", field: "title"), -32602),
-      (RPCError(.notFound, "no"), -32004),
-      (RPCError(.notSupported, "no"), -32005),
-      (RPCError(.refused, "no"), -32001),
-      (RPCError(.timeout, "no"), -32002),
-      (RPCError(.unavailable, "no"), -32003),
-      (RPCError(.internal, "no"), -32603),
-    ]
-    for (error, number) in cases {
-      var data: [String: JSONValue] = ["code": .string(error.code.rawValue)]
-      if let field = error.field { data["field"] = .string(field) }
-      let encoded = try JSONValue(parsing: RPCMessage.encodeResponse(id: "fwd_1", .failure(error)))
-      let expected: JSONValue = .object([
+  @Test func errorsCarryTheirCodeInData() throws {
+    let error = RPCError(.badRequest, "no", field: "title")
+    let encoded = try JSONValue(parsing: RPCMessage.encodeResponse(id: "fwd_1", .failure(error)))
+    #expect(
+      encoded == [
         "jsonrpc": "2.0", "id": "fwd_1",
-        "error": .object(["code": .int(number), "message": "no", "data": .object(data)]),
+        "error": [
+          "code": -32000, "message": "no", "data": ["code": "bad_request", "field": "title"],
+        ],
       ])
-      #expect(encoded == expected)
-    }
   }
 
   @Test func errorAnswersBecomeTheServersCodes() throws {

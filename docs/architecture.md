@@ -95,7 +95,7 @@ One Go method registry drives validation, JSON schemas, CLI introspection, and `
 | `mise.*` | `mise.status`, `mise.upgrade`. Inspect outdated tools and run streaming `mise upgrade` ops, one at a time, across the fleet. | `mise` · mixed | Phase 3 |
 | `service.*` | `service.list`, `service.restart`, `service.logs`. Inspect, restart and read the logs of the managed user services: `atelier` (`atelier.service` / `dev.atelier.server`), `rex` (`rex.service`; none on macOS) and `t3` (`t3code.service` / `com.t3tools.t3code.service`), via `systemd`/`launchd`. | `systemd`/`launchd` · mixed | Phase 3 |
 | `rex.*` / `t3.*` | `rex.sessions`, `rex.status`, `rex.focus`, `t3.status`, `t3.projects`, `t3.threads`. Observe Rex sessions and OSC 7501 status, and T3 Code projects and threads, without duplicating their UIs. | `rex` / `t3` · mixed | Phase 3 |
-| `provider.*` / `mac.*` | `provider.register`, `provider.unregister`; `Atelier.app` registers `mac.notify`, `mac.app.open`, `mac.space.list`, `mac.space.focus`, `mac.window.list`, `mac.window.focus` (see [`mac/README.md`](../mac/README.md#the-mac-provider)). Local-socket-only reverse RPC; absent on Linux, headless Macs, and while the app isn't running. | `server.sock` · mixed | Phase 4 |
+| `provider.*` / `mac.*` | `provider.register`, `provider.unregister`: reverse RPC, on every server, with registering local-only (`server.sock`'s `/ws`). A provider's methods, such as `Atelier.app`'s `mac.*` (see [`mac/README.md`](../mac/README.md#the-mac-provider)), are gated by a capability named after the namespace (`mac`) and callable over either socket, `serve.sock` included; `mac.*` is absent on Linux, headless Macs, and while the app isn't running. | `provider.*` always · `mac.*` `mac` · mixed | Phase 4 |
 
 ### Wire examples
 
@@ -171,15 +171,11 @@ Every op event carries `op_kind`, the op's kind, so a follower can tell ops apar
 
 ```jsonc
 // 1. Atelier.app connects on local server.sock (rejected if attempted over serve.sock / Tailscale)
-//    Each method carries its summary, safety tag and JSON Schemas, so help.all and /llms.txt describe it.
+//    Each method carries its summary, safety tag and JSON Schemas (`atelier api describe provider.register`).
 -> { "jsonrpc": "2.0", "id": 1, "method": "provider.register",
      "params": { "namespace": "mac", "methods": [
-       { "name": "mac.notify", "summary": "Show a macOS notification.", "safety": "mutating",
-         "params_schema": { "type": "object", "properties": { "title": { "type": "string" }, "body": { "type": "string" } }, "required": ["title"] },
-         "result_schema": { "type": "object", "properties": { "delivered": { "type": "boolean" } }, "required": ["delivered"] } },
-       { "name": "mac.space.focus", "summary": "Focus a Space.", "safety": "mutating", "params_schema": { ... } },
-       { "name": "mac.app.open", "summary": "Open an app.", "safety": "mutating", "params_schema": { ... } } ] } }
-<- { "jsonrpc": "2.0", "id": 1, "result": { "registered": true, "namespace": "mac", "methods": ["mac.app.open", "mac.notify", "mac.space.focus"] } }
+       { "name": "mac.notify", "summary": "Show a macOS notification.", "safety": "mutating", "params_schema": { ... } }, ... ] } }
+<- { "jsonrpc": "2.0", "id": 1, "result": { "registered": true, "namespace": "mac", "methods": ["mac.app.open", "mac.notify", ...] } }
 
 // 2. Remote peer calls mac.notify over Tailscale -> Mac server forwards over /ws to Atelier.app
 <- { "jsonrpc": "2.0", "id": "fwd_42", "method": "mac.notify",
@@ -187,7 +183,9 @@ Every op event carries `op_kind`, the op's kind, so a follower can tell ops apar
 -> { "jsonrpc": "2.0", "id": "fwd_42", "result": { "delivered": true } }
 ```
 
-Split sockets enforce the local-only trust boundary at the listener level, with no header tricks required. Provided methods join the registry under a capability named after the namespace (`mac`), listed in `capabilities[]` while the provider is connected; params are checked against the provider's closed schema before forwarding. The provider answers at most 16 calls at once (64 more queue, then `unavailable`), each within 30s or the caller's deadline (`timeout`), and its error codes pass through. Disconnecting unregisters the namespace and fails its unanswered calls with `unavailable`; `provider.registered` / `provider.unregistered` events announce both.
+Split sockets enforce the local-only registration boundary at the listener level, with no header tricks required. Provided methods join the registry under a capability named after the namespace (`mac`), listed in `capabilities[]` while the provider is connected; `atelier api describe provider.register` has the registration's shape and the forwarding limits. Disconnecting unregisters the namespace; `provider.registered` / `provider.unregistered` events announce both.
+
+**Trust model.** Only registering is local. A provided method is admitted like any other method, so any device the tailnet owner admits can call `mac.*` over `serve.sock`: read window titles, apps and Spaces, launch apps, switch focus and Spaces, and post notifications. The server forwards the method and params but not the caller's identity, so a provider must treat every forwarded call as reachable from the whole tailnet.
 
 ### CLI & agent ergonomics
 
