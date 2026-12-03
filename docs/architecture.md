@@ -88,14 +88,14 @@ One Go method registry drives validation, JSON schemas, CLI introspection, and `
 | `server.*` | `server.status`, `server.whoami`, `server.ping`. Returns `api_revision`, `host_id`, `instance_id`, `listeners[]`, caller identity (`you`), capabilities. | Always · `read_only` | Phase 1 |
 | `help.*` | `help.all`, `help.method`. Live catalog of methods on the connected server: JSON schemas, examples, notes, safety tags. Also served at `/api/help` and `/llms.txt`. | Always · `read_only` | Phase 1 |
 | `host.*` | `host.status`. Machine identity and health: hostname, OS/arch, VM flag, role, Atelier and OS image versions, Tailscale state. | Always · `read_only` | Phase 1 |
-| `events.*` | `events.subscribe`, `events.unsubscribe`, `event`. Topic-filtered NDJSON/WS push stream. Only `op.*` (`op.event`, `op.log`) and `fleet.*` events are published today; `rex`, `t3`, service and `mise` state is read on demand (the method itself, `-H`, or `fleet.call`). Fleet peers follow those namespaces' topics too, so events added later reach the fleet unchanged. | `/ws` · `read_only` | Phase 1 |
+| `events.*` | `events.subscribe`, `events.unsubscribe`, `event`. Topic-filtered NDJSON/WS push stream. Only `op.*` (`op.event`, `op.log`), `fleet.*` and `provider.*` (`provider.registered`, `provider.unregistered`) events are published today; `rex`, `t3`, service and `mise` state is read on demand (the method itself, `-H`, or `fleet.call`). Fleet peers follow those namespaces' topics too, so events added later reach the fleet unchanged. | `/ws` · `read_only` | Phase 1 |
 | `fleet.*` | `fleet.list`, `fleet.status`, `fleet.call`. Tailnet peer discovery, <1ms cached snapshots, transparent RPC forwarding to any peer host. | `fleet` · mixed | Phase 2 |
 | `op.*` | `op.list`, `op.get`, `op.wait`, `op.cancel`, `op.event`, `op.log`. Unified async job model: returns `op_id`, streams structured progress (`op.event`) and paced log lines (`op.log`), deterministic waiting. | Always · mixed | Phase 2 |
 | `os.*` | `os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`. Wraps `internal/linux` (bootc). Mutating calls return `op_id` and default safe (`reboot: false`). | `os` (bootc) · mutating | Phase 2 |
 | `mise.*` | `mise.status`, `mise.upgrade`. Inspect outdated tools and run streaming `mise upgrade` ops, one at a time, across the fleet. | `mise` · mixed | Phase 3 |
 | `service.*` | `service.list`, `service.restart`, `service.logs`. Inspect, restart and read the logs of the managed user services: `atelier` (`atelier.service` / `dev.atelier.server`), `rex` (`rex.service`; none on macOS) and `t3` (`t3code.service` / `com.t3tools.t3code.service`), via `systemd`/`launchd`. | `systemd`/`launchd` · mixed | Phase 3 |
 | `rex.*` / `t3.*` | `rex.sessions`, `rex.status`, `rex.focus`, `t3.status`, `t3.projects`, `t3.threads`. Observe Rex sessions and OSC 7501 status, and T3 Code projects and threads, without duplicating their UIs. | `rex` / `t3` · mixed | Phase 3 |
-| `provider.*` / `mac.*` | `provider.register`, `mac.notify`, `mac.space.focus`, `mac.app.open`. Local-socket-only reverse RPC: `Atelier.app` registers `mac.*`; absent on Linux and headless Macs. | `server.sock` · mutating | Phase 4 |
+| `provider.*` / `mac.*` | `provider.register`, `provider.unregister`, `mac.notify`, `mac.space.focus`, `mac.app.open`. Local-socket-only reverse RPC: `Atelier.app` registers `mac.*`; absent on Linux and headless Macs. | `server.sock` · mutating | Phase 4 |
 
 ### Wire examples
 
@@ -171,9 +171,15 @@ Every op event carries `op_kind`, the op's kind, so a follower can tell ops apar
 
 ```jsonc
 // 1. Atelier.app connects on local server.sock (rejected if attempted over serve.sock / Tailscale)
+//    Each method carries its summary, safety tag and JSON Schemas, so help.all and /llms.txt describe it.
 -> { "jsonrpc": "2.0", "id": 1, "method": "provider.register",
-     "params": { "namespace": "mac", "methods": ["mac.notify", "mac.space.focus", "mac.app.open"] } }
-<- { "jsonrpc": "2.0", "id": 1, "result": { "registered": true } }
+     "params": { "namespace": "mac", "methods": [
+       { "name": "mac.notify", "summary": "Show a macOS notification.", "safety": "mutating",
+         "params_schema": { "type": "object", "properties": { "title": { "type": "string" }, "body": { "type": "string" } }, "required": ["title"] },
+         "result_schema": { "type": "object", "properties": { "delivered": { "type": "boolean" } }, "required": ["delivered"] } },
+       { "name": "mac.space.focus", "summary": "Focus a Space.", "safety": "mutating", "params_schema": { ... } },
+       { "name": "mac.app.open", "summary": "Open an app.", "safety": "mutating", "params_schema": { ... } } ] } }
+<- { "jsonrpc": "2.0", "id": 1, "result": { "registered": true, "namespace": "mac", "methods": ["mac.app.open", "mac.notify", "mac.space.focus"] } }
 
 // 2. Remote peer calls mac.notify over Tailscale -> Mac server forwards over /ws to Atelier.app
 <- { "jsonrpc": "2.0", "id": "fwd_42", "method": "mac.notify",
@@ -181,7 +187,7 @@ Every op event carries `op_kind`, the op's kind, so a follower can tell ops apar
 -> { "jsonrpc": "2.0", "id": "fwd_42", "result": { "delivered": true } }
 ```
 
-Split sockets enforce the local-only trust boundary at the listener level, with no header tricks required.
+Split sockets enforce the local-only trust boundary at the listener level, with no header tricks required. Provided methods join the registry under a capability named after the namespace (`mac`), listed in `capabilities[]` while the provider is connected; params are checked against the provider's closed schema before forwarding. The provider answers at most 16 calls at once (64 more queue, then `unavailable`), each within 30s or the caller's deadline (`timeout`), and its error codes pass through. Disconnecting unregisters the namespace and fails its unanswered calls with `unavailable`; `provider.registered` / `provider.unregistered` events announce both.
 
 ### CLI & agent ergonomics
 

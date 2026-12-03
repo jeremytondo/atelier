@@ -167,6 +167,12 @@ atelier fleet status ws1 --json
 atelier fleet call ws1 host.status
 ```
 
+## Providers (`provider.*`)
+
+A local client, such as `Atelier.app`, can offer its own namespace of methods (`mac.*`): it connects to `server.sock`'s `GET /ws` and calls `provider.register` with the namespace and each method's `name`, `summary`, `safety` and JSON Schemas (`atelier api describe provider.register` has the full shape). Registration is local-only: over `serve.sock` it's `refused` (5), and over `POST /rpc` it's `not_supported` (4), as the provider answers calls over the same connection. A namespace is one snake_case segment that no built-in namespace, capability or other provider uses, and a connection provides one at a time.
+
+While the provider is connected, its methods are in `help.all`, `/api/help` and `/llms.txt`, gated by a capability named after the namespace, which `server.status` lists. A call to one, from either socket with its usual admission (so a peer may call `mac.notify` over Tailscale, or `atelier fleet call mac mac.notify`), is checked against the method's params schema, which is always closed, then sent to the provider as a request with an id such as `fwd_42`; the provider's result or error is the call's. A provider answers at most 16 calls at once, with 64 more queued; past that calls fail with `unavailable` (7), and a call not answered within 30 seconds, or its caller's deadline, fails with `timeout` (6). The provider's own calls over its connection are limited to 16 in flight; past that they fail with `unavailable` rather than wait, so its answers keep being read. When the provider calls `provider.unregister` or disconnects, its methods and capability go and its unanswered calls fail with `unavailable`. The server publishes `provider.registered` and `provider.unregistered` (with `reason`: `unregistered` or `disconnected`) events, and logs both.
+
 ## Cross-host smoke check
 
 This proves one machine reaches another's server through Tailscale Serve. It needs:

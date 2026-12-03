@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/host"
@@ -82,6 +83,13 @@ type Server struct {
 	capMu sync.RWMutex
 	caps  []capability
 
+	// provMu guards providers, the namespaces providers registered, and
+	// orders registering with unregistering. fwdSeq numbers forwarded calls.
+	provMu     sync.Mutex
+	providers  map[string]*provider
+	provLimits providerLimits
+	fwdSeq     atomic.Uint64
+
 	// ctx is the server's lifetime: Shutdown cancels it as it begins, which
 	// cancels the calls in flight over POST /rpc.
 	ctx    context.Context
@@ -135,9 +143,11 @@ func New(cfg Config) (*Server, error) {
 			{Path: socket, Admission: PeerCredentials, Primary: true},
 			{Path: serve, Admission: TailscaleOwner},
 		},
-		bus:     newBus(),
-		errc:    make(chan error, 2),
-		closing: make(chan struct{}),
+		bus:        newBus(),
+		providers:  map[string]*provider{},
+		provLimits: providerLimits{inFlight: providerInFlight, queue: providerQueue, timeout: providerTimeout},
+		errc:       make(chan error, 2),
+		closing:    make(chan struct{}),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if s.log == nil {
@@ -154,6 +164,7 @@ func New(cfg Config) (*Server, error) {
 	s.reg = rpc.New(s.hasCapability)
 	s.register()
 	s.registerEvents()
+	s.registerProviders()
 	host.Register(s.reg, s.host)
 	op.Register(s.reg, s.ops)
 	return s, nil
