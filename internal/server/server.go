@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/host"
+	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -43,6 +44,10 @@ const (
 
 // maxRequest bounds a request body or WebSocket message.
 const maxRequest = 1 << 20
+
+// shutdownTimeout bounds Run's shutdown. It's longer than an op's program
+// has to stop (op.Exec's SIGTERM grace) plus the WebSocket close wait.
+const shutdownTimeout = 10 * time.Second
 
 // Config configures a server.
 type Config struct {
@@ -70,6 +75,7 @@ type Server struct {
 	startedAt  time.Time
 	listeners  []Listener
 	bus        *bus
+	ops        *op.Engine
 
 	capMu sync.RWMutex
 	caps  []capability
@@ -129,18 +135,28 @@ func New(cfg Config) (*Server, error) {
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
-	for _, name := range []string{"server", "help", "host", capEvents} {
+	for _, name := range []string{"server", "help", "host", capEvents, op.Capability} {
 		s.AddCapability(name, func(context.Context) bool { return true })
 	}
+	s.ops = op.NewEngine(s.ctx, func(ev op.Event) {
+		if err := s.Publish(op.Topic, ev); err != nil {
+			s.log.Warn("publishing an op event", "op_id", ev.OpID, "err", err)
+		}
+	})
 	s.reg = rpc.New(s.hasCapability)
 	s.register()
 	s.registerEvents()
 	host.Register(s.reg, s.host)
+	op.Register(s.reg, s.ops)
 	return s, nil
 }
 
 // Registry is the server's method registry, for adding methods before Start.
 func (s *Server) Registry() *rpc.Registry { return s.reg }
+
+// Ops is the server's op engine, which methods that start long-running jobs
+// use. Its ops are canceled when Shutdown begins.
+func (s *Server) Ops() *op.Engine { return s.ops }
 
 // Context is the server's lifetime: it's canceled when Shutdown begins, so
 // background work started for the server stops with it.
@@ -236,10 +252,13 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// Shutdown cancels the calls in flight, stops serving, waits for those
-// calls and closes WebSocket connections, until ctx is done. It returns once both sockets are closed and
-// their files removed.
+// Shutdown cancels the calls and ops in flight, stops serving, waits for
+// those calls and ops and closes WebSocket connections, until ctx is done.
+// It returns once both sockets are closed and their files removed.
 func (s *Server) Shutdown(ctx context.Context) error {
+	// Cancel the lifetime first, so a call that closing stops already sees
+	// the server shutting down.
+	s.cancel()
 	s.mu.Lock()
 	select {
 	case <-s.closing:
@@ -247,7 +266,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		close(s.closing)
 	}
 	s.mu.Unlock()
-	s.cancel()
 	errs := make([]error, len(s.servers))
 	done := make(chan struct{})
 	go func() {
@@ -257,7 +275,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 		shutdowns.Wait()
 		s.serving.Wait()
-		s.ws.Wait()
+		var rest sync.WaitGroup
+		rest.Go(s.ws.Wait)
+		rest.Go(s.ops.Wait)
+		rest.Wait()
 		close(done)
 	}()
 	select {
@@ -279,7 +300,7 @@ func (s *Server) Run(ctx context.Context) error {
 	case err = <-s.errc:
 	}
 	s.log.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
 	return errors.Join(err, s.Shutdown(shutdownCtx))
 }

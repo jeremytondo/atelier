@@ -187,11 +187,11 @@ func TestEndpoints(t *testing.T) {
 			var names []string
 			for _, m := range catalog.Methods {
 				names = append(names, m.Name)
-				if m.Safety != rpc.ReadOnly {
-					t.Errorf("%s is %s, want read_only", m.Name, m.Safety)
+				if wantSafety := map[bool]rpc.Safety{true: rpc.Mutating, false: rpc.ReadOnly}[m.Name == "op.cancel"]; m.Safety != wantSafety {
+					t.Errorf("%s is %s, want %s", m.Name, m.Safety, wantSafety)
 				}
 			}
-			want := []string{"events.subscribe", "events.unsubscribe", "help.all", "help.method", "host.status", "server.ping", "server.status", "server.whoami"}
+			want := []string{"events.subscribe", "events.unsubscribe", "help.all", "help.method", "host.status", "op.cancel", "op.get", "op.list", "op.wait", "server.ping", "server.status", "server.whoami"}
 			if diff := cmp.Diff(want, names); diff != "" {
 				t.Errorf("/api/help methods (-want +got):\n%s", diff)
 			}
@@ -248,7 +248,7 @@ func TestServerStatus(t *testing.T) {
 	if st.AtelierVersion != "v0.4.0" || st.PID != os.Getpid() || st.StartedAt.IsZero() {
 		t.Errorf("atelier_version = %q, pid = %d, started_at = %v", st.AtelierVersion, st.PID, st.StartedAt)
 	}
-	if diff := cmp.Diff([]string{"server", "help", "host", "events"}, st.Capabilities); diff != "" {
+	if diff := cmp.Diff([]string{"server", "help", "host", "events", "op"}, st.Capabilities); diff != "" {
 		t.Errorf("capabilities (-want +got):\n%s", diff)
 	}
 	wantListeners := []ListenerInfo{

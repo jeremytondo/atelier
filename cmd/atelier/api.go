@@ -1,19 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 )
@@ -255,51 +254,25 @@ server closing the stream normally exits 0, and any other end exits 7
 (unavailable).`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
-			subCtx, cancel := g.bounded(ctx)
-			defer cancel()
-			c, err := g.connect(subCtx)
-			if err != nil {
-				return err
-			}
-			defer c.Close()
-			stream, err := c.Subscribe(subCtx, topics)
-			cancel()
-			if err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return err
-			}
-			defer stream.Close()
 			out := cmd.OutOrStdout()
+			var start func(context.Context, *client.Client) (bool, error)
 			if !g.json {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Streaming %s from %s. Press Ctrl-C to stop.\n", strings.Join(topics, ", "), c.Target().Endpoint)
-			}
-			for {
-				ev, err := stream.Next(ctx)
-				switch {
-				case ctx.Err() != nil, errors.Is(err, io.EOF):
-					return nil
-				case err != nil:
-					return err
+				start = func(_ context.Context, c *client.Client) (bool, error) {
+					fmt.Fprintf(cmd.ErrOrStderr(), "Streaming %s from %s. Press Ctrl-C to stop.\n", strings.Join(topics, ", "), c.Target().Endpoint)
+					return false, nil
 				}
+			}
+			err := g.follow(cmd, topics, start, func(ev rpc.Event) (bool, error) {
 				if g.json {
-					// Never indented: one event per line, written at once.
-					line, err := json.Marshal(ev)
-					if err != nil {
-						return err
-					}
-					if _, err := out.Write(append(line, '\n')); err != nil {
-						return err
-					}
-					continue
+					return false, writeLine(out, ev)
 				}
-				if _, err := fmt.Fprintf(out, "%s  %s  #%d  %s\n", ev.Time.Format(time.RFC3339), ev.Topic, ev.Seq, ev.Data); err != nil {
-					return err
-				}
+				_, err := fmt.Fprintf(out, "%s  %s  #%d  %s\n", ev.Time.Format(time.RFC3339), ev.Topic, ev.Seq, ev.Data)
+				return false, err
+			})
+			if errors.Is(err, io.EOF) {
+				return nil
 			}
+			return err
 		},
 	}
 	cmd.Flags().StringSliceVar(&topics, "topic", []string{"*"}, "a topic `filter`: host.changed, host.*, or *; repeat it for more")
