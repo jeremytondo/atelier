@@ -27,6 +27,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -102,6 +103,12 @@ type Client struct {
 	// HTTP defaults to a client that never uses a proxy or follows a
 	// redirect, so the token goes only to T3's own origin.
 	HTTP *http.Client
+	// Owned checks, before the token is sent, that the server at origin,
+	// whose runtime file names pid, is the user's own, failing with
+	// ErrNotOwned when it isn't. It defaults to checking that pid runs as
+	// this user and, on Linux, that what listens on origin's port does;
+	// tests replace it.
+	Owned func(pid int, origin *url.URL) error
 }
 
 var defaultHTTP = func() *http.Client {
@@ -148,10 +155,11 @@ func (c *Client) runtime() (Runtime, *url.URL, error) {
 }
 
 // parseOrigin parses T3's origin: a bare http or https origin, with no
-// user, path, query or fragment, on a loopback host. T3 publishes its
-// local server as one, such as http://127.0.0.1:3773; it reaches other
-// devices only through Tailscale Serve, which Atelier never uses, so the
-// token never leaves this machine.
+// user, path, query or fragment, on a literal loopback address, in
+// 127.0.0.0/8 or ::1, never a name such as localhost, which could resolve
+// elsewhere. T3 publishes its local server as one, such as
+// http://127.0.0.1:3773; it reaches other devices only through Tailscale
+// Serve, which Atelier never uses, so the token never leaves this machine.
 func parseOrigin(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	switch {
@@ -162,9 +170,9 @@ func parseOrigin(raw string) (*url.URL, error) {
 	case u.Opaque != "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "":
 		return nil, fmt.Errorf("%q isn't a bare origin", raw)
 	}
-	host := u.Hostname()
-	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return nil, fmt.Errorf("%q isn't on a loopback host", raw)
+	ip, err := netip.ParseAddr(u.Hostname())
+	if err != nil || ip.Zone() != "" || !(ip.Is4() && ip.IsLoopback() || ip == netip.IPv6Loopback()) {
+		return nil, fmt.Errorf("%q isn't on a loopback address, such as 127.0.0.1 or [::1]", raw)
 	}
 	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
 }
@@ -282,13 +290,21 @@ type Session struct {
 }
 
 // Open starts an MCP session with the running server, once its origin
-// has answered with T3's environment descriptor, so the token never goes
-// to something else listening where a stale server-runtime.json points.
-// It fails with ErrNotInstalled, ErrNotRunning, ErrNoToken,
-// ErrTokenUnsafe, ErrUnauthorized, an *RPCError, or ctx's error.
+// has answered with T3's environment descriptor, and the server checks out
+// as the user's own (see Owned), so the token never goes to something else
+// listening where a stale server-runtime.json points. It fails with
+// ErrNotInstalled, ErrNotRunning, ErrNotOwned, ErrNoToken, ErrTokenUnsafe,
+// ErrUnauthorized, an *RPCError, or ctx's error.
 func (c *Client) Open(ctx context.Context) (*Session, error) {
-	_, _, origin, err := c.environment(ctx)
+	rt, _, origin, err := c.environment(ctx)
 	if err != nil {
+		return nil, err
+	}
+	owned := c.Owned
+	if owned == nil {
+		owned = ownedServer
+	}
+	if err := owned(rt.PID, origin); err != nil {
 		return nil, err
 	}
 	token, err := c.token()

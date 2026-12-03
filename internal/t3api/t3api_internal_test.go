@@ -114,7 +114,7 @@ func (p *pagedT3) Call(_ context.Context, tool string, args, result any) error {
 // or at an empty page, even when T3 offers more.
 func TestThreadsPageCap(t *testing.T) {
 	p := &pagedT3{}
-	limit := MaxThreads
+	limit := maxThreads
 	res, err := newSvc(context.Background(), p, "").threads(context.Background(), ThreadsParams{Limit: &limit})
 	if err != nil {
 		t.Fatal(err)

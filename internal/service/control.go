@@ -24,15 +24,43 @@ type Runner interface {
 	Run(ctx context.Context, stdout, stderr io.Writer, name string, args ...string) error
 }
 
-// ExecRunner runs programs for real, through the command package.
+// ExecRunner runs programs for real, through the command package. The
+// system's service tools, systemctl, journalctl, launchctl and tail, run
+// from their fixed system locations, never from PATH; see Program.
 type ExecRunner struct{}
 
 func (ExecRunner) Output(ctx context.Context, name string, args ...string) (string, error) {
-	return command.Output(ctx, name, args...)
+	return command.Output(ctx, Program(name), args...)
 }
 
 func (ExecRunner) Run(ctx context.Context, stdout, stderr io.Writer, name string, args ...string) error {
-	return command.Streams{Stdout: stdout, Stderr: stderr}.Run(ctx, name, args...)
+	return command.Streams{Stdout: stdout, Stderr: stderr}.Run(ctx, Program(name), args...)
+}
+
+// systemPrograms are the system tools ExecRunner runs from fixed system
+// locations, each from the first of its directories that has it.
+var systemPrograms = map[string][]string{
+	"systemctl":  {"/usr/bin", "/bin"},
+	"journalctl": {"/usr/bin", "/bin"},
+	"launchctl":  {"/bin"},
+	"tail":       {"/usr/bin", "/bin"},
+}
+
+// Program is the path ExecRunner runs name from: a system tool's fixed
+// location, the first directory's when none has it, so a missing tool fails
+// rather than being looked up on PATH; any other name is left as is.
+func Program(name string) string {
+	dirs, ok := systemPrograms[name]
+	if !ok {
+		return name
+	}
+	for _, dir := range dirs {
+		path := filepath.Join(dir, name)
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return path
+		}
+	}
+	return filepath.Join(dirs[0], name)
 }
 
 // UnitState is a service's state in its manager.

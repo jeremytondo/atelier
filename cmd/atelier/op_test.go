@@ -414,3 +414,28 @@ func TestOpEventsNDJSON(t *testing.T) {
 		t.Fatal("events didn't stop")
 	}
 }
+
+// TestPrintLogsEscapes escapes control characters in log lines printed to
+// a terminal, and leaves piped and JSON output as it is.
+func TestPrintLogsEscapes(t *testing.T) {
+	saved := outputIsTerminal
+	t.Cleanup(func() { outputIsTerminal = saved })
+	lines := []op.LogLine{{LineNo: 1, Line: "\x1b]0;pwned\x07\x1b[31mred\tok\r\u009b2J ✓"}}
+	for _, tc := range []struct {
+		terminal, json bool
+		want           string
+	}{
+		{true, false, `\x1b]0;pwned\x07\x1b[31mred` + "\tok" + `\x0d\x9b2J ✓` + "\n"},
+		{false, false, lines[0].Line + "\n"},
+		{true, true, `"line":"\u001b]0;pwned\u0007\u001b[31mred\tok\r` + "\u009b" + `2J ✓"`},
+	} {
+		outputIsTerminal = func(any) bool { return tc.terminal }
+		var out strings.Builder
+		if err := printLogs(&out, tc.json, lines); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), tc.want) {
+			t.Errorf("terminal %v, json %v: printed %q, want %q", tc.terminal, tc.json, out.String(), tc.want)
+		}
+	}
+}

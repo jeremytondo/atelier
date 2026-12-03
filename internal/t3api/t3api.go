@@ -40,14 +40,15 @@ const (
 	fanOut = 8
 	// maxPages bounds paging through projects or threads.
 	maxPages = 20
-	// MaxThreads is the most t3.threads returns.
-	MaxThreads = 500
+	// maxThreads is the most t3.threads returns.
+	maxThreads = 500
 	// defaultThreads is how many t3.threads returns without a limit.
 	defaultThreads = 100
 	// tokenFileName is the token's file, next to the host_id.
 	tokenFileName = "t3-token"
 	// issueHint says how to give Atelier a token.
-	issueHint = "issue a read-only one with `t3 auth session issue --scope orchestration:read --subject mcp-client --label atelier --ttl 90d --token-only` and save it there, readable only by you"
+	issueHint = "issue a read-only one with `t3 auth session issue --scope orchestration:read --subject mcp-client --label atelier --ttl 90d --token-only` and save it there, readable only by you. " +
+		"Keep --scope orchestration:read: without it, T3 grants its broad default scopes, including operate and write. A TTL of 30 to 90 days is a good balance"
 )
 
 // Client reads T3 Code. Its real one runs over T3's local HTTP server.
@@ -358,8 +359,8 @@ func (s *svc) threads(ctx context.Context, p ThreadsParams) (Threads, error) {
 	if p.Limit != nil {
 		limit = *p.Limit
 	}
-	if limit < 1 || limit > MaxThreads {
-		return Threads{}, rpc.Errorf(rpc.CodeBadRequest, "limit is %d; it must be from 1 to %d", limit, MaxThreads).WithField("limit")
+	if limit < 1 || limit > maxThreads {
+		return Threads{}, rpc.Errorf(rpc.CodeBadRequest, "limit is %d; it must be from 1 to %d", limit, maxThreads).WithField("limit")
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.readTimeout)
 	defer cancel()

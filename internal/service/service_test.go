@@ -1200,3 +1200,26 @@ func TestSystemdNoBlockRestart(t *testing.T) {
 		t.Errorf("calls (-want +got):\n%s", diff)
 	}
 }
+
+// TestProgram runs the system's service tools from fixed system locations,
+// whatever PATH holds, and leaves other programs to PATH.
+func TestProgram(t *testing.T) {
+	bin := t.TempDir()
+	for _, name := range []string{"systemctl", "journalctl", "launchctl", "tail"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	for name, want := range map[string][]string{
+		"systemctl":  {"/usr/bin/systemctl", "/bin/systemctl"},
+		"journalctl": {"/usr/bin/journalctl", "/bin/journalctl"},
+		"tail":       {"/usr/bin/tail", "/bin/tail"},
+		"launchctl":  {"/bin/launchctl"},
+		"tailscale":  {"tailscale"},
+	} {
+		if got := Program(name); !slices.Contains(want, got) {
+			t.Errorf("Program(%q) = %q, want one of %q", name, got, want)
+		}
+	}
+}

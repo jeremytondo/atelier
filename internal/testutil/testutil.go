@@ -2,9 +2,12 @@
 package testutil
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // SocketDir is a temporary directory short enough for socket paths, which
@@ -36,5 +39,21 @@ func WaitFor(t testing.TB, timeout time.Duration, cond func() bool) {
 			t.Fatalf("still waiting after %s", timeout)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// SameJSON fails the test unless got and want are the same JSON value,
+// whatever their formatting or key order.
+func SameJSON(t testing.TB, what string, got json.RawMessage, want string) {
+	t.Helper()
+	var g, w any
+	if err := json.Unmarshal(got, &g); err != nil {
+		t.Fatalf("%s: %v in %s", what, err, got)
+	}
+	if err := json.Unmarshal([]byte(want), &w); err != nil {
+		t.Fatalf("want: %v", err)
+	}
+	if diff := cmp.Diff(w, g); diff != "" {
+		t.Errorf("%s (-want +got):\n%s\ngot %s", what, diff, got)
 	}
 }

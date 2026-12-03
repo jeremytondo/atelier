@@ -260,13 +260,18 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (ended bool, err
 }
 
 // printLogs prints log lines: as is, or one JSON object per line with
-// --json.
+// --json. On a terminal, control characters are escaped, so a line can't
+// move the cursor, retitle the window or otherwise drive the terminal.
 func printLogs(w io.Writer, asJSON bool, lines []op.LogLine) error {
+	escape := !asJSON && outputIsTerminal(w)
 	for _, l := range lines {
 		var err error
-		if asJSON {
+		switch {
+		case asJSON:
 			err = writeLine(w, l)
-		} else {
+		case escape:
+			_, err = io.WriteString(w, escapeControls(l.Line)+"\n")
+		default:
 			_, err = io.WriteString(w, l.Line+"\n")
 		}
 		if err != nil {
@@ -274,6 +279,23 @@ func printLogs(w io.Writer, asJSON bool, lines []op.LogLine) error {
 		}
 	}
 	return nil
+}
+
+// escapeControls writes control characters in s, but tab, as \xNN.
+func escapeControls(s string) string {
+	isControl := func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f || r >= 0x80 && r <= 0x9f }
+	if !strings.ContainsFunc(s, isControl) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if isControl(r) {
+			fmt.Fprintf(&b, `\x%02x`, r)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // callSnapshot calls method, as callWithin does, and decodes its result,

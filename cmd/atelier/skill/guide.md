@@ -59,6 +59,16 @@ atelier fleet call ws1 os.update '{"reboot": false}'
 
 `fleet status` answers from memory, so it's instant even when peers are slow. `fleet call` returns the peer's result, or its error with the matching exit code; it fails with `not_found` (3) for a peer not in the fleet and `unavailable` (7) for one that isn't online. It works only on the local server, never with `-H` to a peer. `atelier events --topic 'fleet.*' --json` streams changes: `fleet.peer.added`, `fleet.peer.updated` and `fleet.peer.removed` carry the peer's snapshot, and `fleet.peer.restarted` its old and new `instance_id`.
 
+## Tools (mise)
+
+When the machine has mise (the `mise` capability), `atelier api call mise.status` lists the outdated tools (`{"tools":["node"]}` narrows it; `"bump":true` looks past the configured range). `mise.upgrade` (mutating) upgrades them as an op, only those that are outdated, one upgrade at a time:
+
+```sh
+atelier api call mise.status --json
+atelier api call mise.upgrade '{"tools":["node"]}' --json   # returns the op at once
+atelier op wait <op_id> --for 15m --json                    # result: upgraded and still outdated
+```
+
 ## Services
 
 The server manages three user services, `atelier`, `rex` and `t3` (systemd units on Linux, launchd agents on macOS; rex has none on macOS):
@@ -69,7 +79,7 @@ atelier service restart rex --json           # restarts it, and waits for the op
 atelier service logs t3 -n 100               # its latest lines; -f follows until interrupted
 ```
 
-Only those names work; any other fails with `not_found` (3). `service restart atelier` restarts the server you're talking to: it returns at once, and the server goes away a second later, so reconnect and check that `atelier status --json` shows a new `instance_id`.
+Only those names work; any other fails with `not_found` (3). `service restart atelier` restarts the server you're talking to: it returns at once, and the server goes away a second later, so reconnect and check that `atelier status --json` shows a new `instance_id`. It's refused (5) when that server doesn't run as the atelier service, and fails with `unavailable` (7), naming them, while other ops run; wait for those, or pass `force` (`atelier api call service.restart '{"name":"atelier","force":true}'`) to cut them short.
 
 ## Rex terminals
 
@@ -102,7 +112,7 @@ atelier events --json                              # every topic
 atelier events --topic 'host.*' --topic op.event --json
 ```
 
-`events --json` prints one JSON object per line (NDJSON) as each event arrives, flushed immediately: `{"subscription_id", "topic", "seq", "time", "data"}`. Topics are dotted names (`host.*`, `op.*`, `fleet.*`); a filter is a topic, a prefix ending in `.*`, or `*`. `seq` counts from 1, so a gap means events were missed. The command runs until interrupted (exit 0) or the server ends the stream (exit 7, `unavailable`, unless it closed normally). `--timeout` bounds only connecting and subscribing. Read it from a background process, or bound it with `timeout 30s atelier events --json`.
+`events --json` prints one JSON object per line (NDJSON) as each event arrives, flushed immediately: `{"subscription_id", "topic", "seq", "time", "data"}`. Topics are dotted names; a filter is a topic, a prefix ending in `.*`, or `*`. Only `op.*` and `fleet.*` events are published today: read mise's, the services', Rex's and T3 Code's state with their methods when you need it. `seq` counts from 1, so a gap means events were missed. The command runs until interrupted (exit 0) or the server ends the stream (exit 7, `unavailable`, unless it closed normally). `--timeout` bounds only connecting and subscribing. Read it from a background process, or bound it with `timeout 30s atelier events --json`.
 
 ## Long-running operations
 
@@ -122,7 +132,7 @@ atelier op cancel op_01J...                  # ask it to stop
 | --- | --- | --- |
 {{op_exit_codes}}
 
-Any other exit code is an error from the table above, with nothing on standard output. `op logs -f` exits the same way when the op ends. Live op events also arrive through `atelier events --topic op.event --json`, with `data.kind` `progress` or `done`; add `--topic op.log` for their log lines, `data.kind` `log`. Finished ops, and each op's log, are kept within bounds `atelier api describe op.get` states.
+Any other exit code is an error from the table above, with nothing on standard output. `op logs -f` exits the same way when the op ends. Live op events also arrive through `atelier events --topic op.event --json`, with `data.kind` `progress` or `done` and `data.op_kind` the op's kind, such as `os.update`; add `--topic op.log` for their log lines, `data.kind` `log`. Finished ops, and each op's log, are kept within bounds `atelier api describe op.get` states.
 
 ## Keep this skill current
 

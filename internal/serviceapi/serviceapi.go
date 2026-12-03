@@ -36,6 +36,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremytondo/atelier/internal/integrations/t3"
 	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/probe"
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -53,9 +54,15 @@ const (
 	// what an op's log keeps.
 	DefaultLines = 200
 	MaxLines     = 2000
-	// MaxFollow is how long service.logs follows a log before it ends on
+	// maxFollow is how long service.logs follows a log before it ends on
 	// its own, so a follow nobody cancels doesn't run forever.
-	MaxFollow = time.Hour
+	maxFollow = time.Hour
+	// maxFollows bounds the follows of one service's log running at once,
+	// so followers can't pile up: with three services, six in all.
+	maxFollows = 2
+	// readTimeout bounds service.list, unless the caller's deadline is
+	// sooner.
+	readTimeout = 15 * time.Second
 	// selfRestartDelay is how long restarting atelier waits before acting,
 	// so the answer, and the op's first events, reach the caller first.
 	selfRestartDelay = time.Second
@@ -73,8 +80,7 @@ type Config struct {
 	Platform service.Platform
 	// Home is the user's home directory; it defaults to os.UserHomeDir.
 	Home string
-	// T3Home is $T3CODE_HOME; it defaults to the environment's, and to
-	// ~/.t3 unless that's an absolute path.
+	// T3Home is T3 Code's data directory; it defaults to t3.Home's.
 	T3Home string
 	// UID names the user's launchd domain; it defaults to os.Getuid.
 	UID *int
@@ -119,7 +125,10 @@ type managed struct {
 // place their units, labels and logs are named.
 func table(cfg Config, m *service.Manager) []managed {
 	r := cfg.Runner
-	t3Logs := filepath.Join(cfg.T3Home, "userdata", "logs", "boot-service.log")
+	t3Logs := ""
+	if cfg.T3Home != "" {
+		t3Logs = filepath.Join(cfg.T3Home, "userdata", "logs", "boot-service.log")
+	}
 	if cfg.Platform == service.MacOS {
 		const t3Label = "com.t3tools.t3code.service"
 		t3Plist := filepath.Join(cfg.Home, "Library", "LaunchAgents", t3Label+".plist")
@@ -140,15 +149,15 @@ func table(cfg Config, m *service.Manager) []managed {
 
 // Service is a managed service's state.
 type Service struct {
-	Name    Name       `json:"name" doc:"atelier, rex or t3."`
-	Manager string     `json:"manager" doc:"systemd on Linux, launchd on macOS."`
-	Unit    string     `json:"unit,omitempty" doc:"The systemd user unit, such as rex.service, or the launchd label, such as dev.atelier.server; absent when the service has none on this platform."`
-	State   string     `json:"state" doc:"systemd's ActiveState (active, inactive, failed, ...) or LoadState when it isn't loaded (not-found, masked, ...); launchd's state (running, waiting, ...) or not_loaded; unsupported when the service has no unit on this platform; unknown when it can't be read."`
-	Active  bool       `json:"active" doc:"Whether it runs: systemd's active, or launchd's running."`
-	Detail  string     `json:"detail,omitempty" doc:"systemd's SubState and whether the unit is enabled, or launchd's pid."`
-	PID     int        `json:"pid,omitempty" doc:"Its main process."`
-	Since   *time.Time `json:"since,omitempty" doc:"When it last became active (systemd only)."`
-	Error   string     `json:"error,omitempty" doc:"Why its state couldn't be read, or why it isn't managed on this platform."`
+	Name    Name      `json:"name" doc:"atelier, rex or t3."`
+	Manager string    `json:"manager" doc:"systemd on Linux, launchd on macOS."`
+	Unit    string    `json:"unit,omitempty" doc:"The systemd user unit, such as rex.service, or the launchd label, such as dev.atelier.server; absent when the service has none on this platform."`
+	State   string    `json:"state" doc:"systemd's ActiveState (active, inactive, failed, ...) or LoadState when it isn't loaded (not-found, masked, ...); launchd's state (running, waiting, ...) or not_loaded; unsupported when the service has no unit on this platform; unknown when it can't be read."`
+	Active  bool      `json:"active" doc:"Whether it runs: systemd's active, or launchd's running."`
+	Detail  string    `json:"detail,omitempty" doc:"systemd's SubState and whether the unit is enabled, or launchd's pid."`
+	PID     int       `json:"pid,omitempty" doc:"Its main process."`
+	Since   time.Time `json:"since,omitzero" doc:"When it last became active (systemd only)."`
+	Error   string    `json:"error,omitempty" doc:"Why its state couldn't be read, or why it isn't managed on this platform."`
 }
 
 // List is service.list's result.
@@ -158,7 +167,8 @@ type List struct {
 
 // RestartParams are service.restart's params.
 type RestartParams struct {
-	Name Name `json:"name" doc:"atelier, rex or t3."`
+	Name  Name `json:"name" doc:"atelier, rex or t3."`
+	Force bool `json:"force,omitempty" doc:"Restart atelier even while other ops run, which the restart cuts short. Only for atelier."`
 }
 
 // LogsParams are service.logs's params.
@@ -187,8 +197,10 @@ type svc struct {
 	selfDelay time.Duration
 	selfWait  time.Duration
 
-	mu         sync.Mutex
-	restarting map[Name]string // each restarting service's op_id
+	// mu is held while a follow starts, and guards follows: each service's
+	// running follows' op_ids.
+	mu      sync.Mutex
+	follows map[Name][]string
 
 	// probe checks that the service manager answers.
 	probe *probe.Cached
@@ -204,10 +216,7 @@ func Register(srv *server.Server, cfg Config) {
 		cfg.Home, _ = os.UserHomeDir()
 	}
 	if cfg.T3Home == "" {
-		cfg.T3Home = os.Getenv("T3CODE_HOME")
-	}
-	if !filepath.IsAbs(cfg.T3Home) {
-		cfg.T3Home = filepath.Join(cfg.Home, ".t3")
+		cfg.T3Home = t3.Home(cfg.Home)
 	}
 	if cfg.UID == nil {
 		uid := os.Getuid()
@@ -224,7 +233,7 @@ func Register(srv *server.Server, cfg Config) {
 	}
 	s := &svc{
 		ops: srv.Ops(), life: srv.Context(), runner: cfg.Runner, manager: "systemd",
-		selfDelay: cfg.SelfRestartDelay, selfWait: cfg.SelfRestartWait, restarting: map[Name]string{},
+		selfDelay: cfg.SelfRestartDelay, selfWait: cfg.SelfRestartWait, follows: map[Name][]string{},
 	}
 	if cfg.Platform == service.MacOS {
 		s.manager = "launchd"
@@ -249,7 +258,7 @@ func (s *svc) register(reg *rpc.Registry) {
 		return op.Snapshot{OpID: "op_01JE2Y5Q3M8V7K4N6R9T0W1X2Z", Kind: kind, State: op.Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)}
 	}
 	since := time.Date(2026, 11, 29, 12, 55, 24, 0, time.UTC)
-	rex := Service{Name: Rex, Manager: "systemd", Unit: "rex.service", State: "active", Active: true, Detail: "running, enabled", PID: 13257, Since: &since}
+	rex := Service{Name: Rex, Manager: "systemd", Unit: "rex.service", State: "active", Active: true, Detail: "running, enabled", PID: 13257, Since: since}
 	names := "Only atelier, rex and t3 can be named; any other name fails with not_found and touches nothing."
 
 	rpc.Register(reg, rpc.Spec{
@@ -259,7 +268,7 @@ func (s *svc) register(reg *rpc.Registry) {
 			"On macOS, they're launchd agents in the user's gui domain: dev.atelier.server and com.t3tools.t3code.service; rex has none there, so it's listed as unsupported.",
 		Examples: []rpc.Example{
 			{Title: "On Linux", Params: struct{}{}, Result: List{Services: []Service{
-				{Name: Atelier, Manager: "systemd", Unit: "atelier.service", State: "active", Active: true, Detail: "running, enabled", PID: 2210, Since: &since},
+				{Name: Atelier, Manager: "systemd", Unit: "atelier.service", State: "active", Active: true, Detail: "running, enabled", PID: 2210, Since: since},
 				rex,
 				{Name: T3, Manager: "systemd", Unit: "t3code.service", State: "failed", Detail: "enabled"},
 			}}},
@@ -267,6 +276,8 @@ func (s *svc) register(reg *rpc.Registry) {
 		Safety:     rpc.ReadOnly,
 		Capability: s.manager,
 	}, func(ctx context.Context, _ struct{}) (List, error) {
+		ctx, cancel := context.WithTimeout(ctx, readTimeout)
+		defer cancel()
 		list := List{Services: make([]Service, len(s.services))}
 		for i, m := range s.services {
 			list.Services[i] = s.state(ctx, m)
@@ -284,6 +295,7 @@ func (s *svc) register(reg *rpc.Registry) {
 			"Returns the op at once, running. op.wait for it (or atelier op wait <op_id>). " +
 				`It ends with the service's state once restarted as its result, such as {"name":"rex","manager":"systemd","unit":"rex.service","state":"active","active":true,"pid":13301}.`,
 			"One restart of a service runs at a time: another fails with unavailable, naming the running op.",
+			"Restarting atelier is refused when atelier's service doesn't run this server (its pid isn't this server's), and fails with unavailable, naming them, while other ops run, since the restart would cut them short; force restarts it anyway. service.logs ops don't count.",
 			"Restarting atelier restarts this server: the op is returned, then a second later the server asks its service manager to restart it (with systemctl --no-block on Linux) and goes away as a new one starts, so you rarely see the op end. " +
 				"Reconnect, and check that server.status's instance_id changed. op.cancel stops it within that second. " +
 				"If this server is still running 30 seconds after asking, it doesn't run as the atelier service, and the op fails.",
@@ -291,6 +303,7 @@ func (s *svc) register(reg *rpc.Registry) {
 		Examples: []rpc.Example{
 			{Title: "Restart rex", Params: RestartParams{Name: Rex}, Result: started("service.restart")},
 			{Title: "Restart this server", Params: RestartParams{Name: Atelier}, Result: started("service.restart")},
+			{Title: "Restart this server, cutting running ops short", Params: RestartParams{Name: Atelier, Force: true}, Result: started("service.restart")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: s.manager,
@@ -305,7 +318,8 @@ func (s *svc) register(reg *rpc.Registry) {
 			names,
 			"Returns the op at once, running. Its lines stream as op.log events, and op.get with include_logs, or atelier op logs <op_id> [-f], reads them. " +
 				`Without follow, it ends once the lines are read, with {"name":"rex","source":"journal"} as its result.`,
-			"With follow, it runs until op.cancel, which ends it as canceled, or for an hour, when it ends on its own.",
+			"With follow, it runs until op.cancel, which ends it as canceled, or for an hour, when it ends on its own. " +
+				"At most 2 follows of a service's log run at once: another fails with unavailable, naming the running ones to op.cancel.",
 			"An op keeps its latest 2000 lines; earlier ones only reached op.log subscribers.",
 		},
 		Examples: []rpc.Example{
@@ -345,9 +359,7 @@ func (s *svc) state(ctx context.Context, m managed) Service {
 	}
 	out.State, out.Detail, out.PID = st.State, st.Detail, st.PID
 	out.Active = st.State == "active" || st.State == "running"
-	if !st.Since.IsZero() {
-		out.Since = &st.Since
-	}
+	out.Since = st.Since
 	return out
 }
 
@@ -370,47 +382,61 @@ func (s *svc) restart(ctx context.Context, p RestartParams) (op.Snapshot, error)
 	if err != nil {
 		return op.Snapshot{}, err
 	}
-	// Restarting starts a service that's stopped, but never one that isn't
-	// installed.
-	st, err := m.ctl.State(ctx)
-	if err != nil {
-		return op.Snapshot{}, err
+	if p.Force && m.name != Atelier {
+		return op.Snapshot{}, rpc.NewError(rpc.CodeBadRequest, "force is only for restarting atelier").WithField("force")
 	}
-	if !m.installed(st.State) {
-		return op.Snapshot{}, rpc.Errorf(rpc.CodeNotFound, "%s isn't installed: %s has no %s", m.name, s.manager, m.unit)
-	}
-	// Holding mu until the op is recorded keeps a second restart of the
-	// same service from starting meanwhile.
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if id := s.restarting[m.name]; id != "" {
-		return op.Snapshot{}, rpc.Errorf(rpc.CodeUnavailable, "%s is already restarting in op %s; op.wait for it first", m.name, id)
-	}
-	snap, err := s.ops.Start("service.restart", func(ctx context.Context, o *op.Op) (any, error) {
-		defer func() {
-			s.mu.Lock()
-			delete(s.restarting, m.name)
-			s.mu.Unlock()
-		}()
+	// One restart of a service runs at a time, and it checks first, while
+	// that's held.
+	return s.ops.StartExclusive("service.restart", "service.restart:"+string(m.name), func() error {
+		return s.canRestart(ctx, m, p.Force)
+	}, func(ctx context.Context, o *op.Op) (any, error) {
 		if m.name == Atelier {
 			return s.restartSelf(ctx, o, m)
 		}
 		// Once asked, the service manager restarts it whatever happens to
-		// the op.
+		// the op, so neither op.cancel nor shutdown cuts the restart short.
 		o.SetUncancelable()
 		o.Logf("Restarting %s.", m.unit)
-		ctx, cancel := context.WithTimeout(ctx, restartTimeout)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartTimeout)
 		defer cancel()
 		if err := m.ctl.Restart(ctx); err != nil {
 			return nil, err
 		}
 		return s.state(ctx, m), nil
 	})
+}
+
+// canRestart checks that m may be restarted. Restarting starts a service
+// that's stopped, but never one that isn't installed. Restarting atelier
+// must restart this server, not another, and not cut other ops short
+// unless forced.
+func (s *svc) canRestart(ctx context.Context, m managed, force bool) error {
+	st, err := m.ctl.State(ctx)
 	if err != nil {
-		return op.Snapshot{}, err
+		return err
 	}
-	s.restarting[m.name] = snap.OpID
-	return snap, nil
+	if !m.installed(st.State) {
+		return rpc.Errorf(rpc.CodeNotFound, "%s isn't installed: %s has no %s", m.name, s.manager, m.unit)
+	}
+	if m.name != Atelier {
+		return nil
+	}
+	if pid := os.Getpid(); st.PID != pid {
+		return rpc.Errorf(rpc.CodeRefused, "%s's main pid is %d, not this server's %d: this server doesn't run as %s, so restarting it wouldn't restart this server", m.unit, st.PID, pid, m.unit)
+	}
+	if force {
+		return nil
+	}
+	var running []string
+	for _, snap := range s.ops.List(op.Running) {
+		if snap.Kind != "service.logs" {
+			running = append(running, snap.OpID+" ("+snap.Kind+")")
+		}
+	}
+	if len(running) > 0 {
+		return rpc.Errorf(rpc.CodeUnavailable, "restarting atelier would cut short the ops running: %s; op.wait for them, or pass force", strings.Join(running, ", "))
+	}
+	return nil
 }
 
 // restartSelf restarts atelier, which is this server when it runs as its
@@ -471,26 +497,54 @@ func (s *svc) logs(_ context.Context, p LogsParams) (op.Snapshot, error) {
 			source = m.logFile
 		}
 	}
-	return s.ops.Start("service.logs", func(ctx context.Context, o *op.Op) (any, error) {
+	if !p.Follow {
+		return s.ops.Start("service.logs", s.readLogs(m, source, lines, false))
+	}
+	// Holding mu until the follow is recorded keeps others from starting
+	// past the bounds meanwhile.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ids := s.follows[m.name]; len(ids) >= maxFollows {
+		return op.Snapshot{}, rpc.Errorf(rpc.CodeUnavailable, "%d follows of %s's log already run: %s; op.cancel one first", len(ids), m.name, strings.Join(ids, ", "))
+	}
+	read := s.readLogs(m, source, lines, true)
+	snap, err := s.ops.Start("service.logs", func(ctx context.Context, o *op.Op) (any, error) {
+		defer func() {
+			s.mu.Lock()
+			s.follows[m.name] = slices.DeleteFunc(s.follows[m.name], func(id string) bool { return id == o.ID() })
+			s.mu.Unlock()
+		}()
+		return read(ctx, o)
+	})
+	if err != nil {
+		return op.Snapshot{}, err
+	}
+	s.follows[m.name] = append(s.follows[m.name], snap.OpID)
+	return snap, nil
+}
+
+// readLogs is a service.logs job, reading m's log from source.
+func (s *svc) readLogs(m managed, source string, lines int, follow bool) op.Func {
+	return func(ctx context.Context, o *op.Op) (any, error) {
 		fctx := ctx
-		if p.Follow {
+		if follow {
 			var stop context.CancelFunc
-			fctx, stop = context.WithTimeout(ctx, MaxFollow)
+			fctx, stop = context.WithTimeout(ctx, maxFollow)
 			defer stop()
 		}
 		stdout, stderr := o.Writer(op.Stdout), o.Writer(op.Stderr)
 		var err error
 		if source == "journal" {
-			err = m.ctl.Logs(fctx, stdout, stderr, lines, p.Follow)
+			err = m.ctl.Logs(fctx, stdout, stderr, lines, follow)
 		} else {
-			err = service.TailLog(fctx, s.runner, source, stdout, stderr, lines, p.Follow)
+			err = service.TailLog(fctx, s.runner, source, stdout, stderr, lines, follow)
 		}
 		stdout.Close()
 		stderr.Close()
-		// Following for MaxFollow ends the op as if it had read every line.
-		if err != nil && !(p.Follow && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded)) {
+		// Following for maxFollow ends the op as if it had read every line.
+		if err != nil && !(follow && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded)) {
 			return nil, err
 		}
 		return LogsResult{Name: m.name, Source: source}, nil
-	})
+	}
 }

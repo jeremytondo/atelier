@@ -170,14 +170,6 @@ func newSvc(life context.Context, client Client) *svc {
 	return s
 }
 
-// gone forgets the last check once a call finds Rex gone, so the
-// capability drops at once rather than when the check expires.
-func (s *svc) gone(err error) {
-	if errors.Is(err, rex.ErrNotRunning) || errors.Is(err, rex.ErrNotInstalled) {
-		s.probe.Reset()
-	}
-}
-
 func (s *svc) register(reg *rpc.Registry) {
 	updated := time.Date(2026, 12, 3, 9, 41, 7, 0, time.UTC)
 	sessions := Sessions{Sessions: []Session{{
@@ -496,16 +488,19 @@ func (s *svc) call(ctx context.Context, method string, args, result any) error {
 }
 
 // rpcError is a failed call to Rex as an API error. Rex gone is
-// unavailable; ctx's end is left as is, so a deadline is a timeout.
+// unavailable, and forgets the last check, so the capability drops at once
+// rather than when the check expires; ctx's end is left as is, so a
+// deadline is a timeout.
 func (s *svc) rpcError(err error) error {
-	s.gone(err)
 	var rerr *rex.Error
 	switch {
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return err
 	case errors.Is(err, rex.ErrNotRunning):
+		s.probe.Reset()
 		return rpc.NewError(rpc.CodeUnavailable, "Rex isn't running")
 	case errors.Is(err, rex.ErrNotInstalled):
+		s.probe.Reset()
 		return rpc.NewError(rpc.CodeUnavailable, "Rex isn't installed")
 	case errors.As(err, &rerr) && (rerr.Code == "not_found" || rerr.Code == "session_not_found"):
 		return rpc.Errorf(rpc.CodeNotFound, "%s", rerr.Message)

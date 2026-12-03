@@ -861,3 +861,36 @@ func TestRunFailingToStart(t *testing.T) {
 	case <-time.After(20 * time.Millisecond):
 	}
 }
+
+// TestCapabilityProbesRunAtOnce lists the capabilities in as long as the
+// slowest probe takes, not their sum, and leaves out one that doesn't
+// answer in time.
+func TestCapabilityProbesRunAtOnce(t *testing.T) {
+	defer func(wait time.Duration) { probeWait = wait }(probeWait)
+	probeWait = time.Second
+	stuck := make(chan struct{})
+	defer close(stuck)
+	ts := newTestServer(t, func(_ *Config, s *Server) {
+		if s == nil {
+			return
+		}
+		for _, name := range []string{"slow1", "slow2", "slow3"} {
+			s.AddCapability(name, func(context.Context) bool { time.Sleep(300 * time.Millisecond); return true })
+		}
+		s.AddCapability("stuck", func(context.Context) bool { <-stuck; return true })
+	})
+	start := time.Now()
+	_, r := ts.socket.call(t, "server.status", nil, nil)
+	caps := result[Status](t, r).Capabilities
+	if took := time.Since(start); took > 900*time.Millisecond+probeWait {
+		t.Errorf("server.status took %v", took)
+	}
+	for _, name := range []string{"slow1", "slow2", "slow3"} {
+		if !slices.Contains(caps, name) {
+			t.Errorf("capabilities %v, want %s", caps, name)
+		}
+	}
+	if slices.Contains(caps, "stuck") {
+		t.Errorf("capabilities %v list a probe that never answered", caps)
+	}
+}

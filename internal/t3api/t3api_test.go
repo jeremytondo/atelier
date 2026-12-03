@@ -3,7 +3,6 @@ package t3api_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/go-cmp/cmp"
-
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/integrations/t3"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/t3api"
+	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
 
@@ -173,42 +172,7 @@ func start(t *testing.T, fake *fakeT3) *client.Client {
 	t.Helper()
 	ts := testserver.Start(t)
 	t3api.Register(ts.Server, t3api.Config{Client: fake, TokenFile: "/home/me/.local/state/atelier/t3-token"})
-	target, err := client.Resolve(context.Background(), "unix://"+ts.Socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := client.New(target)
-	t.Cleanup(c.Close)
-	return c
-}
-
-func call(t *testing.T, c *client.Client, method, params string) (json.RawMessage, *rpc.Error) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	res, err := c.Call(ctx, method, json.RawMessage(params))
-	if err != nil {
-		var e *rpc.Error
-		if !errors.As(err, &e) {
-			t.Fatalf("%s: %v", method, err)
-		}
-		return nil, e
-	}
-	return res, nil
-}
-
-func sameJSON(t *testing.T, what string, got json.RawMessage, want string) {
-	t.Helper()
-	var g, w any
-	if err := json.Unmarshal(got, &g); err != nil {
-		t.Fatalf("%s: %v in %s", what, err, got)
-	}
-	if err := json.Unmarshal([]byte(want), &w); err != nil {
-		t.Fatalf("want: %v", err)
-	}
-	if diff := cmp.Diff(w, g); diff != "" {
-		t.Errorf("%s (-want +got):\n%s\ngot %s", what, diff, got)
-	}
+	return testclient.New(t, ts)
 }
 
 func TestCapabilityGating(t *testing.T) {
@@ -222,7 +186,7 @@ func TestCapabilityGating(t *testing.T) {
 			fake.down = down
 			c := start(t, fake)
 
-			res, e := call(t, c, "server.status", "")
+			res, e := testclient.Call(t, c, "server.status", "")
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -232,7 +196,7 @@ func TestCapabilityGating(t *testing.T) {
 				t.Errorf("capabilities %v, want t3 listed: %v", status.Capabilities, down == nil)
 			}
 			for _, m := range []string{"t3.status", "t3.projects", "t3.threads"} {
-				res, e := call(t, c, m, "{}")
+				res, e := testclient.Call(t, c, m, "{}")
 				if down != nil {
 					if e == nil || e.Data.Code != rpc.CodeNotSupported {
 						t.Errorf("%s without T3 = %s, %v; want not_supported", m, res, e)
@@ -256,11 +220,11 @@ func TestCapabilityGating(t *testing.T) {
 func TestStatus(t *testing.T) {
 	fake := live(t)
 	c := start(t, fake)
-	res, e := call(t, c, "t3.status", "")
+	res, e := testclient.Call(t, c, "t3.status", "")
 	if e != nil {
 		t.Fatal(e)
 	}
-	sameJSON(t, "t3.status", res, `{"version":"0.1.14","environment_id":"2d7e9a1c-5b3f-4e8d-a6c4-1f0b9e8d7c6a","label":"ws1","platform":"linux_x64",
+	testutil.SameJSON(t, "t3.status", res, `{"version":"0.1.14","environment_id":"2d7e9a1c-5b3f-4e8d-a6c4-1f0b9e8d7c6a","label":"ws1","platform":"linux_x64",
 		"url":"http://127.0.0.1:3773","pid":4242,"started_at":"2026-12-02T16:20:00Z","service_managed":true,
 		"listing":"ok","projects":2,"threads":{"total":4,"active":2}}`)
 	if fake.opened != 1 || fake.closed != 1 {
@@ -292,7 +256,7 @@ func TestStatusWithoutToken(t *testing.T) {
 				}
 			}
 			c := start(t, fake)
-			res, e := call(t, c, "t3.status", "")
+			res, e := testclient.Call(t, c, "t3.status", "")
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -315,11 +279,11 @@ const wantProjects = `{"projects":[
 func TestProjects(t *testing.T) {
 	fake := live(t)
 	c := start(t, fake)
-	res, e := call(t, c, "t3.projects", "")
+	res, e := testclient.Call(t, c, "t3.projects", "")
 	if e != nil {
 		t.Fatal(e)
 	}
-	sameJSON(t, "t3.projects", res, wantProjects)
+	testutil.SameJSON(t, "t3.projects", res, wantProjects)
 }
 
 // TestProjectsPaged pages through more projects than one page holds.
@@ -329,7 +293,7 @@ func TestProjectsPaged(t *testing.T) {
 		fake.projects = append(fake.projects, t3.Project{ID: fmt.Sprintf("p%03d", i), Title: fmt.Sprint("p", i), WorkspaceRoot: fmt.Sprint("/p/", i)})
 	}
 	c := start(t, fake)
-	res, e := call(t, c, "t3.projects", "")
+	res, e := testclient.Call(t, c, "t3.projects", "")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -359,11 +323,11 @@ func TestThreads(t *testing.T) {
 		t.Run(tc.params, func(t *testing.T) {
 			fake := live(t)
 			c := start(t, fake)
-			res, e := call(t, c, "t3.threads", tc.params)
+			res, e := testclient.Call(t, c, "t3.threads", tc.params)
 			if e != nil {
 				t.Fatal(e)
 			}
-			sameJSON(t, "t3.threads "+tc.params, res, tc.want)
+			testutil.SameJSON(t, "t3.threads "+tc.params, res, tc.want)
 		})
 	}
 }
@@ -372,7 +336,7 @@ func TestThreads(t *testing.T) {
 func TestThreadsFilters(t *testing.T) {
 	fake := live(t)
 	c := start(t, fake)
-	if _, e := call(t, c, "t3.threads", `{"project":"`+webapp+`","active_only":true,"limit":5}`); e != nil {
+	if _, e := testclient.Call(t, c, "t3.threads", `{"project":"`+webapp+`","active_only":true,"limit":5}`); e != nil {
 		t.Fatal(e)
 	}
 	want := `t3_thread_list {"projectId":"` + webapp + `","statuses":["preparing","queued","starting","running","waiting"],"limit":5}`
@@ -387,7 +351,7 @@ func TestThreadsPaged(t *testing.T) {
 		fake.threads = append(fake.threads, t3.Thread{ThreadID: fmt.Sprintf("t%03d", i), ProjectID: webapp, Status: "idle"})
 	}
 	c := start(t, fake)
-	res, e := call(t, c, "t3.threads", `{"limit":500}`)
+	res, e := testclient.Call(t, c, "t3.threads", `{"limit":500}`)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -396,7 +360,7 @@ func TestThreadsPaged(t *testing.T) {
 	if len(got.Threads) != 254 || got.Total != 254 || got.Truncated || got.Threads[253].ID != "t249" {
 		t.Errorf("t3.threads = %d threads of %d (truncated %v)", len(got.Threads), got.Total, got.Truncated)
 	}
-	res, _ = call(t, c, "t3.threads", `{"limit":150}`)
+	res, _ = testclient.Call(t, c, "t3.threads", `{"limit":150}`)
 	json.Unmarshal(res, &got)
 	if len(got.Threads) != 150 || got.Total != 254 || !got.Truncated {
 		t.Errorf("t3.threads limit 150 = %d threads of %d (truncated %v)", len(got.Threads), got.Total, got.Truncated)
@@ -418,7 +382,7 @@ func TestThreadsBadParams(t *testing.T) {
 		{`{"project":"9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b"}`, "project", rpc.CodeNotFound},
 		{`{"status":"running"}`, "status", rpc.CodeBadRequest},
 	} {
-		if res, e := call(t, c, "t3.threads", tc.params); e == nil || e.Data.Code != tc.code || e.Data.Field != tc.field {
+		if res, e := testclient.Call(t, c, "t3.threads", tc.params); e == nil || e.Data.Code != tc.code || e.Data.Field != tc.field {
 			t.Errorf("t3.threads %s = %s, %v; want %s on %s", tc.params, res, e, tc.code, tc.field)
 		}
 	}
@@ -436,7 +400,7 @@ func TestNoToken(t *testing.T) {
 	fake.openErr = fmt.Errorf("%w: /home/me/.local/state/atelier/t3-token doesn't exist", t3.ErrNoToken)
 	c := start(t, fake)
 	for _, m := range []string{"t3.projects", "t3.threads"} {
-		_, e := call(t, c, m, "")
+		_, e := testclient.Call(t, c, m, "")
 		if e == nil || e.Data.Code != rpc.CodeRefused || !strings.Contains(e.Message, "t3 auth session issue --scope orchestration:read") {
 			t.Errorf("%s without a token = %v, want refused saying how to issue one", m, e)
 		}
@@ -450,7 +414,7 @@ func TestToolFailure(t *testing.T) {
 	}
 	c := start(t, fake)
 	for _, m := range []string{"t3.status", "t3.projects", "t3.threads"} {
-		if _, e := call(t, c, m, ""); e == nil || e.Data.Code != rpc.CodeUnavailable || !strings.Contains(e.Message, "The database is busy.") {
+		if _, e := testclient.Call(t, c, m, ""); e == nil || e.Data.Code != rpc.CodeUnavailable || !strings.Contains(e.Message, "The database is busy.") {
 			t.Errorf("%s with T3 failing = %v, want unavailable", m, e)
 		}
 	}
@@ -459,16 +423,16 @@ func TestToolFailure(t *testing.T) {
 func TestT3GoneMeanwhile(t *testing.T) {
 	fake := live(t)
 	c := start(t, fake)
-	if _, e := call(t, c, "server.status", ""); e != nil {
+	if _, e := testclient.Call(t, c, "server.status", ""); e != nil {
 		t.Fatal(e)
 	}
 	// T3 stops after the probe: the call fails unavailable, and the next
 	// call checks again, finding it gone.
 	fake.setDown(t3.ErrNotRunning)
-	if _, e := call(t, c, "t3.threads", ""); e == nil || e.Data.Code != rpc.CodeUnavailable {
+	if _, e := testclient.Call(t, c, "t3.threads", ""); e == nil || e.Data.Code != rpc.CodeUnavailable {
 		t.Errorf("t3.threads once T3 stopped = %v, want unavailable", e)
 	}
-	if _, e := call(t, c, "t3.status", ""); e == nil || e.Data.Code != rpc.CodeNotSupported {
+	if _, e := testclient.Call(t, c, "t3.status", ""); e == nil || e.Data.Code != rpc.CodeNotSupported {
 		t.Errorf("t3.status after that = %v, want not_supported", e)
 	}
 }
