@@ -7,6 +7,9 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 identity=$(security find-identity -v -p codesigning |
   sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -n 1)
+# SwiftPM's resource bundle targets, such as AtelierKit's, sign automatically
+# and refuse a named certificate, so every target signs manually, as the app
+# does.
 xcodebuild build -project "$root/App/Atelier.xcodeproj" -scheme Atelier \
   -configuration Debug -arch arm64 -derivedDataPath "$root/.build/xcode" \
-  CODE_SIGN_IDENTITY="${identity:--}"
+  CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="${identity:--}"
