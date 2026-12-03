@@ -133,6 +133,40 @@ atelier api call rex.sessions
 atelier api call rex.focus '{"session":"session:01a2…","block":"block:01a2…"}'
 ```
 
+## T3 Code over the API
+
+The server serves `t3.*` from T3 Code's own server on this machine, through its read-only interfaces only: it never starts, messages, settles or archives anything, and never mints tokens. T3 Code stays the UI for agents and worktrees: Atelier only reads it.
+
+- `t3.status` (read-only) gives the server's version, environment ID and label, platform, URL, pid, start time and whether it runs as T3's background service (`t3code.service`), from `$T3CODE_HOME/userdata/server-runtime.json` (`~/.t3` unless `$T3CODE_HOME` is absolute) and T3's unauthenticated environment descriptor, `GET /.well-known/t3/environment`. With a token (below) it also counts projects and threads (`total`, and `active`: preparing, queued, starting, running or waiting); without a usable one it still answers, with `listing` `no_token`, `token_unsafe` or `token_refused` and `listing_error` saying how to fix it.
+- `t3.projects` (read-only) lists projects, leaving out deleted ones: ID, name, path (the workspace root), `archived`, and how many threads each has and how many are active.
+- `t3.threads` (read-only) lists threads newest first: ID, title, project ID and name, status, `active`, `settled`, `snoozed`, parent and `subagent`, provider and model, open pull requests, and `link`, a `t3-thread://` URL that opens it in T3 Code. Never messages. `project` (an ID or a workspace path from `t3.projects`; one T3 doesn't have fails with `not_found` (3)) and `active_only` filter it on T3's side; `limit` is 1 to 500, 100 by default, and `truncated` says more matched.
+
+Projects and threads come from T3's MCP endpoint (`POST /mcp`, its `t3_project_list` and `t3_thread_list` tools), which needs a bearer token. Atelier reads one from `t3-token` next to its host_id (`~/.local/state/atelier/t3-token` on Linux, `~/Library/Application Support/Atelier/t3-token` on macOS), for every call, so one saved while the server runs is used. Issue a read-only one (scope `orchestration:read` only) once per machine, and keep the file private; Atelier refuses a token file others can read, a symlink, or anything but a regular file. `orchestration:read` is T3's narrowest read scope, but it still lets the token's holder read every thread's full transcript, so treat the file like a password, and prefer a short TTL such as 90 days, issuing a new one when it expires. Write it privately and atomically, so a failed issue never leaves a broken or readable file behind:
+
+```sh
+(
+  umask 077
+  dir=~/.local/state/atelier   # ~/Library/Application\ Support/Atelier on macOS
+  tmp=$(mktemp "$dir/t3-token.XXXXXX") &&
+  if t3 auth session issue --scope orchestration:read --subject mcp-client --label atelier --ttl 90d --token-only > "$tmp"; then
+    chmod 600 "$tmp" && mv "$tmp" "$dir/t3-token"
+  else
+    rm -f "$tmp"; echo "t3 auth session issue failed" >&2
+  fi
+)
+```
+
+Revoke it with `t3 auth session list` and `t3 auth session revoke`. Without a token, `t3.projects` and `t3.threads` fail with `refused` (5), saying how to issue one. Atelier sends the token only to the origin T3's runtime file names, and only when that is a bare `http` or `https` origin on a loopback host (T3 publishes `http://127.0.0.1:<port>`) that has just answered with T3's environment descriptor, so a stale runtime file and another program on that port never get it. It never goes through a proxy or follows a redirect, so the token goes nowhere else.
+
+The `t3` capability is live while T3's server answers its environment descriptor; the server checks again every 15 seconds, and at once after a call finds T3 gone. Without T3 installed or running, the capability is simply absent, `t3.*` fails with `not_supported` (4), and nothing is logged. A call that finds T3 gone since the last check fails with `unavailable` (7), as does one a T3 tool fails; one T3 doesn't answer within 15 seconds fails with `timeout` (6). Other devices reach T3 Code itself through Tailscale Serve on `:443`, which Atelier leaves alone. Following T3's changes as `t3.*` events isn't done yet.
+
+```sh
+atelier api call t3.status
+atelier api call t3.projects
+atelier api call t3.threads '{"active_only":true}'
+atelier api call t3.threads '{"project":"/home/me/Projects/webapp","limit":20}'
+```
+
 ## Fleet
 
 `atelier server run` follows the tailnet's other Atelier servers for `fleet.*` (`--fleet=false` turns it off). Every 30 seconds it reads `tailscale status --json` and follows the online Linux and macOS peers owned by the same tailnet user as this machine, leaving out tagged machines and machines shared in from other tailnets. It keeps one `/ws` connection to each peer's `serve.sock`, at `https://<peer>.<tailnet>.ts.net:8443`: it hydrates the peer's snapshot with `server.status` and `host.status`, follows its `host.*`, `op.event`, `os.*`, `mise.*`, `service.*`, `rex.*` and `t3.*` events (not its ops' `op.log` lines), and checks it with `server.status` every 30 seconds, publishing a change to its capabilities or `api_revision` as `fleet.peer.updated`. A lost peer is marked `unreachable`, with `last_error`, and retried with exponential backoff up to a minute apart; a peer that comes back with a new `instance_id` is announced as `fleet.peer.restarted`. Peers' `fleet.*` events are never followed, so servers that follow each other can't echo them.

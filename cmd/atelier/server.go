@@ -16,6 +16,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/serviceapi"
 	"github.com/jeremytondo/atelier/internal/socket"
+	"github.com/jeremytondo/atelier/internal/t3api"
 )
 
 func newServerCmd(g *globalFlags) *cobra.Command {
@@ -95,6 +96,7 @@ SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 			miseapi.Register(srv, miseapi.Config{})
 			serviceapi.Register(srv, serviceapi.Config{})
 			rexapi.Register(srv, rexapi.Config{})
+			t3api.Register(srv, t3api.Config{})
 			if followFleet {
 				fleet.Register(srv, fleet.Config{})
 			}
