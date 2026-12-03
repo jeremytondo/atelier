@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/probe"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/service"
@@ -189,16 +190,8 @@ type svc struct {
 	mu         sync.Mutex
 	restarting map[Name]string // each restarting service's op_id
 
-	probeMu sync.Mutex
-	probed  time.Time
-	live    bool
-	probing *probeRun // the check in flight, if any
-}
-
-// probeRun is a check of the service manager.
-type probeRun struct {
-	done chan struct{} // closed once live is set
-	live bool
+	// probe checks that the service manager answers.
+	probe *probe.Cached
 }
 
 // Register adds service.*, all needing the platform's service manager's
@@ -241,45 +234,14 @@ func Register(srv *server.Server, cfg Config) {
 		s.supported = true
 		s.services = table(cfg, m)
 	}
-	srv.AddCapability(s.manager, s.probe)
+	// The service manager answers when it can read atelier's state,
+	// installed or not.
+	s.probe = &probe.Cached{TTL: probeTTL, Timeout: probeTimeout, Life: s.life, Check: func(ctx context.Context) bool {
+		_, err := s.services[0].ctl.State(ctx)
+		return err == nil
+	}}
+	srv.AddCapability(s.manager, func(context.Context) bool { return s.supported && s.probe.Live() })
 	s.register(srv.Registry())
-}
-
-// probe reports whether the service manager answers, which it does when
-// it can read atelier's state, installed or not. It checks again once
-// probeTTL has passed; calls meanwhile share that check.
-func (s *svc) probe(context.Context) bool {
-	if !s.supported {
-		return false
-	}
-	s.probeMu.Lock()
-	if !s.probed.IsZero() && time.Since(s.probed) < probeTTL {
-		defer s.probeMu.Unlock()
-		return s.live
-	}
-	run := s.probing
-	if run != nil {
-		s.probeMu.Unlock()
-		<-run.done
-		return run.live
-	}
-	run = &probeRun{done: make(chan struct{})}
-	s.probing = run
-	s.probeMu.Unlock()
-
-	ctx, cancel := context.WithTimeout(s.life, probeTimeout)
-	_, err := s.services[0].ctl.State(ctx)
-	cancel()
-	run.live = err == nil
-	s.probeMu.Lock()
-	s.probing = nil
-	// A check the server's shutdown cut short says nothing.
-	if s.life.Err() == nil {
-		s.probed, s.live = time.Now(), run.live
-	}
-	s.probeMu.Unlock()
-	close(run.done)
-	return run.live
 }
 
 func (s *svc) register(reg *rpc.Registry) {

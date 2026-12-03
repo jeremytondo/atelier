@@ -117,6 +117,22 @@ atelier service restart rex          # waits for the op, up to 2m
 atelier service logs t3 -n 50 -f     # cancels the op when interrupted
 ```
 
+## Rex over the API
+
+The server serves `rex.*` from Rex's own control API, `rex api call` (always with `--autostart=false`, so Atelier never starts a Rex server, and without `REX_SERVER`, so it only reads this machine's Rex; rex runs in the user's home directory, so mise's shims read the global config). Rex stays the terminal UI: Atelier only reads it, and focuses.
+
+- `rex.sessions` (read-only) lists each session's windows and the blocks in them (not detached ones): ids, labels, the active window, each window's focused block, whether a block floats or runs on another machine, and for terminals the title, the working directory (OSC 7, a `file://` URL turned into a path) and `agent`. `agent` sums up the OSC 7501 records the terminal's programs reported (`program_status`): the most pressing one, `blocked` (waiting for the user, with `kind` `permission`, `question` or `auth`) first, then `error`, `working`, `done` and `idle`, the newest among equals; with several records, all are under `records`. Rex's `effective_app` becomes `app`, `msg` becomes `message`, and a state Rex doesn't define reads as `idle`. It reads `session.list`, `session.view` for each session and three block methods per terminal, a few at a time, within 15 seconds; a session or block closed meanwhile is left out or listed without its details, but any other failure fails the call.
+- `rex.status` (read-only) gives the server's version, `api_revision`, platform, pid and start time, counts of sessions, windows and blocks, and terminals by agent state. It reads as `rex.sessions` does, without titles and cwds.
+- `rex.focus` (mutating) takes `session` and exactly one of `window` or `block`, as IDs from `rex.sessions` (`session:<uuid>` and so on; labels, positions and directions are refused with `bad_request` naming the field), and calls Rex's `session.focus_window` or `session.focus_block`. An ID Rex doesn't know fails with `not_found` (3).
+
+The `rex` capability is live while a Rex server answers `server.version`; the server checks again every 15 seconds, and at once after a call finds Rex gone. Without Rex installed or running, the capability is simply absent, `rex.*` fails with `not_supported` (4), and nothing is logged. rex is found on the server's `PATH`, or else in `~/.local/bin` or mise's shims (`~/.local/share/mise/shims`), which a service's `PATH` usually lacks. A call that finds Rex gone since the last check fails with `unavailable` (7), and one Rex doesn't answer in time with `timeout` (6). Following Rex's events (`rex events`) as `rex.*` events isn't done yet.
+
+```sh
+atelier api call rex.status
+atelier api call rex.sessions
+atelier api call rex.focus '{"session":"session:01a2…","block":"block:01a2…"}'
+```
+
 ## Fleet
 
 `atelier server run` follows the tailnet's other Atelier servers for `fleet.*` (`--fleet=false` turns it off). Every 30 seconds it reads `tailscale status --json` and follows the online Linux and macOS peers owned by the same tailnet user as this machine, leaving out tagged machines and machines shared in from other tailnets. It keeps one `/ws` connection to each peer's `serve.sock`, at `https://<peer>.<tailnet>.ts.net:8443`: it hydrates the peer's snapshot with `server.status` and `host.status`, follows its `host.*`, `op.event`, `os.*`, `mise.*`, `service.*`, `rex.*` and `t3.*` events (not its ops' `op.log` lines), and checks it with `server.status` every 30 seconds, publishing a change to its capabilities or `api_revision` as `fleet.peer.updated`. A lost peer is marked `unreachable`, with `last_error`, and retried with exponential backoff up to a minute apart; a peer that comes back with a new `instance_id` is announced as `fleet.peer.restarted`. Peers' `fleet.*` events are never followed, so servers that follow each other can't echo them.

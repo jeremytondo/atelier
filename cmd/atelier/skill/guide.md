@@ -71,6 +71,10 @@ atelier service logs t3 -n 100               # its latest lines; -f follows unti
 
 Only those names work; any other fails with `not_found` (3). `service restart atelier` restarts the server you're talking to: it returns at once, and the server goes away a second later, so reconnect and check that `atelier status --json` shows a new `instance_id`.
 
+## Rex terminals
+
+When the machine runs Rex (the `rex` capability), `atelier api call rex.sessions` lists its sessions, windows and terminal blocks, each terminal's title, cwd and `agent` (the OSC 7501 status its programs report: `blocked` means waiting for the user); `rex.status` sums it up. `rex.focus` (mutating) brings a window or block forward, by the IDs `rex.sessions` returns. Rex stays the terminal UI: don't use Atelier to type into terminals.
+
 ## Errors and exit codes
 
 A failed command exits non-zero and prints the error on standard error. With `--json`, the error is one line of JSON, the same shape as the API's errors:
