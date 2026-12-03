@@ -17,8 +17,9 @@ const (
 	// the longest it waits.
 	defaultWait = 30 * time.Second
 	MaxWait     = 24 * time.Hour
-	// cancelGrace is how long op.cancel waits for the job to stop.
-	cancelGrace = 5 * time.Second
+	// cancelGrace is how long op.cancel waits for the job to stop: long
+	// enough for a program Exec runs to be killed.
+	cancelGrace = execGrace + time.Second
 )
 
 // ListParams is op.list's params.
@@ -54,11 +55,11 @@ type CancelParams struct {
 	OpID string `json:"op_id"`
 }
 
-// eventNote documents op.event, which op.get and op.wait point at.
-var eventNote = `Live progress: subscribe to op.* with events.subscribe over GET /ws (or run atelier events --topic 'op.*' --json). Each op event is an "event" notification with topic op.event, whose data is {"op_id", "kind", ...}: ` +
-	`kind log adds "line_no", "stream" (stdout, stderr or info) and "line" (left out when empty); ` +
-	`kind progress adds "message" and "percent" (0 to 100, when known); ` +
-	`kind done, always an op's last event, adds "state" and, as they apply, "result" and "error" {"code", "message"}.`
+// eventNote documents op.event and op.log, which op.get and op.wait point
+// at.
+var eventNote = fmt.Sprintf(`Live progress: subscribe to op.event with events.subscribe over GET /ws (or run atelier events --topic op.event --json), and to op.log as well for the ops' log lines. Each is an "event" notification whose data is {"op_id", "kind", ...}. `+
+	`On op.event, kind progress adds "message" and "percent" (0 to 100, when known), and kind done, always an op's last event, adds "state" and, as they apply, "result" and "error" {"code", "message"}. `+
+	`On op.log, kind log adds "line_no", "stream" (stdout, stderr or info) and "line" (left out when empty); after a burst of %d, an op logs at most %d lines a second, and a program that writes faster is slowed to that pace.`, logBurst, time.Second/logEvery)
 
 // Register adds op.list, op.get, op.wait and op.cancel, all needing
 // Capability, to reg.
@@ -139,6 +140,7 @@ func Register(reg *rpc.Registry, e *Engine) {
 		Description: fmt.Sprintf("The job is told to stop, and the call waits up to %s for it to, then describes the op. "+
 			"If it's still running then, cancel_requested is true; op.wait for it to end as canceled. "+
 			"Canceling an op that has ended changes nothing.", cancelGrace),
+		Notes: []string{"Some ops can't be stopped once they've started changing the system, such as os.* ops once bootc runs: canceling one fails with refused, and op.wait waits for it to end."},
 		Examples: []rpc.Example{
 			{Title: "Cancel", Params: CancelParams{OpID: exampleID}},
 		},

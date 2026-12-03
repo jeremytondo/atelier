@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/testutil"
 )
 
 // recorder records published events.
@@ -45,11 +48,22 @@ func newTestEngine(t *testing.T) (*Engine, *recorder) {
 	ctx, cancel := context.WithCancel(context.Background())
 	rec := &recorder{}
 	e := NewEngine(ctx, rec.publish)
+	e.logEvery = 0 // TestLogPacing paces
 	t.Cleanup(func() {
 		cancel()
 		e.Wait()
 	})
 	return e, rec
+}
+
+// start starts fn as an op of kind on e.
+func start(t *testing.T, e *Engine, kind string, fn Func) Snapshot {
+	t.Helper()
+	s, err := e.Start(kind, fn)
+	if err != nil {
+		t.Fatalf("starting %s: %v", kind, err)
+	}
+	return s
 }
 
 // await waits for op id to end.
@@ -93,7 +107,7 @@ func TestOpLifecycle(t *testing.T) {
 	e, rec := newTestEngine(t)
 	release := make(chan struct{})
 	var handle *Op
-	snap := e.Start("test.steps", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.steps", func(ctx context.Context, o *Op) (any, error) {
 		handle = o
 		o.Log(Stdout, "one")
 		o.Progress("halfway", new(50.0))
@@ -183,7 +197,7 @@ func TestOpFailures(t *testing.T) {
 		"bad result":  {func(context.Context, *Op) (any, error) { return func() {}, nil }, rpc.CodeInternal, "encoding test.fail's result"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			snap := e.Start("test.fail", tt.fn)
+			snap := start(t, e, "test.fail", tt.fn)
 			s := await(t, e, snap.OpID)
 			if s.State != Failed || s.Error == nil || s.Error.Code != tt.code || !strings.Contains(s.Error.Message, tt.msg) || s.Result != nil {
 				t.Errorf("op = %+v, error %+v", s, s.Error)
@@ -199,7 +213,7 @@ func TestOpFailures(t *testing.T) {
 func TestCancel(t *testing.T) {
 	e, rec := newTestEngine(t)
 	stopped := make(chan struct{})
-	snap := e.Start("test.block", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.block", func(ctx context.Context, o *Op) (any, error) {
 		o.Log(Stdout, "waiting")
 		<-ctx.Done()
 		close(stopped)
@@ -227,14 +241,14 @@ func TestCancel(t *testing.T) {
 	}
 
 	// An op that ended stays as it ended.
-	done := e.Start("test.quick", func(context.Context, *Op) (any, error) { return "ok", nil })
+	done := start(t, e, "test.quick", func(context.Context, *Op) (any, error) { return "ok", nil })
 	await(t, e, done.OpID)
 	if s, _ := e.Cancel(context.Background(), done.OpID, time.Second); s.State != Succeeded || s.CancelRequested {
 		t.Errorf("canceling a finished op = %+v", s)
 	}
 
 	// A job that finishes anyway once asked to stop succeeds.
-	ignore := e.Start("test.stubborn", func(ctx context.Context, o *Op) (any, error) {
+	ignore := start(t, e, "test.stubborn", func(ctx context.Context, o *Op) (any, error) {
 		<-ctx.Done()
 		return "finished", nil
 	})
@@ -244,7 +258,7 @@ func TestCancel(t *testing.T) {
 
 	// A job slower to stop than the grace is still running, asked to stop.
 	release := make(chan struct{})
-	slow := e.Start("test.slow", func(ctx context.Context, o *Op) (any, error) {
+	slow := start(t, e, "test.slow", func(ctx context.Context, o *Op) (any, error) {
 		<-release
 		return nil, ctx.Err()
 	})
@@ -265,7 +279,7 @@ func TestAwait(t *testing.T) {
 	e, _ := newTestEngine(t)
 	release := make(chan struct{})
 	defer close(release)
-	snap := e.Start("test.block", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.block", func(ctx context.Context, o *Op) (any, error) {
 		<-release
 		return nil, nil
 	})
@@ -292,7 +306,7 @@ func TestShutdownCancelsOps(t *testing.T) {
 	e := NewEngine(ctx, nil)
 	started := make(chan struct{})
 	release := make(chan struct{})
-	snap := e.Start("test.block", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.block", func(ctx context.Context, o *Op) (any, error) {
 		close(started)
 		<-ctx.Done()
 		<-release // stopping takes a while
@@ -315,20 +329,19 @@ func TestShutdownCancelsOps(t *testing.T) {
 	if w, err := e.Await(context.Background(), snap.OpID, time.Hour); err != nil || w.State != Canceled {
 		t.Errorf("Await for an ended op after shutdown = %+v, %v", w, err)
 	}
-	// Ops started afterwards are canceled at once.
-	late := e.Start("test.late", func(context.Context, *Op) (any, error) {
+	// Ops can't start afterwards.
+	if late, err := e.Start("test.late", func(context.Context, *Op) (any, error) {
 		t.Error("a job ran after shutdown")
 		return nil, nil
-	})
-	if late.State != Canceled || late.EndedAt == nil {
-		t.Errorf("op started after shutdown = %+v", late)
+	}); code(err) != rpc.CodeUnavailable {
+		t.Errorf("starting an op after shutdown = %+v, %v; want unavailable", late, err)
 	}
 }
 
 func TestLogBounds(t *testing.T) {
 	e, rec := newTestEngine(t)
 	long := strings.Repeat("x", maxLine+100)
-	snap := e.Start("test.chatty", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.chatty", func(ctx context.Context, o *Op) (any, error) {
 		o.Log(Stdout, long)
 		for i := range maxLogLines + 500 {
 			o.Log(Stdout, fmt.Sprint("line ", i+2))
@@ -348,7 +361,7 @@ func TestLogBounds(t *testing.T) {
 	}
 
 	// Long lines are bounded by bytes, before lines.
-	snap = e.Start("test.wide", func(ctx context.Context, o *Op) (any, error) {
+	snap = start(t, e, "test.wide", func(ctx context.Context, o *Op) (any, error) {
 		for range 300 {
 			o.Log(Stdout, long[:maxLine])
 		}
@@ -374,13 +387,13 @@ func TestRetention(t *testing.T) {
 	}
 	e.keepFinished = 3
 	quick := func() string {
-		s := e.Start("test.quick", func(context.Context, *Op) (any, error) { return nil, nil })
+		s := start(t, e, "test.quick", func(context.Context, *Op) (any, error) { return nil, nil })
 		await(t, e, s.OpID)
 		return s.OpID
 	}
 	// A long op that ends after many short ones is kept over them.
 	finishLong := make(chan struct{})
-	long := e.Start("test.long", func(context.Context, *Op) (any, error) { <-finishLong; return nil, nil })
+	long := start(t, e, "test.long", func(context.Context, *Op) (any, error) { <-finishLong; return nil, nil })
 	var ids []string
 	for range 5 {
 		ids = append(ids, quick())
@@ -389,7 +402,7 @@ func TestRetention(t *testing.T) {
 	await(t, e, long.OpID)
 	release := make(chan struct{})
 	defer close(release)
-	running := e.Start("test.block", func(context.Context, *Op) (any, error) { <-release; return nil, nil })
+	running := start(t, e, "test.block", func(context.Context, *Op) (any, error) { <-release; return nil, nil })
 
 	var listed []string
 	for _, s := range e.List("") {
@@ -434,7 +447,7 @@ func TestProgressBounds(t *testing.T) {
 		{150, new(100.0)},
 		{42.5, new(42.5)},
 	} {
-		snap := e.Start("test.progress", func(ctx context.Context, o *Op) (any, error) {
+		snap := start(t, e, "test.progress", func(ctx context.Context, o *Op) (any, error) {
 			o.Progress("going", new(tt.in))
 			return nil, nil
 		})
@@ -461,7 +474,7 @@ func TestInternalErrorsFailCanceledOps(t *testing.T) {
 		"result":      {func() (any, error) { return "done anyway", nil }, Succeeded, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			snap := e.Start("test.cancel", func(ctx context.Context, o *Op) (any, error) {
+			snap := start(t, e, "test.cancel", func(ctx context.Context, o *Op) (any, error) {
 				<-ctx.Done()
 				return tt.fn()
 			})
@@ -476,7 +489,7 @@ func TestInternalErrorsFailCanceledOps(t *testing.T) {
 
 func TestExec(t *testing.T) {
 	e, rec := newTestEngine(t)
-	snap := e.Start("test.exec", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.exec", func(ctx context.Context, o *Op) (any, error) {
 		return nil, o.Exec(ctx, "sh", "-c", `echo out1; echo err1 >&2; printf 'a\r\nb\n'; printf partial; exit 3`)
 	})
 	s := await(t, e, snap.OpID)
@@ -511,14 +524,14 @@ func TestExec(t *testing.T) {
 		t.Errorf("%d events for %d lines", n, len(got))
 	}
 
-	ok := e.Start("test.exec", func(ctx context.Context, o *Op) (any, error) {
+	ok := start(t, e, "test.exec", func(ctx context.Context, o *Op) (any, error) {
 		return "ran", o.Exec(ctx, "sh", "-c", "echo fine")
 	})
 	if s := await(t, e, ok.OpID); s.State != Succeeded || string(s.Result) != `"ran"` {
 		t.Errorf("a program that succeeds = %+v", s)
 	}
 
-	missing := e.Start("test.exec", func(ctx context.Context, o *Op) (any, error) {
+	missing := start(t, e, "test.exec", func(ctx context.Context, o *Op) (any, error) {
 		return nil, o.Exec(ctx, "/nonexistent/program")
 	})
 	if s := await(t, e, missing.OpID); s.State != Failed || !strings.Contains(s.Error.Message, "program: ") {
@@ -528,7 +541,7 @@ func TestExec(t *testing.T) {
 
 func TestExecCancel(t *testing.T) {
 	e, _ := newTestEngine(t)
-	snap := e.Start("test.exec", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.exec", func(ctx context.Context, o *Op) (any, error) {
 		return nil, o.Exec(ctx, "sh", "-c", "echo started; exec sleep 30")
 	})
 	waitForLines(t, e, snap.OpID, 2)
@@ -546,7 +559,7 @@ func TestExecCancelKillsTheGroup(t *testing.T) {
 	e, _ := newTestEngine(t)
 	// sh waits on a child that keeps its output open: unless the child is
 	// killed too, Exec waits out execGrace for the output to close.
-	snap := e.Start("test.exec", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.exec", func(ctx context.Context, o *Op) (any, error) {
 		return nil, o.Exec(ctx, "sh", "-c", "sleep 100 & echo started; wait")
 	})
 	waitForLines(t, e, snap.OpID, 2)
@@ -563,21 +576,131 @@ func TestExecCancelKillsTheGroup(t *testing.T) {
 // waitForLines waits for op id to log n lines.
 func waitForLines(t *testing.T, e *Engine, id string, n int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if g, _ := e.Get(id, false); g.LogLines >= n {
-			return
+	testutil.WaitFor(t, 5*time.Second, func() bool {
+		g, _ := e.Get(id, false)
+		return g.LogLines >= n
+	})
+}
+
+func TestExecCanceledFirst(t *testing.T) {
+	e, _ := newTestEngine(t)
+	ran := filepath.Join(t.TempDir(), "ran")
+	snap := start(t, e, "test.exec", func(ctx context.Context, o *Op) (any, error) {
+		ctx, cancel := context.WithCancel(ctx)
+		cancel()
+		return nil, o.Exec(ctx, "touch", ran)
+	})
+	if s := await(t, e, snap.OpID); s.State != Failed || !strings.Contains(s.Error.Message, "canceled") {
+		t.Errorf("Exec on a canceled context = %+v", s)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("Exec ran a program on a canceled context")
+	}
+}
+
+func TestUncancelable(t *testing.T) {
+	e, _ := newTestEngine(t)
+	marked := make(chan struct{})
+	release := make(chan struct{})
+	snap := start(t, e, "test.change", func(ctx context.Context, o *Op) (any, error) {
+		o.SetUncancelable()
+		o.SetUncancelable() // marking twice is harmless
+		close(marked)
+		<-release
+		return "changed", nil
+	})
+	<-marked
+	if s, err := e.Cancel(context.Background(), snap.OpID, time.Second); code(err) != rpc.CodeRefused {
+		t.Errorf("canceling an uncancelable op = %+v, %v; want refused", s, err)
+	}
+	if s, _ := e.Get(snap.OpID, false); s.State != Running || s.CancelRequested {
+		t.Errorf("after a refused cancel = %+v", s)
+	}
+
+	// Shutdown doesn't wait for it, and it ends as it would have.
+	ctx, cancel := context.WithCancel(context.Background())
+	e2 := NewEngine(ctx, nil)
+	marked2 := make(chan struct{})
+	release2 := make(chan struct{})
+	snap2, err := e2.Start("test.change", func(ctx context.Context, o *Op) (any, error) {
+		o.SetUncancelable()
+		close(marked2)
+		<-release2
+		return "changed", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-marked2
+	cancel()
+	waited := make(chan struct{})
+	go func() { e2.Wait(); close(waited) }()
+	select {
+	case <-waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Wait waited for an uncancelable op")
+	}
+	close(release2)
+	close(release)
+	testutil.WaitFor(t, 5*time.Second, func() bool {
+		s, _ := e2.Get(snap2.OpID, false)
+		return s.State == Succeeded
+	})
+	if s := await(t, e, snap.OpID); s.State != Succeeded {
+		t.Errorf("uncancelable op ended as %+v", s)
+	}
+}
+
+func TestLogPacing(t *testing.T) {
+	e, rec := newTestEngine(t)
+	e.logEvery = 10 * time.Millisecond
+	const n = logBurst + 20
+	begin := time.Now()
+	snap := start(t, e, "test.paced", func(ctx context.Context, o *Op) (any, error) {
+		for i := range n {
+			o.Log(Stdout, fmt.Sprint(i))
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the program never started")
+		return nil, nil
+	})
+	await(t, e, snap.OpID)
+	// The burst goes at once; the rest one every logEvery.
+	if took, least := time.Since(begin), 19*e.logEvery; took < least {
+		t.Errorf("logging %d lines took %s, want at least %s", n, took, least)
+	}
+	var lines int
+	for _, ev := range rec.of(snap.OpID) {
+		if ev.Kind == EventLog {
+			if ev.Topic() != LogTopic {
+				t.Errorf("a log line's topic is %s", ev.Topic())
+			}
+			lines++
+		} else if ev.Topic() != Topic {
+			t.Errorf("a %s event's topic is %s", ev.Kind, ev.Topic())
 		}
-		time.Sleep(5 * time.Millisecond)
+	}
+	if lines != n {
+		t.Errorf("published %d lines, want %d", lines, n)
+	}
+
+	// Once the op is asked to stop, it isn't paced.
+	stopped := start(t, e, "test.stopped", func(ctx context.Context, o *Op) (any, error) {
+		<-ctx.Done()
+		for i := range 1000 {
+			o.Log(Stdout, fmt.Sprint(i))
+		}
+		return nil, ctx.Err()
+	})
+	begin = time.Now()
+	e.Cancel(context.Background(), stopped.OpID, 0)
+	await(t, e, stopped.OpID)
+	if took := time.Since(begin); took > 2*time.Second {
+		t.Errorf("logging after cancel took %s", took)
 	}
 }
 
 func TestLineWriter(t *testing.T) {
 	e, _ := newTestEngine(t)
-	snap := e.Start("test.lines", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.lines", func(ctx context.Context, o *Op) (any, error) {
 		w := o.Writer(Stdout)
 		w.Write([]byte("par"))
 		w.Write([]byte("tial\nnext\n\n"))
@@ -605,7 +728,7 @@ func TestMethods(t *testing.T) {
 	Register(reg, e)
 	release := make(chan struct{})
 	defer close(release)
-	snap := e.Start("test.block", func(context.Context, *Op) (any, error) { <-release; return nil, nil })
+	snap := start(t, e, "test.block", func(context.Context, *Op) (any, error) { <-release; return nil, nil })
 
 	call := func(method, params string) (json.RawMessage, error) {
 		return reg.Call(context.Background(), method, json.RawMessage(params))

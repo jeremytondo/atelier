@@ -3,6 +3,8 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -33,6 +35,8 @@ func (r *recorder) publish(topic string, data any) error {
 
 func noPeers(context.Context) ([]Peer, error) { return nil, nil }
 
+var discard = slog.New(slog.DiscardHandler)
+
 // TestDiscoveredBeforeEvents checks fleet.* is live before its first event
 // is published, so a subscriber never sees a peer it can't then ask about.
 func TestDiscoveredBeforeEvents(t *testing.T) {
@@ -41,20 +45,17 @@ func TestDiscoveredBeforeEvents(t *testing.T) {
 		discovered bool
 	}
 	got := make(chan seen, 1)
+	SetTimings(t, Timings{Interval: time.Hour, MinBackoff: time.Hour, MaxBackoff: time.Hour})
 	var f *manager
-	f = newManager(Config{
-		Source: func(context.Context) ([]Peer, error) {
-			return []Peer{{Host: "ws1", Target: "unix://" + filepath.Join(t.TempDir(), "none.sock")}}, nil
-		},
-		Interval:   time.Hour,
-		MinBackoff: time.Hour,
+	f = newManager(func(context.Context) ([]Peer, error) {
+		return []Peer{{Host: "ws1", Target: "unix://" + filepath.Join(t.TempDir(), "none.sock")}}, nil
 	}, func(topic string, _ any) error {
 		select {
 		case got <- seen{topic, f.discovered.Load()}:
 		default:
 		}
 		return nil
-	})
+	}, discard)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { f.run(ctx); close(done) }()
@@ -70,11 +71,11 @@ func TestDiscoveredBeforeEvents(t *testing.T) {
 }
 
 func TestSnapshotsAreCopies(t *testing.T) {
-	f := newManager(Config{Source: noPeers}, (&recorder{}).publish)
+	f := newManager(noPeers, (&recorder{}).publish, discard)
 	cached := func() Snapshot {
 		seen := time.Date(2026, 12, 2, 20, 0, 0, 0, time.UTC)
 		return Snapshot{
-			Host: "ws1", Status: Online, Capabilities: []string{"server", "op"}, LastSeen: &seen,
+			ListEntry: ListEntry{Host: "ws1", Status: Online, LastSeen: &seen}, Capabilities: []string{"server", "op"},
 			HostStatus: &host.Status{Hostname: "ws1"},
 			LastEvent:  &Event{Topic: "host.changed", Time: seen, Data: json.RawMessage(`{"a":1}`)},
 		}
@@ -97,18 +98,13 @@ func TestSnapshotsAreCopies(t *testing.T) {
 
 func TestEvent(t *testing.T) {
 	rec := &recorder{}
-	f := newManager(Config{Source: noPeers}, rec.publish)
-	p := &peer{snap: Snapshot{Host: "ws1", Status: Online}}
+	f := newManager(noPeers, rec.publish, discard)
+	p := &peer{snap: Snapshot{ListEntry: ListEntry{Host: "ws1", Status: Online}}}
 	f.peers["ws1"] = p
 
-	// An op's log line only refreshes last_seen.
-	f.event(p, rpc.Event{Topic: op.Topic, Data: json.RawMessage(`{"op_id":"op_1","kind":"log","line":"hello"}`)}, nil)
-	if len(rec.topics) != 0 || p.snap.LastEvent != nil || p.snap.LastSeen == nil {
-		t.Errorf("after a log line: published %v, last_event %+v, last_seen %v", rec.topics, p.snap.LastEvent, p.snap.LastSeen)
-	}
-	// Its progress is news.
+	// An op's progress is news.
 	f.event(p, rpc.Event{Topic: op.Topic, Data: json.RawMessage(`{"op_id":"op_1","kind":"progress"}`)}, nil)
-	if !slices.Equal(rec.topics, []string{TopicUpdated}) || p.snap.LastEvent == nil || p.snap.LastEvent.Topic != op.Topic {
+	if !slices.Equal(rec.topics, []string{TopicUpdated}) || p.snap.LastEvent == nil || p.snap.LastEvent.Topic != op.Topic || p.snap.LastSeen == nil {
 		t.Errorf("after progress: published %v, last_event %+v", rec.topics, p.snap.LastEvent)
 	}
 
@@ -120,6 +116,24 @@ func TestEvent(t *testing.T) {
 	s := rec.data[1].(Snapshot)
 	if s.LastEvent.Topic != "host.changed" || s.HostStatus == nil || s.HostStatus.Hostname != "ws1" {
 		t.Errorf("fleet.peer.updated for host.changed = %+v", s)
+	}
+
+	// Large data is kept as a marker.
+	big := json.RawMessage(`{"line":"` + strings.Repeat("x", maxEventData) + `"}`)
+	f.event(p, rpc.Event{Topic: op.Topic, Data: big}, nil)
+	if want := fmt.Sprintf(`{"truncated":true,"bytes":%d}`, len(big)); string(p.snap.LastEvent.Data) != want {
+		t.Errorf("last_event.data for %d bytes = %s, want %s", len(big), p.snap.LastEvent.Data, want)
+	}
+}
+
+func TestFollowed(t *testing.T) {
+	for topic, want := range map[string]bool{
+		"op.event": true, "host.changed": true, "os.staged": true, "t3.x": true,
+		"op.log": false, "fleet.peer.updated": false, "hostile": false, "op": false, "secrets.leak": false,
+	} {
+		if followed(topic) != want {
+			t.Errorf("followed(%q) = %v, want %v", topic, !want, want)
+		}
 	}
 }
 
@@ -161,7 +175,7 @@ func TestTailscaleSource(t *testing.T) {
 
 func TestTopicsSkipFleet(t *testing.T) {
 	for _, topic := range topics {
-		if strings.HasPrefix(topic, "fleet") || topic == "*" {
+		if strings.HasPrefix(topic, "fleet") || topic == "*" || topic == "op.*" || topic == op.LogTopic {
 			t.Errorf("topics includes %q, which would echo between peers", topic)
 		}
 	}

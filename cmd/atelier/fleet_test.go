@@ -9,6 +9,7 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
 
@@ -22,20 +23,13 @@ func fleetServer(t *testing.T) (local, ws1 *testserver.Server) {
 		Source: func(context.Context) ([]fleet.Peer, error) {
 			return []fleet.Peer{{Host: "ws1", Target: "unix://" + ws1.Socket}}, nil
 		},
-		Interval:   20 * time.Millisecond,
-		MinBackoff: 10 * time.Millisecond,
 	})
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
+	testutil.WaitFor(t, 10*time.Second, func() bool {
 		raw, err := local.Registry().Call(context.Background(), "fleet.list", nil)
 		var list fleet.List
-		if err == nil && json.Unmarshal(raw, &list) == nil && len(list.Peers) == 1 && list.Peers[0].Status == fleet.Online {
-			return local, ws1
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal("ws1 never came online")
-	return nil, nil
+		return err == nil && json.Unmarshal(raw, &list) == nil && len(list.Peers) == 1 && list.Peers[0].Status == fleet.Online
+	})
+	return local, ws1
 }
 
 func TestFleetCommands(t *testing.T) {

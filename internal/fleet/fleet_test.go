@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
+	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/testutil"
@@ -72,7 +74,7 @@ type harness struct {
 // follow what src finds.
 func newHarness(t *testing.T, peers ...fleet.Peer) *harness {
 	t.Helper()
-	return newHarnessWith(t, fleet.Config{
+	return newHarnessWith(t, fleet.Timings{
 		Interval:    20 * time.Millisecond,
 		Heartbeat:   50 * time.Millisecond,
 		CallTimeout: 2 * time.Second,
@@ -81,9 +83,10 @@ func newHarness(t *testing.T, peers ...fleet.Peer) *harness {
 	}, peers...)
 }
 
-// newHarnessWith is newHarness with cfg, whose Source it sets.
-func newHarnessWith(t *testing.T, cfg fleet.Config, peers ...fleet.Peer) *harness {
+// newHarnessWith is newHarness with the fleet's timings tm.
+func newHarnessWith(t *testing.T, tm fleet.Timings, peers ...fleet.Peer) *harness {
 	t.Helper()
+	fleet.SetTimings(t, tm)
 	h := &harness{t: t, src: &source{}}
 	h.src.set(nil, peers...)
 	h.mac = testserver.StartWith(t, testserver.Options{Hostname: "mac", Tailscale: tailnet})
@@ -99,8 +102,7 @@ func newHarnessWith(t *testing.T, cfg fleet.Config, peers ...fleet.Peer) *harnes
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { h.events.Close() })
-	cfg.Source = h.src.find
-	fleet.Register(h.mac.Server, cfg)
+	fleet.Register(h.mac.Server, fleet.Config{Source: h.src.find})
 	return h
 }
 
@@ -132,26 +134,25 @@ func (h *harness) status() []fleet.Snapshot {
 // ok holds, and returns its snapshot.
 func (h *harness) waitPeer(host string, ok func(fleet.Snapshot) bool) fleet.Snapshot {
 	h.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	var last []fleet.Snapshot
-	for time.Now().Before(deadline) {
+	var got fleet.Snapshot
+	testutil.WaitFor(h.t, 10*time.Second, func() bool {
 		raw, err := h.call("fleet.status", struct{}{})
-		if err == nil {
-			var st fleet.Status
-			if err := json.Unmarshal(raw, &st); err != nil {
-				h.t.Fatal(err)
-			}
-			last = st.Peers
-			for _, s := range st.Peers {
-				if s.Host == host && ok(s) {
-					return s
-				}
+		if err != nil {
+			return false
+		}
+		var st fleet.Status
+		if err := json.Unmarshal(raw, &st); err != nil {
+			h.t.Fatal(err)
+		}
+		for _, s := range st.Peers {
+			if s.Host == host && ok(s) {
+				got = s
+				return true
 			}
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	h.t.Fatalf("peer %s never got there; last fleet.status: %+v", host, last)
-	return fleet.Snapshot{}
+		return false
+	})
+	return got
 }
 
 func online(s fleet.Snapshot) bool { return s.Status == fleet.Online }
@@ -274,8 +275,8 @@ func TestEventPropagation(t *testing.T) {
 	h := newHarness(t, peerOf("ws1", ws1))
 	h.waitPeer("ws1", online)
 
-	// An op's log lines aren't news; its progress is.
-	if err := ws1.Publish("op.event", map[string]string{"op_id": "op_1", "kind": "log", "line": "hello"}); err != nil {
+	// An op's log lines aren't followed; its progress is.
+	if err := ws1.Publish("op.log", map[string]string{"op_id": "op_1", "kind": "log", "line": "hello"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := ws1.Publish("op.event", map[string]string{"op_id": "op_1", "kind": "progress", "phase": "staging"}); err != nil {
@@ -431,11 +432,12 @@ func TestSilentEventStream(t *testing.T) {
 	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
 	fz := newFreezer(t, ws1.Socket)
 	const callTimeout = 300 * time.Millisecond
-	h := newHarnessWith(t, fleet.Config{
+	h := newHarnessWith(t, fleet.Timings{
 		Interval:    time.Hour,
 		Heartbeat:   50 * time.Millisecond,
 		CallTimeout: callTimeout,
 		MinBackoff:  time.Hour,
+		MaxBackoff:  time.Hour,
 	}, fleet.Peer{Host: "ws1", Target: "unix://" + fz.path})
 	h.waitPeer("ws1", online)
 
@@ -478,10 +480,10 @@ func TestDiscovery(t *testing.T) {
 }
 
 func TestNotSupportedUntilDiscovered(t *testing.T) {
+	fleet.SetTimings(t, fleet.Timings{Interval: time.Hour})
 	mac := testserver.Start(t)
 	fleet.Register(mac.Server, fleet.Config{
-		Source:   func(context.Context) ([]fleet.Peer, error) { return nil, errors.New("no tailscale") },
-		Interval: time.Hour,
+		Source: func(context.Context) ([]fleet.Peer, error) { return nil, errors.New("no tailscale") },
 	})
 	for _, m := range []string{"fleet.list", "fleet.status", "fleet.call"} {
 		_, err := mac.Registry().Call(context.Background(), m, json.RawMessage(`{"host":"ws1","method":"server.ping"}`))
@@ -614,4 +616,61 @@ func TestStatusLatency(t *testing.T) {
 	if median := times[n/2]; median >= time.Millisecond {
 		t.Errorf("fleet.status median = %s, want under 1ms", median)
 	}
+}
+
+// TestCapabilitiesRefresh checks a peer's capabilities are refreshed by the
+// heartbeat, and the change published.
+func TestCapabilitiesRefresh(t *testing.T) {
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	var live atomic.Bool
+	ws1.AddCapability("flip", func(context.Context) bool { return live.Load() })
+	h := newHarness(t, peerOf("ws1", ws1))
+	if s := h.waitPeer("ws1", online); slices.Contains(s.Capabilities, "flip") {
+		t.Fatalf("capabilities before the flip = %v", s.Capabilities)
+	}
+	live.Store(true)
+	h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool {
+		return slices.Contains(snapshotOf(t, d).Capabilities, "flip")
+	})
+	h.waitPeer("ws1", func(s fleet.Snapshot) bool { return slices.Contains(s.Capabilities, "flip") })
+}
+
+// TestPeerReadLimit checks a peer's oversized answer is refused rather than
+// read whole.
+func TestPeerReadLimit(t *testing.T) {
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	rpc.Register(ws1.Registry(), rpc.Spec{
+		Name: "test.big", Summary: "Answer with 2 MiB.", Safety: rpc.ReadOnly,
+		Examples: []rpc.Example{{Title: "Call it", Params: struct{}{}}},
+	}, func(context.Context, struct{}) (string, error) { return strings.Repeat("x", 2<<20), nil })
+	h := newHarness(t, peerOf("ws1", ws1))
+	h.waitPeer("ws1", online)
+	_, err := h.call("fleet.call", fleet.CallParams{Host: "ws1", Method: "test.big"})
+	if codeOf(t, err) != rpc.CodeUnavailable || !strings.Contains(err.Error(), "more than") {
+		t.Errorf("fleet.call for 2 MiB = %v, want unavailable for its size", err)
+	}
+}
+
+// TestChattyPeerOp checks a peer's op that logs lines as fast as it can
+// doesn't knock the peer offline: its log lines aren't followed.
+func TestChattyPeerOp(t *testing.T) {
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	h := newHarness(t, peerOf("ws1", ws1))
+	h.waitPeer("ws1", online)
+	snap, err := ws1.Ops().Start("test.chatty", func(ctx context.Context, o *op.Op) (any, error) {
+		return nil, o.Exec(ctx, "seq", "1", "600")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool {
+		s := snapshotOf(t, d)
+		if s.Status != fleet.Online {
+			t.Fatalf("ws1 went %s during a chatty op: %s", s.Status, s.LastError)
+		}
+		if s.LastEvent != nil && s.LastEvent.Topic == op.LogTopic {
+			t.Fatalf("followed a log line: %s", s.LastEvent.Data)
+		}
+		return s.LastEvent != nil && bytes.Contains(s.LastEvent.Data, []byte(`"op_id":"`+snap.OpID+`","kind":"done"`))
+	})
 }

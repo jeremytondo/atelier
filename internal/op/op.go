@@ -25,8 +25,13 @@ import (
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
-// Topic is the topic op events are published on.
-const Topic = "op.event"
+// The topics op events are published on: an op's log lines on LogTopic,
+// its progress and its end on Topic, so following ops' progress never means
+// following every line they log.
+const (
+	Topic    = "op.event"
+	LogTopic = "op.log"
+)
 
 // State is where an op is in its life.
 type State string
@@ -74,6 +79,11 @@ const (
 	// keepFinished of them, none finished longer than keepFor ago.
 	keepFinished = 200
 	keepFor      = 24 * time.Hour
+	// logBurst and logEvery pace an op's log lines: after a burst of
+	// logBurst, one every logEvery, so a chatty program is slowed by its
+	// own output rather than flooding the event bus.
+	logBurst = 64
+	logEvery = 2 * time.Millisecond
 )
 
 // Func is a job. It should stop soon after ctx is done, which happens when
@@ -121,8 +131,8 @@ type Snapshot struct {
 // Done reports whether the op has ended.
 func (s Snapshot) Done() bool { return s.State != Running }
 
-// Event is an op.event event's data. Fields that don't apply to its kind are
-// left out.
+// Event is an op event's data, published on Topic, or on LogTopic for a
+// log line. Fields that don't apply to its kind are left out.
 type Event struct {
 	OpID string    `json:"op_id"`
 	Kind EventKind `json:"kind"`
@@ -139,6 +149,14 @@ type Event struct {
 	Error  *Error          `json:"error,omitempty"`
 }
 
+// Topic is the topic ev is published on.
+func (ev Event) Topic() string {
+	if ev.Kind == EventLog {
+		return LogTopic
+	}
+	return Topic
+}
+
 // Engine runs ops and remembers them. It's safe for concurrent use.
 type Engine struct {
 	ctx     context.Context
@@ -147,6 +165,7 @@ type Engine struct {
 	// Bounds, which tests lower.
 	keepFinished int
 	keepFor      time.Duration
+	logEvery     time.Duration
 
 	mu     sync.Mutex
 	ops    map[string]*Op
@@ -168,15 +187,21 @@ func NewEngine(ctx context.Context, publish func(Event)) *Engine {
 		now:          time.Now,
 		keepFinished: keepFinished,
 		keepFor:      keepFor,
+		logEvery:     logEvery,
 		ops:          map[string]*Op{},
 	}
 }
 
 // Op is a running job's handle on its op.
 type Op struct {
-	e      *Engine
-	cancel context.CancelFunc
-	done   chan struct{} // closed when the op ends
+	e       *Engine
+	cancel  context.CancelFunc
+	stopped <-chan struct{} // the op's context's Done
+	done    chan struct{}   // closed when the op ends
+	// paced is when the next log line may be published; only the job's
+	// goroutines log, under paceMu.
+	paceMu sync.Mutex
+	paced  time.Time
 
 	mu sync.Mutex
 	// snap is the op as it stands, without its logs. Its OpID and Kind never
@@ -185,6 +210,8 @@ type Op struct {
 	logs     []LogLine // logs[head:] are kept
 	head     int
 	logBytes int
+	// uncancelable is set once the job can't safely be stopped.
+	uncancelable bool
 }
 
 // ID is the op's ID.
@@ -196,35 +223,54 @@ func errShuttingDown() error {
 }
 
 // Start starts fn as an op of kind, such as "os.update", and returns its
-// snapshot at once.
-func (e *Engine) Start(kind string, fn Func) Snapshot {
+// snapshot at once. It fails with unavailable once the server is shutting
+// down.
+func (e *Engine) Start(kind string, fn Func) (Snapshot, error) {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return Snapshot{}, errShuttingDown()
+	}
 	ctx, cancel := context.WithCancel(e.ctx)
 	now := e.now().UTC()
-	o := &Op{e: e, cancel: cancel, done: make(chan struct{}),
+	o := &Op{e: e, cancel: cancel, stopped: ctx.Done(), done: make(chan struct{}),
 		snap: Snapshot{OpID: newID(now), Kind: kind, State: Running, StartedAt: now}}
-
-	e.mu.Lock()
 	e.ops[o.snap.OpID] = o
 	e.order = append(e.order, o)
-	closed := e.closed
-	if !closed {
-		e.jobs.Add(1)
-	}
+	e.jobs.Add(1)
 	e.mu.Unlock()
 
-	if closed {
-		return o.finish(nil, errShuttingDown(), true)
-	}
 	snap := o.snapshot(false)
 	go func() {
-		defer e.jobs.Done()
+		defer func() {
+			// An uncancelable job already stopped counting for Wait.
+			o.mu.Lock()
+			uncancelable := o.uncancelable
+			o.mu.Unlock()
+			if !uncancelable {
+				e.jobs.Done()
+			}
+		}()
 		raw, internal, err := run(ctx, o, fn)
 		o.finish(raw, err, ctx.Err() != nil && !internal)
 		e.mu.Lock()
 		e.prune()
 		e.mu.Unlock()
 	}()
-	return snap
+	return snap, nil
+}
+
+// SetUncancelable marks the op as one that can't safely be stopped, such as
+// one whose job has started changing the system: from now on op.cancel
+// refuses it, and shutdown doesn't wait for it. Only the job may call it.
+func (o *Op) SetUncancelable() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.uncancelable || o.snap.State != Running {
+		return
+	}
+	o.uncancelable = true
+	o.e.jobs.Done()
 }
 
 // run runs the job and returns its result as JSON, or its error. internal
@@ -246,9 +292,8 @@ func run(ctx context.Context, o *Op, fn Func) (raw json.RawMessage, internal boo
 	return raw, false, nil
 }
 
-// finish ends the op, as canceled if it failed with canceled set, and
-// returns its final snapshot.
-func (o *Op) finish(raw json.RawMessage, err error, canceled bool) Snapshot {
+// finish ends the op, as canceled if it failed with canceled set.
+func (o *Op) finish(raw json.RawMessage, err error, canceled bool) {
 	o.mu.Lock()
 	ended := o.e.now().UTC()
 	o.snap.EndedAt = &ended
@@ -263,15 +308,16 @@ func (o *Op) finish(raw json.RawMessage, err error, canceled bool) Snapshot {
 	}
 	o.e.publish(Event{OpID: o.snap.OpID, Kind: EventDone, State: o.snap.State, Result: o.snap.Result, Error: o.snap.Error})
 	close(o.done)
-	snap := o.snap
 	o.mu.Unlock()
 	o.cancel()
-	return snap
 }
 
 // Log adds a line to the op's log and publishes it. Lines logged after the
-// op ends are dropped.
+// op ends are dropped. Past a burst, it waits briefly before each line, so
+// a program writing faster than the log is published is slowed down, until
+// the op is asked to stop.
 func (o *Op) Log(stream Stream, line string) {
+	o.pace()
 	if len(line) > maxLine {
 		line = strings.ToValidUTF8(line[:maxLine], "") + "…"
 	}
@@ -295,6 +341,32 @@ func (o *Op) Log(stream Stream, line string) {
 		o.logs, o.head = o.logs[:n], 0
 	}
 	o.e.publish(Event{OpID: o.snap.OpID, Kind: EventLog, LineNo: l.LineNo, Stream: stream, Line: line})
+}
+
+// pace waits until the next log line may be published: at once for the
+// first logBurst lines, then one every logEvery.
+func (o *Op) pace() {
+	every := o.e.logEvery
+	if every <= 0 {
+		return
+	}
+	o.paceMu.Lock()
+	now := time.Now()
+	if earliest := now.Add(-logBurst * every); o.paced.Before(earliest) {
+		o.paced = earliest
+	}
+	o.paced = o.paced.Add(every)
+	wait := o.paced.Sub(now)
+	o.paceMu.Unlock()
+	if wait <= 0 {
+		return
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-o.stopped:
+	}
 }
 
 // Logf logs a formatted info line.
@@ -410,7 +482,8 @@ func (e *Engine) Await(ctx context.Context, id string, timeout time.Duration) (S
 }
 
 // Cancel asks op id to stop, then waits up to grace for it to, and returns
-// its snapshot. Canceling an op that has ended does nothing.
+// its snapshot. Canceling an op that has ended does nothing; canceling one
+// marked uncancelable fails with refused.
 func (e *Engine) Cancel(ctx context.Context, id string, grace time.Duration) (Snapshot, error) {
 	o, err := e.find(id)
 	if err != nil {
@@ -418,6 +491,10 @@ func (e *Engine) Cancel(ctx context.Context, id string, grace time.Duration) (Sn
 	}
 	o.mu.Lock()
 	if o.snap.State == Running {
+		if o.uncancelable {
+			o.mu.Unlock()
+			return Snapshot{}, rpc.Errorf(rpc.CodeRefused, "op %s can't be canceled: its %s has started changing the system, and stopping it midway could leave the system broken; op.wait for it to end", id, o.snap.Kind)
+		}
 		o.snap.CancelRequested = true
 	}
 	o.mu.Unlock()
@@ -432,9 +509,9 @@ func (e *Engine) Cancel(ctx context.Context, id string, grace time.Duration) (Sn
 	return o.snapshot(false), nil
 }
 
-// Wait waits for every job to return. Ops started afterwards are canceled
-// at once. Cancel the engine's context first, or Wait waits for the jobs to
-// finish on their own.
+// Wait waits for every job to return, except those marked uncancelable.
+// Ops can't start afterwards. Cancel the engine's context first, or Wait
+// waits for the jobs to finish on their own.
 func (e *Engine) Wait() {
 	e.mu.Lock()
 	e.closed = true

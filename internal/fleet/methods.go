@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -45,32 +46,32 @@ type CallParams struct {
 
 func (f *manager) register(r *rpc.Registry) {
 	exampleTime := time.Date(2026, 12, 2, 20, 0, 0, 0, time.UTC)
-	example := Snapshot{
+	entry := ListEntry{
 		Host: "ws1", DNSName: "ws1.tailnet.ts.net", Endpoint: "https://ws1.tailnet.ts.net:8443", Status: Online,
-		HostID: "4362a220-5d8e-4b6a-9f0e-0c1d2e3f4a5b", InstanceID: "daabe9a9-6f1c-4c3e-9a51-2f0d7f1e8b42",
-		APIRevision: 1, Capabilities: []string{"server", "help", "host", "events", "op", "os"}, AtelierVersion: "v0.4.0",
-		LastSeen: &exampleTime,
+		InstanceID: "daabe9a9-6f1c-4c3e-9a51-2f0d7f1e8b42", LastSeen: &exampleTime,
+	}
+	example := Snapshot{
+		ListEntry: entry, HostID: "4362a220-5d8e-4b6a-9f0e-0c1d2e3f4a5b",
+		APIRevision: 1, Capabilities: []string{"server", "help", "host", "events", "op", "os", "fleet"}, AtelierVersion: "v0.4.0",
 	}
 	eventsNote := "Changes to the cache are published as events: fleet.peer.added, fleet.peer.updated and fleet.peer.removed carry the peer's full snapshot, as fleet.status returns it; fleet.peer.restarted carries {host, previous_instance_id, instance_id} when a peer's instance_id changes, before the fleet.peer.updated with its new snapshot. Subscribe to fleet.* over GET /ws."
 
 	rpc.Register(r, rpc.Spec{
 		Name:        "fleet.list",
 		Summary:     "List the fleet's peers and whether this server is connected to each.",
-		Description: "Peers are the other Atelier servers on the tailnet that this machine's owner owns: online Linux and macOS machines, untagged and not shared in. They're found through Tailscale every 30 seconds.",
+		Description: fmt.Sprintf("Peers are the other Atelier servers on the tailnet that this machine's owner owns: online Linux and macOS machines, untagged and not shared in. They're found through Tailscale every %.0f seconds.", interval.Seconds()),
 		Notes: []string{
 			"Answered from memory, without contacting the peers.",
-			"status is online when this server is connected to the peer and following its events, connecting before the first attempt ends, and unreachable after a failed one, with last_error saying why. Unreachable peers are retried with exponential backoff, up to a minute apart.",
+			fmt.Sprintf("status is online when this server is connected to the peer and following its events, connecting before the first attempt ends, and unreachable after a failed one, with last_error saying why. Unreachable peers are retried with exponential backoff, up to %.0f seconds apart.", maxBackoff.Seconds()),
 		},
-		Examples: []rpc.Example{{Title: "List the fleet", Params: struct{}{}, Result: List{Peers: []ListEntry{{
-			Host: example.Host, DNSName: example.DNSName, Endpoint: example.Endpoint, Status: Online, InstanceID: example.InstanceID, LastSeen: &exampleTime,
-		}}}}},
+		Examples:   []rpc.Example{{Title: "List the fleet", Params: struct{}{}, Result: List{Peers: []ListEntry{entry}}}},
 		Safety:     rpc.ReadOnly,
-		Capability: Capability,
+		Capability: capability,
 	}, func(context.Context, struct{}) (List, error) {
 		snaps, _ := f.snapshots("")
 		list := List{Peers: make([]ListEntry, 0, len(snaps))}
 		for _, s := range snaps {
-			list.Peers = append(list.Peers, ListEntry{Host: s.Host, DNSName: s.DNSName, Endpoint: s.Endpoint, Status: s.Status, InstanceID: s.InstanceID, LastSeen: s.LastSeen, LastError: s.LastError})
+			list.Peers = append(list.Peers, s.ListEntry)
 		}
 		return list, nil
 	})
@@ -81,6 +82,7 @@ func (f *manager) register(r *rpc.Registry) {
 		Description: "Each peer's identity (host_id, instance_id), API revision, capabilities, host.status and last event, kept current from the events it pushes. Served from memory in well under a millisecond.",
 		Notes: []string{
 			eventsNote,
+			fmt.Sprintf("Each peer is checked every %.0f seconds: its capabilities and api_revision are refreshed then, and a change is published as fleet.peer.updated. Its op.event events are followed, but not its op.log lines.", heartbeat.Seconds()),
 			"Compare instance_id to tell when a peer restarted, and api_revision and capabilities to adapt to older or newer peers.",
 			"A peer that's unreachable keeps the last snapshot it had, with last_error saying why it can't be reached now.",
 		},
@@ -89,7 +91,7 @@ func (f *manager) register(r *rpc.Registry) {
 			{Title: "One peer", Params: StatusParams{Host: "ws1"}, Result: Status{Peers: []Snapshot{example}}},
 		},
 		Safety:     rpc.ReadOnly,
-		Capability: Capability,
+		Capability: capability,
 	}, func(_ context.Context, p StatusParams) (Status, error) {
 		snaps, ok := f.snapshots(p.Host)
 		if !ok {
@@ -114,9 +116,9 @@ func (f *manager) register(r *rpc.Registry) {
 			{Title: "Update ws1's OS without rebooting", Params: CallParams{Host: "ws1", Method: "os.update", Params: json.RawMessage(`{"reboot":false}`)}, Result: json.RawMessage(`{"op_id":"op_01J","state":"running"}`)},
 		},
 		Safety:     rpc.Mutating,
-		Capability: Capability,
+		Capability: capability,
 	}, func(ctx context.Context, p CallParams) (json.RawMessage, error) {
-		if call, ok := server.CallFromContext(ctx); ok && call.Listener.Admission != server.PeerCredentials {
+		if server.RequireLocal(ctx) != nil {
 			return nil, rpc.NewError(rpc.CodeRefused, "fleet.call only takes local callers on server.sock, so peers can't relay calls through this server")
 		}
 		switch {

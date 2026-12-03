@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +19,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
 
@@ -40,8 +43,10 @@ type step struct {
 	err            error
 	// then is the status JSON afterwards, if it changes.
 	then string
-	// block, when set, holds the command until it's closed.
-	block chan struct{}
+	// block, when set, holds the command until it's closed, or ctx is
+	// done unless stubborn, as a program the server can't signal is.
+	block    chan struct{}
+	stubborn bool
 }
 
 // fakeBootc is a scripted bootc. It never runs a program.
@@ -78,7 +83,10 @@ func (r fakeRunner) Run(ctx context.Context, name string, args ...string) error 
 		select {
 		case <-s.block:
 		case <-ctx.Done():
-			return ctx.Err()
+			if !s.stubborn {
+				return ctx.Err()
+			}
+			<-s.block
 		}
 	}
 	for _, out := range []struct {
@@ -125,18 +133,27 @@ func (f *fakeBootc) Calls() []string {
 	return slices.Clone(f.calls)
 }
 
-// start runs a test server with os.* on the fake, and returns a client for it.
-func start(t *testing.T, available bool, fake *fakeBootc) *client.Client {
+// start runs a test server with os.* on the fake, live when available says
+// so, and returns a client for it.
+func start(t *testing.T, available func() bool, fake *fakeBootc) (*client.Client, *testserver.Server) {
 	t.Helper()
 	ts := testserver.Start(t)
-	osapi.Register(ts.Server, osapi.Config{Available: func() bool { return available }, Runner: fake.runner})
+	osapi.Register(ts.Server, osapi.Config{Available: available, Runner: fake.runner})
 	target, err := client.Resolve(context.Background(), "unix://"+ts.Socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := client.New(target)
 	t.Cleanup(c.Close)
-	return c
+	return c, ts
+}
+
+func yes() bool { return true }
+
+// running waits until the fake has run a command.
+func running(t *testing.T, fake *fakeBootc) {
+	t.Helper()
+	testutil.WaitFor(t, 5*time.Second, func() bool { return len(fake.Calls()) > 0 })
 }
 
 func call(t *testing.T, c *client.Client, method, params string) (json.RawMessage, *rpc.Error) {
@@ -207,14 +224,7 @@ func TestCapabilityGating(t *testing.T) {
 		t.Run(fmt.Sprint(available), func(t *testing.T) {
 			fake := updatable()
 			var probes atomic.Int32
-			ts := testserver.Start(t)
-			osapi.Register(ts.Server, osapi.Config{
-				Available: func() bool { probes.Add(1); return available },
-				Runner:    fake.runner,
-			})
-			target, _ := client.Resolve(context.Background(), "unix://"+ts.Socket)
-			c := client.New(target)
-			defer c.Close()
+			c, _ := start(t, func() bool { probes.Add(1); return available }, fake)
 
 			res, e := call(t, c, "server.status", "")
 			if e != nil {
@@ -261,7 +271,7 @@ func TestCapabilityGating(t *testing.T) {
 func TestStatus(t *testing.T) {
 	fake := updatable()
 	fake.status = hostJSON("stable", "v0.9.2", "v0.9.3", true, "v0.9.1")
-	c := start(t, true, fake)
+	c, _ := start(t, yes, fake)
 	res, e := call(t, c, "os.status", "{}")
 	if e != nil {
 		t.Fatal(e)
@@ -274,7 +284,7 @@ func TestStatus(t *testing.T) {
 
 func TestUpdateStreamsAndNeverRebootsByDefault(t *testing.T) {
 	fake := updatable()
-	c := start(t, true, fake)
+	c, _ := start(t, yes, fake)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	stream, err := c.Subscribe(ctx, []string{"op.*"})
@@ -292,7 +302,7 @@ func TestUpdateStreamsAndNeverRebootsByDefault(t *testing.T) {
 			t.Fatal(err)
 		}
 		var data op.Event
-		if err := json.Unmarshal(ev.Data, &data); err != nil || ev.Topic != op.Topic || data.OpID != id {
+		if err := json.Unmarshal(ev.Data, &data); err != nil || ev.Topic != data.Topic() || data.OpID != id {
 			t.Fatalf("event %s %s", ev.Topic, ev.Data)
 		}
 		switch data.Kind {
@@ -322,7 +332,7 @@ func TestUpdateStreamsAndNeverRebootsByDefault(t *testing.T) {
 
 func TestUpdateRebootsWhenAsked(t *testing.T) {
 	fake := updatable()
-	c := start(t, true, fake)
+	c, _ := start(t, yes, fake)
 	s := wait(t, c, startOp(t, c, "os.update", `{"reboot":true}`))
 	if s.State != op.Succeeded {
 		t.Fatalf("op = %+v", s)
@@ -340,7 +350,7 @@ func TestUpdateRebootsWhenAsked(t *testing.T) {
 func TestUpToDateNeverReboots(t *testing.T) {
 	fake := updatable()
 	fake.steps[downloadOnly] = step{}
-	c := start(t, true, fake)
+	c, _ := start(t, yes, fake)
 	s := wait(t, c, startOp(t, c, "os.update", `{"reboot":true}`))
 	var r osapi.Result
 	json.Unmarshal(s.Result, &r)
@@ -386,7 +396,7 @@ func TestSwitchRollbackAndReboot(t *testing.T) {
 	} {
 		t.Run(tt.method+tt.params, func(t *testing.T) {
 			fake := &fakeBootc{status: hostJSON("stable", "v0.9.2", "", false, "v0.9.1"), steps: tt.steps}
-			c := start(t, true, fake)
+			c, _ := start(t, yes, fake)
 			s := wait(t, c, startOp(t, c, tt.method, tt.params))
 			var r osapi.Result
 			json.Unmarshal(s.Result, &r)
@@ -402,7 +412,7 @@ func TestSwitchRollbackAndReboot(t *testing.T) {
 
 func TestBadParams(t *testing.T) {
 	fake := updatable()
-	c := start(t, true, fake)
+	c, _ := start(t, yes, fake)
 	for _, tt := range []struct{ method, params, field, message string }{
 		{"os.update", `{"restart":true}`, "restart", "unknown field \"restart\"; see `atelier api describe os.update`"},
 		{"os.update", `{"reboot":"yes"}`, "reboot", ""},
@@ -429,7 +439,7 @@ func TestFailedCommandFailsTheOp(t *testing.T) {
 		stderr: []string{"error: pulling image: connection refused"},
 		err:    errors.New("sudo -n bootc upgrade --download-only: exit status 1: error: pulling image: connection refused"),
 	}
-	c := start(t, true, fake)
+	c, _ := start(t, yes, fake)
 	s := wait(t, c, startOp(t, c, "os.update", `{}`))
 	if s.State != op.Failed || s.Error == nil || !strings.Contains(s.Error.Message, "exit status 1: error: pulling image") {
 		t.Errorf("op = %s %+v, want failed with bootc's error", s.State, s.Error)
@@ -447,7 +457,7 @@ func TestFailedCommandFailsTheOp(t *testing.T) {
 func TestSudoPasswordRefuses(t *testing.T) {
 	fake := updatable()
 	fake.statusErr = errors.New("sudo -n bootc status --json: sudo: a password is required")
-	c := start(t, true, fake)
+	c, _ := start(t, yes, fake)
 	for _, m := range []string{"os.status", "os.update", "os.reboot"} {
 		_, e := call(t, c, m, "")
 		if e == nil || e.Data.Code != rpc.CodeRefused || !strings.Contains(e.Message, "without a password") {
@@ -462,7 +472,7 @@ func TestSudoPasswordRefuses(t *testing.T) {
 	// sudo may allow bootc status, but not the change.
 	fake = updatable()
 	fake.steps["sudo -n systemctl reboot"] = step{err: errors.New("sudo -n systemctl reboot: exit status 1: sudo: a password is required")}
-	c = start(t, true, fake)
+	c, _ = start(t, yes, fake)
 	s := wait(t, c, startOp(t, c, "os.reboot", ""))
 	if s.State != op.Failed || s.Error == nil || s.Error.Code != rpc.CodeRefused {
 		t.Errorf("os.reboot op = %s %+v, want failed as refused", s.State, s.Error)
@@ -475,15 +485,10 @@ func TestOneChangeAtATime(t *testing.T) {
 	s := fake.steps[downloadOnly]
 	s.block = release
 	fake.steps[downloadOnly] = s
-	c := start(t, true, fake)
+	c, _ := start(t, yes, fake)
 	id := startOp(t, c, "os.update", `{}`)
 	// The op has started once bootc runs.
-	for deadline := time.Now().Add(5 * time.Second); len(fake.Calls()) == 0; {
-		if time.Now().After(deadline) {
-			t.Fatal("bootc never ran")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	running(t, fake)
 	statuses := fake.Statuses()
 	_, e := call(t, c, "os.rollback", `{}`)
 	if e == nil || e.Data.Code != rpc.CodeUnavailable || !strings.Contains(e.Message, id) {
@@ -504,7 +509,7 @@ func TestConcurrentChanges(t *testing.T) {
 	s := fake.steps[downloadOnly]
 	s.block = release
 	fake.steps[downloadOnly] = s
-	c := start(t, true, fake)
+	c, _ := start(t, yes, fake)
 
 	const n = 8
 	var wg sync.WaitGroup
@@ -546,12 +551,7 @@ func TestConcurrentChanges(t *testing.T) {
 	}
 	// The started op's job reads the status once more, then blocks in its
 	// download; the refused calls never read it.
-	for deadline := time.Now().Add(5 * time.Second); len(fake.Calls()) == 0; {
-		if time.Now().After(deadline) {
-			t.Fatal("bootc never ran")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	running(t, fake)
 	if n := fake.Statuses(); n != 2 {
 		t.Errorf("bootc status ran %d times, want 2: the started call's and its job's", n)
 	}
@@ -586,7 +586,7 @@ func TestRebootResult(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := &fakeBootc{status: tt.status, steps: tt.steps}
-			c := start(t, true, fake)
+			c, _ := start(t, yes, fake)
 			s := wait(t, c, startOp(t, c, tt.method, tt.params))
 			if s.State != op.Succeeded || string(s.Result) != tt.want {
 				t.Errorf("op = %s %s %+v\nwant result %s", s.State, s.Result, s.Error, tt.want)
@@ -603,10 +603,133 @@ func TestSudoDenialRefuses(t *testing.T) {
 	} {
 		fake := updatable()
 		fake.statusErr = errors.New("sudo -n bootc status --json: exit status 1: " + msg)
-		c := start(t, true, fake)
+		c, _ := start(t, yes, fake)
 		_, e := call(t, c, "os.status", "")
 		if e == nil || e.Data.Code != rpc.CodeRefused || !strings.Contains(e.Message, "sudo without a password") {
 			t.Errorf("os.status with %q = %+v, want refused with the sudoers hint", msg, e)
 		}
+	}
+}
+
+// TestUncancelable checks a change can't be canceled once bootc runs, and
+// that one bootc finishes after the server began shutting down still
+// succeeds, with the state read afterwards.
+func TestUncancelable(t *testing.T) {
+	fake := updatable()
+	release := make(chan struct{})
+	s := fake.steps[downloadOnly]
+	s.block, s.stubborn = release, true
+	fake.steps[downloadOnly] = s
+	c, ts := start(t, yes, fake)
+	id := startOp(t, c, "os.update", `{}`)
+	running(t, fake)
+	if _, e := call(t, c, "op.cancel", `{"op_id":"`+id+`"}`); e == nil || e.Data.Code != rpc.CodeRefused {
+		t.Errorf("op.cancel once bootc runs = %+v, want refused", e)
+	}
+
+	// Shutdown doesn't wait for bootc, which carries on.
+	shut := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		shut <- ts.Shutdown(ctx)
+	}()
+	select {
+	case err := <-shut:
+		if err != nil {
+			t.Errorf("Shutdown = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Shutdown waited for bootc")
+	}
+	close(release)
+	testutil.WaitFor(t, 5*time.Second, func() bool {
+		s, _ := ts.Ops().Get(id, false)
+		return s.Done()
+	})
+	snap, _ := ts.Ops().Get(id, false)
+	if snap.State != op.Succeeded || !strings.Contains(string(snap.Result), `"staged":"v0.9.3"`) {
+		t.Errorf("op after shutdown = %s %s %+v, want succeeded with the state read after", snap.State, snap.Result, snap.Error)
+	}
+}
+
+// TestSudoRules checks the sudoers rules os.* documents allow exactly the
+// commands it runs, and that docs/operations.md lists them.
+func TestSudoRules(t *testing.T) {
+	type rule struct {
+		path string
+		args string
+		re   *regexp.Regexp
+	}
+	var rules []rule
+	for _, r := range osapi.SudoRules {
+		path, args, _ := strings.Cut(r, " ")
+		ru := rule{path: path, args: args}
+		if strings.HasPrefix(args, "^") && strings.HasSuffix(args, "$") {
+			ru.re = regexp.MustCompile(args)
+		}
+		rules = append(rules, ru)
+	}
+	allowed := func(line string) bool {
+		args, ok := strings.CutPrefix(line, "sudo -n ")
+		if !ok {
+			return false
+		}
+		name, rest, _ := strings.Cut(args, " ")
+		for _, r := range rules {
+			if r.path == "/usr/bin/"+name && (r.re != nil && r.re.MatchString(rest) || r.re == nil && r.args == rest) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Every command a change runs, and the status read, is allowed.
+	const image = "ghcr.io/jeremytondo/atelier-linux"
+	var ran []string
+	run := func(method, params string, fake *fakeBootc) {
+		c, _ := start(t, yes, fake)
+		wait(t, c, startOp(t, c, method, params))
+		ran = append(ran, fake.Calls()...)
+	}
+	run("os.update", `{}`, updatable())
+	run("os.update", `{"reboot":true}`, updatable())
+	run("os.reboot", `{}`, updatable())
+	for _, reboot := range []string{"false", "true"} {
+		run("os.rollback", `{"reboot":`+reboot+`}`, &fakeBootc{status: hostJSON("stable", "v0.9.2", "", false, "v0.9.1"), steps: map[string]step{
+			"sudo -n bootc rollback": {}, "sudo -n bootc rollback --apply": {},
+		}})
+	}
+	for _, channel := range []string{"stable", "dev", "v0.9.1", "v10.20.30"} {
+		run("os.switch", `{"channel":"`+channel+`"}`, &fakeBootc{status: hostJSON("other", "v0.9.2", "", false, "v0.9.1"), steps: map[string]step{
+			"sudo -n bootc switch --download-only " + image + ":" + channel: {then: hostJSON("other", "v0.9.2", "v0.9.3", true, "v0.9.1")},
+			applyStaged: {},
+		}})
+	}
+	ran = append(ran, "sudo -n bootc status --json")
+	for _, line := range ran {
+		if !allowed(line) {
+			t.Errorf("os.* runs %q, which the sudoers rules don't allow", line)
+		}
+	}
+	for _, line := range []string{
+		"sudo -n bootc switch --download-only quay.io/evil:latest",
+		"sudo -n bootc switch --download-only " + image + ":v1.2.3 --apply",
+		"sudo -n bootc switch " + image + ":dev",
+		"sudo -n bootc upgrade",
+		"sudo -n bootc usr-overlay",
+		"sudo -n systemctl poweroff",
+	} {
+		if allowed(line) {
+			t.Errorf("the sudoers rules allow %q", line)
+		}
+	}
+
+	docs, err := os.ReadFile("../../docs/operations.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "NOPASSWD: " + strings.Join(osapi.SudoRules, ", "); !strings.Contains(string(docs), want) {
+		t.Errorf("docs/operations.md doesn't list the sudoers rules:\n%s", want)
 	}
 }

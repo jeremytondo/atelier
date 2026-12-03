@@ -40,20 +40,9 @@ func newOpListCmd(g *globalFlags) *cobra.Command {
 		Long:  `Calls op.list. --json prints {"ops": [...]} as the API returns it.`,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			params, err := json.Marshal(op.ListParams{State: op.State(state)})
-			if err != nil {
+			list, printed, err := callOrPrint[op.List](g, cmd, "op.list", op.ListParams{State: op.State(state)})
+			if printed || err != nil {
 				return err
-			}
-			result, err := g.call(cmd, "op.list", params)
-			if err != nil {
-				return err
-			}
-			if g.json {
-				return printJSON(cmd.OutOrStdout(), result)
-			}
-			var list op.List
-			if err := json.Unmarshal(result, &list); err != nil {
-				return rpc.Errorf(rpc.CodeInternal, "decoding op.list: %v", err)
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			fmt.Fprintln(tw, "OP_ID\tKIND\tSTATE\tSTARTED")
@@ -75,19 +64,8 @@ func newOpGetCmd(g *globalFlags) *cobra.Command {
 		Long:  `Calls op.get. --json prints the op as the API returns it; --logs adds its most recent log lines.`,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			params, err := json.Marshal(op.GetParams{OpID: args[0], IncludeLogs: logs})
-			if err != nil {
-				return err
-			}
-			result, err := g.call(cmd, "op.get", params)
-			if err != nil {
-				return err
-			}
-			if g.json {
-				return printJSON(cmd.OutOrStdout(), result)
-			}
-			s, err := decodeSnapshot("op.get", result)
-			if err != nil {
+			s, printed, err := callOrPrint[op.Snapshot](g, cmd, "op.get", op.GetParams{OpID: args[0], IncludeLogs: logs})
+			if printed || err != nil {
 				return err
 			}
 			if err := printOp(cmd.OutOrStdout(), s); err != nil {
@@ -113,19 +91,8 @@ then describes it. Canceling an op that has ended changes nothing. If it's
 still running, follow with atelier op wait.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			params, err := json.Marshal(op.CancelParams{OpID: args[0]})
-			if err != nil {
-				return err
-			}
-			result, err := g.call(cmd, "op.cancel", params)
-			if err != nil {
-				return err
-			}
-			if g.json {
-				return printJSON(cmd.OutOrStdout(), result)
-			}
-			s, err := decodeSnapshot("op.cancel", result)
-			if err != nil {
+			s, printed, err := callOrPrint[op.Snapshot](g, cmd, "op.cancel", op.CancelParams{OpID: args[0]})
+			if printed || err != nil {
 				return err
 			}
 			return printOp(cmd.OutOrStdout(), s)
@@ -154,11 +121,7 @@ on standard output.`,
 			if wait < 0 || wait > op.MaxWait {
 				return rpc.Errorf(rpc.CodeBadRequest, "--for %s must be from 0 to %s", wait, op.MaxWait)
 			}
-			params, err := json.Marshal(op.WaitParams{OpID: args[0], Timeout: wait.String()})
-			if err != nil {
-				return err
-			}
-			result, err := g.callWithin(cmd, wait, "op.wait", params)
+			result, err := g.callWithin(cmd, wait, "op.wait", op.WaitParams{OpID: args[0], Timeout: wait.String()})
 			if err != nil {
 				return err
 			}
@@ -221,9 +184,9 @@ func newOpLogsCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "logs OP_ID [-f] [--json]",
 		Short: "Print an op's log, or follow it until the op ends",
-		Long: `Prints the op's most recent log lines (it keeps the last 2000, fewer if
-they come to more than 512 KiB). With -f, it then prints each new line as it's
-logged, until the op ends, and exits as op wait would:
+		Long: `Prints the op's most recent log lines, as many as it keeps (see atelier api
+describe op.get). With -f, it then prints each new line as it's logged, until
+the op ends, and exits as op wait would:
 
 ` + opExitTable(false) + `
 
@@ -237,7 +200,7 @@ stream is stdout, stderr or info.
 			if follow {
 				return g.followLogs(cmd, args[0])
 			}
-			result, err := g.call(cmd, "op.get", logsParams(args[0]))
+			result, err := g.call(cmd, "op.get", op.GetParams{OpID: args[0], IncludeLogs: true})
 			if err != nil {
 				return err
 			}
@@ -252,12 +215,6 @@ stream is stdout, stderr or info.
 	return cmd
 }
 
-// logsParams are op.get's params for op id with its log.
-func logsParams(id string) json.RawMessage {
-	params, _ := json.Marshal(op.GetParams{OpID: id, IncludeLogs: true})
-	return params
-}
-
 // followLogs prints op id's log, then its new lines until it ends. It
 // subscribes before fetching the log, so no line falls between the two, and
 // prints each line once, by its line_no.
@@ -265,9 +222,10 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string) error {
 	out := cmd.OutOrStdout()
 	var endpoint string
 	last := 0
-	err := g.follow(cmd, []string{op.Topic}, func(ctx context.Context, c *client.Client) (bool, error) {
+	err := g.follow(cmd, []string{op.LogTopic, op.Topic}, func(ctx context.Context, c *client.Client) (bool, error) {
 		endpoint = c.Target().Endpoint
-		result, err := c.Call(ctx, "op.get", logsParams(id))
+		params, _ := json.Marshal(op.GetParams{OpID: id, IncludeLogs: true})
+		result, err := c.Call(ctx, "op.get", params)
 		if err != nil {
 			return false, err
 		}

@@ -36,7 +36,7 @@ func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error
 		}
 		return nil, c.unreachable(ctx, err)
 	}
-	conn.SetReadLimit(maxResponse)
+	conn.SetReadLimit(c.limit)
 	s := &Stream{conn: conn, endpoint: c.target.Endpoint}
 	id := c.id()
 	params, _ := json.Marshal(struct {

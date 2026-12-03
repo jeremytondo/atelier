@@ -63,15 +63,51 @@ func (g *globalFlags) bounded(ctx context.Context) (context.Context, context.Can
 }
 
 // call makes one non-streaming call to the target, within --timeout.
-func (g *globalFlags) call(cmd *cobra.Command, method string, params json.RawMessage) (json.RawMessage, error) {
+// params marshal to a JSON object, or are nil for {}.
+func (g *globalFlags) call(cmd *cobra.Command, method string, params any) (json.RawMessage, error) {
 	return g.callWithin(cmd, 0, method, params)
+}
+
+// callOrPrint calls method with params, as call does. With --json it prints
+// the result and reports printed; otherwise it decodes the result as T.
+func callOrPrint[T any](g *globalFlags, cmd *cobra.Command, method string, params any) (v T, printed bool, err error) {
+	result, err := g.call(cmd, method, params)
+	if err != nil {
+		return v, false, err
+	}
+	if g.json {
+		return v, true, printJSON(cmd.OutOrStdout(), result)
+	}
+	if err := json.Unmarshal(result, &v); err != nil {
+		return v, false, rpc.Errorf(rpc.CodeInternal, "decoding %s: %v", method, err)
+	}
+	return v, false, nil
+}
+
+// encodeParams marshals params, nil meaning none.
+func encodeParams(params any) (json.RawMessage, error) {
+	if params == nil {
+		return nil, nil
+	}
+	if raw, ok := params.(json.RawMessage); ok {
+		return raw, nil
+	}
+	data, err := json.Marshal(params)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "encoding the params: %v", err)
+	}
+	return data, nil
 }
 
 // callWithin makes one non-streaming call to the target that may take extra
 // longer than --timeout, as op.wait does by design. Resolving the target
 // and connecting to it, including TLS, still must take at most --timeout;
 // the whole call, at most --timeout plus extra.
-func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method string, params json.RawMessage) (json.RawMessage, error) {
+func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method string, params any) (json.RawMessage, error) {
+	raw, err := encodeParams(params)
+	if err != nil {
+		return nil, err
+	}
 	connectCtx, cancelConnect := g.bounded(cmd.Context())
 	defer cancelConnect()
 	ctx, cancel := context.WithCancel(cmd.Context())
@@ -94,7 +130,7 @@ func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method
 			cancel()
 		}
 	})()
-	result, err := c.Call(ctx, method, params)
+	result, err := c.Call(ctx, method, raw)
 	if err != nil && !connected.Load() && errors.Is(connectCtx.Err(), context.DeadlineExceeded) {
 		return nil, rpc.Errorf(rpc.CodeTimeout, "%s didn't answer in time", c.Target().Endpoint)
 	}
@@ -329,15 +365,18 @@ func printValue(w io.Writer, v any) error {
 	return printJSON(w, data)
 }
 
-// readParams reads api call's params: inline JSON, @file, - for standard
-// input, or {} when there are none. They must be a JSON object.
-func readParams(arg string, given bool, stdin io.Reader) (json.RawMessage, error) {
+// readParams reads a command's params from args, its last optional
+// argument: inline JSON, @file, - for standard input, or {} when args is
+// empty. They must be a JSON object.
+func readParams(args []string, stdin io.Reader) (json.RawMessage, error) {
+	if len(args) == 0 {
+		return json.RawMessage("{}"), nil
+	}
+	arg := args[0]
 	var data []byte
 	var err error
 	source := "the params"
 	switch {
-	case !given:
-		return json.RawMessage("{}"), nil
 	case arg == "-":
 		source = "standard input"
 		data, err = io.ReadAll(stdin)
