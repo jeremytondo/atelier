@@ -8,10 +8,11 @@ This repository holds Atelier's parts. Each part has its own release workflow.
 | -- | -- | -- |
 | The Atelier core | The repository root ([below](#the-atelier-core)) | The logic that connects the parts, used through the `atelier` command |
 | Atelier for Linux | [`os/`](os/README.md) | The image-based Linux system for workstations and VMs, built on Fedora bootc |
+| Atelier for Mac | [`mac/`](mac/README.md) | `Atelier.app`, the native keyboard-driven workspace for macOS, which offers the Mac's native actions to the rest of Atelier as `mac.*` |
 
 To set up a new Mac, see [Setting up a Mac](#setting-up-a-mac). The architecture Atelier is growing into is described in [docs/architecture.md](docs/architecture.md).
 
-The Mac app will move here as its own part. Dotfiles stay in their own private repository, since they're personal settings rather than part of Atelier.
+Dotfiles stay in their own private repository, since they're personal settings rather than part of Atelier.
 
 ## Tasks
 
@@ -20,6 +21,7 @@ Tasks are run with [mise](https://mise.jdx.dev) from anywhere in the repository,
 ```sh
 mise run linux:build
 mise run core:test
+mise run mac:test
 ```
 
 Each part's section or README describes its tasks.

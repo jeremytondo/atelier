@@ -1,6 +1,6 @@
 # Tasks are named after the part of Atelier they belong to: linux: for the
 # Atelier for Linux image in os/, core: for the Atelier core, the Go module at
-# the repository root.
+# the repository root, mac: for Atelier.app in mac/, which needs Xcode.
 
 [tools]
 # The core's Go, matching go.mod.
@@ -66,3 +66,18 @@ run = "gh workflow run core-release.yml -f bump=minor"
 [tasks."core:release:major"]
 description = "Dispatch the Core release workflow to cut a major release"
 run = "gh workflow run core-release.yml -f bump=major"
+
+[tasks."mac:build"]
+description = "Build Atelier.app's Swift package, with the atelier-mac command, into mac/.build"
+dir = "{{config_root}}/mac"
+run = "swift build"
+
+[tasks."mac:test"]
+description = "Run Atelier.app's Swift tests"
+dir = "{{config_root}}/mac"
+run = "swift test"
+
+[tasks."mac:dev"]
+description = "Build the development Atelier.app into mac/.build/xcode and open it"
+dir = "{{config_root}}/mac"
+run = ["scripts/build-app.sh", "open .build/xcode/Build/Products/Debug/Atelier.app"]

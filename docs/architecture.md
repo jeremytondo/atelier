@@ -95,7 +95,7 @@ One Go method registry drives validation, JSON schemas, CLI introspection, and `
 | `mise.*` | `mise.status`, `mise.upgrade`. Inspect outdated tools and run streaming `mise upgrade` ops, one at a time, across the fleet. | `mise` · mixed | Phase 3 |
 | `service.*` | `service.list`, `service.restart`, `service.logs`. Inspect, restart and read the logs of the managed user services: `atelier` (`atelier.service` / `dev.atelier.server`), `rex` (`rex.service`; none on macOS) and `t3` (`t3code.service` / `com.t3tools.t3code.service`), via `systemd`/`launchd`. | `systemd`/`launchd` · mixed | Phase 3 |
 | `rex.*` / `t3.*` | `rex.sessions`, `rex.status`, `rex.focus`, `t3.status`, `t3.projects`, `t3.threads`. Observe Rex sessions and OSC 7501 status, and T3 Code projects and threads, without duplicating their UIs. | `rex` / `t3` · mixed | Phase 3 |
-| `provider.*` / `mac.*` | `provider.register`, `provider.unregister`, `mac.notify`, `mac.space.focus`, `mac.app.open`. Local-socket-only reverse RPC: `Atelier.app` registers `mac.*`; absent on Linux and headless Macs. | `server.sock` · mutating | Phase 4 |
+| `provider.*` / `mac.*` | `provider.register`, `provider.unregister`; `Atelier.app` registers `mac.notify`, `mac.app.open`, `mac.space.list`, `mac.space.focus`, `mac.window.list`, `mac.window.focus` (see [`mac/README.md`](../mac/README.md#the-mac-provider)). Local-socket-only reverse RPC; absent on Linux, headless Macs, and while the app isn't running. | `server.sock` · mixed | Phase 4 |
 
 ### Wire examples
 

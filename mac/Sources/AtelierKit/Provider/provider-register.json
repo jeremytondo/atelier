@@ -1,0 +1,303 @@
+{
+  "namespace": "mac",
+  "methods": [
+    {
+      "name": "mac.notify",
+      "summary": "Show a macOS notification from Atelier.",
+      "description": "Posts to Notification Center at once. The first call makes macOS ask whether Atelier may notify; until that's allowed, and while notifications for Atelier are off in System Settings, nothing is shown and the result says why.",
+      "safety": "mutating",
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The notification's title. It must not be empty."
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "delivered": {
+            "type": "boolean",
+            "description": "True when macOS took the notification."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it wasn't delivered, when it wasn't."
+          }
+        },
+        "required": [
+          "delivered"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Say a build is done",
+          "params": {
+            "title": "ws1 build done",
+            "body": "All 42 tests passed"
+          },
+          "result": {
+            "delivered": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.app.open",
+      "summary": "Launch a Mac app, or reopen it if it's running.",
+      "description": "Opens the app the way the Dock would, without bringing it to the front. Give exactly one of bundle_id and name.",
+      "notes": [
+        "A name is looked for among running apps and in /Applications, /System/Applications, their Utilities folders and ~/Applications.",
+        "A name is never a path: one with a slash or .., or starting with ~ or ., is bad_request.",
+        "An app that can't be found is not_found; one macOS won't launch is unavailable."
+      ],
+      "safety": "mutating",
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "bundle_id": {
+            "type": "string",
+            "description": "The app's bundle identifier, such as com.apple.Safari."
+          },
+          "name": {
+            "type": "string",
+            "description": "The app's name, such as Safari."
+          }
+        }
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "opened": {
+            "type": "boolean",
+            "description": "Always true."
+          },
+          "name": {
+            "type": "string"
+          },
+          "bundle_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "opened",
+          "name"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Open Safari",
+          "params": {
+            "bundle_id": "com.apple.Safari"
+          },
+          "result": {
+            "opened": true,
+            "name": "Safari",
+            "bundle_id": "com.apple.Safari"
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.space.list",
+      "summary": "List the Spaces of the display with the keyboard, in Mission Control order.",
+      "description": "Desktops, full-screen windows and Split View pairs, numbered by position. Desktops also have a desktop_number, which skips the others.",
+      "safety": "read_only",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "display": {
+            "type": "string"
+          },
+          "spaces": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "position": {
+                  "type": "integer"
+                },
+                "id": {
+                  "type": "integer"
+                },
+                "desktop_number": {
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "current": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "position",
+                "id",
+                "name",
+                "current"
+              ]
+            }
+          }
+        },
+        "required": [
+          "display",
+          "spaces"
+        ]
+      }
+    },
+    {
+      "name": "mac.space.focus",
+      "summary": "Switch to a Space of the display with the keyboard.",
+      "description": "Give exactly one of position, counting every Space as mac.space.list does, and desktop, counting Desktops only. changed is false when it was already showing.",
+      "notes": [
+        "A position or Desktop number with no Space is not_found.",
+        "Atelier needs the Accessibility permission; without it calls are refused."
+      ],
+      "safety": "mutating",
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "position": {
+            "type": "integer",
+            "description": "One-based place among all the display's Spaces."
+          },
+          "desktop": {
+            "type": "integer",
+            "description": "One-based Desktop number."
+          }
+        }
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Go to Desktop 2",
+          "params": {
+            "desktop": 2
+          },
+          "result": {
+            "changed": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.window.list",
+      "summary": "List the current Desktop's windows in Atelier's numbered order.",
+      "description": "slot is the number mac.window.focus takes. On a full-screen or Split View Space, on_desktop is false and there are no windows.",
+      "safety": "read_only",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "on_desktop": {
+            "type": "boolean"
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "slot": {
+                  "type": "integer"
+                },
+                "id": {
+                  "type": "integer"
+                },
+                "app": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "focused": {
+                  "type": "boolean"
+                },
+                "visible": {
+                  "type": "boolean",
+                  "description": "False while minimized or while its app is hidden."
+                }
+              },
+              "required": [
+                "slot",
+                "id",
+                "app",
+                "title",
+                "focused",
+                "visible"
+              ]
+            }
+          }
+        },
+        "required": [
+          "on_desktop",
+          "windows"
+        ]
+      }
+    },
+    {
+      "name": "mac.window.focus",
+      "summary": "Bring the current Desktop's window in a numbered slot forward.",
+      "description": "Shows the window if it's minimized or hidden, brings exactly that window forward, and confirms it has the keyboard.",
+      "notes": [
+        "A slot with no window is not_found, and so is any slot off a Desktop.",
+        "Atelier needs the Accessibility permission; without it calls are refused."
+      ],
+      "safety": "mutating",
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "slot": {
+            "type": "integer",
+            "description": "One-based slot, as mac.window.list numbers it."
+          }
+        },
+        "required": [
+          "slot"
+        ]
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "focused": {
+            "type": "boolean",
+            "description": "Always true."
+          }
+        },
+        "required": [
+          "focused"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Focus the second window",
+          "params": {
+            "slot": 2
+          },
+          "result": {
+            "focused": true
+          }
+        }
+      ]
+    }
+  ]
+}
