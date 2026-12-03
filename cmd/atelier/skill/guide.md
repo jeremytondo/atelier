@@ -57,7 +57,7 @@ atelier fleet call ws1 host.status           # forward any method through the lo
 atelier fleet call ws1 os.update '{"reboot": false}'
 ```
 
-`fleet status` answers from memory, so it's instant even when peers are slow. `fleet call` returns the peer's result, or its error with the matching exit code; it fails with `not_found` (3) for a peer not in the fleet and `unavailable` (7) for one that isn't online. It works only on the local server, never with `-H` to a peer. `atelier events --topic 'fleet.*' --json` streams changes: `fleet.peer.added`, `fleet.peer.updated` and `fleet.peer.removed` carry the peer's snapshot, and `fleet.peer.restarted` its old and new `instance_id`.
+`fleet status` answers from memory, so it's instant even when peers are slow. `fleet call` returns the peer's result, or its error with the matching exit code; it fails with `not_found` (3) for a peer not in the fleet and `unavailable` (7) for one that isn't online. It works only on the local server, never with `-H` to a peer. `atelier events --topic 'fleet.*' --json` streams changes: `fleet.peer.added`, `fleet.peer.updated` and `fleet.peer.removed` carry the peer's snapshot, `fleet.peer.restarted` its old and new `instance_id`, and `fleet.ready`, sent once when `fleet.*` goes live, has no data.
 
 ## Tools (mise)
 
@@ -113,7 +113,7 @@ Errors that come from the CLI itself, such as invalid JSON params or a malformed
 
 ```sh
 atelier events --json                              # every topic
-atelier events --topic 'host.*' --topic op.event --json
+atelier events --topic 'fleet.*' --topic op.event --json
 ```
 
 `events --json` prints one JSON object per line (NDJSON) as each event arrives, flushed immediately: `{"subscription_id", "topic", "seq", "time", "data"}`. Topics are dotted names; a filter is a topic, a prefix ending in `.*`, or `*`. Only `op.*`, `fleet.*` and `provider.*` events are published today: read mise's, the services', Rex's and T3 Code's state with their methods when you need it. `seq` counts from 1, so a gap means events were missed. The command runs until interrupted (exit 0) or the server ends the stream (exit 7, `unavailable`, unless it closed normally). `--timeout` bounds only connecting and subscribing. Read it from a background process, or bound it with `timeout 30s atelier events --json`.

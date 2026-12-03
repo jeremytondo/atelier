@@ -38,13 +38,14 @@ func noPeers(context.Context) ([]Peer, error) { return nil, nil }
 var discard = slog.New(slog.DiscardHandler)
 
 // TestDiscoveredBeforeEvents checks fleet.* is live before its first event
-// is published, so a subscriber never sees a peer it can't then ask about.
+// is published, so a subscriber never sees a peer it can't then ask about,
+// and that fleet.ready comes first.
 func TestDiscoveredBeforeEvents(t *testing.T) {
 	type seen struct {
 		topic      string
 		discovered bool
 	}
-	got := make(chan seen, 1)
+	got := make(chan seen, 2)
 	SetTimings(t, Timings{Interval: time.Hour, MinBackoff: time.Hour, MaxBackoff: time.Hour})
 	var f *manager
 	f = newManager(func(context.Context) ([]Peer, error) {
@@ -60,13 +61,15 @@ func TestDiscoveredBeforeEvents(t *testing.T) {
 	done := make(chan struct{})
 	go func() { f.run(ctx); close(done) }()
 	defer func() { cancel(); <-done }()
-	select {
-	case s := <-got:
-		if s.topic != TopicAdded || !s.discovered {
-			t.Errorf("first event %s published with discovered = %v, want %s and true", s.topic, s.discovered, TopicAdded)
+	for i, want := range []string{TopicReady, TopicAdded} {
+		select {
+		case s := <-got:
+			if s.topic != want || !s.discovered {
+				t.Errorf("event %d %s published with discovered = %v, want %s and true", i+1, s.topic, s.discovered, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("event %d not published", i+1)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("no event published")
 	}
 }
 

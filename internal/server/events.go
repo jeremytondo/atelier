@@ -41,7 +41,7 @@ const (
 	slowConsumerReason = "events overflowed: the client isn't reading them fast enough"
 )
 
-// Topics are dotted snake_case names, such as host.changed or op.event.
+// Topics are dotted snake_case names, such as op.event or fleet.peer.updated.
 var topicName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
 
 // validFilter reports whether f is a topic filter: a topic name, a topic name
@@ -206,7 +206,7 @@ func (s *Server) Publish(topic string, data any) error {
 
 // SubscribeParams is events.subscribe's params.
 type SubscribeParams struct {
-	Topics []string `json:"topics" doc:"Topic filters: a topic such as host.changed, a prefix such as host.* for every topic under it at any depth, or * for every topic."`
+	Topics []string `json:"topics" doc:"Topic filters: a topic such as op.event, a prefix such as fleet.* for every topic under it at any depth, or * for every topic."`
 }
 
 // Subscription is events.subscribe's result.
@@ -230,16 +230,16 @@ func (s *Server) registerEvents() {
 		Name:    "events.subscribe",
 		Summary: "Subscribe to live events whose topics match the filters.",
 		Description: "Only over GET /ws. The server then sends a JSON-RPC notification for each matching event: " +
-			`{"jsonrpc":"2.0","method":"event","params":{"subscription_id":"sub_…","topic":"host.changed","seq":1,"time":"2026-12-02T15:04:05Z","data":{…}}}.`,
+			`{"jsonrpc":"2.0","method":"event","params":{"subscription_id":"sub_…","topic":"op.event","seq":1,"time":"2026-12-02T15:04:05Z","data":{…}}}.`,
 		Notes: []string{
-			"Filters: an exact topic (host.changed), a prefix (host.* matches host.changed and host.disk.full, but not host), or * for everything. Topics are dotted snake_case names; the namespaces are host.*, op.*, fleet.* and provider.*.",
+			"Filters: an exact topic (op.event), a prefix (fleet.* matches fleet.ready and fleet.peer.updated, but not fleet), or * for everything. Topics are dotted snake_case names; the namespaces are op.* (op.event, op.log), fleet.* (fleet.ready, fleet.peer.added, fleet.peer.updated, fleet.peer.removed, fleet.peer.restarted) and provider.* (provider.registered, provider.unregistered).",
 			"Events arrive in publish order, never before this call's response. seq counts each subscription's events from 1, so a gap means events were missed.",
 			"An event matching several of a connection's subscriptions is sent once for each.",
 			fmt.Sprintf("A client that falls %d events behind is disconnected with close code 1008 (policy violation) rather than skipped silently; reconnect, subscribe again and refetch state.", wsEventQueue),
 			"Subscriptions end with the connection.",
 		},
 		Examples: []rpc.Example{
-			{Title: "Host and op events", Params: SubscribeParams{Topics: []string{"host.*", "op.*"}}, Result: Subscription{SubscriptionID: exampleID}},
+			{Title: "Fleet and op events", Params: SubscribeParams{Topics: []string{"fleet.*", "op.*"}}, Result: Subscription{SubscriptionID: exampleID}},
 			{Title: "Everything", Params: SubscribeParams{Topics: []string{"*"}}, Result: Subscription{SubscriptionID: exampleID}},
 		},
 		Safety:     rpc.ReadOnly,

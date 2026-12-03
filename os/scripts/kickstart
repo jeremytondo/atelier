@@ -81,7 +81,7 @@ hash=$(openssl passwd -6 -stdin <<<"$password")
 umask 077
 {
     cat <<EOF
-# Atelier for Linux on $hostname, from \`mise run linux:kickstart\`.
+# Atelier for Linux on $hostname, from \`mise run os:kickstart\`.
 #
 # It erases $disk, and no other disk, installs Atelier for Linux tracking
 # $image, and powers off.

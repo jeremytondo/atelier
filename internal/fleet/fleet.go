@@ -41,6 +41,9 @@ const (
 	TopicUpdated   = "fleet.peer.updated"
 	TopicRemoved   = "fleet.peer.removed"
 	TopicRestarted = "fleet.peer.restarted"
+	// TopicReady is published once, when fleet.* goes live, so a client
+	// that found it unavailable knows to ask again.
+	TopicReady = "fleet.ready"
 )
 
 // topics are the topic filters followed on each peer. They never include
@@ -252,7 +255,11 @@ func (f *manager) run(ctx context.Context) {
 			lastErr = ""
 			// Live before sync publishes, so no one sees a peer's events
 			// while fleet.* still answers not_supported.
-			f.discovered.Store(true)
+			if f.discovered.CompareAndSwap(false, true) {
+				if err := f.publish(TopicReady, struct{}{}); err != nil {
+					f.log.Warn("fleet: publishing an event", "topic", TopicReady, "err", err)
+				}
+			}
 			f.sync(ctx, peers)
 		}
 		select {

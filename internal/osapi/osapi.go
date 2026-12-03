@@ -44,7 +44,7 @@ type Config struct {
 	// Runner returns what runs bootc's commands, logging into o, which is
 	// nil when only reading the machine's state. It defaults to running them,
 	// with op.Exec; tests replace it, so they never run sudo or bootc.
-	Runner func(o *op.Op) bootc.Runner
+	Runner func(o *op.Op) command.Runner
 }
 
 // available reports whether this machine runs Atelier for Linux with bootc
@@ -104,7 +104,7 @@ type SwitchParams struct {
 // service serves os.*.
 type service struct {
 	ops    *op.Engine
-	runner func(*op.Op) bootc.Runner
+	runner func(*op.Op) command.Runner
 }
 
 // Register adds os.*, all needing its capability, os, to srv, with os live
@@ -114,7 +114,7 @@ func Register(srv *server.Server, cfg Config) {
 		cfg.Available = available
 	}
 	if cfg.Runner == nil {
-		cfg.Runner = func(o *op.Op) bootc.Runner { return runner{o} }
+		cfg.Runner = func(o *op.Op) command.Runner { return op.Runner{Op: o} }
 	}
 	live := sync.OnceValue(cfg.Available)
 	srv.AddCapability(capability, func(context.Context) bool { return live() })
@@ -328,25 +328,13 @@ func (s *service) machine(o *op.Op, ui linux.UI) linux.Machine {
 // machine: stopping bootc midway could leave the system broken, and sudo
 // runs it as root, out of the server's reach anyway.
 type changing struct {
-	bootc.Runner
+	command.Runner
 	o *op.Op
 }
 
 func (c changing) Run(ctx context.Context, name string, args ...string) error {
 	c.o.SetUncancelable()
 	return c.Runner.Run(ctx, name, args...)
-}
-
-// runner runs bootc's commands: those that change the machine in o, so
-// their output streams as its log lines.
-type runner struct{ o *op.Op }
-
-func (r runner) Run(ctx context.Context, name string, args ...string) error {
-	return r.o.Exec(ctx, name, args...)
-}
-
-func (runner) Output(ctx context.Context, name string, args ...string) (string, error) {
-	return command.Output(ctx, name, args...)
 }
 
 // opUI is a change's UI: what it says is logged, and it reboots only when

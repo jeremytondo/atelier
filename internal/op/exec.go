@@ -11,7 +11,22 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/jeremytondo/atelier/internal/command"
 )
+
+// Runner is a command.Runner that runs programs in Op: Run as Exec does, so
+// their output streams as Op's log lines, and Output as command.Output does,
+// so Op may be nil when only reading.
+type Runner struct{ Op *Op }
+
+func (r Runner) Run(ctx context.Context, name string, args ...string) error {
+	return r.Op.Exec(ctx, name, args...)
+}
+
+func (Runner) Output(ctx context.Context, name string, args ...string) (string, error) {
+	return command.Output(ctx, name, args...)
+}
 
 // execGrace is how long a program has to exit after SIGTERM, and its
 // children to let go of its output, once the op is canceled.

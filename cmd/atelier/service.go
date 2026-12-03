@@ -1,332 +1,162 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
-	"strings"
+	"strconv"
+	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/rpc"
-	"github.com/jeremytondo/atelier/internal/service"
-	"github.com/jeremytondo/atelier/internal/socket"
+	"github.com/jeremytondo/atelier/internal/serviceapi"
 )
 
-// serviceConfig describes this machine's service. Tests replace it, so no
-// test ever drives the real systemctl, launchctl, journalctl or tailscale.
-var serviceConfig = defaultServiceConfig
+const (
+	// restartWait is how long service restart waits for the restart.
+	restartWait = 2 * time.Minute
+	// cancelWait bounds service logs -f canceling its op.
+	cancelWait = 5 * time.Second
+)
 
-// defaultServiceConfig describes this machine's service. Only with server
-// set does it resolve the binary and socket paths, which start, stop and
-// logs don't need, so they work even without $XDG_RUNTIME_DIR.
-func defaultServiceConfig(server bool) (service.Config, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return service.Config{}, err
-	}
-	cfg := service.Config{
-		Platform:   service.Platform(runtime.GOOS),
-		Home:       home,
-		ConfigHome: os.Getenv("XDG_CONFIG_HOME"),
-		UID:        os.Getuid(),
-		Path:       os.Getenv("PATH"),
-		Runner:     service.ExecRunner{},
-	}
-	if !server {
-		return cfg, nil
-	}
-	if cfg.Binary, err = serviceBinary(); err != nil {
-		return service.Config{}, err
-	}
-	if cfg.Socket, err = socket.DefaultPath(); err != nil {
-		return service.Config{}, err
-	}
-	if cfg.ServeSocket, err = socket.DefaultServePath(cfg.Socket); err != nil {
-		return service.Config{}, err
-	}
-	return cfg, nil
-}
-
-// serviceBinary is the atelier the service runs: the one on PATH when it's
-// this very binary, as its path (a mise "latest" link, /usr/local/bin) tends
-// to survive upgrades; otherwise this binary's own path.
-func serviceBinary() (string, error) {
-	self, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	if resolved, err := filepath.EvalSymlinks(self); err == nil {
-		self = resolved
-	}
-	if onPath, err := exec.LookPath("atelier"); err == nil {
-		if abs, err := filepath.Abs(onPath); err == nil {
-			if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved == self {
-				return abs, nil
-			}
-		}
-	}
-	return self, nil
-}
-
-// manager returns this machine's service manager, with the server's binary
-// and socket paths when server is set.
-func manager(server bool) (*service.Manager, error) {
-	cfg, err := serviceConfig(server)
-	if err != nil {
-		return nil, err
-	}
-	return service.New(cfg)
-}
-
-func newServerInstallCmd(g *globalFlags) *cobra.Command {
-	var noServe bool
+func newServiceCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "install [--no-serve] [--json]",
-		Short: "Run the server as a service, now and at every login, and put it on the tailnet",
-		Long: `Installs the server as this user's service, and starts it:
-
-  Linux  a systemd user unit, ~/.config/systemd/user/atelier.service
-         ($XDG_CONFIG_HOME is honored); logs go to the journal
-  macOS  a launchd LaunchAgent, ~/Library/LaunchAgents/dev.atelier.server.plist;
-         logs go to ~/Library/Logs/Atelier/server.log
-
-The service runs this atelier binary with today's socket paths. Then
-Tailscale Serve proxies HTTPS on :8443 to serve.sock, so the tailnet owner
-reaches it as atelier -H <this machine>. :443 and :7297 are left alone.
---no-serve skips Tailscale, for a machine that stays off the tailnet.
-
-Changing Tailscale Serve needs root or the Tailscale operator; allow this
-user once with: sudo tailscale set --operator=$USER
-If Tailscale still refuses, install with --no-serve and run the
-tailscale serve command the error prints with sudo.
-
-A headless Linux host also needs linger, so the server runs without a login
-session: loginctl enable-linger $USER
-
-Running install again updates the service, for example after moving the
-binary.`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			m, err := manager(true)
-			if err != nil {
-				return err
-			}
-			result, err := m.Install(cmd.Context(), !noServe)
-			if err != nil {
-				return err
-			}
-			if g.json {
-				return printValue(cmd.OutOrStdout(), result)
-			}
-			serve := "skipped (--no-serve)"
-			if result.Serve != nil {
-				serve = fmt.Sprintf("https :%s -> %s", result.Serve.HTTPSPort, result.Serve.Target)
-			}
-			_, err = fmt.Fprint(cmd.OutOrStdout(), columns([][2]string{
-				{"Installed", result.UnitPath},
-				{"Started", fmt.Sprintf("%s (%s)", result.Unit, result.Manager)},
-				{"Command", service.ShellJoin(result.Command)},
-				{"Tailscale", serve},
-			}))
-			return err
-		},
+		Use:   "service",
+		Short: "Show, restart and read the logs of the user services Atelier manages",
+		Long: `The server manages three user services: atelier (itself), rex and t3, as
+systemd user units on Linux and launchd agents on macOS. These ask the server
+-H names, this machine's by default, through service.list, service.restart
+and service.logs.`,
+		RunE: group,
 	}
-	cmd.Flags().BoolVar(&noServe, "no-serve", false, "don't configure Tailscale Serve")
+	cmd.AddCommand(newServiceListCmd(g), newServiceRestartCmd(g), newServiceLogsCmd(g))
 	return cmd
 }
 
-func newServerUninstallCmd(g *globalFlags) *cobra.Command {
-	var noServe bool
-	cmd := &cobra.Command{
-		Use:   "uninstall [--no-serve] [--json]",
-		Short: "Stop the service, remove it, and take it off the tailnet",
-		Long: `Turns off Tailscale Serve's :8443 if it points at this server's serve.sock,
-stops and disables the service, and removes the unit file or plist. It only
-removes what install wrote, and keeps the logs. Running it again does
-nothing. --no-serve leaves Tailscale Serve alone. When Tailscale isn't
-running, :8443 isn't served, so uninstall notes that and carries on.`,
-		Args: cobra.NoArgs,
+func newServiceListCmd(g *globalFlags) *cobra.Command {
+	return &cobra.Command{
+		Use:   "list [--json]",
+		Short: "List the managed services and their state",
+		Long:  `Calls service.list. --json prints {"services": [...]} as the API returns it.`,
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			m, err := manager(!noServe)
-			if err != nil {
+			list, printed, err := callOrPrint[serviceapi.List](g, cmd, "service.list", nil)
+			if printed || err != nil {
 				return err
 			}
-			result, err := m.Uninstall(cmd.Context(), !noServe)
-			if err != nil && result.Removed == "" {
-				return err
-			}
-			// The service is gone even if Tailscale failed: say so, then
-			// report the failure.
-			if g.json {
-				if perr := printValue(cmd.OutOrStdout(), result); perr != nil {
-					return perr
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			fmt.Fprintln(tw, "NAME\tUNIT\tSTATE\tPID\tSINCE\tERROR")
+			for _, s := range list.Services {
+				pid, since := "", ""
+				if s.PID != 0 {
+					pid = strconv.Itoa(s.PID)
 				}
-				return err
+				if !s.Since.IsZero() {
+					since = s.Since.Local().Format(time.DateTime)
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, s.Unit, s.State, pid, since, s.Error)
 			}
-			removed, serve := "nothing", "left as is"
-			if result.Removed != "" {
-				removed = result.Removed
-			}
-			if result.ServeRemoved {
-				serve = "turned off :" + service.ServePort
-			}
-			rows := [][2]string{{"Removed", removed}, {"Tailscale", serve}}
-			for _, note := range result.Notes {
-				rows = append(rows, [2]string{"Note", note})
-			}
-			if _, perr := fmt.Fprint(cmd.OutOrStdout(), columns(rows)); perr != nil {
-				return perr
-			}
-			return err
-		},
-	}
-	cmd.Flags().BoolVar(&noServe, "no-serve", false, "leave Tailscale Serve alone")
-	return cmd
-}
-
-// serviceAction is start's and stop's result.
-type serviceAction struct {
-	Unit   string `json:"unit"`
-	Action string `json:"action"`
-}
-
-func newServerStartCmd(g *globalFlags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "start [--json]",
-		Short: "Start the installed service",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			m, err := manager(false)
-			if err != nil {
-				return err
-			}
-			if err := m.Start(cmd.Context()); err != nil {
-				return err
-			}
-			return g.reportAction(cmd, serviceAction{m.Unit(), "started"})
+			return tw.Flush()
 		},
 	}
 }
 
-func newServerStopCmd(g *globalFlags) *cobra.Command {
+func newServiceRestartCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "stop [--json]",
-		Short: "Stop the installed service, until start or the next login",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			m, err := manager(false)
+		Use:   "restart NAME [--json]",
+		Short: "Restart atelier, rex or t3, and wait for it",
+		Long: `Calls service.restart, then waits for its op, up to 2m, and prints the
+service's state once restarted; with --json, the op as op wait prints it, and
+the exit code says how it ended, as op wait's does.
+
+Restarting atelier restarts the server itself, so it doesn't wait: it says
+so (with --json, prints the op) and returns, and the server goes away a
+second later. Reconnect, and check that atelier status shows a new instance
+ID.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			result, s, err := g.callSnapshot(cmd, 0, "service.restart", serviceapi.RestartParams{Name: serviceapi.Name(args[0])})
 			if err != nil {
 				return err
 			}
-			if err := m.Stop(cmd.Context()); err != nil {
+			if args[0] == string(serviceapi.Atelier) {
+				if g.json {
+					return printJSON(cmd.OutOrStdout(), result)
+				}
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Restarting the server (op %s): it goes away in a moment, so reconnect and check that atelier status shows a new instance ID.\n", s.OpID)
 				return err
 			}
-			return g.reportAction(cmd, serviceAction{m.Unit(), "stopped"})
-		},
-	}
-}
-
-func (g *globalFlags) reportAction(cmd *cobra.Command, a serviceAction) error {
-	if g.json {
-		return printValue(cmd.OutOrStdout(), a)
-	}
-	_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", capitalize(a.Action), a.Unit)
-	return err
-}
-
-func newServerStatusCmd(g *globalFlags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "status [--json]",
-		Short: "Show the service's state, whether its sockets answer, and its Tailscale Serve mapping",
-		Long: `Shows whether the service is installed and running, whether server.sock and
-serve.sock answer server.ping (serve.sock refuses local callers, which still
-counts as answering), and what Tailscale Serve's :8443 points at. It exits 0
-whenever it can report; read the state from the output.`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			m, err := manager(true)
-			if err != nil {
-				return err
-			}
-			s, err := m.Status(cmd.Context())
+			result, s, err = g.callSnapshot(cmd, restartWait, "op.wait", op.WaitParams{OpID: s.OpID, Timeout: restartWait.String()})
 			if err != nil {
 				return err
 			}
 			if g.json {
-				return printValue(cmd.OutOrStdout(), s)
+				if err := printJSON(cmd.OutOrStdout(), result); err != nil {
+					return err
+				}
+			} else if s.State == op.Succeeded {
+				var svc serviceapi.Service
+				if err := json.Unmarshal(s.Result, &svc); err != nil {
+					return rpc.Errorf(rpc.CodeInternal, "decoding service.restart's result: %v", err)
+				}
+				state := svc.State
+				if svc.PID != 0 {
+					state += fmt.Sprintf(" (pid %d)", svc.PID)
+				}
+				if svc.Error != "" {
+					state += ": " + svc.Error
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Restarted %s: %s\n", svc.Unit, state)
 			}
-			installed := s.UnitPath
-			if !s.Installed {
-				installed = "no"
-			}
-			state := s.State
-			if s.Detail != "" {
-				state += " (" + s.Detail + ")"
-			}
-			if s.StateError != "" {
-				state += ": " + s.StateError
-			}
-			serve := "not serving :" + s.TailscaleServe.HTTPSPort
-			switch {
-			case s.TailscaleServe.Error != "":
-				serve = "unknown: " + s.TailscaleServe.Error
-			case s.TailscaleServe.Configured:
-				serve = fmt.Sprintf("https :%s -> %s", s.TailscaleServe.HTTPSPort, s.TailscaleServe.Target)
-			case s.TailscaleServe.Target != "":
-				serve = fmt.Sprintf("https :%s -> %s (not this server's serve.sock)", s.TailscaleServe.HTTPSPort, s.TailscaleServe.Target)
-			}
-			_, err = fmt.Fprint(cmd.OutOrStdout(), columns([][2]string{
-				{"Service", fmt.Sprintf("%s (%s)", s.Unit, s.Manager)},
-				{"Installed", installed},
-				{"State", state},
-				{"server.sock", describeSocket(s.ServerSocket)},
-				{"serve.sock", describeSocket(s.ServeSocket)},
-				{"Tailscale", serve},
-			}))
-			return err
+			return g.opEnded(cmd, s, fmt.Sprintf("is still running after %s", restartWait))
 		},
 	}
 }
 
-func describeSocket(s service.SocketStatus) string {
-	if s.Answering {
-		return "answering at " + s.Path
-	}
-	return fmt.Sprintf("not answering at %s: %s", s.Path, s.Error)
-}
-
-func newServerLogsCmd(g *globalFlags) *cobra.Command {
+func newServiceLogsCmd(g *globalFlags) *cobra.Command {
 	var lines int
 	var follow bool
 	cmd := &cobra.Command{
-		Use:   "logs [-n LINES] [-f]",
-		Short: "Show the service's log",
-		Long: `Shows the server's log: journalctl --user -u atelier.service on Linux, and
-~/Library/Logs/Atelier/server.log on macOS. The log is plain text, so
---json doesn't apply.`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if g.json {
-				return rpc.NewError(rpc.CodeBadRequest, "atelier server logs prints the log as is; --json doesn't apply")
-			}
-			m, err := manager(false)
+		Use:   "logs NAME [-n LINES] [-f] [--json]",
+		Short: "Print the latest lines of atelier's, rex's or t3's log, or follow it",
+		Long: `Calls service.logs, then prints its op's lines as op logs -f does. With -f,
+it keeps printing new lines until interrupted, then cancels the op; the
+server stops following on its own after an hour.
+
+--json prints one JSON object per line (NDJSON): {"line_no", "time",
+"stream", "line"}.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			_, s, err := g.callSnapshot(cmd, 0, "service.logs", serviceapi.LogsParams{Name: serviceapi.Name(args[0]), Lines: &lines, Follow: follow})
 			if err != nil {
 				return err
 			}
-			return m.Logs(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), lines, follow)
+			ended, err := g.followLogs(cmd, s.OpID)
+			if follow && !ended {
+				// Interrupted, or failed: stop following on the server too.
+				cancelOp(g, cmd, s.OpID)
+			}
+			return err
 		},
 	}
-	cmd.Flags().IntVarP(&lines, "lines", "n", 100, "how many of the last lines to show")
-	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "keep showing new lines as they come")
+	cmd.Flags().IntVarP(&lines, "lines", "n", serviceapi.DefaultLines, fmt.Sprintf("how many of the latest lines to print, up to %d", serviceapi.MaxLines))
+	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "keep printing new lines until interrupted")
 	return cmd
 }
 
-func capitalize(s string) string {
-	if s == "" {
-		return s
+// cancelOp asks the server to cancel op id, for up to cancelWait, even once
+// the command's context has ended, and ignores how that goes.
+func cancelOp(g *globalFlags, cmd *cobra.Command, id string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), cancelWait)
+	defer cancel()
+	c, err := g.connect(ctx)
+	if err != nil {
+		return
 	}
-	return strings.ToUpper(s[:1]) + s[1:]
+	defer c.Close()
+	params, _ := json.Marshal(op.CancelParams{OpID: id})
+	c.Call(ctx, "op.cancel", params)
 }

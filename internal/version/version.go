@@ -1,6 +1,6 @@
 // Package version resolves the binary's build identity.
 //
-// Version is stamped by the Core release workflow with `-ldflags -X`, so only
+// Version is stamped by the Go release workflow with `-ldflags -X`, so only
 // released binaries report a vX.Y.Z version. Every other build, including
 // `go install ...@vX.Y.Z`, whose build info carries the module version,
 // reports a devel identity instead.
