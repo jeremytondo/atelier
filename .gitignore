@@ -4,6 +4,7 @@
 # Atelier.app's Swift and Xcode build output
 /mac/.build/
 /mac/.swiftpm/
+/mac/dist/
 DerivedData/
 xcuserdata/
 *.xcodeproj/project.xcworkspace/

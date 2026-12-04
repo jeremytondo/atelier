@@ -79,3 +79,29 @@ run = "swift test"
 description = "Build the development Atelier.app into mac/.build/xcode and open it"
 dir = "{{config_root}}/mac"
 run = ["scripts/build-app.sh", "open .build/xcode/Build/Products/Debug/Atelier.app"]
+
+[tasks."mac:release-test"]
+description = "Test Atelier.app's release scripts against disposable history and fake GitHub and tap commands"
+dir = "{{config_root}}/mac"
+run = "scripts/release-test.sh"
+
+[tasks."mac:package"]
+description = "Build the signed Atelier.app that ships into mac/dist, without notarizing or publishing it (needs a Developer ID certificate)"
+dir = "{{config_root}}/mac"
+run = "scripts/package.sh 0.0.0 $(date -u +%Y%m%d%H%M%S) --skip-notarization"
+
+[tasks."mac:release:dev"]
+description = "Dispatch the Mac release workflow to replace the development build with main (pass --ref <branch> for a pushed branch)"
+run = "gh workflow run mac-release.yml -f bump=dev"
+
+[tasks."mac:release:patch"]
+description = "Dispatch the Mac release workflow to cut a stable patch release"
+run = "gh workflow run mac-release.yml -f bump=patch"
+
+[tasks."mac:release:minor"]
+description = "Dispatch the Mac release workflow to cut a stable minor release"
+run = "gh workflow run mac-release.yml -f bump=minor"
+
+[tasks."mac:release:major"]
+description = "Dispatch the Mac release workflow to cut a stable major release"
+run = "gh workflow run mac-release.yml -f bump=major"

@@ -1,0 +1,120 @@
+name: Mac release
+run-name: Mac release (${{ inputs.bump }}, ${{ github.ref_name }})
+
+# Releases Atelier.app from mac/ to Homebrew. Started by hand, never by a push:
+# `dev` replaces the one rolling development build, tagged mac/dev; `patch`,
+# `minor`, and `major` cut a stable release tagged mac/vX.Y.Z that keeps its
+# download for good. Each run updates its own channel's cask in
+# jeremytondo/homebrew-tap and leaves the other alone. Never cancel a run
+# part-way through publishing. mac/docs/releases.md says the rest; the scripts
+# in mac/scripts, each with its own header, are the reference for how.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: A development build, or the next stable patch, minor, or major version
+        type: choice
+        default: dev
+        options: [dev, patch, minor, major]
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # Both channels push to one tap, so one release at a time.
+  group: mac-release
+  cancel-in-progress: false
+
+jobs:
+  package:
+    # The signing credentials live in the mac-release environment, which only
+    # a run started by hand from a branch may use.
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: mac-release
+    outputs:
+      channel: ${{ steps.plan.outputs.channel }}
+      tag: ${{ steps.plan.outputs.tag }}
+    defaults:
+      run:
+        working-directory: mac
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The next stable version is worked out from the mac/ tags.
+          fetch-depth: 0
+          persist-credentials: false
+      # The newest Xcode 26 the runner has, as in Mac check.
+      - name: Select Xcode 26
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)
+          test -n "$xcode"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
+      - name: Plan the release
+        id: plan
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: scripts/release-plan.sh "$BUMP" | tee -a "$GITHUB_OUTPUT"
+      - name: Check what is about to be released
+        run: |
+          swift test
+          scripts/release-test.sh
+      - name: Build, sign, and notarize
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          BUILD: ${{ steps.plan.outputs.build }}
+          ATELIER_DEVELOPER_ID_CERTIFICATE_BASE64: ${{ secrets.ATELIER_DEVELOPER_ID_CERTIFICATE_BASE64 }}
+          ATELIER_DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.ATELIER_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          ATELIER_APP_STORE_CONNECT_KEY_BASE64: ${{ secrets.ATELIER_APP_STORE_CONNECT_KEY_BASE64 }}
+          ATELIER_APP_STORE_CONNECT_KEY_ID: ${{ vars.ATELIER_APP_STORE_CONNECT_KEY_ID }}
+          ATELIER_APP_STORE_CONNECT_ISSUER_ID: ${{ vars.ATELIER_APP_STORE_CONNECT_ISSUER_ID }}
+        run: scripts/with-signing.sh scripts/package.sh "$VERSION" "$BUILD"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: atelier-mac-release
+          path: |
+            mac/dist/Atelier-*.zip
+            mac/dist/release.json
+          if-no-files-found: error
+          # Only to hand the archive to the next job; the release keeps it.
+          retention-days: 1
+          compression-level: 0
+      - name: Keep what notarization said
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: atelier-mac-notarization
+          path: mac/dist/notarization.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    # Apart from the job that holds the signing credentials, so that the one
+    # allowed to write releases never sees them.
+    needs: package
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Release notes match merged PRs to commits since the stable version.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: atelier-mac-release
+          path: mac/dist
+      - name: Publish the download, then the cask
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ATELIER_TAP_TOKEN: ${{ secrets.ATELIER_TAP_TOKEN }}
+          CHANNEL: ${{ needs.package.outputs.channel }}
+          TAG: ${{ needs.package.outputs.tag }}
+        run: mac/scripts/publish.sh mac/dist "$CHANNEL" "$TAG"

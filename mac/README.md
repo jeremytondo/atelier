@@ -2,11 +2,11 @@
 
 `Atelier.app` is Atelier's native Mac app: a keyboard-driven workspace for macOS with Desktops, ordered window lists, Quick Apps, and a leader menu. It is one native Mac app and an `atelier-mac` command. While it runs, it also offers the Mac's native actions to the rest of Atelier as the `mac.*` methods of the Atelier server on the same Mac; see [The `mac.*` provider](#the-mac-provider).
 
-It came here from its own repository, `jeremytondo/atelier-next`, which still holds its history and its release pipeline.
+It came here from its own repository, `jeremytondo/atelier-next`, which still holds its history and its releases up to `v0.0.2`. It is built, released, and installed from here now.
 
 ## Install
 
-Atelier needs macOS 27 on Apple silicon. `brew install --cask jeremytondo/tap/atelier` installs the stable app with the `atelier-mac` command, and `jeremytondo/tap/atelier@dev` the newest development build instead; afterwards `atelier-mac doctor` checks the installation. Releases are still cut from `jeremytondo/atelier-next`, whose `docs/releases.md` covers updating, switching channels, coming from the Hammerspoon version, and how a release is made.
+Atelier needs macOS 27 on Apple silicon. `brew install --cask jeremytondo/tap/atelier` installs the stable app with the `atelier-mac` command, and `jeremytondo/tap/atelier@dev` the newest development build instead; afterwards `atelier-mac doctor` checks the installation. [Installing and releasing](docs/releases.md) covers updating, switching channels, and how a release is made: the `Mac release` workflow, dispatched by `mise run mac:release:dev` and `mac:release:patch|minor|major`, publishes to this repository under `mac/dev` and `mac/vX.Y.Z` and updates the tap. Coming from the Hammerspoon version is covered in `docs/releases.md` of `jeremytondo/atelier-next`.
 
 Atelier goes by the order of your Spaces, so turn off "Automatically rearrange Spaces based on most recent use" in System Settings, under Desktop & Dock. Left on, macOS moves a Space whenever one of its windows comes forward.
 
@@ -28,8 +28,10 @@ Atelier builds for Apple silicon Macs only, with Xcode 26 (Swift 6.2, the macOS 
 | `mise run mac:build` | Builds the Swift package, with the `atelier-mac` command at `mac/.build/debug/atelier-mac`. It's `swift build` in `mac/`. |
 | `mise run mac:test` | Runs the Swift tests. It's `swift test` in `mac/`. |
 | `mise run mac:dev` | Builds the development `Atelier.app` into `mac/.build/xcode` with `xcodebuild`, and opens it. |
+| `mise run mac:package` | Builds the signed `Atelier.app` that ships into `mac/dist`, without notarizing it. Needs a Developer ID certificate. |
+| `mise run mac:release-test` | Tests the release scripts against disposable history and fake GitHub and tap commands. |
 
-The `Mac check` workflow runs `swift build` and `swift test`, and builds the app unsigned with `xcodebuild`, on pull requests that touch `mac/`.
+The `Mac check` workflow runs `swift build`, `swift test`, and the release script tests, and builds the app unsigned with `xcodebuild`, on pull requests that touch `mac/`.
 
 The development app appears in the menu bar. It needs the Accessibility permission, and without it opens its setup window, which says so and has the way to the right settings pane; **Setup…** in its menu opens that window again. The build is signed with your Apple Development certificate when you have one, so the permission survives rebuilds.
 
