@@ -77,9 +77,12 @@ import Testing
     #expect(menu?.items.allSatisfy { $0.toolTip == nil && $0.submenu != nil } == true)
     // The dots show, though macOS 27 hides menu items' images by default.
     #expect(menu?.items.allSatisfy { $0.image != nil } == true)
-    if #available(macOS 27, *) {
-      #expect(menu?.items.allSatisfy { $0.preferredImageVisibility == .visible } == true)
-    }
+    // Needs the macOS 27 SDK (Swift 6.4); CI builds with Xcode 26.
+    #if compiler(>=6.4)
+      if #available(macOS 27, *) {
+        #expect(menu?.items.allSatisfy { $0.preferredImageVisibility == .visible } == true)
+      }
+    #endif
   }
 
   @Test func details() throws {

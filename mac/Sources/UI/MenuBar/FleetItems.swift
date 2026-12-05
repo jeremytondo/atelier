@@ -56,7 +56,10 @@ enum FleetItems {
     row.badge = NSMenuItemBadge(string: shortState(peer.state))
     row.image = dot(peer.state)
     // macOS 27 hides menu items' images unless asked; the dot is the state.
-    if #available(macOS 27, *) { row.preferredImageVisibility = .visible }
+    // The API needs the macOS 27 SDK (Swift 6.4); CI builds with Xcode 26.
+    #if compiler(>=6.4)
+      if #available(macOS 27, *) { row.preferredImageVisibility = .visible }
+    #endif
     row.representedObject = peer.host
     let menu = NSMenu(title: peer.host)
     for detail in details(peer) { menu.addItem(detail) }
@@ -131,7 +134,7 @@ enum FleetItems {
       case .unreachable: .systemRed
       case .other: .systemGray
       }
-    return NSImage(systemSymbolName: "circle.fill", accessibilityDescription: state.name)?
+    return NSImage(systemSymbolName: "circle.fill", accessibilityDescription: shortState(state))?
       .withSymbolConfiguration(
         NSImage.SymbolConfiguration(pointSize: 8, weight: .regular)
           .applying(NSImage.SymbolConfiguration(paletteColors: [color])))
@@ -144,7 +147,10 @@ enum FleetItems {
     old.subtitle = new.subtitle
     old.badge = new.badge
     old.image = new.image
-    if #available(macOS 27, *) { old.preferredImageVisibility = new.preferredImageVisibility }
+    // Needs the macOS 27 SDK (Swift 6.4); CI builds with Xcode 26.
+    #if compiler(>=6.4)
+      if #available(macOS 27, *) { old.preferredImageVisibility = new.preferredImageVisibility }
+    #endif
     old.toolTip = new.toolTip
     old.action = new.action
     old.target = new.target
