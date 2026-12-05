@@ -26,7 +26,9 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/atelier-release-notes.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 range=("$head")
 [[ -z $base ]] || range+=("^$base")
-git -C "$repo" rev-list --full-history "${range[@]}" -- . ':!os' ':!.github/workflows/os-release.yml' >"$work/commits"
+git -C "$repo" rev-list --full-history "${range[@]}" -- . \
+  ':!os' ':!.github/workflows/os-release.yml' \
+  ':!linux' ':!.github/workflows/linux-release.yml' >"$work/commits"
 gh api "repos/$repository/pulls?state=closed&per_page=100" --paginate \
   --jq '.[] | select(.merged_at != null) | [.merge_commit_sha, .number, (.title | gsub("[\r\n\t]"; " ")), .html_url] | @tsv' >"$work/pulls"
 awk -F '\t' '

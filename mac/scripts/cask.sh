@@ -17,6 +17,18 @@ set -euo pipefail
   exit 1
 }
 channel=$1 version=$2 build=$3 sha256=$4
+[[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
+  echo "cask.sh: VERSION must be like 0.3.0, not $version" >&2
+  exit 1
+}
+[[ $build =~ ^[0-9]+$ ]] || {
+  echo "cask.sh: BUILD must be digits, not $build" >&2
+  exit 1
+}
+[[ $sha256 =~ ^[0-9a-f]{64}$ ]] || {
+  echo "cask.sh: SHA256 must be 64 lowercase hex digits" >&2
+  exit 1
+}
 case $channel in
   dev) token='atelier@dev' other='atelier' tag='mac/dev' ;;
   stable) token='atelier' other='atelier@dev' tag="mac/v#{version.csv.first}" ;;

@@ -49,6 +49,9 @@ version=$(field version)
 build=$(field build)
 asset=$(field asset)
 sha256=$(field sha256)
+[[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "release.json has an invalid version: $version"
+[[ $build =~ ^[0-9]+$ ]] || die "release.json has an invalid build: $build"
+[[ $sha256 =~ ^[0-9a-f]{64}$ ]] || die 'release.json has an invalid sha256'
 [[ $channel == dev || $tag == "mac/v$version" ]] || die "the tag $tag does not name version $version"
 # The cask asks for exactly this name, so any other would publish a cask
 # that points at nothing.
@@ -65,7 +68,11 @@ if [[ $(field notarized) != true ]]; then
 fi
 
 # Everything that could refuse is asked before anything is created.
-$dry || [[ -n ${ATELIER_TAP_TOKEN:-} ]] || die 'ATELIER_TAP_TOKEN is not set'
+# Keep ATELIER_TAP_TOKEN out of child processes (gh, curl, git clone) and pass
+# it only to the tap push.
+tap_token=${ATELIER_TAP_TOKEN:-}
+unset ATELIER_TAP_TOKEN
+$dry || [[ -n $tap_token ]] || die 'ATELIER_TAP_TOKEN is not set'
 exists=false
 assets=''
 if assets=$(gh release view "$tag" --repo "$repository" --json assets --jq '.assets[].name' 2>/dev/null); then
@@ -77,7 +84,12 @@ else
 fi
 [[ $channel == stable ]] && $exists && die "the release $tag already exists; a stable release is never overwritten"
 tag_exists=false
-gh api "repos/$repository/git/ref/tags/$tag" >/dev/null 2>&1 && tag_exists=true
+# GitHub's git/ref endpoint returns a JSON array on prefix matches; require an
+# exact ref object match so mac/v0.3.0-rc1 does not count as mac/v0.3.0.
+if tag_ref=$(gh api "repos/$repository/git/ref/tags/$tag" --jq 'if type == "object" then .ref else empty end' 2>/dev/null); then
+  [[ $tag_ref == "refs/tags/$tag" ]] && tag_exists=true
+fi
+[[ $channel == stable ]] && $tag_exists && die "the tag $tag already exists; a stable release is never overwritten"
 
 # Every build follows one name. Earlier archives in the rolling release are
 # retired once the tap points at the new one. Anything else is somebody
@@ -130,6 +142,7 @@ if $dry; then
 fi
 
 created=false
+tag_created=false
 uploaded=false
 tap_moved=false
 finish() {
@@ -141,7 +154,7 @@ finish() {
     # stays behind has to be removed by hand, or it stops the next try.
     if $created; then
       cleanup=(--yes)
-      $tag_exists || cleanup+=(--cleanup-tag)
+      $tag_created && cleanup+=(--cleanup-tag)
       if gh release delete "$tag" --repo "$repository" "${cleanup[@]}" >/dev/null 2>&1; then
         echo "publish.sh: failed before the tap moved; the release $tag made by this run was removed" >&2
       else
@@ -162,9 +175,11 @@ trap finish EXIT
 if [[ $channel == stable ]]; then
   # A draft until the archive is up, so nobody sees a release with nothing in it.
   gh release create "$tag" --repo "$repository" --target "$commit" --title "$title" \
-    --notes-file "$work/notes.md" --latest=false --draft "$dist/$asset"
+    --notes-file "$work/notes.md" --latest=false --draft
   created=true
+  gh release upload "$tag" --repo "$repository" "$dist/$asset"
   gh release edit "$tag" --repo "$repository" --draft=false --latest=false
+  tag_created=true
 elif $exists; then
   # Already there when an earlier run got as far as the tap and no further.
   if ! grep -qxF "$asset" <<<"$assets"; then
@@ -173,9 +188,10 @@ elif $exists; then
   fi
 else
   gh release create "$tag" --repo "$repository" --target "$commit" --title "$title" \
-    --notes-file "$work/notes.md" \
-    --prerelease --latest=false "$dist/$asset"
+    --notes-file "$work/notes.md" --prerelease --latest=false
   created=true
+  $tag_exists || tag_created=true
+  gh release upload "$tag" --repo "$repository" "$dist/$asset"
 fi
 
 # What Homebrew will fetch, fetched the way Homebrew will.
@@ -203,7 +219,7 @@ if ! git -C "$work/tap" diff --cached --quiet; then
     commit --quiet -m "$token $version,$build"
   # No credential helper, which would otherwise be asked first and then be
   # given the token to keep.
-  if ! GIT_ASKPASS="$work/askpass" GIT_TERMINAL_PROMPT=0 git -C "$work/tap" -c credential.helper= \
+  if ! ATELIER_TAP_TOKEN="$tap_token" GIT_ASKPASS="$work/askpass" GIT_TERMINAL_PROMPT=0 git -C "$work/tap" -c credential.helper= \
     push --quiet origin HEAD; then
     # A push can land and still report failure. Taking the archive back then
     # would leave the tap pointing at nothing, so the tap is asked what it

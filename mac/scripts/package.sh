@@ -46,24 +46,37 @@ if $notarize; then
   done
 fi
 
+dist="$root/dist"
+stage="$dist/stage"
+rm -rf "$dist"
+mkdir -p "$stage"
+
+# Build the Go binary before mutating Build.swift so Go's VCS metadata records
+# a clean tree.
+repo=$(cd "$root/.." && pwd -P)
+go_built="$stage/atelier"
+(
+  cd "$repo"
+  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath \
+    -ldflags "-s -w -X github.com/jeremytondo/atelier/internal/version.Version=$core_version" \
+    -o "$go_built" ./cmd/atelier
+)
+
 # The build's name is compiled into the app and the command from this file.
 # It is put back afterwards, so packaging leaves the checkout as it was.
 identity_file="$root/Sources/Client/Build.swift"
 saved=$(mktemp "${TMPDIR:-/tmp}/atelier-build-swift.XXXXXX")
 cp "$identity_file" "$saved"
 trap 'cp "$saved" "$identity_file"; rm -f "$saved"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 sed -i '' -E \
   -e "s/(static let version = )\"[^\"]*\"/\1\"$version\"/" \
   -e "s/(static let number = )\"[^\"]*\"/\1\"$build\"/" "$identity_file"
 grep -q "static let version = \"$version\"" "$identity_file" || die 'could not write the version into Build.swift'
 grep -q "static let number = \"$build\"" "$identity_file" || die 'could not write the build into Build.swift'
 
-dist="$root/dist"
-stage="$dist/stage"
-rm -rf "$dist"
-mkdir -p "$stage"
-
-# Signed below, once the command is inside, so the build itself signs ad hoc.
+# Signed below, once the commands are inside, so the build itself signs ad hoc.
 # SwiftPM's resource bundle targets, such as AtelierKit's, refuse a named
 # certificate, so every target signs manually, as the app does.
 xcodebuild build -project "$root/App/Atelier.xcodeproj" -scheme Atelier \
@@ -73,15 +86,6 @@ xcodebuild build -project "$root/App/Atelier.xcodeproj" -scheme Atelier \
 swift_build=(swift build --package-path "$root" --configuration release --arch arm64)
 "${swift_build[@]}" --product atelier-mac
 command_built="$("${swift_build[@]}" --show-bin-path)/atelier-mac"
-
-repo=$(cd "$root/.." && pwd -P)
-go_built="$stage/atelier"
-(
-  cd "$repo"
-  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath \
-    -ldflags "-s -w -X github.com/jeremytondo/atelier/internal/version.Version=$core_version" \
-    -o "$go_built" ./cmd/atelier
-)
 
 app="$stage/Atelier.app"
 ditto "$root/.build/xcode-release/Build/Products/Release/Atelier.app" "$app"
