@@ -88,7 +88,7 @@ One Go method registry drives validation, JSON schemas, CLI introspection, and `
 | `server.*` | `server.status`, `server.whoami`, `server.ping`. Returns `api_revision`, `host_id`, `instance_id`, `listeners[]`, caller identity (`you`), capabilities. | Always · `read_only` | Phase 1 |
 | `help.*` | `help.all`, `help.method`. Live catalog of methods on the connected server: JSON schemas, examples, notes, safety tags. Also served at `/api/help` and `/llms.txt`. | Always · `read_only` | Phase 1 |
 | `host.*` | `host.status`. Machine identity and health: hostname, OS/arch, VM flag, role, Atelier and OS image versions, Tailscale state. | Always · `read_only` | Phase 1 |
-| `events.*` | `events.subscribe`, `events.unsubscribe`, `event`. Topic-filtered NDJSON/WS push stream. Only `op.*` (`op.event`, `op.log`), `fleet.*` and `provider.*` (`provider.registered`, `provider.unregistered`) events are published today; `rex`, `t3`, service and `mise` state is read on demand (the method itself, `-H`, or `fleet.call`). Fleet peers follow those namespaces' topics too, so events added later reach the fleet unchanged. | `/ws` · `read_only` | Phase 1 |
+| `events.*` | `events.subscribe`, `events.unsubscribe`, `event`. Topic-filtered NDJSON/WS push stream. Only `op.*` (`op.event`, `op.log`), `fleet.*` and `provider.*` (`provider.registered`, `provider.unregistered`) events are published today; other state is [read on demand](operations.md#tools-services-rex-and-t3-code-over-the-api). | `/ws` · `read_only` | Phase 1 |
 | `fleet.*` | `fleet.list`, `fleet.status`, `fleet.call`. Tailnet peer discovery, <1ms cached snapshots, transparent RPC forwarding to any peer host. | `fleet` · mixed | Phase 2 |
 | `op.*` | `op.list`, `op.get`, `op.wait`, `op.cancel`, `op.event`, `op.log`. Unified async job model: returns `op_id`, streams structured progress (`op.event`) and paced log lines (`op.log`), deterministic waiting. | Always · mixed | Phase 2 |
 | `os.*` | `os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`. Wraps `internal/linux` (bootc). Mutating calls return `op_id` and default safe (`reboot: false`). | `os` (bootc) · mutating | Phase 2 |
@@ -205,13 +205,13 @@ The API is symmetric across Mac and Linux: no PTY scraping, no 30s timeouts, no 
 **Fleet status UI (<1ms)**
 
 1. The Mac `atelier server` holds a persistent peer `/ws` over Tailscale `serve.sock` to every fleet server.
-2. Peers push events (`op.event` and `fleet.*` today) into the Mac server's cache; `rex`, `t3`, service and `mise` state is read on demand through `fleet.call`.
+2. The Mac server follows each peer's `op.event` events into its cache, and publishes `fleet.*` (`fleet.ready`, `fleet.peer.*`) as the cache changes; other state is [read on demand](operations.md#tools-services-rex-and-t3-code-over-the-api) through `fleet.call`.
 3. `Atelier.app` or the CLI calls `fleet.status` plus `events.subscribe` on `server.sock`.
 4. It gets an instant <1ms snapshot and live NDJSON/UI diffs.
 
 **Agent / remote op + wait**
 
-1. The agent runs `-H ws1 os.update` (`reboot: false`).
+1. The agent runs `atelier -H ws1 api call os.update '{"reboot":false}'`.
 2. The call goes over Tailscale `serve.sock` and returns an `op_id`.
 3. The ws1 server runs the work with a direct Go exec (no PTY) and captures stdout, stderr, and exit status.
 4. An `op.event` stream, or `op wait --for 15m --json`, resolves cleanly.
@@ -227,8 +227,8 @@ The API is symmetric across Mac and Linux: no PTY scraping, no 30s timeouts, no 
 | Path | Role |
 | -- | -- |
 | `cmd/atelier/` | **CLI and server entry point.** Thin Cobra CLI (`-H/--host`, `api`, `whoami`, `server`, `skill`) and a single Go binary for Mac and Linux. |
-| `internal/` | **Engine, RPC registry, server, and integrations.** `rpc` (schemas and validation), `server`, `client`, `host`, `os`, `setup`, `bootc`, `mise`, `tailscale`, `rex`, `t3`. |
-| `os/` | **Fedora bootc Linux OS image** for workstations and VMs. Bootstraps `mise` and `atelier`. The image remains `ghcr.io/jeremytondo/atelier-linux`. |
+| `internal/` | **Engine, RPC registry, server, and integrations.** `rpc` (schemas and validation), `server`, `client`, `op`, `host`, `fleet`, the namespaces' `osapi`, `miseapi`, `serviceapi`, `rexapi` and `t3api`, `service`, `setup`, `linux`, and `integrations/` (`bootc`, `mise`, `tailscale`, `rex`, `t3`, …); see the [README's layout](../README.md#layout). |
+| `os/` | **Fedora bootc Linux OS image** (`Atelier OS`) for workstations and VMs. Bootstraps `mise` and `atelier`. Published at `ghcr.io/jeremytondo/atelier-os`. |
 | `mac/` | **Native `Atelier.app`.** Optional macOS client for Spaces, ordered windows, Quick Apps, the leader HUD, and notifications. Registers `mac.*`. |
 
 ## 5. Phase 1 foundation scope

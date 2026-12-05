@@ -152,11 +152,11 @@ so upgrading atelier updates what agents know. status shows where it's
 installed, and remove deletes what setup installed.`,
 		RunE: group,
 	}
-	cmd.AddCommand(newSkillShowCmd(g), newSkillSetupCmd(g), newSkillStatusCmd(g), newSkillRemoveCmd(g))
+	cmd.AddCommand(newSkillShowCmd(), newSkillSetupCmd(g), newSkillStatusCmd(g), newSkillRemoveCmd(g))
 	return cmd
 }
 
-func newSkillShowCmd(g *globalFlags) *cobra.Command {
+func newSkillShowCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "show",
 		Short: "Print the agent guide, as Markdown",

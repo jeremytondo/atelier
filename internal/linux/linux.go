@@ -1,4 +1,4 @@
-// Package linux manages an Atelier for Linux machine's system through bootc:
+// Package linux manages an Atelier OS machine's system through bootc:
 // what it runs, its updates, the channel it follows, and rollback.
 //
 // A change is always prepared first, then the user decides whether to reboot
@@ -16,8 +16,8 @@ import (
 	"github.com/jeremytondo/atelier/internal/integrations/bootc"
 )
 
-// Image is Atelier for Linux's image. Its tags are the channels.
-const Image = "ghcr.io/jeremytondo/atelier-linux"
+// Image is Atelier OS's image. Its tags are the channels.
+const Image = "ghcr.io/jeremytondo/atelier-os"
 
 var release = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 

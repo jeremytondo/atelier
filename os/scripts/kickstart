@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes a complete kickstart that installs Atelier for Linux on one
+# Writes a complete kickstart that installs Atelier OS on one
 # bare-metal machine with no questions: it erases the named disk, installs the
 # image tracking :stable, and powers off. scripts/installer --kickstart builds
 # it into an installer ISO.
@@ -21,7 +21,7 @@ usage() {
     exit 2
 }
 
-image=ghcr.io/jeremytondo/atelier-linux:stable
+image=ghcr.io/jeremytondo/atelier-os:stable
 hostname="" disk="" output="" user=$(id -un) github="" keys_file="" timezone=""
 while [ $# -gt 0 ]; do
     case $1 in
@@ -81,9 +81,9 @@ hash=$(openssl passwd -6 -stdin <<<"$password")
 umask 077
 {
     cat <<EOF
-# Atelier for Linux on $hostname, from \`mise run linux:kickstart\`.
+# Atelier OS on $hostname, from \`mise run os:kickstart\`.
 #
-# It erases $disk, and no other disk, installs Atelier for Linux tracking
+# It erases $disk, and no other disk, installs Atelier OS tracking
 # $image, and powers off.
 text
 lang en_US.UTF-8

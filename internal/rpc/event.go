@@ -9,7 +9,7 @@ import (
 // subscriber for each event that matches one of its subscriptions.
 type Event struct {
 	SubscriptionID string          `json:"subscription_id" doc:"The subscription the event matched."`
-	Topic          string          `json:"topic" doc:"The event's topic, such as host.changed."`
+	Topic          string          `json:"topic" doc:"The event's topic, such as op.event."`
 	Seq            uint64          `json:"seq" doc:"1 for a subscription's first event, then one more for each; a gap means events were missed."`
 	Time           time.Time       `json:"time" doc:"When the event was published."`
 	Data           json.RawMessage `json:"data" doc:"The event's payload, whose shape depends on the topic."`

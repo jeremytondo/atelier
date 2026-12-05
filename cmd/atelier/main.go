@@ -85,7 +85,7 @@ func newVersionCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			rows := [][2]string{{"Atelier Core", version.String()}}
 			if image, ok := atelierLinux(); ok {
-				rows = append(rows, [2]string{"Atelier Linux", image})
+				rows = append(rows, [2]string{"Atelier OS", image})
 			}
 			_, err := fmt.Fprint(cmd.OutOrStdout(), columns(rows))
 			return err

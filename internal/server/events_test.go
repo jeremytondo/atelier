@@ -16,6 +16,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/testutil"
 )
 
 // wsMsg is one message a /ws client received: a response or an event.
@@ -461,7 +462,7 @@ func TestEventsDisconnectCleansUp(t *testing.T) {
 		t.Errorf("bus has %d connections after they all closed", n)
 	}
 	publish(t, ts.Server, "host.changed", nil) // nobody to deliver to
-	waitFor(t, func() bool { return runtime.NumGoroutine() <= baseline })
+	testutil.WaitFor(t, 5*time.Second, func() bool { return runtime.NumGoroutine() <= baseline })
 	if t.Failed() {
 		buf := make([]byte, 1<<20)
 		t.Logf("goroutines:\n%s", buf[:runtime.Stack(buf, true)])
@@ -480,19 +481,6 @@ func waitWS(t *testing.T, s *Server) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for /ws connections to end")
-	}
-}
-
-// waitFor polls cond until it holds, failing the test after 5 seconds.
-func waitFor(t *testing.T, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Error("timed out waiting for the condition")
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -562,7 +550,7 @@ func TestEventsSlowConsumer(t *testing.T) {
 	if seq > 4000 {
 		t.Errorf("slow client got %d events before being dropped", seq)
 	}
-	waitFor(t, func() bool { return len(ts.busConns()) == 1 })
+	testutil.WaitFor(t, 5*time.Second, func() bool { return len(ts.busConns()) == 1 })
 
 	// Others carry on.
 	publish(t, ts.Server, "after", nil)

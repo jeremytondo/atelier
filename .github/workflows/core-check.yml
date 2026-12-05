@@ -15,6 +15,7 @@ on:
       - mise.toml
       - mac/Sources/AtelierKit/Provider/provider-register.json
       - mac/Tests/Fixtures/**
+      - docs/operations.md
       - .github/workflows/core-check.yml
   push:
     branches: [main]
@@ -27,6 +28,7 @@ on:
       - mise.toml
       - mac/Sources/AtelierKit/Provider/provider-register.json
       - mac/Tests/Fixtures/**
+      - docs/operations.md
       - .github/workflows/core-check.yml
 
 permissions:

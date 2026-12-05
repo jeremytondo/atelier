@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/testutil"
 )
 
 // macFile reads a file of Atelier.app's in mac/, which its own tests read
@@ -108,7 +110,7 @@ func TestMacAppProvider(t *testing.T) {
 
 	// Quitting the app drops mac.* and its capability.
 	p.close()
-	waitFor(t, func() bool { return ts.waiting("mac") == -1 })
+	testutil.WaitFor(t, 5*time.Second, func() bool { return ts.waiting("mac") == -1 })
 	_, r = ts.serve.call(t, "server.status", struct{}{}, ownerHeader(owner))
 	if caps := result[Status](t, r).Capabilities; slices.Contains(caps, "mac") {
 		t.Errorf("capabilities = %v after the app quit, want no mac", caps)

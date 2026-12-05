@@ -498,6 +498,28 @@ func TestNotSupportedUntilDiscovered(t *testing.T) {
 	}
 }
 
+func TestReady(t *testing.T) {
+	h := newHarness(t)
+	h.waitEvent(fleet.TopicReady, func(json.RawMessage) bool { return true })
+	// fleet.* is live by the time fleet.ready is sent.
+	if hosts := h.status(); len(hosts) != 0 {
+		t.Errorf("fleet.status = %+v, want no peers", hosts)
+	}
+
+	// Only the first discovery publishes it.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	for {
+		ev, err := h.events.Next(ctx)
+		if err != nil {
+			break
+		}
+		if ev.Topic == fleet.TopicReady {
+			t.Fatal("fleet.ready was published again")
+		}
+	}
+}
+
 func TestCall(t *testing.T) {
 	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
 	h := newHarness(t, peerOf("ws1", ws1))

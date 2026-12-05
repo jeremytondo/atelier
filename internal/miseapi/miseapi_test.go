@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/client"
+	"github.com/jeremytondo/atelier/internal/command"
 	"github.com/jeremytondo/atelier/internal/miseapi"
 	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -60,7 +61,7 @@ type fakeMise struct {
 	calls    []string
 }
 
-func (f *fakeMise) runner(o *op.Op) miseapi.Runner { return fakeRunner{f, o} }
+func (f *fakeMise) runner(o *op.Op) command.Runner { return fakeRunner{f, o} }
 
 func (f *fakeMise) Calls() []string {
 	f.mu.Lock()

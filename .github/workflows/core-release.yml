@@ -1,6 +1,6 @@
 name: Core release
 
-# One workflow, one input, like Linux release. patch/minor/major cut a
+# One workflow, one input, like OS release. patch/minor/major cut a
 # production release: the next version is computed from the remote's core/
 # tags, the core is tested and built for Linux and macOS on amd64 and arm64,
 # the commit is tagged core/vX.Y.Z, and a GitHub Release carries the binaries.

@@ -44,14 +44,6 @@ const (
 	rereadTimeout = 2 * time.Minute
 )
 
-// Runner runs mise.
-type Runner interface {
-	// Run runs mise to change the tools, showing its output.
-	Run(ctx context.Context, name string, args ...string) error
-	// Output runs mise and returns what it prints, trimmed.
-	Output(ctx context.Context, name string, args ...string) (string, error)
-}
-
 // Config configures mise.*.
 type Config struct {
 	// Home is the user's home directory, where mise runs; it defaults to
@@ -64,7 +56,7 @@ type Config struct {
 	// Runner returns what runs mise, logging into o, which is nil when only
 	// reading. It defaults to running it, with op.Exec; tests replace it, so
 	// they never run mise.
-	Runner func(o *op.Op) Runner
+	Runner func(o *op.Op) command.Runner
 }
 
 // Tool is an outdated tool.
@@ -113,7 +105,7 @@ type service struct {
 	// dir is where mise runs, whose config it reads: the user's home
 	// directory, or "" when there's none, so mise runs where the server does.
 	dir    string
-	runner func(*op.Op) Runner
+	runner func(*op.Op) command.Runner
 	find   func() (string, error)
 	// probe checks that mise can be found.
 	probe *probe.Cached
@@ -150,7 +142,7 @@ func Register(srv *server.Server, cfg Config) {
 		}
 	}
 	if cfg.Runner == nil {
-		cfg.Runner = func(o *op.Op) Runner { return runner{o} }
+		cfg.Runner = func(o *op.Op) command.Runner { return op.Runner{Op: o} }
 	}
 	s := &service{ops: srv.Ops(), life: srv.Context(), dir: home, runner: cfg.Runner, find: cfg.Find, reads: map[string]*read{}}
 	s.probe = &probe.Cached{TTL: probeTTL, Timeout: probeTimeout, Life: s.life, Check: func(context.Context) bool {
@@ -282,7 +274,7 @@ func (s *service) status(ctx context.Context, p Params) ([]Tool, error) {
 }
 
 // outdated lists the outdated tools p asks about.
-func (s *service) outdated(ctx context.Context, r Runner, path string, p Params) ([]Tool, error) {
+func (s *service) outdated(ctx context.Context, r command.Runner, path string, p Params) ([]Tool, error) {
 	out, err := r.Output(ctx, path, mise.OutdatedArgs(s.dir, p.Bump, p.Tools)...)
 	if err != nil {
 		return nil, s.runErr(err)
@@ -364,16 +356,4 @@ func resultOf(before, after []Tool) Result {
 		}
 	}
 	return res
-}
-
-// runner runs mise: an upgrade in o, so its output streams as o's log
-// lines.
-type runner struct{ o *op.Op }
-
-func (r runner) Run(ctx context.Context, name string, args ...string) error {
-	return r.o.Exec(ctx, name, args...)
-}
-
-func (runner) Output(ctx context.Context, name string, args ...string) (string, error) {
-	return command.Output(ctx, name, args...)
 }

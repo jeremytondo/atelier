@@ -18,18 +18,10 @@ type Bootc struct {
 	// Runner, when set, runs the commands instead of Streams and
 	// command.Output, for a caller such as the server, whose commands log
 	// into an op.
-	Runner Runner
+	Runner command.Runner
 	// NoPrompt runs sudo with -n, so it fails rather than asks for a
 	// password, for a caller with no one to ask.
 	NoPrompt bool
-}
-
-// Runner runs bootc's commands, each a sudo command line.
-type Runner interface {
-	// Run runs a command that changes the machine, showing its progress.
-	Run(ctx context.Context, name string, args ...string) error
-	// Output runs a command and returns what it prints, trimmed.
-	Output(ctx context.Context, name string, args ...string) (string, error)
 }
 
 // Host is what `bootc status --json` reports.
@@ -48,7 +40,7 @@ type Host struct {
 	} `json:"status"`
 }
 
-// ImageRef names an image, such as ghcr.io/jeremytondo/atelier-linux:stable.
+// ImageRef names an image, such as ghcr.io/jeremytondo/atelier-os:stable.
 type ImageRef struct {
 	Image string `json:"image"`
 }

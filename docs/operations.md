@@ -51,7 +51,7 @@ It never touches `:443` (T3 Code) or `:7297` (Rex). `--no-serve` skips this step
   sudo loginctl enable-linger $USER
   ```
 
-  `atelier setup` already does this on Atelier for Linux.
+  `atelier setup` already does this on Atelier OS.
 
 ## Managing it
 
@@ -67,12 +67,12 @@ These commands manage the machine they run on, so `-H` doesn't apply. `start`, `
 
 ## OS updates over the API
 
-On Atelier for Linux, the server serves `os.*` (`os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`), the API's `atelier os`; the `os` capability is absent on macOS and on machines without the Atelier for Linux image and `bootc`. Changes run as ops: `os.update`, `os.switch` and `os.rollback` reboot only when called with `"reboot": true`, and `os.reboot` always reboots.
+On Atelier OS, the server serves `os.*` (`os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`), the API's `atelier os`; the `os` capability is absent on macOS and on machines without the Atelier OS image and `bootc`. Changes run as ops: `os.update`, `os.switch` and `os.rollback` reboot only when called with `"reboot": true`, and `os.reboot` always reboots.
 
 bootc needs root. The server can't answer a password prompt, so it runs `sudo -n`, and where sudo would ask for a password, `os.*` fails with `refused` (5). Let the server's user run exactly the commands `os.*` runs, and nothing else, without a password, once, with `sudo visudo -f /etc/sudoers.d/atelier-os`, as one line:
 
 ```
-<user> ALL=(root) NOPASSWD: /usr/bin/bootc status --json, /usr/bin/bootc upgrade --download-only, /usr/bin/bootc upgrade --from-downloaded, /usr/bin/bootc upgrade --from-downloaded --apply, /usr/bin/bootc rollback, /usr/bin/bootc rollback --apply, /usr/bin/systemctl reboot, /usr/bin/bootc ^switch --download-only ghcr\.io/jeremytondo/atelier-linux:(stable|dev|v[0-9]+\.[0-9]+\.[0-9]+)$
+<user> ALL=(root) NOPASSWD: /usr/bin/bootc status --json, /usr/bin/bootc upgrade --download-only, /usr/bin/bootc upgrade --from-downloaded, /usr/bin/bootc upgrade --from-downloaded --apply, /usr/bin/bootc rollback, /usr/bin/bootc rollback --apply, /usr/bin/systemctl reboot, /usr/bin/bootc ^switch --download-only ghcr\.io/jeremytondo/atelier-os:(stable|dev|v[0-9]+\.[0-9]+\.[0-9]+)$
 ```
 
 The last rule is a regular expression, which needs sudo 1.9.10 or later, for the channels `os.switch` takes. Or run the server as root. `atelier os` itself still asks for sudo's password as usual.
@@ -157,7 +157,7 @@ atelier api call t3.threads '{"active_only":true}'
 
 `atelier server run` follows the tailnet's other Atelier servers for `fleet.*` (`--fleet=false` turns it off). Every 30 seconds it reads `tailscale status --json` and follows the online Linux and macOS peers owned by the same tailnet user as this machine, leaving out tagged machines and machines shared in from other tailnets. It keeps one `/ws` connection to each peer's `serve.sock`, at `https://<peer>.<tailnet>.ts.net:8443`: it hydrates the peer's snapshot with `server.status` and `host.status`, follows its `host.*`, `op.event`, `os.*`, `mise.*`, `service.*`, `rex.*` and `t3.*` events (not its ops' `op.log` lines), and checks it with `server.status` every 30 seconds, publishing a change to its capabilities or `api_revision` as `fleet.peer.updated`. A lost peer is marked `unreachable`, with `last_error`, and retried with exponential backoff up to a minute apart; a peer that comes back with a new `instance_id` is announced as `fleet.peer.restarted`. Peers' `fleet.*` events are never followed, so servers that follow each other can't echo them.
 
-There's no separate peer authentication: Tailscale Serve on the peer stamps each request with this machine's owner login, which is the peer's owner too, so the peer's `tailscale_owner` admission lets it in. `fleet` is live once `tailscale status` has answered; on a machine without Tailscale, `fleet.*` fails with `not_supported` (4).
+There's no separate peer authentication: Tailscale Serve on the peer stamps each request with this machine's owner login, which is the peer's owner too, so the peer's `tailscale_owner` admission lets it in. `fleet` is live once `tailscale status` has answered, and the server then publishes `fleet.ready`, once, so a client that found `fleet.*` unavailable knows to ask again; on a machine without Tailscale, `fleet.*` fails with `not_supported` (4).
 
 `fleet.call` forwards any method to a peer, but only for local callers on `server.sock`: over `serve.sock` it's `refused` (5), so a peer can't relay calls through this server to the rest of the fleet, and it never forwards `fleet.call` itself.
 
@@ -173,7 +173,7 @@ atelier fleet call ws1 host.status
 
 A local client, such as `Atelier.app`, can offer its own namespace of methods (`mac.*`) by calling `provider.register` over `server.sock`'s `GET /ws`; `atelier api describe provider.register` has the registration's shape, its limits and its errors. Registering is local-only: over `serve.sock` it's `refused` (5), and over `POST /rpc` it's `not_supported` (4). While the provider is connected, its methods are in `help.all`, `/api/help` and `/llms.txt`, gated by a capability named after the namespace, which `server.status` lists; when it unregisters or disconnects they go. The server publishes `provider.registered` and `provider.unregistered` events, and logs both.
 
-**Trust boundary.** Only registering is local. A provided method is called like any other, from either socket with its usual admission, so any device the tailnet owner admits can call it over Tailscale. The server forwards the method and params but not who called, so a provider must treat every forwarded call as reachable from the whole tailnet. For `mac.*` that means reading window titles, apps and Spaces, launching apps, switching focus and Spaces, and posting notifications on the Mac.
+**Trust boundary.** Only registering is local; any device the tailnet owner admits can call a provided method. See [the trust model](architecture.md#wire-examples).
 
 On a Mac, `Atelier.app` is that provider: while it runs and is connected to the server, `mac` is in `atelier status --json`'s `capabilities`. [`mac/README.md`](../mac/README.md#the-mac-provider) has the methods, the notification permission, and the app's logs. To check it from a peer:
 
