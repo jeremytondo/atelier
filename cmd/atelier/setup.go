@@ -50,7 +50,7 @@ func newSetupCmd() *cobra.Command {
 		Use:   "setup [--dotfiles OWNER/REPO] [--token-stdin]",
 		Short: "Set up this machine for its user",
 		Long: `Sets up this machine for its user: a GitHub login, then the owner's dotfiles,
-which bring the tools and everything else. On Atelier for Linux, the
+which bring the tools and everything else. On Atelier OS, the
 atelier-setup bootstrap installs mise, gh and atelier, then runs this. On bare
 metal, setup also joins the machine to the tailnet. VMs stay off it. Atelier
 for Linux machines take the workstation role, the dotfiles' workstation module.
@@ -193,7 +193,7 @@ func runSetup(cmd *cobra.Command, flags setupFlags) error {
 	return nil
 }
 
-// role is the machine's role. Atelier for Linux is headless, so it's always a
+// role is the machine's role. Atelier OS is headless, so it's always a
 // workstation. Elsewhere, the owner chooses.
 func role(atelierLinux bool) string {
 	if atelierLinux {
