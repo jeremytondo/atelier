@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -56,6 +57,15 @@ func oneLine(t *testing.T, out string, v any) {
 	}
 }
 
+// testRole is the role a test server reports: the test probes say it is no
+// VM, so it is a workstation on Linux and a mac on macOS.
+func testRole() string {
+	if runtime.GOOS == "darwin" {
+		return "mac"
+	}
+	return "workstation"
+}
+
 func TestHostFlagAnywhere(t *testing.T) {
 	ts := startServer(t)
 	for name, tt := range map[string]struct {
@@ -81,7 +91,7 @@ func TestHostFlagAnywhere(t *testing.T) {
 			}
 			var w server.Whoami
 			oneLine(t, stdout, &w)
-			if w.Host != "ws1" || w.Role != "workstation" || w.HostID == "" || w.You.Admission != server.PeerCredentials {
+			if w.Host != "ws1" || w.Role != testRole() || w.HostID == "" || w.You.Admission != server.PeerCredentials {
 				t.Errorf("whoami = %+v", w)
 			}
 		})
@@ -103,7 +113,7 @@ func TestStatusAndWhoamiForHumans(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("whoami: exit %d: %s", code, stderr)
 	}
-	for _, want := range []string{"Host          ws1\n", "Role          workstation\n"} {
+	for _, want := range []string{"Host          ws1\n", "Role          " + testRole() + "\n"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("whoami doesn't say %q:\n%s", want, stdout)
 		}
