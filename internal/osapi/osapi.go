@@ -1,4 +1,4 @@
-// Package osapi serves os.*: an Atelier for Linux machine's system, which
+// Package osapi serves os.*: an Atelier OS machine's system, which
 // bootc runs, over the API. os.status reads it; os.update, os.switch,
 // os.rollback and os.reboot change it as ops, through the same
 // linux.Machine that runs atelier os.
@@ -39,7 +39,7 @@ const stateTimeout = time.Minute
 // Config configures os.*.
 type Config struct {
 	// Available reports whether the machine can serve os.*. It's asked once,
-	// and defaults to checking for Atelier for Linux and bootc.
+	// and defaults to checking for Atelier OS and bootc.
 	Available func() bool
 	// Runner returns what runs bootc's commands, logging into o, which is
 	// nil when only reading the machine's state. It defaults to running them,
@@ -47,7 +47,7 @@ type Config struct {
 	Runner func(o *op.Op) command.Runner
 }
 
-// available reports whether this machine runs Atelier for Linux with bootc
+// available reports whether this machine runs Atelier OS with bootc
 // on its PATH.
 func available() bool {
 	if runtime.GOOS != "linux" {
@@ -234,8 +234,8 @@ func (s *service) register(reg *rpc.Registry) {
 }
 
 // sudoRules are the sudoers command specs for exactly the commands os.*
-// runs with sudo -n, as `bootc`'s and `systemctl`'s paths on Atelier for
-// Linux. The last is a regular expression (sudo 1.9.10 or later) for the
+// runs with sudo -n, as `bootc`'s and `systemctl`'s paths on Atelier OS.
+// The last is a regular expression (sudo 1.9.10 or later) for the
 // channels os.switch takes.
 var sudoRules = []string{
 	"/usr/bin/bootc status --json",

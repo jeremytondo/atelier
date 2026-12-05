@@ -139,7 +139,7 @@ type Status struct {
 	VM             bool            `json:"vm" doc:"Whether the machine is a virtual machine."`
 	Role           string          `json:"role" doc:"workstation, vm or mac."`
 	AtelierVersion string          `json:"atelier_version"`
-	OSImageVersion string          `json:"os_image_version,omitempty" doc:"The Atelier Linux image version, on a machine that runs one."`
+	OSImageVersion string          `json:"os_image_version,omitempty" doc:"The Atelier OS image version, on a machine that runs one."`
 	Tailscale      TailscaleStatus `json:"tailscale"`
 }
 

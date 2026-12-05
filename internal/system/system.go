@@ -14,8 +14,10 @@ import (
 // os-release(5) reads them.
 var osRelease = []string{"/etc/os-release", "/usr/lib/os-release"}
 
-// AtelierLinux returns the version of the Atelier Linux image the machine runs,
-// vX.Y.Z or dev-<commit>, and false on any other system.
+// AtelierLinux returns the version of the Atelier OS image the machine runs,
+// vX.Y.Z or dev-<commit>, and false on any other system. It also recognizes
+// the legacy atelier-linux IMAGE_ID so existing machines keep working until they
+// switch to atelier-os.
 func AtelierLinux() (string, bool) {
 	for _, path := range osRelease {
 		file, err := os.Open(path)
@@ -29,7 +31,7 @@ func AtelierLinux() (string, bool) {
 }
 
 func atelierLinux(fields map[string]string) (string, bool) {
-	if fields["IMAGE_ID"] != "atelier-linux" {
+	if fields["IMAGE_ID"] != "atelier-os" && fields["IMAGE_ID"] != "atelier-linux" {
 		return "", false
 	}
 	return fields["IMAGE_VERSION"], true

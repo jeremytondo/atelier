@@ -59,11 +59,11 @@ type Options struct {
 	Token      string
 	// Interactive means there's someone at a terminal to ask.
 	Interactive bool
-	// Tailnet means the machine joins the tailnet: Atelier for Linux on bare
+	// Tailnet means the machine joins the tailnet: Atelier OS on bare
 	// metal does, and VMs don't.
 	Tailnet bool
 	// Role is the machine's role, the dotfiles' module it loads: workstation
-	// on Atelier for Linux, which is always headless. When it's empty, setup
+	// on Atelier OS, which is always headless. When it's empty, setup
 	// leaves the choice to the owner.
 	Role string
 	// MacOS means the machine is a Mac. It needs Apple's Command Line Tools
@@ -123,7 +123,7 @@ func Run(ctx context.Context, opts Options, ui UI) error {
 	}
 
 	if opts.MisePath == "" {
-		return errors.New("mise isn't installed; atelier-setup on Atelier for Linux, or install.sh on a Mac, installs it")
+		return errors.New("mise isn't installed; atelier-setup on Atelier OS, or install.sh on a Mac, installs it")
 	}
 	if err := os.MkdirAll(state, 0o755); err != nil {
 		return err

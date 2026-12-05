@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs Atelier for Linux the way a bare-metal machine does, in qemu, then
+# Installs Atelier OS the way a bare-metal machine does, in qemu, then
 # boots the installed disk and checks it over SSH. scripts/installer builds an
 # installer ISO with a complete kickstart from scripts/kickstart, and the
 # machine boots it under UEFI with nothing else attached, installs :stable
@@ -15,7 +15,7 @@ set -euo pipefail
 port=${INSTALL_TEST_SSH_PORT:-2223}
 ovmf_code=${OVMF_CODE:-/usr/share/edk2/x64/OVMF_CODE.4m.fd}
 ovmf_vars=${OVMF_VARS:-/usr/share/edk2/x64/OVMF_VARS.4m.fd}
-stable=ghcr.io/jeremytondo/atelier-linux:stable
+stable=ghcr.io/jeremytondo/atelier-os:stable
 user=tester
 hostname=install-test
 password=install-test
@@ -102,7 +102,7 @@ bootc=$(vm_sudo bootc status --json)
 check "bootc tracks :stable" "$(jq -r .spec.image.image <<<"$bootc")" "$stable"
 echo "      booted $(jq -r .status.booted.image.version <<<"$bootc") $(jq -r .status.booted.image.imageDigest <<<"$bootc")"
 check "bootc can check :stable for updates" "$(vm_sudo 'bootc upgrade --check >/dev/null 2>&1 && echo yes || echo no')" yes
-check "IMAGE_ID" "$(vm 'grep -h ^IMAGE_ID= /etc/os-release /usr/lib/os-release | head -1')" IMAGE_ID=atelier-linux
+check "IMAGE_ID" "$(vm 'grep -h ^IMAGE_ID= /etc/os-release /usr/lib/os-release | head -1')" IMAGE_ID=atelier-os
 
 check "root filesystem" "$(vm findmnt -no FSTYPE /sysroot)" xfs
 check "/boot is its own XFS partition" "$(vm findmnt -no FSTYPE /boot)" xfs

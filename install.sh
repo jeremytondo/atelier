@@ -21,9 +21,9 @@
 main() {
     set -eu
 
-    # Atelier's Linux machines run Atelier for Linux, which sets itself up.
+    # Atelier's Linux machines run Atelier OS, which sets itself up.
     if [ "$(uname -s)" != Darwin ]; then
-        echo "Atelier's installer sets up a Mac. On Linux, install Atelier for Linux, which sets itself up at first login." >&2
+        echo "Atelier's installer sets up a Mac. On Linux, install Atelier OS, which sets itself up at first login." >&2
         exit 1
     fi
     if [ "$(id -u)" = 0 ]; then
@@ -33,7 +33,7 @@ main() {
 
     mise=$HOME/.local/bin/mise
     # The core is released from the Atelier repository with core/vX.Y.Z
-    # tags, beside the Linux image's linux/vX.Y.Z. mise holds back releases
+    # tags, beside the OS image's os/vX.Y.Z. mise holds back releases
     # younger than a day unless told not to, and lists GitHub releases from
     # its mise-versions cache, which refreshes on a schedule. Asking GitHub
     # directly, without either, gets a new machine the newest core, even one
