@@ -228,7 +228,7 @@ The API is symmetric across Mac and Linux: no PTY scraping, no 30s timeouts, no 
 | -- | -- |
 | `cmd/atelier/` | **CLI and server entry point.** Thin Cobra CLI (`-H/--host`, `api`, `whoami`, `server`, `skill`) and a single Go binary for Mac and Linux. |
 | `internal/` | **Engine, RPC registry, server, and integrations.** `rpc` (schemas and validation), `server`, `client`, `op`, `host`, `fleet`, the namespaces' `osapi`, `miseapi`, `serviceapi`, `rexapi` and `t3api`, `service`, `setup`, `linux`, and `integrations/` (`bootc`, `mise`, `tailscale`, `rex`, `t3`, …); see the [README's layout](../README.md#layout). |
-| `os/` | **Fedora bootc Linux OS image** for workstations and VMs. Bootstraps `mise` and `atelier`. The image remains `ghcr.io/jeremytondo/atelier-linux`. |
+| `os/` | **Fedora bootc Linux OS image** (`Atelier OS`) for workstations and VMs. Bootstraps `mise` and `atelier`. Published at `ghcr.io/jeremytondo/atelier-os`. |
 | `mac/` | **Native `Atelier.app`.** Optional macOS client for Spaces, ordered windows, Quick Apps, the leader HUD, and notifications. Registers `mac.*`. |
 
 ## 5. Phase 1 foundation scope

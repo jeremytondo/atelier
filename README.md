@@ -7,7 +7,7 @@ This repository holds Atelier's parts. Each part has its own release workflow.
 | Part | Where | What it is |
 | -- | -- | -- |
 | The Atelier core | The repository root ([below](#the-atelier-core)) | The logic that connects the parts, used through the `atelier` command |
-| Atelier for Linux | [`os/`](os/README.md) | The image-based Linux system for workstations and VMs, built on Fedora bootc |
+| Atelier OS | [`os/`](os/README.md) | The image-based Linux system for workstations and VMs, built on Fedora bootc |
 | Atelier for Mac | [`mac/`](mac/README.md) | `Atelier.app`, the native keyboard-driven workspace for macOS, which offers the Mac's native actions to the rest of Atelier as `mac.*` |
 
 To set up a new Mac, see [Setting up a Mac](#setting-up-a-mac). The architecture Atelier is growing into is described in [docs/architecture.md](docs/architecture.md).
@@ -19,8 +19,8 @@ Dotfiles stay in their own private repository, since they're personal settings r
 Tasks are run with [mise](https://mise.jdx.dev) from anywhere in the repository, and are named after their part. Run `mise tasks` to list them.
 
 ```sh
+mise run core:test
 mise run os:build
-mise run go:test
 mise run mac:test
 ```
 
@@ -32,12 +32,12 @@ The Atelier core is the part of Atelier that holds its logic and connects the ot
 
 So far it does these things:
 
-- `atelier setup` sets up a machine for its user: a GitHub login, then the owner's dotfiles. A Linux machine with no SSH keys gets the GitHub account's, bare-metal machines join the tailnet, and Atelier for Linux machines take the `workstation` role. A Mac first installs Apple's Command Line Tools, for git. On Atelier for Linux, the image's `atelier-setup` bootstrap installs the core and runs it on first login. See [Setting up a new machine](os/README.md#setting-up-a-new-machine). On a Mac, `install.sh` does the same. See [Setting up a Mac](#setting-up-a-mac).
-- `atelier os` shows and manages an Atelier for Linux machine's system through bootc: `update`, `channel` and `rollback`, each asking before it reboots. See [Updating a machine](os/README.md#updating-a-machine).
-- `atelier version` prints the versions of the parts of Atelier on the machine: the core, and on Atelier for Linux, the image.
+- `atelier setup` sets up a machine for its user: a GitHub login, then the owner's dotfiles. A Linux machine with no SSH keys gets the GitHub account's, bare-metal machines join the tailnet, and Atelier OS machines take the `workstation` role. A Mac first installs Apple's Command Line Tools, for git. On Atelier OS, the image's `atelier-setup` bootstrap installs the core and runs it on first login. See [Setting up a new machine](os/README.md#setting-up-a-new-machine). On a Mac, `install.sh` does the same. See [Setting up a Mac](#setting-up-a-mac).
+- `atelier os` shows and manages an Atelier OS machine's system through bootc: `update`, `channel` and `rollback`, each asking before it reboots. See [Updating a machine](os/README.md#updating-a-machine).
+- `atelier version` prints the versions of the parts of Atelier on the machine: the core, and on Atelier OS, the image.
 - `atelier server run` runs the Atelier server, which serves the API on this machine; `atelier server install` runs it as the user's service (systemd on Linux, launchd on macOS) and exposes it to the tailnet through Tailscale Serve on `:8443`, and `status`, `start`, `stop`, `logs` and `uninstall` manage it. See [Running the Atelier server](docs/operations.md), which also has the cross-host smoke check, `atelier -H <peer> whoami --json`.
 - `atelier status`, `whoami`, `api list|describe|call` and `events` talk to a server's API: this machine's, or a tailnet peer's with `-H`. `atelier skill setup|status|show` installs the guide agents use to drive them.
-- `atelier op list|get|logs|cancel|wait` follows the long-running ops a server runs, such as the API's `os.*` (`os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`), which change an Atelier for Linux machine through bootc; `op wait --for` waits with a deterministic exit code. See [OS updates over the API](docs/operations.md#os-updates-over-the-api).
+- `atelier op list|get|logs|cancel|wait` follows the long-running ops a server runs, such as the API's `os.*` (`os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`), which change an Atelier OS machine through bootc; `op wait --for` waits with a deterministic exit code. See [OS updates over the API](docs/operations.md#os-updates-over-the-api).
 - `atelier fleet list|status|call` sees the tailnet's other Atelier servers through this one, from a warm cache, and forwards calls to them. See [Fleet](docs/operations.md#fleet).
 - `atelier service list|restart|logs` manages the user services Atelier manages, `atelier`, `rex` and `t3`, through systemd or launchd, over the API's `service.*`.
 - The API also serves `mise.*` (outdated tools, and upgrades as ops), `rex.*` (Rex's sessions and their OSC 7501 agent status, and focusing them) and `t3.*` (T3 Code's projects and threads, read-only). See [Tools, services, Rex and T3 Code over the API](docs/operations.md#tools-services-rex-and-t3-code-over-the-api), and `atelier api describe <method>`.
@@ -85,7 +85,7 @@ Unlike on Linux, setup adds no SSH keys to `~/.ssh/authorized_keys`, since a Mac
 | `internal/client` | Calling a server's API, on this machine or a tailnet peer |
 | `internal/host` | The machine the server runs on: its `host_id` and `host.status` |
 | `internal/op` | Long-running jobs as ops: `op.*`, their progress and log lines |
-| `internal/osapi` | `os.*`: an Atelier for Linux machine's system, over the API |
+| `internal/osapi` | `os.*`: an Atelier OS machine's system, over the API |
 | `internal/miseapi` | `mise.*`: the tools mise manages, over the API |
 | `internal/serviceapi` | `service.*`: the user services Atelier manages (`atelier`, `rex`, `t3`), over the API |
 | `internal/rexapi` | `rex.*`: Rex's sessions, windows and blocks, over the API |
@@ -96,7 +96,7 @@ Unlike on Linux, setup adds no SSH keys to `~/.ssh/authorized_keys`, since a Mac
 | `internal/socket` | Where the server's sockets live |
 | `internal/service` | Running the server as a systemd or launchd service, and its Tailscale Serve mapping |
 | `internal/setup` | Setting up a machine, step by step |
-| `internal/linux` | An Atelier for Linux machine's system: its versions, updates, channel and rollback |
+| `internal/linux` | An Atelier OS machine's system: its versions, updates, channel and rollback |
 | `internal/integrations/` | The programs and services the core drives: `mise`, `gh`, `bootc`, `tailscale`, `rex` (Rex's control API), `t3` (T3 Code's local server), `xcode` (Apple's Command Line Tools), and GitHub's device login (`github`) |
 | `internal/command` | Running external programs |
 | `internal/system` | The machine the core runs on |
@@ -112,17 +112,17 @@ Run from anywhere in the repository:
 
 | Command | Result |
 | -- | -- |
-| `mise run go:build` | Builds `bin/atelier`. |
-| `mise run go:test` | Checks `gofmt`, then runs `go vet` and the tests, with the race detector. |
-| `mise run go:release:patch` | Cuts the next patch release from `main`. |
-| `mise run go:release:minor` | Cuts the next minor release. |
-| `mise run go:release:major` | Cuts the next major release. |
+| `mise run core:build` | Builds `bin/atelier`. |
+| `mise run core:test` | Checks `gofmt`, then runs `go vet` and the tests, with the race detector. |
+| `mise run core:release:patch` | Cuts the next patch release from `main`. |
+| `mise run core:release:minor` | Cuts the next minor release. |
+| `mise run core:release:major` | Cuts the next major release. |
 
-The `Go check` workflow runs the tests and the build on pull requests that touch the core.
+The `Core check` workflow runs the tests and the build on pull requests that touch the core.
 
 ### Core releases
 
-Releases are cut by the `Go release` workflow, which the `go:release:*` tasks dispatch. A release does the following:
+Releases are cut by the `Core release` workflow, which the `core:release:*` tasks dispatch. A release does the following:
 
 1. It runs the tests.
 2. It computes the next version from the repository's `core/vX.Y.Z` tags. The first release is `core/v0.1.0`.
@@ -134,4 +134,4 @@ Git tags carry `core/v`, the release tag prefix (kept from the old layout), beca
 
 Tags and releases are never moved, edited or deleted. If a run fails, re-run it: it resumes the same version rather than skipping to the next one.
 
-mise reads only the newest 100 releases of the repository. With weekly Linux releases, `latest` would stop finding the core only after about two years without a core release. Pinned versions always work.
+mise reads only the newest 100 releases of the repository. With weekly OS releases, `latest` would stop finding the core only after about two years without a core release. Pinned versions always work.

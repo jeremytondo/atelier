@@ -40,7 +40,7 @@ type Host struct {
 	} `json:"status"`
 }
 
-// ImageRef names an image, such as ghcr.io/jeremytondo/atelier-linux:stable.
+// ImageRef names an image, such as ghcr.io/jeremytondo/atelier-os:stable.
 type ImageRef struct {
 	Image string `json:"image"`
 }

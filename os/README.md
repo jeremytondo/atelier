@@ -1,10 +1,10 @@
-# Atelier for Linux
+# Atelier OS
 
-Atelier for Linux is a personal, headless, image-based Linux system for workstations and VMs, built on [Fedora bootc](https://docs.fedoraproject.org/en-US/bootc/). Machines run a released image, download new versions in the background, apply them when the developer chooses, and can roll back.
+Atelier OS is a personal, headless, image-based Linux system for workstations and VMs, built on [Fedora bootc](https://docs.fedoraproject.org/en-US/bootc/). Machines run a released image, download new versions in the background, apply them when the developer chooses, and can roll back.
 
 The image carries only the system. Development tools, mise itself, the [Atelier core](../README.md#the-atelier-core) and dotfiles live in the user's mise-managed environment. The one exception is a C toolchain, which mise can't provide. Machine details such as the hostname, user account and SSH keys come from provisioning: cloud-init on VMs, and the installer's questions on bare metal (see [Installing on bare metal](#installing-on-bare-metal)).
 
-The image is public at `ghcr.io/jeremytondo/atelier-linux`. It must never contain secrets, user accounts, SSH keys or hostnames.
+The image is public at `ghcr.io/jeremytondo/atelier-os`. It must never contain secrets, user accounts, SSH keys or hostnames.
 
 ## What's in the image
 
@@ -28,15 +28,15 @@ Check which version a machine runs with `atelier version`, which also shows the 
 
 ```console
 $ atelier version
-Atelier Core   v0.1.0
-Atelier Linux  v0.2.1
+Atelier Core  v0.1.0
+Atelier OS    v0.2.1
 ```
 
 Production images report `vX.Y.Z`. `dev` images report `dev-<commit>`. `atelier os` and `bootc status` show it too, and `grep IMAGE_VERSION /etc/os-release` works before setup has installed the core.
 
 ## Releases
 
-Releases are cut by one GitHub Actions workflow, `Linux release`, dispatched from mise:
+Releases are cut by one GitHub Actions workflow, `OS release`, dispatched from mise:
 
 | Command | Result |
 | -- | -- |
@@ -48,25 +48,25 @@ Releases are cut by one GitHub Actions workflow, `Linux release`, dispatched fro
 
 A production release does the following:
 
-1. It computes the next version from the repository's `linux/vX.Y.Z` tags.
+1. It computes the next version from the repository's `os/vX.Y.Z` tags.
 2. It builds the image from that commit.
 3. It builds a qcow2 disk image from it with [image-builder](https://github.com/osbuild/image-builder). It's built from a local `:stable` tag, so machines created from it track `:stable`. The file isn't wrapped in `.xz` or similar, so Proxmox can import it directly. Like Fedora's cloud images, it's compressed inside the qcow2 format.
 4. It checks the qcow2 against GitHub's 2 GiB release-asset limit. Over the limit, the run fails before anything is published. From 90% of the limit, it warns. The run summary shows the size either way.
-5. It tags the commit `linux/vX.Y.Z` and pushes the image as `:vX.Y.Z`.
+5. It tags the commit `os/vX.Y.Z` and pushes the image as `:vX.Y.Z`.
 6. It moves `:stable` to the new image.
 7. It creates a GitHub Release with the qcow2 and its sha256 checksum.
 
 `dev` builds produce no qcow2, git tag or GitHub Release.
 
-Git tags carry the `linux/` prefix because each part of Atelier is released separately. Image tags and the version a machine reports don't, so they read `vX.Y.Z`.
+Git tags carry the `os/` prefix because each part of Atelier is released separately. Image tags and the version a machine reports don't, so they read `vX.Y.Z`.
 
-Up to v0.1.7, this image was called AtelierOS. Those releases are `ghcr.io/jeremytondo/atelieros` and the plain `vX.Y.Z` git tags, and they're kept as they were. `linux/v0.2.0` is the first release under the new name.
+Up to v0.1.7, this image was called AtelierOS (`ghcr.io/jeremytondo/atelieros`, plain `vX.Y.Z` tags); from v0.2.0 to v0.2.10 it was Atelier for Linux (`ghcr.io/jeremytondo/atelier-linux`, `linux/vX.Y.Z` tags). Those earlier releases stay as they were, and `os/v*` continues the version chain from there.
 
 A production release rebuilds the image from its commit rather than retagging `:dev`, so it may include Fedora updates newer than the last `dev` build.
 
 Production tags, images and releases are never moved, edited or deleted. If a production run fails, re-run it: it resumes the same version rather than skipping to the next one.
 
-Every Monday the workflow cuts a patch release from `main`, so Fedora's updates reach `:stable` without anyone remembering. GitHub disables scheduled workflows after 60 days without repository activity. If the weekly releases stop, re-enable `Linux release` in the Actions tab.
+Every Monday the workflow cuts a patch release from `main`, so Fedora's updates reach `:stable` without anyone remembering. GitHub disables scheduled workflows after 60 days without repository activity. If the weekly releases stop, re-enable `OS release` in the Actions tab.
 
 To check the image locally before releasing, run `mise run os:build`. It builds with podman or docker and runs `bootc container lint`.
 
@@ -82,10 +82,10 @@ The VM's user then has the host's user name, since the dotfiles declare their ow
 
 ## Installing on bare metal
 
-Each release includes an installer ISO, `atelier-linux-installer-vX.Y.Z.iso`. It's Fedora's netinstall ISO with a short kickstart built in. The kickstart only names the image, so Fedora's installer, Anaconda, installs Atelier for Linux and asks for everything else on its usual screens. Its screens say Fedora 44, since it's Fedora's installer.
+Each release includes an installer ISO, `atelier-os-installer-vX.Y.Z.iso`. It's Fedora's netinstall ISO with a short kickstart built in. The kickstart only names the image, so Fedora's installer, Anaconda, installs Atelier OS and asks for everything else on its usual screens. Its screens say Fedora 44, since it's Fedora's installer.
 
 1. Download the installer from the latest release. Write it to a USB stick, or attach it as virtual media through the machine's remote management.
-2. Connect the machine to a wired network, and boot the installer with UEFI. After 10 seconds it starts **Install Atelier for Linux** on its own.
+2. Connect the machine to a wired network, and boot the installer with UEFI. After 10 seconds it starts **Install Atelier OS** on its own.
 3. Choose a language, then fill in the summary:
    - **Installation Destination:** choose the disk. Automatic partitioning makes an EFI partition, `/boot` and one XFS root, like the qcow2. A disk that's already in use needs **Free up space** to make room.
    - **User Creation:** your user and password. Leave it an administrator, so it can use sudo.
@@ -148,7 +148,7 @@ The image's `atelier-setup` is a short bootstrap. It installs what setup needs, 
 6. It asks for the dotfiles repository, as `OWNER/REPO` or a URL, and checks that it exists. It suggests `<your login>/dotfiles` when there is one, so Enter accepts it. The answer is kept in `~/.local/state/atelier/dotfiles` in case setup has to start again.
 7. It turns on linger, so the dotfile history watcher runs without a login session.
 8. It sets the login shell to zsh.
-9. It chooses the machine's role, `workstation`, since Atelier for Linux is headless. The role is a mise module: `~/.config/mise/miserc.local.toml` gets `env = ["workstation"]`, so mise also loads the dotfiles' `config.workstation.toml`, if they have one. A machine that already has the file keeps its own choice. See [Roles](#roles).
+9. It chooses the machine's role, `workstation`, since Atelier OS is headless. The role is a mise module: `~/.config/mise/miserc.local.toml` gets `env = ["workstation"]`, so mise also loads the dotfiles' `config.workstation.toml`, if they have one. A machine that already has the file keeps its own choice. See [Roles](#roles).
 10. It adopts the dotfiles with `mise bootstrap --adopt <repo> --take-remote-all`, which also installs the tools they list. Where a starter file differs, such as Fedora's `~/.zshrc` or gh's `config.yml`, the dotfiles' version replaces it. On a machine that already adopted them, setup runs `mise bootstrap` instead.
 11. It records that setup is done, in `~/.local/state/atelier/setup-done`, and starts a zsh login shell.
 
@@ -176,7 +176,7 @@ A machine's role says how its owner uses it, and the dotfiles decide what each r
 
 | Role | Machine | Chosen by |
 | -- | -- | -- |
-| `workstation` | Headless, reached over SSH or through apps such as T3 Code. Every Atelier for Linux machine, and a headless Mac. | Setup, on Atelier for Linux. By hand elsewhere. |
+| `workstation` | Headless, reached over SSH or through apps such as T3 Code. Every Atelier OS machine, and a headless Mac. | Setup, on Atelier OS. By hand elsewhere. |
 | none | One used at its own screen, such as a laptop. It gets only the shared `config.toml`. | |
 
 To give a machine a role by hand, such as a Mac, write the file before adopting the dotfiles, or run `mise bootstrap` after:
@@ -270,7 +270,7 @@ atelier os channel stable
 | Apply the downloaded update | `sudo bootc upgrade --from-downloaded --apply` |
 | Download and apply an update | `sudo bootc upgrade --apply` |
 | Roll back | `sudo bootc rollback --apply` |
-| Switch channels | `sudo bootc switch --apply ghcr.io/jeremytondo/atelier-linux:<channel>` |
+| Switch channels | `sudo bootc switch --apply ghcr.io/jeremytondo/atelier-os:<channel>` |
 
 ## Adding a system package
 
@@ -311,4 +311,4 @@ Paths are from the repository root.
 | `os/scripts/kickstart` | Writes a complete kickstart for one machine, behind `mise run os:kickstart` |
 | `os/scripts/install-test` | The qemu install test behind `mise run os:install-test` |
 | `mise.toml` | The `os:` build, test, installer and release tasks |
-| `.github/workflows/linux-release.yml` | The release workflow and its weekly schedule |
+| `.github/workflows/os-release.yml` | The release workflow and its weekly schedule |

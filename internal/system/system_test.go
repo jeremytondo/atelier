@@ -13,10 +13,11 @@ func TestAtelierLinux(t *testing.T) {
 	}{
 		"a release": {`NAME="Fedora Linux"
 VERSION_ID=44
-IMAGE_ID=atelier-linux
+IMAGE_ID=atelier-os
 IMAGE_VERSION=v0.2.1
 `, "v0.2.1", true},
-		"a dev image":      {"IMAGE_ID=\"atelier-linux\"\nIMAGE_VERSION='dev-3cf5189a0b1c'\n", "dev-3cf5189a0b1c", true},
+		"a dev image":      {"IMAGE_ID=\"atelier-os\"\nIMAGE_VERSION='dev-3cf5189a0b1c'\n", "dev-3cf5189a0b1c", true},
+		"a legacy image":   {"IMAGE_ID=atelier-linux\nIMAGE_VERSION=v0.2.10\n", "v0.2.10", true},
 		"another system":   {"# comment\nNAME=\"Fedora Linux\"\nVERSION_ID=44\n", "", false},
 		"empty os-release": {"", "", false},
 	} {

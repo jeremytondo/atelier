@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Builds Atelier for Linux's installer ISO: Fedora's netinstall ISO with
+# Builds Atelier OS's installer ISO: Fedora's netinstall ISO with
 # os/installer/atelier.ks built in, and os/installer/updates added to
 # the installer. Fedora's installer, Anaconda, then installs
-# ghcr.io/jeremytondo/atelier-linux:stable, and asks for the disk, the user
+# ghcr.io/jeremytondo/atelier-os:stable, and asks for the disk, the user
 # and the rest on its usual screens.
 #
 # Usage: scripts/installer --output FILE [--kickstart FILE] [--fedora-iso FILE]
@@ -75,12 +75,12 @@ mkdir -p "$(dirname "$output")"
 output=$(realpath "$output")
 
 # The boot menu starts the install by default, without checking the media
-# first, and names Atelier for Linux.
+# first, and names Atelier OS.
 args=(
     -R 'set default="1"' 'set default="0"'
     -R 'set timeout=60' 'set timeout=10'
-    -R "Install Fedora $fedora" 'Install Atelier for Linux'
-    -R "install Fedora $fedora" 'install Atelier for Linux'
+    -R "Install Fedora $fedora" 'Install Atelier OS'
+    -R "install Fedora $fedora" 'install Atelier OS'
 )
 [ "$serial" = 1 ] && args+=(-c console=ttyS0)
 

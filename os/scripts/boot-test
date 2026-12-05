@@ -17,7 +17,7 @@ set -euo pipefail
 qcow2=$(realpath "${1:?usage: boot-test <qcow2>}")
 port=${BOOT_TEST_SSH_PORT:-2222}
 disk_size=20G
-stable=ghcr.io/jeremytondo/atelier-linux:stable
+stable=ghcr.io/jeremytondo/atelier-os:stable
 # The VM's user. Real setup adopts the dotfiles, which declare their owner's
 # account and group, so it runs as the host's user.
 user=tester
@@ -100,7 +100,7 @@ bootc=$(vm sudo bootc status --json)
 check "bootc tracks :stable" "$(jq -r .spec.image.image <<<"$bootc")" "$stable"
 # image-builder pulls the reference from the registry when it can't find it
 # locally, so check the disk holds the version it's named after.
-if [[ $qcow2 =~ atelier-linux-(.+)\.qcow2$ ]]; then
+if [[ $qcow2 =~ atelier-os-(.+)\.qcow2$ ]]; then
     check "booted version" "$(jq -r .status.booted.image.version <<<"$bootc")" "${BASH_REMATCH[1]}"
 fi
 echo "      booted $(jq -r .status.booted.image.imageDigest <<<"$bootc")"
@@ -169,14 +169,14 @@ if [ -n "${BOOT_TEST_DOTFILES-}" ]; then
     printf '%s\n' "$atelier" | sed 's/^/      /'
     core=$(awk '/^Atelier Core / {print $3}' <<<"$atelier")
     check "atelier version runs from the dotfiles' tools" "$([[ $core =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && echo ok)" ok
-    if [[ $qcow2 =~ atelier-linux-(.+)\.qcow2$ ]]; then
-        check "atelier version names the image" "$(awk '/^Atelier Linux / {print $3}' <<<"$atelier")" "${BASH_REMATCH[1]}"
+    if [[ $qcow2 =~ atelier-os-(.+)\.qcow2$ ]]; then
+        check "atelier version names the image" "$(awk '/^Atelier OS / {print $3}' <<<"$atelier")" "${BASH_REMATCH[1]}"
     fi
     # atelier os reads bootc's own status, through sudo.
     os=$(vm .local/bin/mise exec -- atelier os 2>/dev/null || true)
     printf '%s\n' "$os" | sed 's/^/      /'
     check "atelier os follows stable" "$(awk '$1 == "Channel" {print $2}' <<<"$os")" stable
-    if [[ $qcow2 =~ atelier-linux-(.+)\.qcow2$ ]]; then
+    if [[ $qcow2 =~ atelier-os-(.+)\.qcow2$ ]]; then
         check "atelier os names the booted version" "$(awk '$1 == "Booted" {print $2}' <<<"$os")" "${BASH_REMATCH[1]}"
     fi
 fi

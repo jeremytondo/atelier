@@ -17,7 +17,7 @@ import (
 func newOSCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "os",
-		Short: "Show and manage this machine's Atelier for Linux system",
+		Short: "Show and manage this machine's Atelier OS system",
 		Long: `Shows the version this machine runs, any downloaded update, the version a
 rollback returns to, and the channel the machine follows: stable, dev or a
 release it stays on.
@@ -117,10 +117,10 @@ func addRebootFlag(cmd *cobra.Command, reboot *bool) {
 	cmd.Flags().BoolVar(reboot, "reboot", false, "reboot into the change without asking")
 }
 
-// newMachine is the machine's system, when it runs Atelier for Linux.
+// newMachine is the machine's system, when it runs Atelier OS.
 func newMachine(cmd *cobra.Command, reboot bool) (linux.Machine, error) {
 	if _, ok := atelierLinux(); !ok {
-		return linux.Machine{}, errors.New("this machine doesn't run Atelier for Linux, so atelier os has nothing to manage")
+		return linux.Machine{}, errors.New("this machine doesn't run Atelier OS, so atelier os has nothing to manage")
 	}
 	stdin, stdout := cmd.InOrStdin(), cmd.OutOrStdout()
 	return linux.Machine{

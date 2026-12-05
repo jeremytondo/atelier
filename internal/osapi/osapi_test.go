@@ -32,9 +32,9 @@ func hostJSON(channel, booted, staged string, downloaded bool, rollback string) 
 		if version == "" {
 			return "null"
 		}
-		return fmt.Sprintf(`{"image":{"image":{"image":"ghcr.io/jeremytondo/atelier-linux:%s"},"version":%q,"imageDigest":"sha256:0123456789abcdef"},"downloadOnly":%v}`, channel, version, downloadOnly)
+		return fmt.Sprintf(`{"image":{"image":{"image":"ghcr.io/jeremytondo/atelier-os:%s"},"version":%q,"imageDigest":"sha256:0123456789abcdef"},"downloadOnly":%v}`, channel, version, downloadOnly)
 	}
-	return fmt.Sprintf(`{"spec":{"image":{"image":"ghcr.io/jeremytondo/atelier-linux:%s"}},"status":{"booted":%s,"staged":%s,"rollback":%s,"rollbackQueued":false}}`,
+	return fmt.Sprintf(`{"spec":{"image":{"image":"ghcr.io/jeremytondo/atelier-os:%s"}},"status":{"booted":%s,"staged":%s,"rollback":%s,"rollbackQueued":false}}`,
 		channel, entry(booted, false), entry(staged, downloaded), entry(rollback, false))
 }
 
@@ -316,7 +316,7 @@ func TestUpToDateNeverReboots(t *testing.T) {
 }
 
 func TestSwitchRollbackAndReboot(t *testing.T) {
-	const image = "ghcr.io/jeremytondo/atelier-linux"
+	const image = "ghcr.io/jeremytondo/atelier-os"
 	for _, tt := range []struct {
 		method, params string
 		steps          map[string]step
@@ -525,7 +525,7 @@ func TestRebootResult(t *testing.T) {
 			name: "switch to the rollback's release", method: "os.switch", params: `{"channel":"v0.9.1","reboot":true}`,
 			status: hostJSON("stable", "v0.9.2", "", false, "v0.9.1"),
 			steps: map[string]step{
-				"sudo -n bootc switch --download-only ghcr.io/jeremytondo/atelier-linux:v0.9.1": {then: hostJSON("stable", "v0.9.2", "v0.9.1", true, "v0.9.1")},
+				"sudo -n bootc switch --download-only ghcr.io/jeremytondo/atelier-os:v0.9.1": {then: hostJSON("stable", "v0.9.2", "v0.9.1", true, "v0.9.1")},
 				applyStaged + " --apply": {},
 			},
 			want: `{"channel":"stable","booted":"v0.9.2","staged":"v0.9.1","rollback":"v0.9.1","reboot_required":true,"rebooting":true}`,
@@ -638,7 +638,7 @@ func TestSudoRules(t *testing.T) {
 	}
 
 	// Every command a change runs, and the status read, is allowed.
-	const image = "ghcr.io/jeremytondo/atelier-linux"
+	const image = "ghcr.io/jeremytondo/atelier-os"
 	var ran []string
 	run := func(method, params string, fake *fakeBootc) {
 		c, _ := start(t, yes, fake)

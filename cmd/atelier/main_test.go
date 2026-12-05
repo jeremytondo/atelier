@@ -21,8 +21,8 @@ func TestVersion(t *testing.T) {
 		ok    bool
 		want  string
 	}{
-		"on Atelier Linux": {"v0.2.1", true, "Atelier Core   v1.2.3\nAtelier Linux  v0.2.1\n"},
-		"elsewhere":        {"", false, "Atelier Core  v1.2.3\n"},
+		"on Atelier OS": {"v0.2.1", true, "Atelier Core  v1.2.3\nAtelier OS    v0.2.1\n"},
+		"elsewhere":     {"", false, "Atelier Core  v1.2.3\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			atelierLinux = func() (string, bool) { return tt.image, tt.ok }
