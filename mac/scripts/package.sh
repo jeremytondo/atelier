@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Build the Atelier.app that ships: a Release build with the `atelier-mac` command
-# inside it, signed with Developer ID, notarized, stapled, and zipped into
-# mac/dist/. App, command, and dist/release.json must name the same build, or
-# nothing is produced. Publishing is another step; this uploads nothing.
+# Build the Atelier.app that ships: a Release build with the `atelier-mac` and
+# Go `atelier` commands inside it, signed with Developer ID, notarized, stapled,
+# and zipped into mac/dist/. App, both commands, and dist/release.json must
+# name the same build, or nothing is produced. Publishing is another step; this
+# uploads nothing.
 #
-# usage: mac/scripts/package.sh VERSION BUILD [--skip-notarization]
-#   VERSION  such as 0.1.0
+# usage: mac/scripts/package.sh dev|stable VERSION BUILD [--skip-notarization]
+#   CHANNEL  dev or stable (stamps the bundled `atelier` version accordingly)
+#   VERSION  such as 0.3.0
 #   BUILD    digits only; a dev release advances it every time
 #
 # Notarization reads ATELIER_APP_STORE_CONNECT_KEY_PATH, _KEY_ID, and
@@ -19,15 +21,21 @@ die() {
   exit 1
 }
 
-usage='usage: mac/scripts/package.sh VERSION BUILD [--skip-notarization]'
+usage='usage: mac/scripts/package.sh dev|stable VERSION BUILD [--skip-notarization]'
 # Exactly, so that a mistyped option is refused rather than ignored.
-[[ $# -eq 2 || ($# -eq 3 && $3 == --skip-notarization) ]] || die "$usage"
-version=$1
-build=$2
+[[ $# -eq 3 || ($# -eq 4 && $4 == --skip-notarization) ]] || die "$usage"
+channel=$1
+version=$2
+build=$3
 notarize=true
-[[ $# -eq 3 ]] && notarize=false
-[[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "VERSION must be like 0.1.0, not $version"
+[[ $# -eq 4 ]] && notarize=false
+[[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "VERSION must be like 0.3.0, not $version"
 [[ $build =~ ^[0-9]+$ ]] || die "BUILD must be digits, not $build"
+case $channel in
+  dev) core_version="v$version-dev.$build" ;;
+  stable) core_version="v$version" ;;
+  *) die "expected dev or stable, not $channel" ;;
+esac
 
 identity=${ATELIER_SIGN_IDENTITY:-$(security find-identity -v -p codesigning |
   sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)}
@@ -66,27 +74,42 @@ swift_build=(swift build --package-path "$root" --configuration release --arch a
 "${swift_build[@]}" --product atelier-mac
 command_built="$("${swift_build[@]}" --show-bin-path)/atelier-mac"
 
+repo=$(cd "$root/.." && pwd -P)
+go_built="$stage/atelier"
+(
+  cd "$repo"
+  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath \
+    -ldflags "-s -w -X github.com/jeremytondo/atelier/internal/version.Version=$core_version" \
+    -o "$go_built" ./cmd/atelier
+)
+
 app="$stage/Atelier.app"
 ditto "$root/.build/xcode-release/Build/Products/Release/Atelier.app" "$app"
 mkdir -p "$app/Contents/Helpers"
 ditto "$command_built" "$app/Contents/Helpers/atelier-mac"
+ditto "$go_built" "$app/Contents/Helpers/atelier"
+rm -f "$go_built"
 
-# Inside out: the command and AtelierKit's resource bundle first, then the
-# app that contains them.
+# Inside out: the bundled commands and AtelierKit's resource bundle first, then
+# the app that contains them.
 codesign --force --options runtime --timestamp --identifier com.elevenideas.Atelier.cli \
   --sign "$identity" "$app/Contents/Helpers/atelier-mac"
+codesign --force --options runtime --timestamp --identifier com.elevenideas.Atelier.core \
+  --sign "$identity" "$app/Contents/Helpers/atelier"
 while IFS= read -r -d '' bundle; do
   codesign --force --timestamp --sign "$identity" "$bundle"
 done < <(find "$app/Contents/Resources" -maxdepth 1 -name '*.bundle' -print0)
 codesign --force --options runtime --timestamp --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 
-# One build, named the same three ways.
+# One build, named the same across the app, atelier-mac, and bundled atelier.
 plist="$app/Contents/Info.plist"
 app_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist") ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist"))"
 command_name=$("$app/Contents/Helpers/atelier-mac" --version)
+core_name=$("$app/Contents/Helpers/atelier" version | awk '/^Atelier Core / {print $3}')
 [[ $app_name == "$version ($build)" ]] || die "the app names itself $app_name, not $version ($build)"
 [[ $command_name == "$version ($build)" ]] || die "the command names itself $command_name, not $version ($build)"
+[[ $core_name == "$core_version" ]] || die "the bundled atelier names itself $core_name, not $core_version"
 [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist") == com.elevenideas.Atelier ]] ||
   die 'the app does not have the released bundle identifier'
 

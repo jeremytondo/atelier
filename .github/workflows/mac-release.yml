@@ -1,13 +1,14 @@
 name: Mac release
 run-name: Mac release (${{ inputs.bump }}, ${{ github.ref_name }})
 
-# Releases Atelier.app from mac/ to Homebrew. Started by hand, never by a push:
-# `dev` replaces the one rolling development build, tagged mac/dev; `patch`,
-# `minor`, and `major` cut a stable release tagged mac/vX.Y.Z that keeps its
-# download for good. Each run updates its own channel's cask in
-# jeremytondo/homebrew-tap and leaves the other alone. Never cancel a run
-# part-way through publishing. mac/docs/releases.md says the rest; the scripts
-# in mac/scripts, each with its own header, are the reference for how.
+# Releases Atelier.app (with atelier-mac and the Go atelier CLI/server bundled
+# inside) to Homebrew. Started by hand from main, never by a push: `dev`
+# replaces the one rolling development build, tagged mac/dev; `patch`, `minor`,
+# and `major` cut a stable release tagged mac/vX.Y.Z that keeps its download
+# for good. Each run updates its own channel's cask in jeremytondo/homebrew-tap
+# and leaves the other alone. Never cancel a run part-way through publishing.
+# mac/docs/releases.md says the rest; the scripts in mac/scripts, each with its
+# own header, are the reference for how.
 
 on:
   workflow_dispatch:
@@ -30,8 +31,8 @@ concurrency:
 jobs:
   package:
     # The signing credentials live in the mac-release environment, which only
-    # a run started by hand from a branch may use.
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
+    # a run started by hand from main may use.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 60
     environment: mac-release
@@ -47,6 +48,7 @@ jobs:
           # The next stable version is worked out from the mac/ tags.
           fetch-depth: 0
           persist-credentials: false
+      - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4.2.5
       # The newest Xcode 26 the runner has, as in Mac check.
       - name: Select Xcode 26
         run: |
@@ -59,12 +61,16 @@ jobs:
         env:
           BUMP: ${{ inputs.bump }}
         run: scripts/release-plan.sh "$BUMP" | tee -a "$GITHUB_OUTPUT"
+      - name: Check the core
+        working-directory: .
+        run: mise run core:test
       - name: Check what is about to be released
         run: |
           swift test
           scripts/release-test.sh
       - name: Build, sign, and notarize
         env:
+          CHANNEL: ${{ steps.plan.outputs.channel }}
           VERSION: ${{ steps.plan.outputs.version }}
           BUILD: ${{ steps.plan.outputs.build }}
           ATELIER_DEVELOPER_ID_CERTIFICATE_BASE64: ${{ secrets.ATELIER_DEVELOPER_ID_CERTIFICATE_BASE64 }}
@@ -72,7 +78,7 @@ jobs:
           ATELIER_APP_STORE_CONNECT_KEY_BASE64: ${{ secrets.ATELIER_APP_STORE_CONNECT_KEY_BASE64 }}
           ATELIER_APP_STORE_CONNECT_KEY_ID: ${{ vars.ATELIER_APP_STORE_CONNECT_KEY_ID }}
           ATELIER_APP_STORE_CONNECT_ISSUER_ID: ${{ vars.ATELIER_APP_STORE_CONNECT_ISSUER_ID }}
-        run: scripts/with-signing.sh scripts/package.sh "$VERSION" "$BUILD"
+        run: scripts/with-signing.sh scripts/package.sh "$CHANNEL" "$VERSION" "$BUILD"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: atelier-mac-release
@@ -94,10 +100,13 @@ jobs:
 
   publish:
     # Apart from the job that holds the signing credentials, so that the one
-    # allowed to write releases never sees them.
+    # allowed to write releases never sees them. The tap token lives in the
+    # homebrew-tap environment, restricted to main.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: package
     runs-on: macos-26
     timeout-minutes: 15
+    environment: homebrew-tap
     permissions:
       contents: write
       pull-requests: read

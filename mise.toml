@@ -86,12 +86,12 @@ dir = "{{config_root}}/mac"
 run = "scripts/release-test.sh"
 
 [tasks."mac:package"]
-description = "Build the signed Atelier.app that ships into mac/dist, without notarizing or publishing it (needs a Developer ID certificate)"
+description = "Build the signed Atelier.app (with bundled atelier-mac and atelier) into mac/dist, without notarizing or publishing it (needs a Developer ID certificate)"
 dir = "{{config_root}}/mac"
-run = "scripts/package.sh 0.0.0 $(date -u +%Y%m%d%H%M%S) --skip-notarization"
+run = "scripts/package.sh dev 0.0.0 $(date -u +%Y%m%d%H%M%S) --skip-notarization"
 
 [tasks."mac:release:dev"]
-description = "Dispatch the Mac release workflow to replace the development build with main (pass --ref <branch> for a pushed branch)"
+description = "Dispatch the Mac release workflow to replace the development build from main"
 run = "gh workflow run mac-release.yml -f bump=dev"
 
 [tasks."mac:release:patch"]
