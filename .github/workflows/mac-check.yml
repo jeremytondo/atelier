@@ -42,6 +42,8 @@ jobs:
           DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
       - run: swift build
       - run: swift test
+      # The release scripts, against fake GitHub and tap commands.
+      - run: scripts/release-test.sh
       # The app target too, so its sources and the embedding of AtelierKit's
       # resource bundle are compiled. Unsigned: CI has no certificate.
       - name: Build Atelier.app
