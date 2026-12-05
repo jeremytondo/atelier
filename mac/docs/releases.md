@@ -56,9 +56,9 @@ The casks are what require macOS 27. The app's own deployment target stays 26.0,
 
 ## One-time GitHub setup
 
-Two deployment environments—both restricted to `main`—hold the release credentials so signing and publishing stay separated and no unmerged branch can read them:
+Create both deployment environments with a **selected branches: `main`** deployment-branch policy before adding any secrets—the GitHub environment policy (not the workflow's `if:` check) is the security boundary that prevents unmerged branches from reading release credentials:
 
 - **`mac-release`** (used by the `package` job): secrets `ATELIER_DEVELOPER_ID_CERTIFICATE_BASE64` and `ATELIER_DEVELOPER_ID_CERTIFICATE_PASSWORD` (the exported Developer ID Application identity with its private key), secret `ATELIER_APP_STORE_CONNECT_KEY_BASE64` (the App Store Connect API key used for notarization), and variables `ATELIER_APP_STORE_CONNECT_KEY_ID` and `ATELIER_APP_STORE_CONNECT_ISSUER_ID`.
 - **`homebrew-tap`** (used by the `publish` job): secret `ATELIER_TAP_TOKEN`, a fine-grained token that may write the contents of `jeremytondo/homebrew-tap` and nothing else.
 
-Only the job that signs sees the signing credentials, and only the job that publishes may write releases or push to the tap.
+Tests run in a separate `check` job with no environment and no secrets; only `package` sees the signing credentials, and only `publish` may write releases or push to the tap.

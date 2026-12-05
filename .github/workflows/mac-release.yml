@@ -29,10 +29,48 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  package:
-    # The signing credentials live in the mac-release environment, which only
-    # a run started by hand from main may use.
+  check:
+    # Run tests in a separate job with no environment and no secrets so
+    # dependency code never shares a runner with signing or publishing credentials.
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify HEAD is still main
+        run: |
+          head=$(git rev-parse HEAD)
+          remote=$(git ls-remote origin refs/heads/main | awk '{print $1}')
+          test -n "$remote" && test "$head" = "$remote" || {
+            echo "::error::refusing to release stale commit $head; origin/main is at ${remote:-unknown}"
+            exit 1
+          }
+      - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4.2.5
+      - name: Select Xcode 26
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)
+          test -n "$xcode"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
+      - name: Check the core
+        run: mise run core:test
+      - name: Check the Mac app and release scripts
+        working-directory: mac
+        run: |
+          swift test
+          scripts/release-test.sh
+
+  package:
+    # The signing credentials live in the mac-release environment, whose GitHub
+    # deployment-branch policy restricts it to main.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: check
     runs-on: macos-26
     timeout-minutes: 60
     environment: mac-release
@@ -41,13 +79,22 @@ jobs:
       tag: ${{ steps.plan.outputs.tag }}
     defaults:
       run:
+        shell: bash
         working-directory: mac
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # The next stable version is worked out from the mac/ tags.
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify HEAD is still main
+        run: |
+          head=$(git rev-parse HEAD)
+          remote=$(git ls-remote origin refs/heads/main | awk '{print $1}')
+          test -n "$remote" && test "$head" = "$remote" || {
+            echo "::error::refusing to release stale commit $head; origin/main is at ${remote:-unknown}"
+            exit 1
+          }
       - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4.2.5
       # The newest Xcode 26 the runner has, as in Mac check.
       - name: Select Xcode 26
@@ -61,13 +108,6 @@ jobs:
         env:
           BUMP: ${{ inputs.bump }}
         run: scripts/release-plan.sh "$BUMP" | tee -a "$GITHUB_OUTPUT"
-      - name: Check the core
-        working-directory: .
-        run: mise run core:test
-      - name: Check what is about to be released
-        run: |
-          swift test
-          scripts/release-test.sh
       - name: Build, sign, and notarize
         env:
           CHANNEL: ${{ steps.plan.outputs.channel }}
@@ -101,21 +141,33 @@ jobs:
   publish:
     # Apart from the job that holds the signing credentials, so that the one
     # allowed to write releases never sees them. The tap token lives in the
-    # homebrew-tap environment, restricted to main.
+    # homebrew-tap environment, whose GitHub deployment-branch policy restricts
+    # it to main.
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: package
     runs-on: macos-26
     timeout-minutes: 15
     environment: homebrew-tap
+    defaults:
+      run:
+        shell: bash
     permissions:
       contents: write
       pull-requests: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # Release notes match merged PRs to commits since the stable version.
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify HEAD is still main
+        run: |
+          head=$(git rev-parse HEAD)
+          remote=$(git ls-remote origin refs/heads/main | awk '{print $1}')
+          test -n "$remote" && test "$head" = "$remote" || {
+            echo "::error::refusing to publish stale commit $head; origin/main is at ${remote:-unknown}"
+            exit 1
+          }
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: atelier-mac-release

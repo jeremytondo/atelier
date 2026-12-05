@@ -81,12 +81,13 @@ for ((i = 0; i < $#; i++)); do
     cp "${args[i + 1]}" "$FAKE_RELEASE_NOTES"
   fi
 done
-if [[ $1 == workflow && $2 == run ]]; then
-  exit 0
-fi
 if [[ $1 == release && $2 == view ]]; then
   [[ ${FAKE_RELEASE_EXISTS:-false} == true ]] || exit 1
   printf '%s\n' "${FAKE_RELEASE_ASSETS:-}"
+  exit 0
+fi
+if [[ $1 == release && $2 == upload ]]; then
+  [[ ${FAKE_UPLOAD_FAIL:-false} != true ]] || exit 1
   exit 0
 fi
 if [[ $1 == api && $2 == *'/pulls?'* ]]; then
@@ -96,6 +97,8 @@ if [[ $1 == api && $2 == *'/pulls?'* ]]; then
 fi
 if [[ $1 == api && "$*" == *'/git/ref/tags/'* && "$*" != *'--method PATCH'* ]]; then
   [[ ${FAKE_TAG_EXISTS:-false} == true ]] || exit 1
+  printf 'refs/tags/%s\n' "${2#repos/jeremytondo/atelier/git/ref/tags/}"
+  exit 0
 fi
 exit 0
 FAKE_GH
@@ -296,13 +299,39 @@ expect_failure publish dev mac/dev
 : >"$events"
 export FAKE_RELEASE_EXISTS=false FAKE_TAG_EXISTS=false FAKE_RELEASE_ASSETS=''
 publish stable mac/v0.3.0 >"$temporary/stable-publish.out"
-grep -Eq "^gh release create mac/v0.3.0 .* --title Atelier for Mac 0.3.0 --notes-file .* --latest=false --draft $dist/$asset$" "$events" ||
+grep -Eq '^gh release create mac/v0\.3\.0 .* --title Atelier for Mac 0\.3\.0 --notes-file .* --latest=false --draft$' "$events" ||
   fail 'stable release was not created as a draft'
+grep -Fxq "gh release upload mac/v0.3.0 --repo jeremytondo/atelier $dist/$asset" "$events" ||
+  fail 'stable archive was not uploaded before publishing'
 grep -Fxq 'gh release edit mac/v0.3.0 --repo jeremytondo/atelier --draft=false --latest=false' "$events" ||
   fail 'stable release was published as the latest'
 ! grep -Eq '^gh release delete-asset ' "$events" || fail 'stable publication deleted an asset'
 grep -Fxq 'brew install --cask jeremytondo/tap/atelier' "$FAKE_RELEASE_NOTES" || fail 'stable install command missing'
 grep -Fxq 'brew upgrade --cask atelier' "$FAKE_RELEASE_NOTES" || fail 'stable upgrade command missing'
+
+# A pre-existing stable tag without a release is refused before mutating anything.
+: >"$events"
+export FAKE_RELEASE_EXISTS=false FAKE_TAG_EXISTS=true FAKE_RELEASE_ASSETS=''
+expect_failure publish stable mac/v0.3.0
+! grep -Eq '^gh release (create|upload|edit|delete)' "$events" || fail 'pre-existing stable tag mutated a release'
+export FAKE_TAG_EXISTS=false
+
+# If draft upload fails, rollback deletes the draft without --cleanup-tag.
+: >"$events"
+export FAKE_UPLOAD_FAIL=true
+expect_failure publish stable mac/v0.3.0
+grep -Fxq 'gh release delete mac/v0.3.0 --repo jeremytondo/atelier --yes' "$events" ||
+  fail 'failed draft upload did not delete the draft release cleanly'
+unset FAKE_UPLOAD_FAIL
+
+# If tap push fails after publishing a new stable release, rollback deletes both
+# the release and the newly created tag.
+: >"$events"
+export FAKE_PUSH_FAIL=true
+expect_failure publish stable mac/v0.3.0
+grep -Fxq 'gh release delete mac/v0.3.0 --repo jeremytondo/atelier --yes --cleanup-tag' "$events" ||
+  fail 'failed stable tap push did not clean up release and tag'
+unset FAKE_PUSH_FAIL
 
 # Stable boundaries ignore dev tags and choose the greatest final mac/ version.
 : >"$events"
