@@ -1,0 +1,205 @@
+package main
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/jeremytondo/atelier/internal/version"
+)
+
+func TestSkillShow(t *testing.T) {
+	saved := version.Version
+	t.Cleanup(func() { version.Version = saved })
+	version.Version = "v1.2.3"
+
+	stdout, stderr, code := cli(t, "", "skill", "show")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	for _, want := range []string{
+		"# Atelier agent guide\n",
+		"(v1.2.3)",
+		"atelier whoami --json",
+		"atelier api describe",
+		"atelier events --json",
+		"| 2 | `bad_request` |",
+		"| 7 | `unavailable` |",
+		"| 1 | anything else",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("guide doesn't say %q", want)
+		}
+	}
+	if strings.Contains(stdout, "{{") {
+		t.Errorf("guide has an unfilled placeholder:\n%s", stdout)
+	}
+	// Every exit code the CLI uses is in the guide's table.
+	for _, c := range exitCodes {
+		if !strings.Contains(stdout, "`"+string(c.code)+"`") {
+			t.Errorf("guide doesn't document %s", c.code)
+		}
+	}
+}
+
+// skillHome makes a temporary home for the skill commands.
+func skillHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
+	return home
+}
+
+func skillStates(t *testing.T) map[string]string {
+	t.Helper()
+	stdout, stderr, code := cli(t, "", "skill", "status", "--json")
+	if code != 0 {
+		t.Fatalf("skill status: exit %d: %s", code, stderr)
+	}
+	var installs []skillInstall
+	oneLine(t, stdout, &installs)
+	states := map[string]string{}
+	for _, in := range installs {
+		states[in.Agent] = in.State
+	}
+	return states
+}
+
+func TestSkillLifecycle(t *testing.T) {
+	home := skillHome(t)
+	claude := filepath.Join(home, ".claude", "skills", "atelier", "SKILL.md")
+	codex := filepath.Join(home, ".codex", "skills", "atelier", "SKILL.md")
+
+	// No agent found: nothing to do, and nothing created.
+	if _, stderr, code := cli(t, "", "skill", "setup"); code != 3 || !strings.Contains(stderr, "--agent") {
+		t.Errorf("setup with no agent: exit %d: %s", code, stderr)
+	}
+
+	// Only Claude Code is here, so only it gets the skill.
+	if err := os.Mkdir(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := cli(t, "", "skill", "setup")
+	if code != 0 || !strings.Contains(stdout, "Claude Code  installed  "+claude) {
+		t.Fatalf("setup: exit %d:\n%s%s", code, stdout, stderr)
+	}
+	data, err := os.ReadFile(claude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(data), "---\nname: atelier\ndescription: ") || !strings.Contains(string(data), "atelier skill show") {
+		t.Errorf("SKILL.md:\n%s", data)
+	}
+	if diff := cmp.Diff(map[string]string{"claude": skillInstalled, "codex": skillMissing}, skillStates(t)); diff != "" {
+		t.Errorf("status after setup (-want +got):\n%s", diff)
+	}
+
+	// An older atelier's skill is outdated, and setup updates it.
+	if err := os.WriteFile(claude, []byte("---\nname: atelier\n---\n"+skillMarker+"\nold\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := skillStates(t)["claude"]; got != skillOutdated {
+		t.Errorf("state after an older install = %s, want outdated", got)
+	}
+	if _, stderr, code := cli(t, "", "skill", "setup"); code != 0 {
+		t.Fatalf("setup over an outdated skill: exit %d: %s", code, stderr)
+	}
+	if got := skillStates(t)["claude"]; got != skillInstalled {
+		t.Errorf("state after updating = %s, want installed", got)
+	}
+
+	// A Codex skill atelier didn't install is left alone.
+	mine := []byte("---\nname: atelier\n---\nmy own\n")
+	if err := os.MkdirAll(filepath.Dir(codex), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codex, mine, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := cli(t, "", "skill", "setup", "--agent", "codex"); code != 5 || !strings.Contains(stderr, codex) {
+		t.Errorf("setup over an unmanaged skill: exit %d: %s", code, stderr)
+	}
+	if diff := cmp.Diff(map[string]string{"claude": skillInstalled, "codex": skillUnmanaged}, skillStates(t)); diff != "" {
+		t.Errorf("status (-want +got):\n%s", diff)
+	}
+
+	// remove deletes only what setup installed.
+	if _, stderr, code := cli(t, "", "skill", "remove"); code != 0 {
+		t.Fatalf("remove: exit %d: %s", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Dir(claude)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Claude Code's skill directory remains: %v", err)
+	}
+	if data, err := os.ReadFile(codex); err != nil || string(data) != string(mine) {
+		t.Errorf("remove touched the unmanaged skill: %q, %v", data, err)
+	}
+	if diff := cmp.Diff(map[string]string{"claude": skillMissing, "codex": skillUnmanaged}, skillStates(t)); diff != "" {
+		t.Errorf("status after remove (-want +got):\n%s", diff)
+	}
+
+	if _, stderr, code := cli(t, "", "skill", "setup", "--agent", "cursor"); code != 2 {
+		t.Errorf("setup --agent cursor: exit %d: %s", code, stderr)
+	}
+}
+
+func TestSkillHonorsAgentHomes(t *testing.T) {
+	skillHome(t)
+	dir := t.TempDir()
+	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
+	if _, stderr, code := cli(t, "", "skill", "setup", "--agent", "codex"); code != 0 {
+		t.Fatalf("setup: exit %d: %s", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "codex", "skills", "atelier", "SKILL.md")); err != nil {
+		t.Error(err)
+	}
+}
+
+// A SKILL.md that's a symlink is never setup's, even to a file setup
+// installed: setup doesn't write through it, and remove doesn't delete it.
+func TestSkillLeavesSymlinksAlone(t *testing.T) {
+	home := skillHome(t)
+	claude := filepath.Join(home, ".claude", "skills", "atelier", "SKILL.md")
+	codex := filepath.Join(home, ".codex", "skills", "atelier", "SKILL.md")
+	for _, path := range []string{claude, codex} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Claude Code's is dangling; Codex's points at a file setup installed.
+	dangling := filepath.Join(home, "nowhere.md")
+	if err := os.Symlink(dangling, claude); err != nil {
+		t.Fatal(err)
+	}
+	marked := filepath.Join(home, "marked.md")
+	if err := os.WriteFile(marked, []byte(skillFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(marked, codex); err != nil {
+		t.Fatal(err)
+	}
+
+	if diff := cmp.Diff(map[string]string{"claude": skillUnmanaged, "codex": skillUnmanaged}, skillStates(t)); diff != "" {
+		t.Errorf("status (-want +got):\n%s", diff)
+	}
+	if _, stderr, code := cli(t, "", "skill", "setup"); code != 5 {
+		t.Errorf("setup over symlinks: exit %d: %s", code, stderr)
+	}
+	if _, err := os.Lstat(dangling); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("setup wrote through the dangling symlink: %v", err)
+	}
+	if _, stderr, code := cli(t, "", "skill", "remove"); code != 0 {
+		t.Fatalf("remove: exit %d: %s", code, stderr)
+	}
+	for _, path := range []string{claude, codex, marked} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("remove deleted %s: %v", path, err)
+		}
+	}
+}

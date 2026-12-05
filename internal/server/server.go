@@ -1,0 +1,361 @@
+// Package server is the Atelier daemon: one method registry served on two
+// Unix sockets that never share a trust boundary.
+//
+// server.sock is for local processes and admits only callers running as the
+// server's own user, by their peer credentials. serve.sock is for Tailscale
+// Serve and admits only requests it proxies from this machine's tailnet
+// owner, by the identity headers it sets. Each socket checks its own
+// admission, so a header can never grant access on server.sock, and a local
+// process can't skip the owner check by reaching serve.sock.
+//
+// Both serve the same routes: POST /rpc, GET /ws, GET /api/help, GET
+// /llms.txt and GET /healthz.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/host"
+	"github.com/jeremytondo/atelier/internal/rpc"
+)
+
+// The API revision this server speaks, and the oldest a client may assume.
+// APIRevision grows whenever the API gains something a client might depend
+// on; APIMinRevision grows only when something is taken away or changed.
+const (
+	APIRevision    = 1
+	APIMinRevision = 1
+)
+
+// maxRequest bounds a request body or WebSocket message.
+const maxRequest = 1 << 20
+
+// Config configures a server.
+type Config struct {
+	// SocketPath and ServeSocketPath are where server.sock and serve.sock
+	// listen. See socket.DefaultPath and socket.DefaultServePath.
+	SocketPath      string
+	ServeSocketPath string
+	// HostIDPath is where the host_id is kept; see host.DefaultIDPath.
+	HostIDPath string
+	// Probes read the machine for host.status, and Tailscale's state for
+	// serve.sock's owner check.
+	Probes host.Probes
+	// Logger defaults to discarding.
+	Logger *slog.Logger
+}
+
+// Server is the Atelier daemon.
+type Server struct {
+	reg        *rpc.Registry
+	host       *host.Host
+	log        *slog.Logger
+	uid        int
+	instanceID string
+	pid        int
+	startedAt  time.Time
+	listeners  []Listener
+	bus        *bus
+
+	capMu sync.RWMutex
+	caps  []capability
+
+	// ctx is the server's lifetime: Shutdown cancels it as it begins, which
+	// cancels the calls in flight over POST /rpc.
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	servers []*http.Server
+	serving sync.WaitGroup // the Serve goroutines
+	errc    chan error
+	// closing is closed when Shutdown starts. mu orders it with ws.Add, so
+	// Shutdown's ws.Wait can't race a WebSocket connection starting.
+	mu      sync.Mutex
+	closing chan struct{}
+	ws      sync.WaitGroup
+}
+
+// New returns a server for cfg, reading or creating its host_id. It doesn't
+// listen until Start.
+func New(cfg Config) (*Server, error) {
+	if cfg.SocketPath == "" || cfg.ServeSocketPath == "" || cfg.HostIDPath == "" {
+		return nil, errors.New("server: the socket and host ID paths are required")
+	}
+	socket, err := filepath.Abs(cfg.SocketPath)
+	if err != nil {
+		return nil, err
+	}
+	serve, err := filepath.Abs(cfg.ServeSocketPath)
+	if err != nil {
+		return nil, err
+	}
+	if socket == serve {
+		return nil, errors.New("server: server.sock and serve.sock must be different sockets")
+	}
+	id, err := host.LoadOrCreateID(cfg.HostIDPath)
+	if err != nil {
+		return nil, fmt.Errorf("reading the host ID: %w", err)
+	}
+	s := &Server{
+		host:       host.New(id, cfg.Probes),
+		log:        cfg.Logger,
+		uid:        os.Geteuid(),
+		instanceID: host.NewUUID(),
+		pid:        os.Getpid(),
+		startedAt:  time.Now().UTC().Truncate(time.Second),
+		listeners: []Listener{
+			{Path: socket, Admission: PeerCredentials, Primary: true},
+			{Path: serve, Admission: TailscaleOwner},
+		},
+		bus:     newBus(),
+		errc:    make(chan error, 2),
+		closing: make(chan struct{}),
+	}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	if s.log == nil {
+		s.log = slog.New(slog.DiscardHandler)
+	}
+	for _, name := range []string{"server", "help", "host", capEvents} {
+		s.AddCapability(name, func(context.Context) bool { return true })
+	}
+	s.reg = rpc.New(s.hasCapability)
+	s.register()
+	s.registerEvents()
+	host.Register(s.reg, s.host)
+	return s, nil
+}
+
+// Registry is the server's method registry, for adding methods before Start.
+func (s *Server) Registry() *rpc.Registry { return s.reg }
+
+// Context is the server's lifetime: it's canceled when Shutdown begins, so
+// background work started for the server stops with it.
+func (s *Server) Context() context.Context { return s.ctx }
+
+// capability is a capability and the probe that says whether it's live.
+type capability struct {
+	name  string
+	probe func(ctx context.Context) bool
+}
+
+// AddCapability adds a capability whose probe reports whether it's live for
+// the call in ctx. It gates the methods that need it and is listed in
+// server.status and server.whoami while live. Adding a name again replaces
+// its probe. Probes must be quick: every gated call and status runs them.
+func (s *Server) AddCapability(name string, probe func(ctx context.Context) bool) {
+	s.capMu.Lock()
+	defer s.capMu.Unlock()
+	for i, c := range s.caps {
+		if c.name == name {
+			s.caps[i].probe = probe
+			return
+		}
+	}
+	s.caps = append(s.caps, capability{name, probe})
+}
+
+func (s *Server) hasCapability(ctx context.Context, name string) bool {
+	s.capMu.RLock()
+	i := slices.IndexFunc(s.caps, func(c capability) bool { return c.name == name })
+	var probe func(context.Context) bool
+	if i >= 0 {
+		probe = s.caps[i].probe
+	}
+	s.capMu.RUnlock()
+	return probe != nil && probe(ctx)
+}
+
+// capabilities are the capabilities live for the call in ctx, in the order
+// they were added.
+func (s *Server) capabilities(ctx context.Context) []string {
+	s.capMu.RLock()
+	caps := slices.Clone(s.caps)
+	s.capMu.RUnlock()
+	live := []string{}
+	for _, c := range caps {
+		if c.probe(ctx) {
+			live = append(live, c.name)
+		}
+	}
+	return live
+}
+
+// Listeners are the sockets the server serves on, server.sock first.
+func (s *Server) Listeners() []Listener { return slices.Clone(s.listeners) }
+
+// Start listens on both sockets and serves them in the background. If either
+// can't listen, neither does.
+func (s *Server) Start() error {
+	var lns []*net.UnixListener
+	for _, l := range s.listeners {
+		ln, err := listenUnix(l.Path)
+		if err != nil {
+			for _, ln := range lns {
+				ln.Close()
+			}
+			return err
+		}
+		lns = append(lns, ln)
+	}
+	routes := s.routes()
+	for i, l := range s.listeners {
+		hs := &http.Server{
+			BaseContext:       func(net.Listener) context.Context { return s.ctx },
+			ReadHeaderTimeout: 10 * time.Second,
+			ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
+		}
+		switch l.Admission {
+		case PeerCredentials:
+			hs.Handler = s.admitPeer(l, s.uid, routes)
+			hs.ConnContext = peerConnContext
+		case TailscaleOwner:
+			hs.Handler = s.admitOwner(l, routes)
+		}
+		s.servers = append(s.servers, hs)
+		s.serving.Go(func() {
+			if err := hs.Serve(lns[i]); !errors.Is(err, http.ErrServerClosed) {
+				s.errc <- fmt.Errorf("serving %s: %w", l.Path, err)
+			}
+		})
+		s.log.Info("listening", "endpoint", l.Endpoint(), "admission", l.Admission)
+	}
+	return nil
+}
+
+// Shutdown cancels the calls in flight, stops serving, waits for those
+// calls and closes WebSocket connections, until ctx is done. It returns once both sockets are closed and
+// their files removed.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	select {
+	case <-s.closing:
+	default:
+		close(s.closing)
+	}
+	s.mu.Unlock()
+	s.cancel()
+	errs := make([]error, len(s.servers))
+	done := make(chan struct{})
+	go func() {
+		var shutdowns sync.WaitGroup
+		for i, hs := range s.servers {
+			shutdowns.Go(func() { errs[i] = hs.Shutdown(ctx) })
+		}
+		shutdowns.Wait()
+		s.serving.Wait()
+		s.ws.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return errors.Join(errs...)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Run serves until ctx is done or serving fails, then shuts down.
+func (s *Server) Run(ctx context.Context) error {
+	if err := s.Start(); err != nil {
+		return err
+	}
+	var err error
+	select {
+	case <-ctx.Done():
+	case err = <-s.errc:
+	}
+	s.log.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return errors.Join(err, s.Shutdown(shutdownCtx))
+}
+
+func (s *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /rpc", s.handleRPC)
+	mux.HandleFunc("GET /ws", s.handleWS)
+	mux.HandleFunc("GET /api/help", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.reg.Catalog(r.Context()))
+	})
+	mux.HandleFunc("GET /llms.txt", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		io.WriteString(w, s.reg.Markdown(r.Context()))
+	})
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	return mux
+}
+
+func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
+	if status, e := checkCrossSite(r); e != nil {
+		writeError(w, status, e)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeError(w, http.StatusRequestEntityTooLarge, rpc.Errorf(rpc.CodeBadRequest, "the request is larger than %d bytes", maxRequest))
+			return
+		}
+		writeError(w, http.StatusBadRequest, rpc.Errorf(rpc.CodeBadRequest, "reading the request: %v", err))
+		return
+	}
+	resp := s.reg.Handle(r.Context(), body)
+	if resp == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// checkCrossSite refuses a POST /rpc a browser could have sent on a web
+// page's behalf: one that isn't JSON, which a form can't send, or that a
+// browser marks as coming from another site.
+func checkCrossSite(r *http.Request) (int, *rpc.Error) {
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		return http.StatusUnsupportedMediaType, rpc.NewError(rpc.CodeBadRequest, "POST /rpc needs Content-Type: application/json")
+	}
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "cross-site", "same-site":
+		return http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "POST /rpc refuses requests from other sites")
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		if u, err := url.Parse(origin); err != nil || u.Host != r.Host {
+			return http.StatusForbidden, rpc.Errorf(rpc.CodeRefused, "POST /rpc refuses requests from other origins, such as %q", origin)
+		}
+	}
+	return 0, nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	w.Write(append(data, '\n'))
+}
+
+// writeError answers a request that never reached the registry with a
+// JSON-RPC error response.
+func writeError(w http.ResponseWriter, status int, e *rpc.Error) {
+	writeJSON(w, status, rpc.Response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: e})
+}
