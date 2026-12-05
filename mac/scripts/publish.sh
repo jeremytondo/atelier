@@ -22,7 +22,7 @@
 # Needs gh signed in (GH_TOKEN in CI) and ATELIER_TAP_TOKEN, a token that may
 # push to the tap.
 #
-# The repository's releases belong to the core and Linux too, so a Mac release
+# The repository's releases belong to the core and OS too, so a Mac release
 # is never marked the latest one, and only files named like the Mac archive are
 # ever touched.
 set -euo pipefail

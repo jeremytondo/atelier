@@ -19,7 +19,7 @@ expect_failure() {
 
 # Stable planning uses only final SemVer mac/ tags, and every bump starts
 # from the greatest one rather than from whichever tag Git happens to list
-# last. The core's, Linux's, and the old image's tags are not the Mac's.
+# last. The core's, OS's, and old tags are not the Mac's.
 plan="$temporary/plan"
 mkdir -p "$plan/mac/scripts"
 cp "$root/scripts/release-plan.sh" "$plan/mac/scripts/"
@@ -27,16 +27,22 @@ git init -q "$plan"
 git -C "$plan" config user.name 'Release Test'
 git -C "$plan" config user.email 'release-test@example.invalid'
 git -C "$plan" commit -q --allow-empty -m Initial
-# Before any mac/ tag, versions continue from atelier-next's v0.0.2.
-for tag in v0.1.7 core/v3.0.0 linux/v2.0.0; do
+# Before any mac/ tag, releases start at 0.3.0 (1.0.0 for major).
+for tag in v0.1.7 core/v3.0.0 linux/v2.0.0 os/v2.0.0; do
   git -C "$plan" tag "$tag"
 done
 "$plan/mac/scripts/release-plan.sh" dev >"$temporary/first-plan"
-grep -Fxq 'version=0.0.3' "$temporary/first-plan" || fail 'first plan did not continue from atelier-next'
+grep -Fxq 'version=0.3.0' "$temporary/first-plan" || fail 'first dev plan did not start at 0.3.0'
 grep -Fxq 'tag=mac/dev' "$temporary/first-plan" || fail 'dev plan did not use the mac/dev tag'
+"$plan/mac/scripts/release-plan.sh" patch >"$temporary/first-patch-plan"
+grep -Fxq 'version=0.3.0' "$temporary/first-patch-plan" || fail 'first patch plan did not start at 0.3.0'
+grep -Fxq 'tag=mac/v0.3.0' "$temporary/first-patch-plan" || fail 'first patch plan did not use mac/v0.3.0'
 "$plan/mac/scripts/release-plan.sh" minor >"$temporary/first-minor-plan"
-grep -Fxq 'version=0.1.0' "$temporary/first-minor-plan" || fail 'first minor plan did not continue from atelier-next'
-grep -Fxq 'tag=mac/v0.1.0' "$temporary/first-minor-plan" || fail 'stable plan did not use a mac/ tag'
+grep -Fxq 'version=0.3.0' "$temporary/first-minor-plan" || fail 'first minor plan did not start at 0.3.0'
+grep -Fxq 'tag=mac/v0.3.0' "$temporary/first-minor-plan" || fail 'stable plan did not use a mac/ tag'
+"$plan/mac/scripts/release-plan.sh" major >"$temporary/first-major-plan"
+grep -Fxq 'version=1.0.0' "$temporary/first-major-plan" || fail 'first major plan did not start at 1.0.0'
+grep -Fxq 'tag=mac/v1.0.0' "$temporary/first-major-plan" || fail 'first major plan did not use mac/v1.0.0'
 for tag in mac/v1.9.0 mac/v1.10.0 mac/v20.0.0-beta.1 mac/v01.20.0 mac/v1.10.1-dev.20260101000000; do
   git -C "$plan" tag "$tag"
 done
@@ -49,9 +55,11 @@ grep -Fxq 'version=2.0.0' "$temporary/major-plan" || fail 'major plan did not re
 
 for channel in dev stable; do
   cask="$temporary/$channel.rb"
-  "$root/scripts/cask.sh" "$channel" 0.0.3 20260918201812 \
+  "$root/scripts/cask.sh" "$channel" 0.3.0 20260918201812 \
     1111111111111111111111111111111111111111111111111111111111111111 >"$cask"
   ruby -c "$cask" >/dev/null
+  grep -Fq 'binary "#{appdir}/Atelier.app/Contents/Helpers/atelier-mac"' "$cask" || fail "$channel cask omits atelier-mac"
+  grep -Fq 'binary "#{appdir}/Atelier.app/Contents/Helpers/atelier"' "$cask" || fail "$channel cask omits bundled atelier"
 done
 grep -Fq 'url "https://github.com/jeremytondo/atelier/releases/download/mac/dev/Atelier-#{version.csv.first}-#{version.csv.second}.zip"' \
   "$temporary/dev.rb" || fail 'dev cask does not download from mac/dev'
@@ -143,28 +151,37 @@ export PATH="$fakebin:$PATH"
 export FAKE_REAL_REPO="$plan" FAKE_PULLS="$temporary/pulls.tsv"
 
 # Notes use actual ancestry, not merge dates or PR titles. Include two PRs
-# sharing a merge commit and a PR merged with a merge commit, and exclude an
-# old PR, a PR from another branch, and PRs that did not change mac/.
+# sharing a merge commit, PRs merged with a merge commit, and core PRs (since
+# atelier is bundled in Atelier.app); exclude an old PR, a PR from another
+# branch, and PRs that only changed os/.
 cp "$root/scripts/release-notes.sh" "$plan/mac/scripts/"
 change() {
+  mkdir -p "$(dirname "$plan/$1")"
   echo "$2" >>"$plan/$1"
   git -C "$plan" add -A
   git -C "$plan" commit -q -m "$2"
 }
 change mac/file 'Already released'
 base=$(git -C "$plan" rev-parse HEAD)
-change core-file 'A core change'
+change cmd/file 'A core change'
 core=$(git -C "$plan" rev-parse HEAD)
+change os/file 'An OS change'
+os_only=$(git -C "$plan" rev-parse HEAD)
 git -C "$plan" checkout -q -b topic
 change mac/file 'A Mac change on a branch'
 git -C "$plan" checkout -q -
 git -C "$plan" merge -q --no-ff topic -m 'Merge the Mac branch'
 merged=$(git -C "$plan" rev-parse HEAD)
 git -C "$plan" checkout -q -b core-topic
-change core-file 'A core change on a branch'
+change cmd/file 'A core change on a branch'
 git -C "$plan" checkout -q -
 git -C "$plan" merge -q --no-ff core-topic -m 'Merge the core branch'
 core_merged=$(git -C "$plan" rev-parse HEAD)
+git -C "$plan" checkout -q -b os-topic
+change os/file 'An OS change on a branch'
+git -C "$plan" checkout -q -
+git -C "$plan" merge -q --no-ff os-topic -m 'Merge the OS branch'
+os_merged=$(git -C "$plan" rev-parse HEAD)
 change mac/file 'A change without a PR number'
 head=$(git -C "$plan" rev-parse HEAD)
 {
@@ -175,37 +192,41 @@ head=$(git -C "$plan" rev-parse HEAD)
   printf '%s\t12\tAnother branch\thttps://example.invalid/pull/12\n' other
   printf '%s\t14\tCore change\thttps://example.invalid/pull/14\n' "$core"
   printf '%s\t15\tMerged core change\thttps://example.invalid/pull/15\n' "$core_merged"
+  printf '%s\t16\tOS change\thttps://example.invalid/pull/16\n' "$os_only"
+  printf '%s\t17\tMerged OS change\thttps://example.invalid/pull/17\n' "$os_merged"
 } >"$FAKE_PULLS"
 "$plan/mac/scripts/release-notes.sh" dev "$head" "$base" >"$temporary/range-notes"
 grep -Fq -- '- First change ([#10](https://example.invalid/pull/10))' "$temporary/range-notes" || fail 'notes missed a PR'
 grep -Fq -- '- Second change ([#11](https://example.invalid/pull/11))' "$temporary/range-notes" || fail 'notes lost a PR sharing a commit'
 grep -Fq -- '- Merged change ([#13](https://example.invalid/pull/13))' "$temporary/range-notes" || fail 'notes missed a merged PR'
+grep -Fq -- '- Core change ([#14](https://example.invalid/pull/14))' "$temporary/range-notes" || fail 'notes missed a bundled core PR'
+grep -Fq -- '- Merged core change ([#15](https://example.invalid/pull/15))' "$temporary/range-notes" || fail 'notes missed a merged bundled core PR'
 ! grep -Eq 'Already released|Another branch' "$temporary/range-notes" || fail 'notes included a PR outside the range'
-! grep -Eq 'Core change|Merged core change' "$temporary/range-notes" || fail 'notes included a PR that did not change mac/'
+! grep -Eq 'OS change|Merged OS change' "$temporary/range-notes" || fail 'notes included an OS-only PR'
 "$plan/mac/scripts/release-notes.sh" stable "$head" >"$temporary/first-notes"
 grep -Fq 'Already released' "$temporary/first-notes" || fail 'first release omitted earlier history'
 "$plan/mac/scripts/release-notes.sh" dev "$head" "$head" >"$temporary/empty-notes"
-grep -Fq 'No pull requests changed the Mac app' "$temporary/empty-notes" || fail 'empty range was not explained'
+grep -Fq 'No pull requests changed the Mac app or core' "$temporary/empty-notes" || fail 'empty range was not explained'
 printf '%s\t45\tMake the CLI runnable\thttps://example.invalid/pull/45\n' \
   1111111111111111111111111111111111111111 >"$FAKE_PULLS"
 
 dist="$temporary/dist"
 mkdir -p "$dist"
-asset='Atelier-0.0.3-20260918201812.zip'
+asset='Atelier-0.3.0-20260918201812.zip'
 printf 'notarized archive fixture\n' >"$dist/$asset"
 sha256=$(shasum -a 256 "$dist/$asset" | cut -d ' ' -f 1)
 cat >"$dist/release.json" <<JSON
-{"version":"0.0.3","build":"20260918201812","asset":"$asset","sha256":"$sha256","notarized":true}
+{"version":"0.3.0","build":"20260918201812","asset":"$asset","sha256":"$sha256","notarized":true}
 JSON
 export FAKE_RELEASE_ARCHIVE="$dist/$asset"
 export FAKE_RELEASE_EXISTS=true FAKE_TAG_EXISTS=true ATELIER_TAP_TOKEN=fixture
-earlier='Atelier-0.0.3-20260917000000.zip'
+earlier='Atelier-0.3.0-20260917000000.zip'
 export FAKE_RELEASE_ASSETS="$earlier"
 publish() { "$root/scripts/publish.sh" "$dist" "$@"; }
 
 # A dev release keeps the earlier archive until the new one is verified and
 # the tap moves, then removes exactly that file. It is never the latest release
-# of the repository, whose releases are the core's and Linux's too.
+# of the repository, whose releases are the core's and OS's too.
 : >"$events"
 publish dev mac/dev >"$temporary/publish.out"
 grep -Fq "gh release delete-asset mac/dev $earlier --repo jeremytondo/atelier --yes" "$events" ||
@@ -215,7 +236,7 @@ push_line=$(grep -n 'git .* push ' "$events" | cut -d: -f1)
 delete_line=$(grep -nF "gh release delete-asset mac/dev $earlier" "$events" | cut -d: -f1)
 [[ $upload_line -lt $push_line && $push_line -lt $delete_line ]] || fail 'the earlier archive went before the tap moved'
 grep -Fq 'gh api --method PATCH repos/jeremytondo/atelier/git/refs/tags/mac/dev ' "$events" || fail 'the mac/dev tag was not moved'
-grep -Fq "gh release edit mac/dev --repo jeremytondo/atelier --title Atelier for Mac Dev 0.0.3-dev.20260918201812 --prerelease --latest=false" "$events" ||
+grep -Fq "gh release edit mac/dev --repo jeremytondo/atelier --title Atelier for Mac Dev 0.3.0-dev.20260918201812 --prerelease --latest=false" "$events" ||
   fail 'rolling release metadata was not brought up to date'
 grep -Fxq 'brew install --cask jeremytondo/tap/atelier@dev' "$FAKE_RELEASE_NOTES" || fail 'dev install command missing'
 grep -Fxq 'brew upgrade --cask atelier@dev' "$FAKE_RELEASE_NOTES" || fail 'dev upgrade command missing'
@@ -234,9 +255,9 @@ export FAKE_RELEASE_ASSETS="$earlier"
 
 # Tags that are not the Mac's are refused.
 expect_failure publish dev dev
-expect_failure publish stable v0.0.3
-expect_failure publish stable core/v0.0.3
-expect_failure publish stable mac/v0.0.4
+expect_failure publish stable v0.3.0
+expect_failure publish stable core/v0.3.0
+expect_failure publish stable mac/v0.3.1
 
 # A failed PR lookup stops publication before any external state changes.
 : >"$events"
@@ -249,7 +270,7 @@ unset FAKE_NOTES_FAIL
 # Dry runs preview the full title and notes without writing to GitHub.
 : >"$events"
 publish dev mac/dev --dry-run >"$temporary/dry.out"
-grep -Fxq 'Title: Atelier for Mac Dev 0.0.3-dev.20260918201812' "$temporary/dry.out" || fail 'dry run omitted the title'
+grep -Fxq 'Title: Atelier for Mac Dev 0.3.0-dev.20260918201812' "$temporary/dry.out" || fail 'dry run omitted the title'
 grep -Fxq "## What's Changed" "$temporary/dry.out" || fail 'dry run omitted the notes'
 ! grep -Eq '^gh release (create|upload|edit|delete)' "$events" || fail 'dry run mutated a release'
 
@@ -274,10 +295,10 @@ expect_failure publish dev mac/dev
 # does not touch dev.
 : >"$events"
 export FAKE_RELEASE_EXISTS=false FAKE_TAG_EXISTS=false FAKE_RELEASE_ASSETS=''
-publish stable mac/v0.0.3 >"$temporary/stable-publish.out"
-grep -Eq "^gh release create mac/v0.0.3 .* --title Atelier for Mac 0.0.3 --notes-file .* --latest=false --draft $dist/$asset$" "$events" ||
+publish stable mac/v0.3.0 >"$temporary/stable-publish.out"
+grep -Eq "^gh release create mac/v0.3.0 .* --title Atelier for Mac 0.3.0 --notes-file .* --latest=false --draft $dist/$asset$" "$events" ||
   fail 'stable release was not created as a draft'
-grep -Fxq 'gh release edit mac/v0.0.3 --repo jeremytondo/atelier --draft=false --latest=false' "$events" ||
+grep -Fxq 'gh release edit mac/v0.3.0 --repo jeremytondo/atelier --draft=false --latest=false' "$events" ||
   fail 'stable release was published as the latest'
 ! grep -Eq '^gh release delete-asset ' "$events" || fail 'stable publication deleted an asset'
 grep -Fxq 'brew install --cask jeremytondo/tap/atelier' "$FAKE_RELEASE_NOTES" || fail 'stable install command missing'
@@ -285,15 +306,15 @@ grep -Fxq 'brew upgrade --cask atelier' "$FAKE_RELEASE_NOTES" || fail 'stable up
 
 # Stable boundaries ignore dev tags and choose the greatest final mac/ version.
 : >"$events"
-export FAKE_STABLE_TAGS=$'mac/v0.0.0\nmac/v0.0.3\nmac/v0.0.3-dev.123\nmac/v00.1.0'
-publish stable mac/v0.0.3 >"$temporary/stable-range.out"
+export FAKE_STABLE_TAGS=$'mac/v0.0.0\nmac/v0.3.0\nmac/v0.3.0-dev.123\nmac/v00.1.0'
+publish stable mac/v0.3.0 >"$temporary/stable-range.out"
 grep -Fq 'rev-list --full-history 1111111111111111111111111111111111111111 ^mac/v0.0.0' "$events" || fail 'stable range used the wrong tag'
 
 # Creating a new rolling release uses the same title and notes as updating it.
 : >"$events"
 export FAKE_STABLE_TAGS=mac/v0.0.0
 publish dev mac/dev >"$temporary/first-dev.out"
-grep -Fq -- '--title Atelier for Mac Dev 0.0.3-dev.20260918201812 --notes-file' "$events" || fail 'first dev release used the wrong title'
+grep -Fq -- '--title Atelier for Mac Dev 0.3.0-dev.20260918201812 --notes-file' "$events" || fail 'first dev release used the wrong title'
 grep -Fq -- '--prerelease --latest=false' "$events" || fail 'first dev release could become the latest'
 grep -Fq 'rev-list --full-history 1111111111111111111111111111111111111111 ^mac/v0.0.0' "$events" || fail 'first dev did not fall back to stable'
 

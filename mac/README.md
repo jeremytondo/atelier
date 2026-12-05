@@ -6,7 +6,7 @@ It came here from its own repository, `jeremytondo/atelier-next`, which still ho
 
 ## Install
 
-Atelier needs macOS 27 on Apple silicon. `brew install --cask jeremytondo/tap/atelier` installs the stable app with the `atelier-mac` command, and `jeremytondo/tap/atelier@dev` the newest development build instead; afterwards `atelier-mac doctor` checks the installation. [Installing and releasing](docs/releases.md) covers updating, switching channels, and how a release is made: the `Mac release` workflow, dispatched by `mise run mac:release:dev` and `mac:release:patch|minor|major`, publishes to this repository under `mac/dev` and `mac/vX.Y.Z` and updates the tap. Coming from the Hammerspoon version is covered in `docs/releases.md` of `jeremytondo/atelier-next`.
+Atelier needs macOS 27 on Apple silicon. `brew install --cask jeremytondo/tap/atelier` installs the stable app with both `atelier-mac` and the bundled `atelier` CLI/server on your path, and `jeremytondo/tap/atelier@dev` the newest development build instead; afterwards `atelier-mac doctor` checks the installation. [Installing and releasing](docs/releases.md) covers updating, switching channels, and how a release is made: the `Mac release` workflow, dispatched by `mise run mac:release:dev` and `mac:release:patch|minor|major`, publishes to this repository under `mac/dev` and `mac/vX.Y.Z` and updates the tap. Coming from the Hammerspoon version is covered in `docs/releases.md` of `jeremytondo/atelier-next`.
 
 Atelier goes by the order of your Spaces, so turn off "Automatically rearrange Spaces based on most recent use" in System Settings, under Desktop & Dock. Left on, macOS moves a Space whenever one of its windows comes forward.
 

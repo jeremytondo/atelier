@@ -46,6 +46,7 @@ cask "$token" do
 
   app "Atelier.app"
   binary "#{appdir}/Atelier.app/Contents/Helpers/atelier-mac"
+  binary "#{appdir}/Atelier.app/Contents/Helpers/atelier"
 
   # On an upgrade Homebrew quits a running Atelier with this and opens the new
   # one afterwards; one that was closed stays closed. Atelier finishes a command
@@ -57,6 +58,7 @@ cask "$token" do
 
   caveats <<~EOS
     $note
+    This cask installs Atelier.app along with the \`atelier\` and \`atelier-mac\` commands.
     Open Atelier once before using \`atelier-mac\`; until macOS confirms the
     app's first launch, the command waits.
     Your configuration and the window lists are kept through upgrades, channel

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Write release notes for the PRs included in HEAD but not BASE that change
-# mac/. A full local history is required. Match GitHub's merged PRs to commits,
-# so branch builds exclude unrelated merges and merge, squash, and rebase all
-# work alike. Only commits that change mac/ count, with every merge that
-# brought such a change in, so the core's and Linux's PRs stay out.
-# With no BASE, include every merged PR in HEAD's history that changed mac/.
+# the Mac app or the bundled Atelier core (everything except os/). A full local
+# history is required. Match GitHub's merged PRs to commits, so merge, squash,
+# and rebase all work alike. Only commits outside os/ count, with every merge
+# that brought such a change in, so OS-only PRs stay out.
+# With no BASE, include every merged PR in HEAD's history outside os/.
 #
 # usage: mac/scripts/release-notes.sh dev|stable HEAD [BASE]
 set -euo pipefail
@@ -12,12 +12,13 @@ set -euo pipefail
 channel=$1 head=$2 base=${3:-}
 repository=jeremytondo/atelier
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+repo=$(cd "$root/.." && pwd -P)
 case $channel in
   dev) token=atelier@dev ;;
   stable) token=atelier ;;
   *) echo "release-notes.sh: unknown channel: $channel" >&2; exit 1 ;;
 esac
-[[ $(git -C "$root" rev-parse --is-shallow-repository) == false ]] || {
+[[ $(git -C "$repo" rev-parse --is-shallow-repository) == false ]] || {
   echo 'release-notes.sh: fetch full history before generating notes' >&2
   exit 1
 }
@@ -25,7 +26,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/atelier-release-notes.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 range=("$head")
 [[ -z $base ]] || range+=("^$base")
-git -C "$root" rev-list --full-history "${range[@]}" -- "$root" >"$work/commits"
+git -C "$repo" rev-list --full-history "${range[@]}" -- . ':!os' ':!.github/workflows/os-release.yml' >"$work/commits"
 gh api "repos/$repository/pulls?state=closed&per_page=100" --paginate \
   --jq '.[] | select(.merged_at != null) | [.merge_commit_sha, .number, (.title | gsub("[\r\n\t]"; " ")), .html_url] | @tsv' >"$work/pulls"
 awk -F '\t' '
@@ -63,5 +64,5 @@ NOTES
 if [[ -s $work/changes ]]; then
   cat "$work/changes"
 else
-  echo 'No pull requests changed the Mac app since the previous stable release.'
+  echo 'No pull requests changed the Mac app or core since the previous stable release.'
 fi
