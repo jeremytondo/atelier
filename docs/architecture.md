@@ -43,7 +43,7 @@ MAC · CONTROL CENTER                              FLEET PEERS (Linux, VMs, Mac 
 │ └────────────────────────────────┘   │          │ └──────────────────────────────────┘ │
 │        │ integration  │ integration   │          │        │ integration   │ integration  │
 │        ▼              ▼               │          │        ▼               ▼              │
-│ Rex.app & server   T3 Code (Mac)      │          │ rex.service        t3.service         │
+│ Rex.app & server   T3 Code (Mac)      │          │ rex.service        t3code.service     │
 │ terminals, OSC     agent threads,     │          │ persistent shells, agent sessions,    │
 │ 7501, Lua bridge   projects, worktrees│          │ OSC 7501, :7297    local projects,:443│
 └──────────────────────────────────────┘          └──────────────────────────────────────┘
@@ -52,7 +52,7 @@ MAC · CONTROL CENTER                              FLEET PEERS (Linux, VMs, Mac 
 * **Local Mac IPC.** `Atelier.app`, the CLI, and local agents connect to `server.sock` (`0600`, `peer_credentials`). Local-only registration such as `provider.register` is enforced at the listener boundary.
 * **Fleet peer API.** Every Linux host and headless Mac exposes `serve.sock` over Tailscale Serve (`:8443`, `tailscale_owner`). The JSON-RPC and WebSocket contract is the same everywhere, with no custom TLS or tokens.
 * **Rex integration.** Atelier glues into Rex rather than replacing it: launching and focusing terminals, observing OSC 7501 agent status, and exposing quick Atelier actions to Rex's palette and Lua.
-* **T3 Code integration.** T3 Code remains the agent and worktree UI. Atelier handles machine onboarding (`t3.service`, Tailscale Serve `:443`) and surfaces projects and threads across the fleet.
+* **T3 Code integration.** T3 Code remains the agent and worktree UI. Atelier handles machine onboarding (`t3code.service`, Tailscale Serve `:443`) and surfaces projects and threads across the fleet.
 
 ## 2. API & agent-first CLI contract
 
@@ -88,13 +88,13 @@ One Go method registry drives validation, JSON schemas, CLI introspection, and `
 | `server.*` | `server.status`, `server.whoami`, `server.ping`. Returns `api_revision`, `host_id`, `instance_id`, `listeners[]`, caller identity (`you`), capabilities. | Always · `read_only` | Phase 1 |
 | `help.*` | `help.all`, `help.method`. Live catalog of methods on the connected server: JSON schemas, examples, notes, safety tags. Also served at `/api/help` and `/llms.txt`. | Always · `read_only` | Phase 1 |
 | `host.*` | `host.status`. Machine identity and health: hostname, OS/arch, VM flag, role, Atelier and OS image versions, Tailscale state. | Always · `read_only` | Phase 1 |
-| `events.*` | `events.subscribe`, `events.unsubscribe`, `event`. Topic-filtered NDJSON/WS push stream (`host.*`, `op.*`, `fleet.*`). | `/ws` · `read_only` | Phase 1 |
+| `events.*` | `events.subscribe`, `events.unsubscribe`, `event`. Topic-filtered NDJSON/WS push stream. Only `op.*` (`op.event`, `op.log`) and `fleet.*` events are published today; `rex`, `t3`, service and `mise` state is read on demand (the method itself, `-H`, or `fleet.call`). Fleet peers follow those namespaces' topics too, so events added later reach the fleet unchanged. | `/ws` · `read_only` | Phase 1 |
 | `fleet.*` | `fleet.list`, `fleet.status`, `fleet.call`. Tailnet peer discovery, <1ms cached snapshots, transparent RPC forwarding to any peer host. | `fleet` · mixed | Phase 2 |
 | `op.*` | `op.list`, `op.get`, `op.wait`, `op.cancel`, `op.event`, `op.log`. Unified async job model: returns `op_id`, streams structured progress (`op.event`) and paced log lines (`op.log`), deterministic waiting. | Always · mixed | Phase 2 |
 | `os.*` | `os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`. Wraps `internal/linux` (bootc). Mutating calls return `op_id` and default safe (`reboot: false`). | `os` (bootc) · mutating | Phase 2 |
-| `mise.*` | `mise.status`, `mise.upgrade`. Inspect outdated tools and run streaming `mise upgrade` ops across the fleet. | `mise` · mixed | Phase 3 |
-| `service.*` | `service.list`, `service.restart`, `service.logs`. Inspect and restart managed user services (`rex`, `t3`, `atelier`) via `systemd`/`launchd`. | `systemd`/`launchd` · mixed | Phase 3 |
-| `rex.*` / `t3.*` | `rex.sessions`, `rex.focus`, `t3.status`, `t3.threads`. Observe Rex sessions and OSC 7501 status, and T3 Code projects and threads, without duplicating their UIs. | `rex` / `t3` · mixed | Phase 3 |
+| `mise.*` | `mise.status`, `mise.upgrade`. Inspect outdated tools and run streaming `mise upgrade` ops, one at a time, across the fleet. | `mise` · mixed | Phase 3 |
+| `service.*` | `service.list`, `service.restart`, `service.logs`. Inspect, restart and read the logs of the managed user services: `atelier` (`atelier.service` / `dev.atelier.server`), `rex` (`rex.service`; none on macOS) and `t3` (`t3code.service` / `com.t3tools.t3code.service`), via `systemd`/`launchd`. | `systemd`/`launchd` · mixed | Phase 3 |
+| `rex.*` / `t3.*` | `rex.sessions`, `rex.status`, `rex.focus`, `t3.status`, `t3.projects`, `t3.threads`. Observe Rex sessions and OSC 7501 status, and T3 Code projects and threads, without duplicating their UIs. | `rex` / `t3` · mixed | Phase 3 |
 | `provider.*` / `mac.*` | `provider.register`, `mac.notify`, `mac.space.focus`, `mac.app.open`. Local-socket-only reverse RPC: `Atelier.app` registers `mac.*`; absent on Linux and headless Macs. | `server.sock` · mutating | Phase 4 |
 
 ### Wire examples
@@ -111,7 +111,7 @@ One Go method registry drives validation, JSON schemas, CLI introspection, and `
     "api_revision": 1, "api_min_revision": 1,
     "host_id": "4362a220-...", "instance_id": "daabe9a9-...",
     "pid": 13257, "started_at": "2026-12-02T20:00:00Z",
-    "capabilities": ["server", "help", "host", "events", "op", "os", "fleet", "mise", "rex", "t3"],
+    "capabilities": ["server", "help", "host", "events", "op", "os", "fleet", "mise", "systemd", "rex", "t3"],  // launchd, not systemd, on macOS
     "listeners": [
       { "endpoint": "unix:///run/user/1000/atelier/server.sock", "admission": "peer_credentials", "primary": true },
       { "endpoint": "tailnet-serve:///run/user/1000/atelier/serve.sock", "admission": "tailscale_owner" }
@@ -158,14 +158,14 @@ Strict field rejection plus readable string codes prevent silent no-ops and let 
 <- { "jsonrpc": "2.0", "id": 8, "result": { "subscription_id": "sub_9f2c..." } }
 <- { "jsonrpc": "2.0", "method": "event", "params": {
      "subscription_id": "sub_9f2c...", "topic": "op.log", "seq": 1, "time": "2026-12-02T15:04:05Z",
-     "data": { "op_id": "op_01J...", "kind": "log", "line_no": 1, "stream": "stdout", "line": "Pulling manifest..." } } }
+     "data": { "op_id": "op_01J...", "op_kind": "os.update", "kind": "log", "line_no": 1, "stream": "stdout", "line": "Pulling manifest..." } } }
 <- { "jsonrpc": "2.0", "method": "event", "params": {
      "subscription_id": "sub_9f2c...", "topic": "op.event", "seq": 2, "time": "2026-12-02T15:04:31Z",
-     "data": { "op_id": "op_01J...", "kind": "done", "state": "succeeded",
+     "data": { "op_id": "op_01J...", "op_kind": "os.update", "kind": "done", "state": "succeeded",
                "result": { "staged": "v0.9.3", "reboot_required": true } } } }
 ```
 
-This eliminates fragile `sleep` polling loops for agents and shares one progress and log path with `Atelier.app`. Log lines have their own topic, and an op's output is paced (a burst, then a few hundred lines a second, slowing a chattier program), so a client following progress, or a fleet peer, is never flooded by a chatty job; fleet peers follow `op.event` only.
+Every op event carries `op_kind`, the op's kind, so a follower can tell ops apart without asking. This eliminates fragile `sleep` polling loops for agents and shares one progress and log path with `Atelier.app`. Log lines have their own topic, and an op's output is paced (a burst, then a few hundred lines a second, slowing a chattier program), so a client following progress, or a fleet peer, is never flooded by a chatty job; fleet peers follow `op.event` only.
 
 **4. Local provider (`mac.*`)**
 
@@ -201,7 +201,7 @@ The API is symmetric across Mac and Linux: no PTY scraping, no 30s timeouts, no 
 **Fleet status UI (<1ms)**
 
 1. The Mac `atelier server` holds a persistent peer `/ws` over Tailscale `serve.sock` to every fleet server.
-2. Peers push events (host, os, mise, rex, t3) into the Mac server's cache.
+2. Peers push events (`op.event` and `fleet.*` today) into the Mac server's cache; `rex`, `t3`, service and `mise` state is read on demand through `fleet.call`.
 3. `Atelier.app` or the CLI calls `fleet.status` plus `events.subscribe` on `server.sock`.
 4. It gets an instant <1ms snapshot and live NDJSON/UI diffs.
 

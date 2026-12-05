@@ -130,17 +130,17 @@ func TestOpLifecycle(t *testing.T) {
 
 	got := rec.of(snap.OpID)
 	want := []Event{
-		{OpID: snap.OpID, Kind: EventLog, LineNo: 1, Stream: Stdout, Line: "one"},
-		{OpID: snap.OpID, Kind: EventProgress, Message: "halfway", Percent: new(50.0)},
-		{OpID: snap.OpID, Kind: EventLog, LineNo: 2, Stream: Stderr},
-		{OpID: snap.OpID, Kind: EventLog, LineNo: 3, Stream: Info, Line: "done after 2"},
-		{OpID: snap.OpID, Kind: EventDone, State: Succeeded, Result: json.RawMessage(`{"steps":2}`)},
+		{OpID: snap.OpID, OpKind: "test.steps", Kind: EventLog, LineNo: 1, Stream: Stdout, Line: "one"},
+		{OpID: snap.OpID, OpKind: "test.steps", Kind: EventProgress, Message: "halfway", Percent: new(50.0)},
+		{OpID: snap.OpID, OpKind: "test.steps", Kind: EventLog, LineNo: 2, Stream: Stderr},
+		{OpID: snap.OpID, OpKind: "test.steps", Kind: EventLog, LineNo: 3, Stream: Info, Line: "done after 2"},
+		{OpID: snap.OpID, OpKind: "test.steps", Kind: EventDone, State: Succeeded, Result: json.RawMessage(`{"steps":2}`)},
 	}
 	if a, b := marshal(t, got), marshal(t, want); a != b {
 		t.Errorf("events:\n got %s\nwant %s", a, b)
 	}
 	// Omitted fields stay out of the wire form.
-	if data := marshal(t, got[0]); data != `{"op_id":"`+snap.OpID+`","kind":"log","line_no":1,"stream":"stdout","line":"one"}` {
+	if data := marshal(t, got[0]); data != `{"op_id":"`+snap.OpID+`","kind":"log","op_kind":"test.steps","line_no":1,"stream":"stdout","line":"one"}` {
 		t.Errorf("log event = %s", data)
 	}
 
@@ -651,6 +651,55 @@ func TestUncancelable(t *testing.T) {
 	}
 }
 
+// TestTrySetUncancelable refuses to mark an op that op.cancel or shutdown
+// already asked to stop, even when the job hasn't seen its ctx end yet.
+func TestTrySetUncancelable(t *testing.T) {
+	e, _ := newTestEngine(t)
+	try := func(e *Engine, stop func(id string)) (bool, Snapshot) {
+		t.Helper()
+		ready := make(chan struct{})
+		got := make(chan bool, 1)
+		snap, err := e.Start("test.change", func(ctx context.Context, o *Op) (any, error) {
+			<-ready
+			ok := o.TrySetUncancelable()
+			got <- ok
+			if !ok {
+				return nil, ctx.Err()
+			}
+			return "changed", nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stop(snap.OpID)
+		close(ready)
+		return <-got, await(t, e, snap.OpID)
+	}
+
+	// Asked to stop just before marking: not marked, and canceled.
+	ok, s := try(e, func(id string) {
+		if _, err := e.Cancel(context.Background(), id, 0); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if ok || s.State != Canceled {
+		t.Errorf("after op.cancel: marked %v, op %+v", ok, s)
+	}
+	// Not asked: marked, and it ends as its job returns.
+	ok, s = try(e, func(string) {})
+	if !ok || s.State != Succeeded {
+		t.Errorf("unasked: marked %v, op %+v", ok, s)
+	}
+	// The server shutting down just before marking: not marked.
+	ctx, cancel := context.WithCancel(context.Background())
+	e2 := NewEngine(ctx, nil)
+	ok, s = try(e2, func(string) { cancel() })
+	if ok || s.State != Canceled {
+		t.Errorf("after shutdown: marked %v, op %+v", ok, s)
+	}
+	e2.Wait()
+}
+
 func TestLogPacing(t *testing.T) {
 	e, rec := newTestEngine(t)
 	e.logEvery = 10 * time.Millisecond
@@ -781,5 +830,59 @@ func TestMethods(t *testing.T) {
 	result, err = call("help.method", `{"method": "op.wait"}`)
 	if err != nil || !strings.Contains(string(result), "op.event") {
 		t.Errorf("op.wait's description doesn't mention op.event: %v", err)
+	}
+}
+
+func TestStartExclusive(t *testing.T) {
+	e, _ := newTestEngine(t)
+	release := make(chan struct{})
+	job := func(ctx context.Context, o *Op) (any, error) {
+		<-release
+		return nil, nil
+	}
+	first, err := e.StartExclusive("test.change", "machine", nil, job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another of the key fails, naming the running op, without its check.
+	checked := false
+	_, err = e.StartExclusive("test.other", "machine", func() error { checked = true; return nil }, job)
+	if e := rpc.AsError(err); e.Data.Code != rpc.CodeUnavailable || !strings.Contains(e.Message, first.OpID) || checked {
+		t.Errorf("a second op of the key = %v (checked: %v), want unavailable naming %s", err, checked, first.OpID)
+	}
+	// Another key isn't held up.
+	other, err := e.StartExclusive("test.change", "elsewhere", nil, func(context.Context, *Op) (any, error) { return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	await(t, e, other.OpID)
+	// A failing check starts nothing.
+	close(release)
+	await(t, e, first.OpID)
+	want := rpc.NewError(rpc.CodeRefused, "no")
+	if _, err := e.StartExclusive("test.change", "machine", func() error { return want }, job); err != want {
+		t.Errorf("a failing check = %v, want its error", err)
+	}
+	// The key is free once the op ends.
+	again, err := e.StartExclusive("test.change", "machine", func() error { return nil }, job)
+	if err != nil {
+		t.Fatalf("after the op ended: %v", err)
+	}
+	await(t, e, again.OpID)
+}
+
+// TestStartExclusiveClosedEngine leaves the key free when a closed engine
+// refuses the op.
+func TestStartExclusiveClosedEngine(t *testing.T) {
+	e := NewEngine(context.Background(), nil)
+	e.Wait()
+	for range 2 {
+		_, err := e.StartExclusive("test.change", "machine", nil, func(context.Context, *Op) (any, error) {
+			t.Error("the job ran on a closed engine")
+			return nil, nil
+		})
+		if e := rpc.AsError(err); e.Data.Code != rpc.CodeUnavailable || !strings.Contains(e.Message, "shutting down") {
+			t.Fatalf("StartExclusive = %v; want unavailable, shutting down", err)
+		}
 	}
 }

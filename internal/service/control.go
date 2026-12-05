@@ -24,15 +24,43 @@ type Runner interface {
 	Run(ctx context.Context, stdout, stderr io.Writer, name string, args ...string) error
 }
 
-// ExecRunner runs programs for real, through the command package.
+// ExecRunner runs programs for real, through the command package. The
+// system's service tools, systemctl, journalctl, launchctl and tail, run
+// from their fixed system locations, never from PATH; see Program.
 type ExecRunner struct{}
 
 func (ExecRunner) Output(ctx context.Context, name string, args ...string) (string, error) {
-	return command.Output(ctx, name, args...)
+	return command.Output(ctx, Program(name), args...)
 }
 
 func (ExecRunner) Run(ctx context.Context, stdout, stderr io.Writer, name string, args ...string) error {
-	return command.Streams{Stdout: stdout, Stderr: stderr}.Run(ctx, name, args...)
+	return command.Streams{Stdout: stdout, Stderr: stderr}.Run(ctx, Program(name), args...)
+}
+
+// systemPrograms are the system tools ExecRunner runs from fixed system
+// locations, each from the first of its directories that has it.
+var systemPrograms = map[string][]string{
+	"systemctl":  {"/usr/bin", "/bin"},
+	"journalctl": {"/usr/bin", "/bin"},
+	"launchctl":  {"/bin"},
+	"tail":       {"/usr/bin", "/bin"},
+}
+
+// Program is the path ExecRunner runs name from: a system tool's fixed
+// location, the first directory's when none has it, so a missing tool fails
+// rather than being looked up on PATH; any other name is left as is.
+func Program(name string) string {
+	dirs, ok := systemPrograms[name]
+	if !ok {
+		return name
+	}
+	for _, dir := range dirs {
+		path := filepath.Join(dir, name)
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return path
+		}
+	}
+	return filepath.Join(dirs[0], name)
 }
 
 // UnitState is a service's state in its manager.
@@ -44,6 +72,11 @@ type UnitState struct {
 	// Detail is systemd's SubState and whether the unit is enabled, or
 	// launchd's pid.
 	Detail string
+	// PID is the service's main process, or 0 when it has none.
+	PID int
+	// Since is when systemd last saw the unit become active, or zero when
+	// it hasn't, or launchd, which doesn't say.
+	Since time.Time
 }
 
 // Controller drives one user service in its platform's service manager:
@@ -69,14 +102,18 @@ type Systemd struct {
 	// Unit is the unit's name, such as atelier.service.
 	Unit string
 	// Path is the unit file's.
-	Path   string
-	Runner Runner
+	Path string
+	// NoBlock makes Restart return once systemd has queued the restart,
+	// not once it's done: a service restarting itself is stopped before
+	// then.
+	NoBlock bool
+	Runner  Runner
 }
 
 func (s Systemd) State(ctx context.Context) (UnitState, error) {
-	out, err := s.Runner.Output(ctx, "systemctl", "--user", "show", s.Unit, "--property=LoadState,ActiveState,SubState,UnitFileState")
+	out, err := s.Runner.Output(ctx, "systemctl", "--user", "show", "--timestamp=utc", s.Unit, "--property=LoadState,ActiveState,SubState,UnitFileState,MainPID,ActiveEnterTimestamp")
 	if err != nil {
-		return UnitState{}, systemdHint(err)
+		return UnitState{}, systemdHint(ctx, err)
 	}
 	props := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
@@ -99,12 +136,30 @@ func (s Systemd) State(ctx context.Context) (UnitState, error) {
 		detail = append(detail, file)
 	}
 	state.Detail = strings.Join(detail, ", ")
+	state.PID, _ = strconv.Atoi(props["MainPID"])
+	state.Since = systemdTime(props["ActiveEnterTimestamp"])
 	return state, nil
 }
 
-func (s Systemd) Start(ctx context.Context) error   { return s.systemctl(ctx, "start", s.Unit) }
-func (s Systemd) Stop(ctx context.Context) error    { return s.systemctl(ctx, "stop", s.Unit) }
-func (s Systemd) Restart(ctx context.Context) error { return s.systemctl(ctx, "restart", s.Unit) }
+// systemdTime parses a timestamp systemctl show --timestamp=utc prints,
+// such as "Sun 2026-11-29 12:55:24 UTC". It's zero when there's none ("" or
+// "n/a"), or it can't be read.
+func systemdTime(s string) time.Time {
+	t, err := time.ParseInLocation("Mon 2006-01-02 15:04:05 UTC", s, time.UTC)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+func (s Systemd) Start(ctx context.Context) error { return s.systemctl(ctx, "start", s.Unit) }
+func (s Systemd) Stop(ctx context.Context) error  { return s.systemctl(ctx, "stop", s.Unit) }
+func (s Systemd) Restart(ctx context.Context) error {
+	if s.NoBlock {
+		return s.systemctl(ctx, "--no-block", "restart", s.Unit)
+	}
+	return s.systemctl(ctx, "restart", s.Unit)
+}
 
 func (s Systemd) Logs(ctx context.Context, stdout, stderr io.Writer, lines int, follow bool) error {
 	args := []string{"--user", "--unit", s.Unit, "--no-pager", "--lines", strconv.Itoa(lines)}
@@ -144,15 +199,18 @@ func (s Systemd) Uninstall(ctx context.Context) error {
 
 func (s Systemd) systemctl(ctx context.Context, args ...string) error {
 	if _, err := s.Runner.Output(ctx, "systemctl", append([]string{"--user"}, args...)...); err != nil {
-		return systemdHint(err)
+		return systemdHint(ctx, err)
 	}
 	return nil
 }
 
 const userManagerHint = "systemd's user manager isn't reachable: run this in a login session for the user (a headless host also needs `loginctl enable-linger $USER` once, so the server runs without one)"
 
-// systemdHint explains a systemctl failure.
-func systemdHint(err error) error {
+// systemdHint explains a systemctl failure: ctx's error, if ctx ended it.
+func systemdHint(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	msg := err.Error()
 	if strings.Contains(msg, "Failed to connect to") || strings.Contains(msg, "DBUS_SESSION_BUS_ADDRESS") || strings.Contains(msg, "XDG_RUNTIME_DIR") {
 		msg += "; " + userManagerHint
@@ -190,7 +248,7 @@ func (l Launchd) State(ctx context.Context) (UnitState, error) {
 		return UnitState{State: "not_loaded"}, nil
 	}
 	if err != nil {
-		return UnitState{}, rpc.NewError(rpc.CodeUnavailable, err.Error())
+		return UnitState{}, launchdError(ctx, err)
 	}
 	// Read only the service's own keys: nested dictionaries, such as its
 	// coalitions, have their own state.
@@ -208,6 +266,7 @@ func (l Launchd) State(ctx context.Context) (UnitState, error) {
 				state.State = value
 			case "pid":
 				state.Detail = "pid " + value
+				state.PID, _ = strconv.Atoi(value)
 			}
 		}
 		if strings.HasSuffix(line, "{") {
@@ -248,15 +307,22 @@ func (l Launchd) Restart(ctx context.Context) error {
 }
 
 func (l Launchd) Logs(ctx context.Context, stdout, stderr io.Writer, lines int, follow bool) error {
-	if _, err := os.Stat(l.LogPath); errors.Is(err, fs.ErrNotExist) {
-		return rpc.Errorf(rpc.CodeNotFound, "there's no log at %s yet; the service hasn't run since it was installed", l.LogPath)
+	return TailLog(ctx, l.Runner, l.LogPath, stdout, stderr, lines, follow)
+}
+
+// TailLog writes the last lines lines of the log file at path, then, if
+// follow is set, new ones as they come, with tail. Its error is not_found
+// when there's no file at path.
+func TailLog(ctx context.Context, r Runner, path string, stdout, stderr io.Writer, lines int, follow bool) error {
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return rpc.Errorf(rpc.CodeNotFound, "there's no log at %s yet; the service hasn't run since it was installed", path)
 	}
 	args := []string{"-n", strconv.Itoa(lines)}
 	if follow {
 		// -F keeps following across log rotation.
 		args = append(args, "-F")
 	}
-	if err := l.Runner.Run(ctx, stdout, stderr, "tail", append(args, l.LogPath)...); err != nil {
+	if err := r.Run(ctx, stdout, stderr, "tail", append(args, "--", path)...); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -330,7 +396,7 @@ func (l Launchd) loaded(ctx context.Context) (bool, error) {
 	case notFound(err):
 		return false, nil
 	}
-	return false, rpc.NewError(rpc.CodeUnavailable, err.Error())
+	return false, launchdError(ctx, err)
 }
 
 // notFound reports whether launchctl failed because it has no such service.
@@ -340,9 +406,17 @@ func notFound(err error) bool {
 
 func (l Launchd) launchctl(ctx context.Context, args ...string) error {
 	if _, err := l.Runner.Output(ctx, "launchctl", args...); err != nil {
-		return rpc.NewError(rpc.CodeUnavailable, err.Error())
+		return launchdError(ctx, err)
 	}
 	return nil
+}
+
+// launchdError is a launchctl failure: ctx's error, if ctx ended it.
+func launchdError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return rpc.NewError(rpc.CodeUnavailable, err.Error())
 }
 
 // writeFile writes data to path, creating its directory, and replaces any

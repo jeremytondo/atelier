@@ -94,6 +94,8 @@ func newTestRegistry(t *testing.T) (*Registry, *capabilities) {
 			defer cancel()
 			<-ctx.Done()
 			return struct{}{}, fmt.Errorf("waiting: %w", ctx.Err())
+		case "canceled":
+			return struct{}{}, fmt.Errorf("waiting: %w", context.Canceled)
 		case "plain":
 			return struct{}{}, errors.New("disk on fire")
 		case "nil":
@@ -504,6 +506,7 @@ func TestErrors(t *testing.T) {
 		"unavailable":             {`{"jsonrpc":"2.0","id":1,"method":"test.fail","params":{"code":"unavailable"}}`, -32003, CodeUnavailable, "", "told to fail"},
 		"not_supported":           {`{"jsonrpc":"2.0","id":1,"method":"test.fail","params":{"code":"not_supported"}}`, -32005, CodeNotSupported, "", "told to fail"},
 		"a context deadline":      {`{"jsonrpc":"2.0","id":1,"method":"test.fail","params":{"code":"deadline"}}`, -32002, CodeTimeout, "", "deadline exceeded"},
+		"a canceled context":      {`{"jsonrpc":"2.0","id":1,"method":"test.fail","params":{"code":"canceled"}}`, -32003, CodeUnavailable, "", "canceled"},
 		"a plain error":           {`{"jsonrpc":"2.0","id":1,"method":"test.fail","params":{"code":"plain"}}`, -32603, CodeInternal, "", "disk on fire"},
 		"a typed nil error":       {`{"jsonrpc":"2.0","id":1,"method":"test.fail","params":{"code":"nil"}}`, -32603, CodeInternal, "", "nil *rpc.Error"},
 		"a miscased envelope key": {`{"JSONRPC":"2.0","jsonrpc":"2.0","id":1,"method":"help.all"}`, -32600, CodeBadRequest, "JSONRPC", `unknown field "JSONRPC"`},

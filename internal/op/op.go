@@ -136,6 +136,9 @@ func (s Snapshot) Done() bool { return s.State != Running }
 type Event struct {
 	OpID string    `json:"op_id"`
 	Kind EventKind `json:"kind"`
+	// OpKind is the op's kind, such as os.update, so a follower can tell
+	// ops apart without asking.
+	OpKind string `json:"op_kind"`
 	// For a log event.
 	LineNo int    `json:"line_no,omitempty"`
 	Stream Stream `json:"stream,omitempty"`
@@ -172,6 +175,15 @@ type Engine struct {
 	order  []*Op // by start
 	closed bool  // Wait has begun: no more goroutines
 	jobs   sync.WaitGroup
+	// keys are StartExclusive's keys, each held while its op starts and
+	// naming it while it runs.
+	keys map[string]*key
+}
+
+// key is one of StartExclusive's keys.
+type key struct {
+	mu      sync.Mutex // held while an op of the key starts
+	current string     // the running op's ID, or ""
 }
 
 // NewEngine returns an engine whose ops run until ctx, the server's
@@ -189,6 +201,7 @@ func NewEngine(ctx context.Context, publish func(Event)) *Engine {
 		keepFor:      keepFor,
 		logEvery:     logEvery,
 		ops:          map[string]*Op{},
+		keys:         map[string]*key{},
 	}
 }
 
@@ -260,12 +273,78 @@ func (e *Engine) Start(kind string, fn Func) (Snapshot, error) {
 	return snap, nil
 }
 
+// StartExclusive starts fn as an op of kind, as Start does, unless another
+// op started with the same key is running: then it fails with unavailable,
+// naming that op. Only one op of a key runs at a time, such as one upgrade
+// of the same tools. check, if set, runs first, while the key is held, so a
+// call that can't start fails at once; its error is returned as is. A call
+// while another of the key starts waits for it, so it learns its op_id.
+func (e *Engine) StartExclusive(kind, keyName string, check func() error, fn Func) (Snapshot, error) {
+	e.mu.Lock()
+	k := e.keys[keyName]
+	if k == nil {
+		k = &key{}
+		e.keys[keyName] = k
+	}
+	e.mu.Unlock()
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.current != "" {
+		return Snapshot{}, rpc.Errorf(rpc.CodeUnavailable, "%s can't start while op %s runs; op.wait for it first", kind, k.current)
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return Snapshot{}, err
+		}
+	}
+	snap, err := e.Start(kind, func(ctx context.Context, o *Op) (any, error) {
+		defer func() {
+			k.mu.Lock()
+			if k.current == o.ID() {
+				k.current = ""
+			}
+			k.mu.Unlock()
+		}()
+		return fn(ctx, o)
+	})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	k.current = snap.OpID
+	return snap, nil
+}
+
 // SetUncancelable marks the op as one that can't safely be stopped, such as
 // one whose job has started changing the system: from now on op.cancel
 // refuses it, and shutdown doesn't wait for it. Only the job may call it.
 func (o *Op) SetUncancelable() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.setUncancelable()
+}
+
+// TrySetUncancelable marks the op uncancelable, as SetUncancelable does,
+// unless it has already been asked to stop, by op.cancel or the server's
+// shutdown: then it leaves the op as it is, reports false, and the job
+// should return without changing anything. Only the job may call it.
+func (o *Op) TrySetUncancelable() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	select {
+	case <-o.stopped:
+		return false
+	default:
+	}
+	if o.snap.CancelRequested {
+		return false
+	}
+	o.setUncancelable()
+	return true
+}
+
+// setUncancelable marks the op uncancelable. o.mu must be held.
+func (o *Op) setUncancelable() {
 	if o.uncancelable || o.snap.State != Running {
 		return
 	}
@@ -306,7 +385,7 @@ func (o *Op) finish(raw json.RawMessage, err error, canceled bool) {
 		e := rpc.AsError(err)
 		o.snap.State, o.snap.Error = Failed, &Error{Code: e.Data.Code, Message: e.Message}
 	}
-	o.e.publish(Event{OpID: o.snap.OpID, Kind: EventDone, State: o.snap.State, Result: o.snap.Result, Error: o.snap.Error})
+	o.e.publish(Event{OpID: o.snap.OpID, OpKind: o.snap.Kind, Kind: EventDone, State: o.snap.State, Result: o.snap.Result, Error: o.snap.Error})
 	close(o.done)
 	o.mu.Unlock()
 	o.cancel()
@@ -340,7 +419,7 @@ func (o *Op) Log(stream Stream, line string) {
 		clear(o.logs[n:])
 		o.logs, o.head = o.logs[:n], 0
 	}
-	o.e.publish(Event{OpID: o.snap.OpID, Kind: EventLog, LineNo: l.LineNo, Stream: stream, Line: line})
+	o.e.publish(Event{OpID: o.snap.OpID, OpKind: o.snap.Kind, Kind: EventLog, LineNo: l.LineNo, Stream: stream, Line: line})
 }
 
 // pace waits until the next log line may be published: at once for the
@@ -400,7 +479,7 @@ func (o *Op) Progress(message string, percent *float64) {
 		return
 	}
 	o.snap.Progress = &Progress{Message: message, Percent: percent}
-	o.e.publish(Event{OpID: o.snap.OpID, Kind: EventProgress, Message: message, Percent: percent})
+	o.e.publish(Event{OpID: o.snap.OpID, OpKind: o.snap.Kind, Kind: EventProgress, Message: message, Percent: percent})
 }
 
 // snapshot copies the op, with its kept log lines if withLogs. What its

@@ -738,8 +738,8 @@ func TestStatusLinux(t *testing.T) {
 	if _, err := m.Install(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
-	runner.reply("systemctl --user show atelier.service --property=LoadState,ActiveState,SubState,UnitFileState",
-		"LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled", nil)
+	runner.reply("systemctl --user show --timestamp=utc atelier.service --property=LoadState,ActiveState,SubState,UnitFileState,MainPID,ActiveEnterTimestamp",
+		"LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nMainPID=4242\nActiveEnterTimestamp=Sun 2026-11-29 06:55:24 UTC", nil)
 	runner.reply("tailscale serve status --json", serveStatus("unix:"+m.ServeSocket), nil)
 	m.Ping = func(_ context.Context, path string) error {
 		if path == m.ServeSocket {
@@ -833,7 +833,7 @@ func TestLogs(t *testing.T) {
 	if err := mac.Logs(context.Background(), io.Discard, io.Discard, 50, true); err != nil {
 		t.Fatal(err)
 	}
-	if diff := cmp.Diff([][]string{{"tail", "-n", "50", "-F", mac.LogPath()}}, runner.runs); diff != "" {
+	if diff := cmp.Diff([][]string{{"tail", "-n", "50", "-F", "--", mac.LogPath()}}, runner.runs); diff != "" {
 		t.Errorf("runs (-want +got):\n%s", diff)
 	}
 	assertCode(t, m.Logs(context.Background(), io.Discard, io.Discard, -1, false), rpc.CodeBadRequest)
@@ -884,7 +884,7 @@ func TestLaunchdStateReadsOnlyTheService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (UnitState{State: "running", Detail: "pid 4242"}); got != want {
+	if want := (UnitState{State: "running", Detail: "pid 4242", PID: 4242}); got != want {
 		t.Errorf("State = %+v, want %+v", got, want)
 	}
 	// A nested dictionary's state and pid aren't the service's.
@@ -1054,7 +1054,7 @@ func TestStatusRefusalAnswersOnlyOnServeSock(t *testing.T) {
 
 func TestSystemdStateLoadState(t *testing.T) {
 	m, runner := testManager(t, Linux)
-	runner.reply("systemctl --user show atelier.service --property=LoadState,ActiveState,SubState,UnitFileState",
+	runner.reply("systemctl --user show --timestamp=utc atelier.service --property=LoadState,ActiveState,SubState,UnitFileState,MainPID,ActiveEnterTimestamp",
 		"LoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=", nil)
 	got, err := m.Controller().State(context.Background())
 	if err != nil {
@@ -1082,7 +1082,7 @@ func TestLogsErrors(t *testing.T) {
 	if err := writeFile(mac.LogPath(), nil); err != nil {
 		t.Fatal(err)
 	}
-	runner.reply("tail -n 10 "+mac.LogPath(), "", errors.New("tail: exit status 1"))
+	runner.reply("tail -n 10 -- "+mac.LogPath(), "", errors.New("tail: exit status 1"))
 	assertCode(t, mac.Logs(context.Background(), io.Discard, io.Discard, 10, false), rpc.CodeUnavailable)
 }
 
@@ -1144,5 +1144,82 @@ func TestShellJoin(t *testing.T) {
 	want := `tailscale serve --https=8443 'unix:/Users/me/Library/Application Support/it'\''s.sock' '$HOME' ''`
 	if got != want {
 		t.Errorf("ShellJoin = %s, want %s", got, want)
+	}
+}
+
+func TestSystemdStateSince(t *testing.T) {
+	m, runner := testManager(t, Linux)
+	const call = "systemctl --user show --timestamp=utc atelier.service --property=LoadState,ActiveState,SubState,UnitFileState,MainPID,ActiveEnterTimestamp"
+	for value, want := range map[string]time.Time{
+		"Sun 2026-11-29 12:55:24 UTC": time.Date(2026, 11, 29, 12, 55, 24, 0, time.UTC),
+		"":                            {},
+		"n/a":                         {},
+	} {
+		runner.reply(call, "LoadState=loaded\nActiveState=active\nActiveEnterTimestamp="+value, nil)
+		got, err := m.Controller().State(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Since != want {
+			t.Errorf("Since for %q = %v, want %v", value, got.Since, want)
+		}
+	}
+}
+
+// TestEndedContextIsNotUnavailable reports a call ctx ended as ctx's error,
+// not as the service manager being unreachable.
+func TestEndedContextIsNotUnavailable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+	killed := errors.New("signal: killed")
+	for _, platform := range []Platform{Linux, MacOS} {
+		m, runner := testManager(t, platform)
+		for _, call := range []string{
+			"systemctl --user show --timestamp=utc atelier.service --property=LoadState,ActiveState,SubState,UnitFileState,MainPID,ActiveEnterTimestamp",
+			"systemctl --user restart atelier.service",
+			printCall,
+		} {
+			runner.reply(call, "", killed)
+		}
+		ctl := m.Controller()
+		if _, err := ctl.State(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: State = %v, want the deadline", platform, err)
+		}
+		if err := ctl.Restart(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: Restart = %v, want the deadline", platform, err)
+		}
+	}
+}
+
+func TestSystemdNoBlockRestart(t *testing.T) {
+	runner := &fakeRunner{}
+	if err := (Systemd{Unit: "atelier.service", NoBlock: true, Runner: runner}).Restart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([][]string{{"systemctl", "--user", "--no-block", "restart", "atelier.service"}}, runner.calls); diff != "" {
+		t.Errorf("calls (-want +got):\n%s", diff)
+	}
+}
+
+// TestProgram runs the system's service tools from fixed system locations,
+// whatever PATH holds, and leaves other programs to PATH.
+func TestProgram(t *testing.T) {
+	bin := t.TempDir()
+	for _, name := range []string{"systemctl", "journalctl", "launchctl", "tail"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	for name, want := range map[string][]string{
+		"systemctl":  {"/usr/bin/systemctl", "/bin/systemctl"},
+		"journalctl": {"/usr/bin/journalctl", "/bin/journalctl"},
+		"tail":       {"/usr/bin/tail", "/bin/tail"},
+		"launchctl":  {"/bin/launchctl"},
+		"tailscale":  {"tailscale"},
+	} {
+		if got := Program(name); !slices.Contains(want, got) {
+			t.Errorf("Program(%q) = %q, want one of %q", name, got, want)
+		}
 	}
 }

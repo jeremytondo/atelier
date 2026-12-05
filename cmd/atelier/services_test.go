@@ -1,0 +1,98 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/service"
+	"github.com/jeremytondo/atelier/internal/serviceapi"
+)
+
+// fakeSystemd answers systemctl and journalctl for three running units. It
+// never runs a program.
+type fakeSystemd struct {
+	mu    sync.Mutex
+	calls []string
+	// unreadable makes reading rex's state fail once it's restarted.
+	unreadable bool
+}
+
+func (f *fakeSystemd) Output(_ context.Context, name string, args ...string) (string, error) {
+	call := strings.Join(append([]string{name}, args...), " ")
+	f.mu.Lock()
+	f.calls = append(f.calls, call)
+	unreadable := f.unreadable && slices.Contains(f.calls, "systemctl --user restart rex.service")
+	f.mu.Unlock()
+	switch {
+	case unreadable && strings.Contains(call, " rex.service "):
+		return "", fmt.Errorf("%s: Failed to connect to bus", call)
+	case strings.HasPrefix(call, "systemctl --user show ") && strings.Contains(call, " atelier.service "):
+		// atelier's service runs this server.
+		return fmt.Sprintf("LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nMainPID=%d\nActiveEnterTimestamp=", os.Getpid()), nil
+	case strings.HasPrefix(call, "systemctl --user show "):
+		return "LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nMainPID=4242\nActiveEnterTimestamp=", nil
+	case call == "systemctl --user restart rex.service":
+		return "", nil
+	}
+	return "", fmt.Errorf("%s ran", call)
+}
+
+func (f *fakeSystemd) Run(_ context.Context, stdout, _ io.Writer, name string, args ...string) error {
+	fmt.Fprintf(stdout, "%s %s\n", name, strings.Join(args, " "))
+	return nil
+}
+
+func TestServiceCommands(t *testing.T) {
+	ts := startServer(t)
+	runner := &fakeSystemd{}
+	serviceapi.Register(ts.Server, serviceapi.Config{Platform: service.Linux, Home: t.TempDir(), UID: new(1000), Runner: runner, SelfRestartDelay: time.Hour})
+	host := "unix://" + ts.Socket
+
+	stdout, stderr, code := cli(t, "", "-H", host, "service", "list")
+	if code != 0 || !strings.Contains(stdout, "t3code.service") || !strings.Contains(stdout, "4242") {
+		t.Errorf("service list = %d %q %q", code, stdout, stderr)
+	}
+	stdout, stderr, code = cli(t, "", "-H", host, "service", "restart", "rex")
+	if code != 0 || stdout != "Restarted rex.service: active (pid 4242)\n" {
+		t.Errorf("service restart rex = %d %q %q", code, stdout, stderr)
+	}
+	if _, stderr, code = cli(t, "", "-H", host, "service", "restart", "sshd"); code != exitCode(rpc.CodeNotFound) {
+		t.Errorf("service restart sshd = %d %q, want not_found", code, stderr)
+	}
+	// Restarting the server says so on stdout, or prints only the op with
+	// --json.
+	stdout, stderr, code = cli(t, "", "-H", host, "--json", "service", "restart", "atelier")
+	var snap struct {
+		OpID string `json:"op_id"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &snap); code != 0 || err != nil || snap.OpID == "" {
+		t.Errorf("service restart atelier --json = %d %q %q", code, stdout, stderr)
+	}
+	if _, stderr, code = cli(t, "", "-H", host, "op", "cancel", snap.OpID); code != 0 {
+		t.Errorf("op cancel = %d %q", code, stderr)
+	}
+	stdout, stderr, code = cli(t, "", "-H", host, "service", "restart", "atelier")
+	if code != 0 || !strings.HasPrefix(stdout, "Restarting the server (op op_") || strings.Contains(stdout, "{") || stderr != "" {
+		t.Errorf("service restart atelier = %d %q %q", code, stdout, stderr)
+	}
+	runner.mu.Lock()
+	runner.unreadable, runner.calls = true, nil
+	runner.mu.Unlock()
+	stdout, stderr, code = cli(t, "", "-H", host, "service", "restart", "rex")
+	if code != 0 || !strings.HasPrefix(stdout, "Restarted rex.service: unknown: ") || !strings.Contains(stdout, "Failed to connect to bus") {
+		t.Errorf("service restart rex, unreadable after = %d %q %q", code, stdout, stderr)
+	}
+	stdout, stderr, code = cli(t, "", "-H", host, "service", "logs", "rex", "-n", "5")
+	if code != 0 || stdout != "journalctl --user --unit rex.service --no-pager --lines 5\n" {
+		t.Errorf("service logs rex = %d %q %q", code, stdout, stderr)
+	}
+}
