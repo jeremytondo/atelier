@@ -1,3 +1,10 @@
 /output/
 /bin/
 /atelier
+# Atelier.app's Swift and Xcode build output
+/mac/.build/
+/mac/.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcodeproj/project.xcworkspace/
+.DS_Store

@@ -1,0 +1,575 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/rpc"
+)
+
+// Providers: reverse RPC over /ws.
+//
+// A local client, such as Atelier.app, connects to server.sock's /ws and
+// calls provider.register to offer a namespace of methods, such as mac.*.
+// They join the registry like any other method, gated by a capability named
+// after the namespace, so help.all, /api/help and /llms.txt describe them and
+// server.status lists the capability while the provider is connected. A call
+// to one, from either listener and subject to its usual admission, is sent to
+// the provider as a JSON-RPC request with an id such as "fwd_42", and the
+// provider's response, result or error, is the call's. The caller's context,
+// and so its admission, stays with the call; the provider only answers it.
+//
+// A provider's connection forwards at most providerInFlight calls at once,
+// with up to providerQueue more waiting; past that, calls fail with
+// unavailable. Each call waits up to the server's provider timeout, or its
+// caller's deadline if that's sooner, and fails with timeout after. When the
+// provider unregisters or disconnects, its methods and capability go, and
+// the calls it hadn't answered fail with unavailable.
+
+const (
+	// providerInFlight bounds the calls forwarded to one provider connection
+	// and not yet answered, and providerQueue the calls waiting for one of
+	// those slots.
+	providerInFlight = 16
+	providerQueue    = 64
+	// providerTimeout bounds how long a forwarded call waits, queued and in
+	// flight, unless its caller's deadline is sooner.
+	providerTimeout = 30 * time.Second
+	// maxProvidedMethods bounds the methods one namespace may offer.
+	maxProvidedMethods = 64
+)
+
+// namespaceName is a provider's namespace: one snake_case segment.
+var namespaceName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// reservedNamespaces are the built-in namespaces no provider may take, even
+// on a server where their methods aren't registered.
+var reservedNamespaces = []string{
+	"server", "help", "host", "events", "event", "op", "os", "fleet", "mise",
+	"service", "rex", "t3", "provider", "systemd", "launchd", "api",
+}
+
+// providerLimits are a server's limits on forwarded calls, which tests
+// lower.
+type providerLimits struct {
+	inFlight, queue int
+	timeout         time.Duration
+}
+
+// provider is the namespace one /ws connection provides, and the calls
+// forwarded to it and not yet answered. A successful provider.register makes
+// one; unregistering closes it, and registering again makes a new one.
+type provider struct {
+	conn      *wsConn
+	namespace string
+	methods   []string
+	// admitted holds a token for each forwarded call in flight or waiting
+	// for a slot, and slots one for each call in flight.
+	admitted chan struct{}
+	slots    chan struct{}
+
+	mu      sync.Mutex
+	pending map[string]chan providerReply
+
+	// done is closed when the namespace is unregistered, which fails the
+	// calls still waiting on the provider.
+	done chan struct{}
+}
+
+func (p *provider) closed() bool {
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// providerReply is a provider's answer to a forwarded call.
+type providerReply struct {
+	result json.RawMessage
+	err    *rpc.Error
+}
+
+// ProvidedMethod describes a method a provider offers.
+type ProvidedMethod struct {
+	Name         string            `json:"name" doc:"namespace.method in snake_case, such as mac.notify. It must be in the registered namespace."`
+	Summary      string            `json:"summary,omitempty" doc:"One line on what the method does."`
+	Description  string            `json:"description,omitempty"`
+	Safety       rpc.Safety        `json:"safety" doc:"read_only or mutating."`
+	ParamsSchema json.RawMessage   `json:"params_schema,omitempty" doc:"JSON Schema of the params: an object schema. It's closed: additionalProperties must be false or absent, which means false, and nested objects with properties are closed too unless they say otherwise. Absent means the method takes no params."`
+	ResultSchema json.RawMessage   `json:"result_schema,omitempty" doc:"JSON Schema of the result. Absent means any JSON value."`
+	Notes        []string          `json:"notes,omitempty"`
+	Examples     []ProvidedExample `json:"examples,omitempty" doc:"Sample calls, checked against the schemas."`
+}
+
+// ProvidedExample is a sample call of a provided method.
+type ProvidedExample struct {
+	Title  string          `json:"title,omitempty"`
+	Params json.RawMessage `json:"params,omitempty" doc:"The params object. Absent means no params."`
+	Result json.RawMessage `json:"result,omitempty"`
+}
+
+// RegisterParams is provider.register's params.
+type RegisterParams struct {
+	Namespace string           `json:"namespace" doc:"The namespace to provide: one snake_case segment, such as mac, that no built-in or other provider uses."`
+	Methods   []ProvidedMethod `json:"methods" doc:"The methods to offer, each named namespace.method."`
+}
+
+// Registered is provider.register's result.
+type Registered struct {
+	Registered bool     `json:"registered" doc:"Always true."`
+	Namespace  string   `json:"namespace"`
+	Methods    []string `json:"methods" doc:"The methods now offered, sorted."`
+}
+
+// UnregisterParams is provider.unregister's params.
+type UnregisterParams struct {
+	Namespace string `json:"namespace" doc:"The namespace this connection provides."`
+}
+
+// Unregistered is provider.unregister's result.
+type Unregistered struct {
+	Unregistered bool `json:"unregistered" doc:"Always true."`
+}
+
+// ProviderEvent is the data of provider.registered and provider.unregistered
+// events.
+type ProviderEvent struct {
+	Namespace string   `json:"namespace"`
+	Methods   []string `json:"methods"`
+	// Reason says why a namespace was unregistered: unregistered or
+	// disconnected.
+	Reason string `json:"reason,omitempty"`
+}
+
+func (s *Server) registerProviders() {
+	rpc.Register(s.reg, rpc.Spec{
+		Name:    "provider.register",
+		Summary: "Offer a namespace of methods that this connection answers.",
+		Description: "Only for local callers on server.sock, over GET /ws. The methods join the catalog, gated by a capability named after the namespace, " +
+			`and each call to one, from either listener, reaches this connection as a JSON-RPC request with an id such as "fwd_42", which it answers with a response carrying the same id.`,
+		Notes: []string{
+			"Over serve.sock it's refused; over POST /rpc it fails with not_supported.",
+			"The namespace must be one snake_case segment that no built-in namespace (server, help, host, events, op, os, fleet, mise, service, rex, t3, provider, ...) or other provider uses; otherwise it's refused. A connection provides one namespace at a time.",
+			"Params schemas are closed objects: unknown params are rejected before a call is forwarded. Schemas may use only type, format (date-time), description, properties, required, additionalProperties, items and nullable.",
+			fmt.Sprintf("The provider's own calls over its connection are limited to %d in flight; past that they fail with unavailable rather than wait, so its answers keep being read.", wsMaxCalls),
+			fmt.Sprintf("A provider answers at most %d forwarded calls at once, with %d more queued; past that, calls fail with unavailable. A call not answered within %s, or its caller's deadline, fails with timeout.", providerInFlight, providerQueue, providerTimeout),
+			"An error response's data.code must be one of the catalog's error codes, and is passed to the caller; any other fails the call with internal.",
+			"When the connection ends, its methods and capability go, and the calls it hadn't answered fail with unavailable. provider.registered and provider.unregistered events announce the changes.",
+		},
+		Examples: []rpc.Example{{
+			Title: "Offer mac.notify",
+			Params: RegisterParams{Namespace: "mac", Methods: []ProvidedMethod{{
+				Name:         "mac.notify",
+				Summary:      "Show a macOS notification.",
+				Safety:       rpc.Mutating,
+				ParamsSchema: json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title"]}`),
+				ResultSchema: json.RawMessage(`{"type":"object","properties":{"delivered":{"type":"boolean"}},"required":["delivered"]}`),
+			}}},
+			Result: Registered{Registered: true, Namespace: "mac", Methods: []string{"mac.notify"}},
+		}},
+		Safety: rpc.Mutating,
+	}, s.providerRegister)
+
+	rpc.Register(s.reg, rpc.Spec{
+		Name:        "provider.unregister",
+		Summary:     "Stop offering the namespace this connection provides.",
+		Description: "Only for local callers on server.sock, over GET /ws. Calls the provider hadn't answered fail with unavailable. Disconnecting unregisters too.",
+		Examples: []rpc.Example{
+			{Title: "Unregister mac", Params: UnregisterParams{Namespace: "mac"}, Result: Unregistered{Unregistered: true}},
+		},
+		Safety: rpc.Mutating,
+	}, func(ctx context.Context, p UnregisterParams) (Unregistered, error) {
+		wc, err := providerCall(ctx, "provider.unregister")
+		if err != nil {
+			return Unregistered{}, err
+		}
+		s.provMu.Lock()
+		defer s.provMu.Unlock()
+		prov := wc.conn.provider.Load()
+		if prov == nil || prov.closed() || prov.namespace != p.Namespace {
+			return Unregistered{}, rpc.Errorf(rpc.CodeNotFound, "this connection doesn't provide namespace %q", p.Namespace).WithField("namespace")
+		}
+		s.unregisterLocked(prov, "unregistered")
+		return Unregistered{Unregistered: true}, nil
+	})
+}
+
+// providerCall checks that a provider.* call comes from a local caller over
+// /ws, and returns its connection.
+func providerCall(ctx context.Context, method string) (*wsCallState, error) {
+	if err := RequireLocal(ctx); err != nil {
+		return nil, rpc.Errorf(rpc.CodeRefused, "%s only takes local callers on server.sock", method)
+	}
+	wc, ok := wsCallFromContext(ctx)
+	if !ok {
+		return nil, rpc.Errorf(rpc.CodeNotSupported, "%s only works over GET /ws, as the provider answers calls over the same connection", method)
+	}
+	return wc, nil
+}
+
+func (s *Server) providerRegister(ctx context.Context, p RegisterParams) (Registered, error) {
+	wc, err := providerCall(ctx, "provider.register")
+	if err != nil {
+		return Registered{}, err
+	}
+	ns := p.Namespace
+	if !namespaceName.MatchString(ns) {
+		return Registered{}, rpc.NewError(rpc.CodeBadRequest, "namespace must be one snake_case segment of up to 32 characters, such as mac").WithField("namespace")
+	}
+	switch n := len(p.Methods); {
+	case n == 0:
+		return Registered{}, rpc.NewError(rpc.CodeBadRequest, "methods must offer at least one method").WithField("methods")
+	case n > maxProvidedMethods:
+		return Registered{}, rpc.Errorf(rpc.CodeBadRequest, "methods may offer at most %d methods", maxProvidedMethods).WithField("methods")
+	}
+	methods := make([]rpc.Method, 0, len(p.Methods))
+	names := make([]string, 0, len(p.Methods))
+	for i, pm := range p.Methods {
+		field := fmt.Sprintf("methods[%d]", i)
+		if !strings.HasPrefix(pm.Name, ns+".") {
+			return Registered{}, rpc.Errorf(rpc.CodeBadRequest, "method %q must be in namespace %q, as %s.<name>", pm.Name, ns, ns).WithField(field + ".name")
+		}
+		if slices.Contains(names, pm.Name) {
+			return Registered{}, rpc.Errorf(rpc.CodeBadRequest, "method %q is listed twice", pm.Name).WithField(field + ".name")
+		}
+		m, err := providedMethod(pm, field)
+		if err != nil {
+			return Registered{}, err
+		}
+		names = append(names, pm.Name)
+		methods = append(methods, m)
+	}
+	slices.Sort(names)
+
+	s.provMu.Lock()
+	defer s.provMu.Unlock()
+	c := wc.conn
+	if c.ctx.Err() != nil {
+		// The connection has ended, and its cleanup may already have run.
+		return Registered{}, rpc.NewError(rpc.CodeUnavailable, "the connection has closed")
+	}
+	if cur := c.provider.Load(); cur != nil && !cur.closed() {
+		return Registered{}, rpc.Errorf(rpc.CodeRefused, "this connection already provides namespace %q; unregister it first", cur.namespace).WithField("namespace")
+	}
+	if err := s.namespaceFree(ns); err != nil {
+		return Registered{}, err
+	}
+	prov := &provider{
+		conn:      c,
+		namespace: ns,
+		methods:   names,
+		admitted:  make(chan struct{}, s.provLimits.inFlight+s.provLimits.queue),
+		slots:     make(chan struct{}, s.provLimits.inFlight),
+		pending:   map[string]chan providerReply{},
+		done:      make(chan struct{}),
+	}
+	for i := range methods {
+		m := &methods[i]
+		m.Capability = ns
+		name := m.Name
+		m.Handler = func(ctx context.Context, params json.RawMessage) (any, error) {
+			return s.forward(ctx, prov, name, params)
+		}
+		if err := s.reg.Add(*m); err != nil {
+			for _, added := range methods[:i] {
+				s.reg.Remove(added.Name)
+			}
+			return Registered{}, rpc.Errorf(rpc.CodeBadRequest, "%v", strings.TrimPrefix(err.Error(), "rpc: ")).WithField(fmt.Sprintf("methods[%d]", i))
+		}
+	}
+	// Only now is the connection a provider, so a failed registration
+	// leaves it an ordinary client.
+	c.provider.Store(prov)
+	s.providers[ns] = prov
+	s.AddCapability(ns, func(context.Context) bool { return !prov.closed() })
+	s.log.Info("provider registered", "namespace", ns, "methods", names)
+	if err := s.Publish("provider.registered", ProviderEvent{Namespace: ns, Methods: names}); err != nil {
+		s.log.Warn("publishing provider.registered", "err", err)
+	}
+	return Registered{Registered: true, Namespace: ns, Methods: names}, nil
+}
+
+// namespaceFree refuses a namespace that's built in, has methods or a
+// capability, or another provider holds. s.provMu must be held.
+func (s *Server) namespaceFree(ns string) error {
+	refuse := func(why string) error {
+		return rpc.Errorf(rpc.CodeRefused, "namespace %q %s; pick another", ns, why).WithField("namespace")
+	}
+	if slices.Contains(reservedNamespaces, ns) {
+		return refuse("is built in")
+	}
+	if _, taken := s.providers[ns]; taken {
+		return refuse("is provided by another connection")
+	}
+	if slices.ContainsFunc(s.reg.Names(), func(name string) bool { return strings.HasPrefix(name, ns+".") }) {
+		return refuse("has built-in methods")
+	}
+	s.capMu.RLock()
+	defer s.capMu.RUnlock()
+	if slices.ContainsFunc(s.caps, func(c capability) bool { return c.name == ns }) {
+		return refuse("names a built-in capability")
+	}
+	return nil
+}
+
+// providedMethod turns a provided method's description into a registry
+// method, without its handler and capability. field is its path in params.
+func providedMethod(pm ProvidedMethod, field string) (rpc.Method, error) {
+	if pm.Safety != rpc.ReadOnly && pm.Safety != rpc.Mutating {
+		return rpc.Method{}, rpc.Errorf(rpc.CodeBadRequest, "safety must be %s or %s", rpc.ReadOnly, rpc.Mutating).WithField(field + ".safety")
+	}
+	summary := pm.Summary
+	if summary == "" {
+		summary = "Provided by a local client."
+	}
+	params := &rpc.Schema{Type: "object", AdditionalProperties: false}
+	if !isAbsent(pm.ParamsSchema) {
+		var e *rpc.Error
+		if params, e = rpc.ParseSchema(pm.ParamsSchema); e != nil {
+			return rpc.Method{}, rpc.NewError(rpc.CodeBadRequest, "params_schema: "+e.Message).WithField(field + ".params_schema")
+		}
+		if params.Type != "object" {
+			return rpc.Method{}, rpc.NewError(rpc.CodeBadRequest, `params_schema must have type "object"`).WithField(field + ".params_schema")
+		}
+		if params.AdditionalProperties != nil && params.AdditionalProperties != false {
+			return rpc.Method{}, rpc.NewError(rpc.CodeBadRequest, "params_schema must be closed: additionalProperties must be false or absent").WithField(field + ".params_schema")
+		}
+		// The params object is closed even without properties.
+		params.AdditionalProperties = false
+		closeObjects(params)
+	}
+	result := &rpc.Schema{}
+	if !isAbsent(pm.ResultSchema) {
+		var e *rpc.Error
+		if result, e = rpc.ParseSchema(pm.ResultSchema); e != nil {
+			return rpc.Method{}, rpc.NewError(rpc.CodeBadRequest, "result_schema: "+e.Message).WithField(field + ".result_schema")
+		}
+	}
+	examples := make([]rpc.Example, 0, len(pm.Examples))
+	for _, ex := range pm.Examples {
+		var res any
+		if !isAbsent(ex.Result) {
+			res = ex.Result
+		}
+		var par any // absent params are checked as {}
+		if !isAbsent(ex.Params) {
+			par = ex.Params
+		}
+		examples = append(examples, rpc.Example{Title: ex.Title, Params: par, Result: res})
+	}
+	return rpc.Method{
+		Spec: rpc.Spec{
+			Name:        pm.Name,
+			Summary:     summary,
+			Description: pm.Description,
+			Notes:       pm.Notes,
+			Examples:    examples,
+			Safety:      pm.Safety,
+		},
+		Params: params,
+		Result: result,
+	}, nil
+}
+
+func isAbsent(raw json.RawMessage) bool {
+	raw = bytes.TrimSpace(raw)
+	return len(raw) == 0 || bytes.Equal(raw, []byte("null"))
+}
+
+// closeObjects closes every object schema in s that lists properties and
+// doesn't say whether it takes others, as Go structs' schemas are.
+func closeObjects(s *rpc.Schema) {
+	if s == nil {
+		return
+	}
+	if s.Type == "object" && s.Properties != nil && s.AdditionalProperties == nil {
+		s.AdditionalProperties = false
+	}
+	for _, p := range s.Properties {
+		closeObjects(p)
+	}
+	if extra, ok := s.AdditionalProperties.(*rpc.Schema); ok {
+		closeObjects(extra)
+	}
+	closeObjects(s.Items)
+}
+
+// unregisterLocked removes a provider's methods and capability, closes it,
+// which fails the calls waiting on it, and announces it. s.provMu must be
+// held.
+func (s *Server) unregisterLocked(p *provider, reason string) {
+	for _, name := range p.methods {
+		s.reg.Remove(name)
+	}
+	s.removeCapability(p.namespace)
+	delete(s.providers, p.namespace)
+	close(p.done)
+	s.log.Info("provider unregistered", "namespace", p.namespace, "reason", reason)
+	if err := s.Publish("provider.unregistered", ProviderEvent{Namespace: p.namespace, Methods: p.methods, Reason: reason}); err != nil {
+		s.log.Warn("publishing provider.unregistered", "err", err)
+	}
+}
+
+// dropProvider unregisters whatever c provides, once c has ended. It takes
+// s.provMu before looking, so a provider.register racing the disconnect
+// either sees the connection has ended or is seen here.
+func (s *Server) dropProvider(c *wsConn) {
+	s.provMu.Lock()
+	defer s.provMu.Unlock()
+	if p := c.provider.Load(); p != nil && !p.closed() {
+		s.unregisterLocked(p, "disconnected")
+	}
+}
+
+// removeCapability removes a capability AddCapability added.
+func (s *Server) removeCapability(name string) {
+	s.capMu.Lock()
+	defer s.capMu.Unlock()
+	s.caps = slices.DeleteFunc(s.caps, func(c capability) bool { return c.name == name })
+}
+
+// forward sends a call to a provided method to its provider and waits for
+// the answer.
+func (s *Server) forward(ctx context.Context, p *provider, method string, params json.RawMessage) (json.RawMessage, error) {
+	timeout := s.provLimits.timeout
+	caller := ctx
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	gone := func() error {
+		return rpc.Errorf(rpc.CodeUnavailable, "%s's provider disconnected or unregistered before answering", method)
+	}
+	expired := func() error {
+		switch {
+		case ctx.Err() != context.DeadlineExceeded:
+			return rpc.AsError(ctx.Err())
+		case caller.Err() == context.DeadlineExceeded:
+			return rpc.Errorf(rpc.CodeTimeout, "%s's provider didn't answer before the caller's deadline", method)
+		}
+		return rpc.Errorf(rpc.CodeTimeout, "%s's provider didn't answer in time (at most %s)", method, timeout)
+	}
+
+	if p.closed() {
+		return nil, gone()
+	}
+	select {
+	case p.admitted <- struct{}{}:
+	default:
+		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s's provider has too many calls waiting; try again shortly", method)
+	}
+	defer func() { <-p.admitted }()
+	select {
+	case p.slots <- struct{}{}:
+	case <-p.done:
+		return nil, gone()
+	case <-ctx.Done():
+		return nil, expired()
+	}
+	defer func() { <-p.slots }()
+
+	id := "fwd_" + strconv.FormatUint(s.fwdSeq.Add(1), 10)
+	reply := make(chan providerReply, 1)
+	p.mu.Lock()
+	p.pending[id] = reply
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		delete(p.pending, id)
+		p.mu.Unlock()
+	}()
+
+	msg, err := json.Marshal(rpc.Request{JSONRPC: "2.0", ID: json.RawMessage(strconv.Quote(id)), Method: method, Params: params})
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeInternal, "encoding the forwarded call: %v", err)
+	}
+	select {
+	case p.conn.out <- msg:
+	case <-p.conn.ctx.Done():
+		return nil, gone()
+	case <-p.done:
+		return nil, gone()
+	case <-ctx.Done():
+		return nil, expired()
+	}
+	select {
+	case r := <-reply:
+		if r.err != nil {
+			return nil, r.err
+		}
+		return r.result, nil
+	case <-p.done:
+		return nil, gone()
+	case <-ctx.Done():
+		return nil, expired()
+	}
+}
+
+// deliver hands a message from a provider's connection to the forwarded call
+// it answers, if it's a response: a JSON object without a method. It
+// reports false for anything else, which is handled as a request. A
+// response to no waiting call, such as one that timed out or one that came
+// after unregistering, is dropped, and so is one without a string id, as it
+// can't say which call it answers.
+func (s *Server) deliver(p *provider, data []byte) bool {
+	var resp map[string]json.RawMessage
+	if json.Unmarshal(data, &resp) != nil || resp == nil {
+		return false
+	}
+	if _, isRequest := resp["method"]; isRequest {
+		return false
+	}
+	var id string
+	if json.Unmarshal(resp["id"], &id) != nil {
+		s.log.Warn("dropped a provider response without a string id", "len", len(data))
+		return true
+	}
+	p.mu.Lock()
+	reply, ok := p.pending[id]
+	delete(p.pending, id)
+	p.mu.Unlock()
+	if !ok {
+		s.log.Debug("dropped a provider response to no waiting call", "id", id)
+		return true
+	}
+	reply <- parseReply(resp)
+	return true
+}
+
+// parseReply checks a provider's response, turning one that breaks the
+// protocol into an internal error.
+func parseReply(resp map[string]json.RawMessage) providerReply {
+	malformed := func(why string) providerReply {
+		return providerReply{err: rpc.NewError(rpc.CodeInternal, "the provider sent a malformed response: "+why)}
+	}
+	for k := range resp {
+		if k != "jsonrpc" && k != "id" && k != "result" && k != "error" {
+			return malformed(fmt.Sprintf("unknown field %q", k))
+		}
+	}
+	result, errData := resp["result"], resp["error"]
+	switch {
+	case string(resp["jsonrpc"]) != `"2.0"`:
+		return malformed(`"jsonrpc" must be "2.0"`)
+	case (result == nil) == (errData == nil):
+		return malformed("it must have exactly one of result and error")
+	case result != nil:
+		return providerReply{result: result}
+	}
+	var e rpc.Error
+	if json.Unmarshal(errData, &e) != nil {
+		return malformed("its error isn't a JSON-RPC error object")
+	}
+	if !e.Data.Code.Known() {
+		return providerReply{err: rpc.Errorf(rpc.CodeInternal, "the provider failed with an unknown error code %q: %s", e.Data.Code, e.Message)}
+	}
+	return providerReply{err: rpc.NewError(e.Data.Code, e.Message).WithField(e.Data.Field)}
+}

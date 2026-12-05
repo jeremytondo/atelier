@@ -1,0 +1,140 @@
+[
+  {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "subscription_id": "sub_fixture",
+      "topic": "fleet.peer.added",
+      "seq": 1,
+      "time": "2026-12-02T20:00:02.123456789Z",
+      "data": {
+        "host": "ws3",
+        "dns_name": "ws3.example.ts.net",
+        "endpoint": "unix:///run/ws3/server.sock",
+        "status": "connecting"
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "subscription_id": "sub_fixture",
+      "topic": "fleet.peer.updated",
+      "seq": 2,
+      "time": "2026-12-02T20:00:04.123456789Z",
+      "data": {
+        "host": "ws3",
+        "dns_name": "ws3.example.ts.net",
+        "endpoint": "unix:///run/ws3/server.sock",
+        "status": "online",
+        "instance_id": "00000000-0000-4000-8000-000000000003",
+        "last_seen": "2026-12-02T20:00:03.123456789Z",
+        "host_id": "00000000-0000-4000-8000-000000000004",
+        "api_revision": 1,
+        "capabilities": [
+          "server",
+          "help",
+          "host",
+          "events",
+          "op"
+        ],
+        "atelier_version": "v0.4.0",
+        "host_status": {
+          "host_id": "00000000-0000-4000-8000-000000000004",
+          "hostname": "ws3",
+          "os": "linux",
+          "arch": "amd64",
+          "vm": false,
+          "role": "workstation",
+          "atelier_version": "v0.4.0",
+          "os_image_version": "v0.2.1",
+          "tailscale": {
+            "state": "unavailable"
+          }
+        }
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "subscription_id": "sub_fixture",
+      "topic": "fleet.peer.restarted",
+      "seq": 3,
+      "time": "2026-12-02T20:00:05.123456789Z",
+      "data": {
+        "host": "ws1",
+        "previous_instance_id": "00000000-0000-4000-8000-000000000001",
+        "instance_id": "00000000-0000-4000-8000-000000000005"
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "subscription_id": "sub_fixture",
+      "topic": "fleet.peer.updated",
+      "seq": 4,
+      "time": "2026-12-02T20:00:08.123456789Z",
+      "data": {
+        "host": "ws1",
+        "dns_name": "ws1.example.ts.net",
+        "endpoint": "unix:///run/ws1/server.sock",
+        "status": "online",
+        "instance_id": "00000000-0000-4000-8000-000000000005",
+        "last_seen": "2026-12-02T20:00:06.123456789Z",
+        "host_id": "00000000-0000-4000-8000-000000000002",
+        "api_revision": 1,
+        "capabilities": [
+          "server",
+          "help",
+          "host",
+          "events",
+          "op"
+        ],
+        "atelier_version": "v0.4.0",
+        "host_status": {
+          "host_id": "00000000-0000-4000-8000-000000000002",
+          "hostname": "ws1",
+          "os": "linux",
+          "arch": "amd64",
+          "vm": false,
+          "role": "workstation",
+          "atelier_version": "v0.4.0",
+          "os_image_version": "v0.2.1",
+          "tailscale": {
+            "state": "unavailable"
+          }
+        },
+        "last_event": {
+          "topic": "op.event",
+          "time": "2026-12-02T20:00:07.123456789Z",
+          "data": {
+            "op_id": "op_01J",
+            "state": "done"
+          }
+        }
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "subscription_id": "sub_fixture",
+      "topic": "fleet.peer.removed",
+      "seq": 5,
+      "time": "2026-12-02T20:00:09.123456789Z",
+      "data": {
+        "host": "ws2",
+        "dns_name": "ws2.example.ts.net",
+        "endpoint": "unix:///run/ws2/server.sock",
+        "status": "unreachable",
+        "last_error": "unavailable: can't reach the Atelier server at unix:///run/ws2/server.sock: dial unix /run/ws2/server.sock: connect: no such file or directory; is it running? Check with `atelier server status`, and start it with `atelier server install` (as a service) or `atelier server run`"
+      }
+    }
+  }
+]

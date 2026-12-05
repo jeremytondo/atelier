@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -43,6 +44,10 @@ type wsConn struct {
 	// after.
 	ctx    context.Context
 	cancel context.CancelFunc
+	// provider is set once the connection registers as a provider. After it
+	// unregisters it stays set, closed, so a late answer to a forwarded call
+	// is dropped rather than taken for a request.
+	provider atomic.Pointer[provider]
 }
 
 // drop asks the connection to end for falling behind on events.
@@ -198,6 +203,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	var calls sync.WaitGroup
 	err = s.readLoop(callCtx, c, &calls)
 	cancelConn()
+	// Unregister at once, so calls waiting on this connection fail now.
+	// A provider.register still running sees the connection has ended.
+	s.dropProvider(c)
 	calls.Wait()
 	// No call is left to subscribe, so this removes every subscription.
 	s.bus.removeConn(c)
@@ -229,8 +237,28 @@ func (s *Server) trackWS() bool {
 
 var errUnsupportedData = errors.New("binary message")
 
+// busyResponse is the unavailable response to a request a provider's
+// connection sent with wsMaxCalls of its calls in flight, or nil if it's a
+// notification.
+func busyResponse(data []byte) []byte {
+	var req struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if json.Unmarshal(data, &req) != nil {
+		req.ID = json.RawMessage("null")
+	} else if req.ID == nil {
+		return nil
+	}
+	msg, _ := json.Marshal(rpc.Response{JSONRPC: "2.0", ID: req.ID, Error: rpc.Errorf(rpc.CodeUnavailable,
+		"this connection has %d calls in flight, the most a provider may; retry once one finishes", wsMaxCalls)})
+	return msg
+}
+
 // readLoop reads requests until the connection ends, handling each with
-// callCtx in its own goroutine, at most wsMaxCalls at once.
+// callCtx in its own goroutine, at most wsMaxCalls at once. A client with
+// that many in flight waits, but a provider never does, as it must keep
+// reading its answers to forwarded calls: its excess requests fail with
+// unavailable instead.
 func (s *Server) readLoop(callCtx context.Context, c *wsConn, calls *sync.WaitGroup) error {
 	sem := make(chan struct{}, wsMaxCalls)
 	for {
@@ -241,10 +269,24 @@ func (s *Server) readLoop(callCtx context.Context, c *wsConn, calls *sync.WaitGr
 		if typ != websocket.MessageText {
 			return errUnsupportedData
 		}
-		select {
-		case sem <- struct{}{}:
-		case <-c.ctx.Done():
-			return c.ctx.Err()
+		if p := c.provider.Load(); p != nil {
+			if s.deliver(p, data) {
+				continue
+			}
+			select {
+			case sem <- struct{}{}:
+			default:
+				if msg := busyResponse(data); msg != nil {
+					c.send(msg)
+				}
+				continue
+			}
+		} else {
+			select {
+			case sem <- struct{}{}:
+			case <-c.ctx.Done():
+				return c.ctx.Err()
+			}
 		}
 		calls.Go(func() {
 			defer func() { <-sem }()

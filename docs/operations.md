@@ -85,7 +85,7 @@ Once an `os.*` op has started running bootc it can't be canceled: `op.cancel` fa
 
 The server serves `mise.*`, `service.*`, `rex.*` and `t3.*`. Each method's params, results, errors and examples are in the live catalog: run `atelier api describe <method>`, such as `atelier api describe service.restart`. This section covers only what an operator sets up, and how the server runs them.
 
-**State is read on demand.** Of all the topics, only `op.*` (`op.event`, `op.log`) and `fleet.*` events are published today. mise's, the services', Rex's and T3 Code's state isn't pushed: read it when you need it, with the method itself, `-H <peer>`, or `fleet.call`. The fleet follows its peers' `mise.*`, `service.*`, `rex.*` and `t3.*` topics too, so events added there later reach it without a change.
+**State is read on demand.** Of all the topics, only `op.*` (`op.event`, `op.log`), `fleet.*` and `provider.*` events are published today. mise's, the services', Rex's and T3 Code's state isn't pushed: read it when you need it, with the method itself, `-H <peer>`, or `fleet.call`. The fleet follows its peers' `mise.*`, `service.*`, `rex.*` and `t3.*` topics too, so events added there later reach it without a change.
 
 ### mise (`mise.*`)
 
@@ -165,6 +165,20 @@ There's no separate peer authentication: Tailscale Serve on the peer stamps each
 atelier fleet list
 atelier fleet status ws1 --json
 atelier fleet call ws1 host.status
+```
+
+`Atelier.app` shows the fleet in its menu from the Mac's own server: on each connection to `server.sock` it subscribes to `fleet.*` before it reads `fleet.status`, then follows the events, with no polling; see [The fleet in the menu](../mac/README.md#the-fleet-in-the-menu).
+
+## Providers (`provider.*`)
+
+A local client, such as `Atelier.app`, can offer its own namespace of methods (`mac.*`) by calling `provider.register` over `server.sock`'s `GET /ws`; `atelier api describe provider.register` has the registration's shape, its limits and its errors. Registering is local-only: over `serve.sock` it's `refused` (5), and over `POST /rpc` it's `not_supported` (4). While the provider is connected, its methods are in `help.all`, `/api/help` and `/llms.txt`, gated by a capability named after the namespace, which `server.status` lists; when it unregisters or disconnects they go. The server publishes `provider.registered` and `provider.unregistered` events, and logs both.
+
+**Trust boundary.** Only registering is local. A provided method is called like any other, from either socket with its usual admission, so any device the tailnet owner admits can call it over Tailscale. The server forwards the method and params but not who called, so a provider must treat every forwarded call as reachable from the whole tailnet. For `mac.*` that means reading window titles, apps and Spaces, launching apps, switching focus and Spaces, and posting notifications on the Mac.
+
+On a Mac, `Atelier.app` is that provider: while it runs and is connected to the server, `mac` is in `atelier status --json`'s `capabilities`. [`mac/README.md`](../mac/README.md#the-mac-provider) has the methods, the notification permission, and the app's logs. To check it from a peer:
+
+```sh
+atelier -H <mac> api call mac.notify '{"title":"Test"}'
 ```
 
 ## Cross-host smoke check

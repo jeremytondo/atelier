@@ -1,0 +1,693 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/jeremytondo/atelier/internal/rpc"
+)
+
+// fakeProvider is a provider on a /ws connection. It reads in the
+// background: responses to its own calls go to resps, and the calls the
+// server forwards to it go to reqs, for the test to answer.
+type fakeProvider struct {
+	t     *testing.T
+	conn  *websocket.Conn
+	resps chan rpc.Response
+	reqs  chan rpc.Request
+	done  chan struct{}
+	id    int
+}
+
+func dialProvider(t *testing.T, c *client, header http.Header) *fakeProvider {
+	t.Helper()
+	conn, _, err := wsDial(t, c, header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &fakeProvider{t: t, conn: conn, resps: make(chan rpc.Response, 16), reqs: make(chan rpc.Request, 64), done: make(chan struct{})}
+	t.Cleanup(p.close)
+	go p.readLoop()
+	return p
+}
+
+func (p *fakeProvider) readLoop() {
+	defer close(p.done)
+	for {
+		_, data, err := p.conn.Read(context.Background())
+		if err != nil {
+			return
+		}
+		var probe map[string]json.RawMessage
+		if err := json.Unmarshal(data, &probe); err != nil {
+			p.t.Errorf("provider got %q", data)
+			return
+		}
+		if _, ok := probe["method"]; ok {
+			var req rpc.Request
+			if err := json.Unmarshal(data, &req); err != nil {
+				p.t.Errorf("provider got request %q: %v", data, err)
+				return
+			}
+			p.reqs <- req
+			continue
+		}
+		var resp rpc.Response
+		if err := json.Unmarshal(data, &resp); err != nil {
+			p.t.Errorf("provider got response %q: %v", data, err)
+			return
+		}
+		p.resps <- resp
+	}
+}
+
+func (p *fakeProvider) close() {
+	p.conn.Close(websocket.StatusNormalClosure, "")
+	p.conn.CloseNow()
+	<-p.done
+}
+
+func (p *fakeProvider) write(msg string) {
+	p.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := p.conn.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// call makes a call over the provider's own connection.
+func (p *fakeProvider) call(method string, params any) rpc.Response {
+	p.t.Helper()
+	p.id++
+	req, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": p.id, "method": method, "params": params})
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.write(string(req))
+	select {
+	case r := <-p.resps:
+		if string(r.ID) != fmt.Sprint(p.id) {
+			p.t.Fatalf("response %s, want id %d", r.ID, p.id)
+		}
+		return r
+	case <-time.After(5 * time.Second):
+		p.t.Fatalf("timed out waiting for %s", method)
+	}
+	panic("unreachable")
+}
+
+// next returns the next call the server forwarded.
+func (p *fakeProvider) next() rpc.Request {
+	p.t.Helper()
+	select {
+	case r := <-p.reqs:
+		return r
+	case <-time.After(5 * time.Second):
+		p.t.Fatal("timed out waiting for a forwarded call")
+	}
+	panic("unreachable")
+}
+
+// answer answers a forwarded call with a result or error object.
+func (p *fakeProvider) answer(req rpc.Request, key, value string) {
+	p.t.Helper()
+	p.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,%q:%s}`, req.ID, key, value))
+}
+
+func (p *fakeProvider) register(params string) rpc.Response {
+	p.t.Helper()
+	return p.call("provider.register", json.RawMessage(params))
+}
+
+const macParams = `{"namespace":"mac","methods":[{
+	"name":"mac.notify","summary":"Show a notification.","safety":"mutating",
+	"params_schema":{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"opts":{"type":"object","properties":{"sound":{"type":"boolean"}}}},"required":["title"]},
+	"result_schema":{"type":"object","properties":{"delivered":{"type":"boolean"}},"required":["delivered"]},
+	"examples":[{"title":"Notify","params":{"title":"hi"},"result":{"delivered":true}}]
+},{"name":"mac.space.focus","safety":"read_only"}]}`
+
+func registerMac(t *testing.T, ts *testServer) *fakeProvider {
+	t.Helper()
+	p := dialProvider(t, ts.socket, nil)
+	r := p.register(macParams)
+	got := result[Registered](t, r)
+	if !got.Registered || got.Namespace != "mac" || !slices.Equal(got.Methods, []string{"mac.notify", "mac.space.focus"}) {
+		t.Fatalf("provider.register = %+v", got)
+	}
+	return p
+}
+
+// asyncCall makes a POST /rpc call in the background. It's safe to use from
+// any goroutine: a failure to call at all comes back as an internal error.
+func asyncCall(c *client, method, params string, header http.Header) <-chan rpc.Response {
+	out := make(chan rpc.Response, 1)
+	go func() {
+		fail := func(err error) {
+			out <- rpc.Response{Error: rpc.NewError(rpc.CodeInternal, "test client: "+err.Error())}
+		}
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, method, params)
+		req, err := http.NewRequest(http.MethodPost, "http://atelier/rpc", strings.NewReader(body))
+		if err != nil {
+			fail(err)
+			return
+		}
+		for k, v := range header {
+			req.Header[k] = v
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := c.http.Do(req)
+		if err != nil {
+			fail(err)
+			return
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		if err != nil {
+			fail(err)
+			return
+		}
+		var r rpc.Response
+		if err := json.Unmarshal(data, &r); err != nil {
+			fail(fmt.Errorf("decoding %q: %w", data, err))
+			return
+		}
+		out <- r
+	}()
+	return out
+}
+
+func wait(t *testing.T, ch <-chan rpc.Response) rpc.Response {
+	t.Helper()
+	select {
+	case r := <-ch:
+		return r
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for a call")
+	}
+	panic("unreachable")
+}
+
+func wantCode(t *testing.T, what string, r rpc.Response, code rpc.ErrorCode) {
+	t.Helper()
+	if r.Error == nil || r.Error.Data.Code != code {
+		t.Errorf("%s = %s %+v, want %s", what, r.Result, r.Error, code)
+	}
+}
+
+// waiting counts the calls in flight or waiting for a namespace's provider,
+// or is -1 if no provider has it.
+func (s *Server) waiting(ns string) int {
+	s.provMu.Lock()
+	defer s.provMu.Unlock()
+	if p := s.providers[ns]; p != nil {
+		return len(p.admitted)
+	}
+	return -1
+}
+
+func catalogNames(t *testing.T, ts *testServer) []string {
+	t.Helper()
+	_, r := ts.serve.call(t, "help.all", struct{}{}, ownerHeader(owner))
+	var names []string
+	for _, m := range result[rpc.Catalog](t, r).Methods {
+		names = append(names, m.Name)
+	}
+	return names
+}
+
+func TestProviderForwarding(t *testing.T) {
+	ts := newTestServer(t, nil)
+	events := dialEvents(t, ts.socket, nil)
+	events.subscribe("provider.*")
+	p := registerMac(t, ts)
+
+	if e := events.nextEvent(); e.Topic != "provider.registered" || !strings.Contains(string(e.Data), `"mac.notify"`) {
+		t.Errorf("event = %s %s, want provider.registered", e.Topic, e.Data)
+	}
+
+	// The methods and capability are advertised everywhere.
+	_, r := ts.serve.call(t, "server.status", struct{}{}, ownerHeader(owner))
+	if caps := result[Status](t, r).Capabilities; !slices.Contains(caps, "mac") {
+		t.Errorf("capabilities = %v, want mac", caps)
+	}
+	if names := catalogNames(t, ts); !slices.Contains(names, "mac.notify") {
+		t.Errorf("help.all = %v, want mac.notify", names)
+	}
+	_, r = ts.serve.call(t, "help.method", map[string]string{"method": "mac.notify"}, ownerHeader(owner))
+	doc := result[rpc.MethodDoc](t, r)
+	if doc.Capability != "mac" || !doc.Available || doc.Safety != rpc.Mutating || doc.Params.AdditionalProperties != false || len(doc.Examples) != 1 {
+		t.Errorf("help.method mac.notify = %+v", doc)
+	}
+	if opts := doc.Params.Properties["opts"]; opts == nil || opts.AdditionalProperties != false {
+		t.Errorf("nested params object = %+v, want it closed", opts)
+	}
+	_, r = ts.serve.call(t, "help.method", map[string]string{"method": "mac.space.focus"}, ownerHeader(owner))
+	if doc := result[rpc.MethodDoc](t, r); doc.Summary == "" || doc.Params.Type != "object" || doc.Params.AdditionalProperties != false {
+		t.Errorf("help.method mac.space.focus = %+v", doc)
+	}
+	for _, c := range []*client{ts.socket, ts.serve} {
+		_, body := c.do(t, http.MethodGet, "/llms.txt", nil, ownerHeader(owner))
+		if !bytes.Contains(body, []byte("### mac.notify")) {
+			t.Errorf("/llms.txt on %s lacks mac.notify", c.path)
+		}
+	}
+
+	// Calls from either listener reach the provider and get its answers.
+	for name, tt := range map[string]struct {
+		c      *client
+		header http.Header
+	}{
+		"serve.sock":  {ts.serve, ownerHeader(owner)},
+		"server.sock": {ts.socket, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			call := asyncCall(tt.c, "mac.notify", `{"title":"ws1 build done","body":"All 42 tests passed"}`, tt.header)
+			req := p.next()
+			var id string
+			if err := json.Unmarshal(req.ID, &id); err != nil || !strings.HasPrefix(id, "fwd_") || req.Method != "mac.notify" || req.JSONRPC != "2.0" {
+				t.Errorf("forwarded %+v", req)
+			}
+			if !bytes.Equal(req.Params, []byte(`{"title":"ws1 build done","body":"All 42 tests passed"}`)) {
+				t.Errorf("forwarded params %s", req.Params)
+			}
+			p.answer(req, "result", `{"delivered":true}`)
+			if r := wait(t, call); r.Error != nil || string(r.Result) != `{"delivered":true}` {
+				t.Errorf("mac.notify = %s %+v", r.Result, r.Error)
+			}
+
+			// An error passes through.
+			call = asyncCall(tt.c, "mac.space.focus", `{}`, tt.header)
+			req = p.next()
+			p.answer(req, "error", `{"code":-32001,"message":"Spaces are off","data":{"code":"refused"}}`)
+			r := wait(t, call)
+			if r.Error == nil || r.Error.Code != -32001 || r.Error.Message != "Spaces are off" || r.Error.Data.Code != rpc.CodeRefused {
+				t.Errorf("mac.space.focus = %+v, want the provider's refused", r.Error)
+			}
+		})
+	}
+
+	// Bad params never reach the provider.
+	for _, params := range []string{`{"title":"x","extra":1}`, `{"body":"x"}`, `{"title":"x","opts":{"loud":true}}`} {
+		_, r := ts.serve.call(t, "mac.notify", json.RawMessage(params), ownerHeader(owner))
+		wantCode(t, "mac.notify "+params, r, rpc.CodeBadRequest)
+	}
+
+	// Errors outside the protocol become internal errors.
+	for name, answer := range map[string][2]string{
+		"unknown code": {"error", `{"code":1,"message":"boom","data":{"code":"exploded"}}`},
+		"no data":      {"error", `{"code":1,"message":"boom"}`},
+		"not an error": {"error", `"boom"`},
+	} {
+		call := asyncCall(ts.socket, "mac.space.focus", `{}`, nil)
+		p.answer(p.next(), answer[0], answer[1])
+		wantCode(t, name, wait(t, call), rpc.CodeInternal)
+	}
+	call := asyncCall(ts.socket, "mac.space.focus", `{}`, nil)
+	req := p.next()
+	p.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":1,"error":{"code":1,"message":"x","data":{"code":"internal"}}}`, req.ID))
+	wantCode(t, "result and error", wait(t, call), rpc.CodeInternal)
+	call = asyncCall(ts.socket, "mac.space.focus", `{}`, nil)
+	req = p.next()
+	p.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{},"extra":1}`, req.ID))
+	wantCode(t, "an unknown field", wait(t, call), rpc.CodeInternal)
+
+	// Answers to no waiting call are ignored, and the provider can still
+	// make calls of its own.
+	p.write(`{"jsonrpc":"2.0","id":"fwd_999999","result":{}}`)
+	p.write(`{"jsonrpc":"2.0","id":12,"result":{}}`)
+	if r := p.call("server.ping", struct{}{}); !result[Pong](t, r).Pong {
+		t.Errorf("server.ping from the provider = %+v", r)
+	}
+}
+
+func TestProviderTimeout(t *testing.T) {
+	ts := newTestServer(t, func(_ *Config, s *Server) {
+		if s != nil {
+			s.provLimits.timeout = 200 * time.Millisecond
+		}
+	})
+	p := registerMac(t, ts)
+
+	start := time.Now()
+	call := asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))
+	req := p.next()
+	r := wait(t, call)
+	wantCode(t, "unanswered call", r, rpc.CodeTimeout)
+	if r.Error == nil || !strings.Contains(r.Error.Message, "at most 200ms") {
+		t.Errorf("timeout error = %+v, want the server's bound", r.Error)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("timed out after %s", elapsed)
+	}
+	if ts.waiting("mac") != 0 {
+		t.Errorf("waiting = %d after the timeout, want 0", ts.waiting("mac"))
+	}
+
+	// The late answer is dropped, and the next call works.
+	p.answer(req, "result", `{}`)
+	call = asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))
+	p.answer(p.next(), "result", `{"focused":true}`)
+	if r := wait(t, call); r.Error != nil || string(r.Result) != `{"focused":true}` {
+		t.Errorf("mac.space.focus = %s %+v", r.Result, r.Error)
+	}
+
+	// A caller's earlier deadline isn't reported as the server's bound.
+	ts.provMu.Lock()
+	prov := ts.providers["mac"]
+	ts.provMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err := ts.forward(ctx, prov, "mac.space.focus", json.RawMessage(`{}`))
+	p.next()
+	if e := rpc.AsError(err); e.Data.Code != rpc.CodeTimeout || strings.Contains(e.Message, "at most") {
+		t.Errorf("forward past the caller's deadline = %+v", e)
+	}
+}
+
+func TestProviderQueueFull(t *testing.T) {
+	ts := newTestServer(t, func(_ *Config, s *Server) {
+		if s != nil {
+			s.provLimits.inFlight, s.provLimits.queue = 1, 1
+		}
+	})
+	p := registerMac(t, ts)
+
+	first := asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))
+	req := p.next()
+	second := asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))
+	waitFor(t, func() bool { return ts.waiting("mac") == 2 })
+	wantCode(t, "a call past the queue", wait(t, asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))), rpc.CodeUnavailable)
+
+	// The queued call goes once the first is answered.
+	select {
+	case r := <-p.reqs:
+		t.Fatalf("forwarded %+v while the first was in flight", r)
+	default:
+	}
+	p.answer(req, "result", `{"n":1}`)
+	if r := wait(t, first); string(r.Result) != `{"n":1}` {
+		t.Errorf("first = %s %+v", r.Result, r.Error)
+	}
+	p.answer(p.next(), "result", `{"n":2}`)
+	if r := wait(t, second); string(r.Result) != `{"n":2}` {
+		t.Errorf("second = %s %+v", r.Result, r.Error)
+	}
+}
+
+func TestProviderDisconnect(t *testing.T) {
+	ts := newTestServer(t, func(_ *Config, s *Server) {
+		if s != nil {
+			s.provLimits.inFlight = 1
+		}
+	})
+	events := dialEvents(t, ts.socket, nil)
+	events.subscribe("provider.unregistered")
+	p := registerMac(t, ts)
+
+	inFlight := asyncCall(ts.serve, "mac.notify", `{"title":"x"}`, ownerHeader(owner))
+	p.next()
+	queued := asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))
+	waitFor(t, func() bool { return ts.waiting("mac") == 2 })
+	p.close()
+
+	wantCode(t, "in-flight call", wait(t, inFlight), rpc.CodeUnavailable)
+	wantCode(t, "queued call", wait(t, queued), rpc.CodeUnavailable)
+	if e := events.nextEvent(); e.Topic != "provider.unregistered" || !strings.Contains(string(e.Data), `"reason":"disconnected"`) {
+		t.Errorf("event = %s %s", e.Topic, e.Data)
+	}
+	if names := catalogNames(t, ts); slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, "mac.") }) {
+		t.Errorf("help.all still lists %v", names)
+	}
+	_, r := ts.serve.call(t, "server.status", struct{}{}, ownerHeader(owner))
+	if caps := result[Status](t, r).Capabilities; slices.Contains(caps, "mac") {
+		t.Errorf("capabilities = %v after disconnecting", caps)
+	}
+	_, r = ts.serve.call(t, "mac.notify", map[string]string{"title": "x"}, ownerHeader(owner))
+	wantCode(t, "mac.notify after disconnecting", r, rpc.CodeNotFound)
+
+	// Another connection may take the namespace now.
+	p2 := registerMac(t, ts)
+	call := asyncCall(ts.socket, "mac.space.focus", `{}`, nil)
+	p2.answer(p2.next(), "result", `{}`)
+	if r := wait(t, call); r.Error != nil {
+		t.Errorf("mac.space.focus on the new provider = %+v", r.Error)
+	}
+}
+
+func TestProviderUnregister(t *testing.T) {
+	ts := newTestServer(t, nil)
+	p := registerMac(t, ts)
+
+	call := asyncCall(ts.socket, "mac.space.focus", `{}`, nil)
+	p.next()
+	wantCode(t, "unregistering another namespace", p.call("provider.unregister", UnregisterParams{Namespace: "linux"}), rpc.CodeNotFound)
+	if r := p.call("provider.unregister", UnregisterParams{Namespace: "mac"}); !result[Unregistered](t, r).Unregistered {
+		t.Errorf("provider.unregister = %+v", r)
+	}
+	wantCode(t, "a call waiting on the provider", wait(t, call), rpc.CodeUnavailable)
+	if names := catalogNames(t, ts); slices.Contains(names, "mac.notify") {
+		t.Errorf("help.all still lists mac.notify")
+	}
+	// A late answer on the same connection isn't taken for a request.
+	p.write(`{"jsonrpc":"2.0","id":"fwd_1","result":{}}`)
+
+	// The connection may register again.
+	registered := p.register(macParams)
+	result[Registered](t, registered)
+}
+
+func TestProviderRegisterRefusedOutsideLocalWS(t *testing.T) {
+	ts := newTestServer(t, nil)
+
+	p := dialProvider(t, ts.serve, ownerHeader(owner))
+	wantCode(t, "provider.register over serve.sock /ws", p.register(macParams), rpc.CodeRefused)
+	wantCode(t, "provider.unregister over serve.sock /ws", p.call("provider.unregister", UnregisterParams{Namespace: "mac"}), rpc.CodeRefused)
+
+	_, r := ts.serve.call(t, "provider.register", json.RawMessage(macParams), ownerHeader(owner))
+	wantCode(t, "provider.register over serve.sock POST /rpc", r, rpc.CodeRefused)
+	_, r = ts.socket.call(t, "provider.register", json.RawMessage(macParams), nil)
+	wantCode(t, "provider.register over server.sock POST /rpc", r, rpc.CodeNotSupported)
+
+	if names := catalogNames(t, ts); slices.Contains(names, "mac.notify") {
+		t.Errorf("help.all lists mac.notify after refused registrations")
+	}
+}
+
+func TestProviderRegisterValidation(t *testing.T) {
+	ts := newTestServer(t, func(_ *Config, s *Server) {
+		if s != nil {
+			s.AddCapability("gpu", func(context.Context) bool { return true })
+		}
+	})
+	registerMac(t, ts)
+	p := dialProvider(t, ts.socket, nil)
+
+	method := func(fields string) string {
+		return `{"namespace":"pad","methods":[{"name":"pad.do","safety":"read_only"` + fields + `}]}`
+	}
+	for name, tt := range map[string]struct {
+		params string
+		code   rpc.ErrorCode
+		field  string
+	}{
+		"bad namespace":             {`{"namespace":"Pad","methods":[{"name":"Pad.do","safety":"read_only"}]}`, rpc.CodeBadRequest, "namespace"},
+		"dotted namespace":          {`{"namespace":"pad.x","methods":[{"name":"pad.x.do","safety":"read_only"}]}`, rpc.CodeBadRequest, "namespace"},
+		"no methods":                {`{"namespace":"pad","methods":[]}`, rpc.CodeBadRequest, "methods"},
+		"unknown field":             {`{"namespace":"pad","methods":[],"x":1}`, rpc.CodeBadRequest, "x"},
+		"short form":                {`{"namespace":"pad","methods":["pad.do"]}`, rpc.CodeBadRequest, "methods[0]"},
+		"built in":                  {`{"namespace":"fleet","methods":[{"name":"fleet.do","safety":"read_only"}]}`, rpc.CodeRefused, "namespace"},
+		"provider":                  {`{"namespace":"provider","methods":[{"name":"provider.register2","safety":"read_only"}]}`, rpc.CodeRefused, "namespace"},
+		"capability":                {`{"namespace":"gpu","methods":[{"name":"gpu.do","safety":"read_only"}]}`, rpc.CodeRefused, "namespace"},
+		"another provider's":        {`{"namespace":"mac","methods":[{"name":"mac.beep","safety":"read_only"}]}`, rpc.CodeRefused, "namespace"},
+		"outside the namespace":     {`{"namespace":"pad","methods":[{"name":"server.stop","safety":"read_only"}]}`, rpc.CodeBadRequest, "methods[0].name"},
+		"bad method name":           {`{"namespace":"pad","methods":[{"name":"pad.Do","safety":"read_only"}]}`, rpc.CodeBadRequest, "methods[0]"},
+		"listed twice":              {`{"namespace":"pad","methods":[{"name":"pad.do","safety":"read_only"},{"name":"pad.do","safety":"read_only"}]}`, rpc.CodeBadRequest, "methods[1].name"},
+		"no safety":                 {`{"namespace":"pad","methods":[{"name":"pad.do"}]}`, rpc.CodeBadRequest, "methods[0].safety"},
+		"bad safety":                {`{"namespace":"pad","methods":[{"name":"pad.do","safety":"maybe"}]}`, rpc.CodeBadRequest, "methods[0].safety"},
+		"params not an object":      {method(`,"params_schema":{"type":"string"}`), rpc.CodeBadRequest, "methods[0].params_schema"},
+		"open params":               {method(`,"params_schema":{"type":"object","additionalProperties":{"type":"string"}}`), rpc.CodeBadRequest, "methods[0].params_schema"},
+		"additionalProperties true": {method(`,"params_schema":{"type":"object","additionalProperties":true}`), rpc.CodeBadRequest, "methods[0].params_schema"},
+		"unsupported keyword":       {method(`,"params_schema":{"type":"object","properties":{"n":{"type":"integer","minimum":1}}}`), rpc.CodeBadRequest, "methods[0].params_schema"},
+		"camelCase property":        {method(`,"params_schema":{"type":"object","properties":{"fooBar":{"type":"string"}}}`), rpc.CodeBadRequest, "methods[0].params_schema"},
+		"required not a property":   {method(`,"params_schema":{"type":"object","required":["x"]}`), rpc.CodeBadRequest, "methods[0].params_schema"},
+		"bad result schema":         {method(`,"result_schema":{"type":"thing"}`), rpc.CodeBadRequest, "methods[0].result_schema"},
+		"example off schema":        {method(`,"examples":[{"params":{"x":1}}]`), rpc.CodeBadRequest, "methods[0]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := p.register(tt.params)
+			wantCode(t, "provider.register", r, tt.code)
+			if r.Error != nil && tt.field != "" && r.Error.Data.Field != tt.field {
+				t.Errorf("field = %q, want %q (%s)", r.Error.Data.Field, tt.field, r.Error.Message)
+			}
+		})
+	}
+	if names := catalogNames(t, ts); slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, "pad.") }) {
+		t.Errorf("failed registrations left %v", names)
+	}
+
+	// A failed registration leaves the connection an ordinary client, so a
+	// request without a method is still an invalid request.
+	p.write(`{"jsonrpc":"2.0","id":77}`)
+	select {
+	case r := <-p.resps:
+		if r.Error == nil || r.Error.Code != -32600 {
+			t.Errorf("a request without a method = %s %+v, want -32600", r.ID, r.Error)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no response to a request without a method")
+	}
+
+	// A params schema without properties is closed too, and an example may
+	// leave out its params.
+	result[Registered](t, p.register(method(`,"params_schema":{"type":"object"},"examples":[{"title":"No params"}]`)))
+	_, r := ts.socket.call(t, "pad.do", map[string]int{"x": 1}, nil)
+	wantCode(t, "pad.do with an unknown param", r, rpc.CodeBadRequest)
+	select {
+	case req := <-p.reqs:
+		t.Errorf("forwarded %+v", req)
+	default:
+	}
+
+	// A connection provides one namespace at a time.
+	wantCode(t, "a second namespace", p.register(`{"namespace":"pen","methods":[{"name":"pen.do","safety":"read_only"}]}`), rpc.CodeRefused)
+}
+
+// TestProviderConcurrentCalls checks many callers share a provider safely,
+// each getting its own answer.
+func TestProviderConcurrentCalls(t *testing.T) {
+	ts := newTestServer(t, nil)
+	p := registerMac(t, ts)
+
+	// The provider echoes each call's title back.
+	go func() {
+		for {
+			select {
+			case req := <-p.reqs:
+				var params struct {
+					Title string `json:"title"`
+				}
+				json.Unmarshal(req.Params, &params)
+				msg := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"title":%q}}`, req.ID, params.Title)
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				p.conn.Write(ctx, websocket.MessageText, []byte(msg))
+				cancel()
+			case <-p.done:
+				return
+			}
+		}
+	}()
+	// Clients without keep-alives, so no connection the transport dials
+	// ahead of need is left idle for Shutdown to wait on.
+	noKeepAlive := func(path string) *client {
+		c := newClient(path)
+		c.http.Transport.(*http.Transport).DisableKeepAlives = true
+		return c
+	}
+	socket, serve := noKeepAlive(ts.socket.path), noKeepAlive(ts.serve.path)
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Go(func() {
+			c := socket
+			var header http.Header
+			if i%2 == 0 {
+				c, header = serve, ownerHeader(owner)
+			}
+			title := fmt.Sprint("n", i)
+			var r rpc.Response
+			select {
+			case r = <-asyncCall(c, "mac.notify", `{"title":"`+title+`"}`, header):
+			case <-time.After(10 * time.Second):
+				t.Errorf("call %d timed out", i)
+				return
+			}
+			if r.Error != nil || string(r.Result) != `{"title":"`+title+`"}` {
+				t.Errorf("call %d = %s %+v", i, r.Result, r.Error)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// TestProviderOwnCallsDontBlockAnswers checks a provider with wsMaxCalls
+// calls of its own in flight still has its answers to forwarded calls read:
+// its excess requests fail with unavailable rather than stall the reader.
+func TestProviderOwnCallsDontBlockAnswers(t *testing.T) {
+	ts := newTestServer(t, nil)
+	p := registerMac(t, ts)
+
+	// The provider calls its own method, so each call waits on its answer.
+	for id := 1; id <= wsMaxCalls+1; id++ {
+		p.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"mac.space.focus"}`, id))
+	}
+	var forwarded []rpc.Request
+	for range wsMaxCalls {
+		forwarded = append(forwarded, p.next())
+	}
+	got := map[string]rpc.Response{}
+	r := <-p.resps
+	got[string(r.ID)] = r
+	wantCode(t, "the call past the limit", r, rpc.CodeUnavailable)
+	for _, req := range forwarded {
+		p.answer(req, "result", `{"ok":true}`)
+	}
+	for range wsMaxCalls {
+		select {
+		case r := <-p.resps:
+			if r.Error != nil || string(r.Result) != `{"ok":true}` {
+				t.Errorf("call %s = %s %+v", r.ID, r.Result, r.Error)
+			}
+			got[string(r.ID)] = r
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for the provider's own calls")
+		}
+	}
+	if len(got) != wsMaxCalls+1 {
+		t.Errorf("got responses for %d ids, want %d", len(got), wsMaxCalls+1)
+	}
+}
+
+// TestProviderDisconnectDuringRegister checks a provider that disconnects
+// while provider.register is past its check that the connection is open
+// leaves nothing behind.
+func TestProviderDisconnectDuringRegister(t *testing.T) {
+	ts := newTestServer(t, nil)
+	p := dialProvider(t, ts.socket, nil)
+
+	// Holding capMu stops provider.register in namespaceFree, after its
+	// check and with provMu held.
+	ts.capMu.Lock()
+	p.write(`{"jsonrpc":"2.0","id":1,"method":"provider.register","params":` + macParams + `}`)
+	waitFor(t, func() bool {
+		if ts.provMu.TryLock() {
+			ts.provMu.Unlock()
+			return false
+		}
+		return true
+	})
+	p.close()
+	// Give the server time to see the disconnect, so a cleanup that doesn't
+	// wait for the registration would run, and miss it, before it ends.
+	time.Sleep(100 * time.Millisecond)
+	ts.capMu.Unlock()
+
+	waitFor(t, func() bool { return ts.waiting("mac") == -1 })
+	if names := catalogNames(t, ts); slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, "mac.") }) {
+		t.Errorf("help.all lists %v after the provider disconnected", names)
+	}
+	_, r := ts.serve.call(t, "server.status", struct{}{}, ownerHeader(owner))
+	if caps := result[Status](t, r).Capabilities; slices.Contains(caps, "mac") {
+		t.Errorf("capabilities = %v after the provider disconnected", caps)
+	}
+}

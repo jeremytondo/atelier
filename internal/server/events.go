@@ -232,7 +232,7 @@ func (s *Server) registerEvents() {
 		Description: "Only over GET /ws. The server then sends a JSON-RPC notification for each matching event: " +
 			`{"jsonrpc":"2.0","method":"event","params":{"subscription_id":"sub_…","topic":"host.changed","seq":1,"time":"2026-12-02T15:04:05Z","data":{…}}}.`,
 		Notes: []string{
-			"Filters: an exact topic (host.changed), a prefix (host.* matches host.changed and host.disk.full, but not host), or * for everything. Topics are dotted snake_case names; the namespaces are host.*, op.* and fleet.*.",
+			"Filters: an exact topic (host.changed), a prefix (host.* matches host.changed and host.disk.full, but not host), or * for everything. Topics are dotted snake_case names; the namespaces are host.*, op.*, fleet.* and provider.*.",
 			"Events arrive in publish order, never before this call's response. seq counts each subscription's events from 1, so a gap means events were missed.",
 			"An event matching several of a connection's subscriptions is sent once for each.",
 			fmt.Sprintf("A client that falls %d events behind is disconnected with close code 1008 (policy violation) rather than skipped silently; reconnect, subscribe again and refetch state.", wsEventQueue),

@@ -1,0 +1,293 @@
+import Foundation
+import ServerLink
+
+/// One peer of the fleet, as the Atelier server's `fleet.status` and its
+/// `fleet.peer.*` events carry it: the server's cached snapshot of another
+/// Atelier server on the tailnet. Only what the menu shows is read, and a
+/// field a newer server adds is ignored.
+public struct FleetPeer: Equatable, Sendable {
+  /// Whether the server is connected to the peer.
+  public enum State: Equatable, Sendable {
+    /// Connected, its snapshot hydrated and its events followed.
+    case online
+    /// Found, and not yet reached.
+    case connecting
+    /// The last attempt to reach it failed; `lastError` says why.
+    case unreachable
+    /// A state this app does not know, from a newer server.
+    case other(String)
+
+    init(_ name: String) {
+      switch name {
+      case "online": self = .online
+      case "connecting": self = .connecting
+      case "unreachable": self = .unreachable
+      default: self = .other(name)
+      }
+    }
+
+    public var name: String {
+      switch self {
+      case .online: "online"
+      case .connecting: "connecting"
+      case .unreachable: "unreachable"
+      case .other(let name): name
+      }
+    }
+  }
+
+  /// The peer's short name, such as ws1, which identifies it in the fleet.
+  public let host: String
+  public let state: State
+  /// When the peer last answered or sent an event.
+  public let lastSeen: Date?
+  /// Why the peer is unreachable.
+  public let lastError: String?
+  public let atelierVersion: String?
+  /// From the peer's `host.status`, such as linux and amd64.
+  public let os: String?
+  public let arch: String?
+
+  package init(
+    host: String, state: State, lastSeen: Date? = nil, lastError: String? = nil,
+    atelierVersion: String? = nil, os: String? = nil, arch: String? = nil
+  ) {
+    self.host = host
+    self.state = state
+    self.lastSeen = lastSeen
+    self.lastError = lastError
+    self.atelierVersion = atelierVersion
+    self.os = os
+    self.arch = arch
+  }
+
+  /// A peer from JSON, or nil when it is not one.
+  init?(_ json: JSONValue?) {
+    guard case .string(let host)? = json?["host"], case .string(let state)? = json?["status"]
+    else { return nil }
+    self.init(
+      host: host, state: State(state),
+      lastSeen: Self.string(json?["last_seen"]).flatMap(Self.date),
+      lastError: Self.string(json?["last_error"]),
+      atelierVersion: Self.string(json?["atelier_version"]),
+      os: Self.string(json?["host_status"]?["os"]),
+      arch: Self.string(json?["host_status"]?["arch"]))
+  }
+
+  private static func string(_ json: JSONValue?) -> String? {
+    guard case .string(let text)? = json else { return nil }
+    return text
+  }
+
+  /// The peers in `fleet.status`'s result, or nil when it does not hold them.
+  static func peers(inStatus result: JSONValue) -> [FleetPeer]? {
+    guard case .array(let list)? = result["peers"] else { return nil }
+    let peers = list.compactMap { FleetPeer($0) }
+    return peers.count == list.count ? peers : nil
+  }
+
+  /// Thread-safe, so one serves every peer.
+  nonisolated(unsafe) private static let formatter = ISO8601DateFormatter()
+
+  /// Go writes times as RFC 3339 with up to nine fractional digits, which
+  /// the formatter does not take; seconds are plenty here.
+  static func date(_ text: String) -> Date? {
+    var whole = text
+    if let dot = text.firstIndex(of: ".") {
+      let fraction = text[text.index(after: dot)...]
+      let end = fraction.firstIndex(where: { !$0.isNumber }) ?? fraction.endIndex
+      whole = String(text[..<dot]) + String(text[end...])
+    }
+    return formatter.date(from: whole)
+  }
+}
+
+/// One of the server's events on a `fleet.*` subscription.
+struct FleetEvent: Equatable, Sendable {
+  enum Change: Equatable, Sendable {
+    /// `fleet.peer.added` and `fleet.peer.updated`: the peer's whole snapshot.
+    case added(FleetPeer)
+    case updated(FleetPeer)
+    /// `fleet.peer.removed`: the peer's last snapshot.
+    case removed(FleetPeer)
+    /// Another `fleet.*` topic, such as `fleet.peer.restarted`, which comes
+    /// before the `fleet.peer.updated` with the peer's new snapshot: nothing
+    /// to show.
+    case other
+    /// A `fleet.peer.*` event whose data could not be read, so what is shown
+    /// may now be wrong.
+    case unreadable
+  }
+
+  let subscriptionID: String
+  let change: Change
+
+  init(subscriptionID: String, change: Change) {
+    self.subscriptionID = subscriptionID
+    self.change = change
+  }
+
+  /// The event in an `event` notification's params, or nil when it is not
+  /// a `fleet.*` event.
+  init?(params: JSONValue?) {
+    guard let params, case .string(let id)? = params["subscription_id"],
+      case .string(let topic)? = params["topic"], topic.hasPrefix("fleet.")
+    else { return nil }
+    let data = params["data"]
+    let change: Change
+    switch topic {
+    case "fleet.peer.added": change = FleetPeer(data).map(Change.added) ?? .unreadable
+    case "fleet.peer.updated": change = FleetPeer(data).map(Change.updated) ?? .unreadable
+    case "fleet.peer.removed": change = FleetPeer(data).map(Change.removed) ?? .unreadable
+    default: change = .other
+    }
+    self.init(subscriptionID: id, change: change)
+  }
+}
+
+/// The fleet as the Atelier server on this Mac sees it, kept from one
+/// `fleet.status` snapshot and the `fleet.*` events after it, with no polling.
+/// Nothing here talks to the server: `Fleet` feeds it.
+///
+/// On each connection, `connecting` starts a sync, the link subscribes to
+/// `fleet.*` first and tells `subscribed`, and then asks for `fleet.status`
+/// and hands it to `load`. Events that arrive before the snapshot is loaded
+/// are held, then applied on top of it in order. That is right whichever of
+/// the two the server sent first: every change to the server's cache is
+/// published, so the subscription's events cover every change since it
+/// began, and `added` and `updated` carry the peer's whole snapshot, so the
+/// last one applied for a peer is its state, whether or not the snapshot
+/// already had it. (A peer's `last_seen` is the one field the server updates
+/// without an event, so it may show a moment older than the snapshot's.)
+///
+/// Within a connection the server never skips an event: a client that falls
+/// behind is cut off, and syncs again on reconnecting. So a new snapshot is
+/// asked for, with `.resync`, only when an event cannot be read, or when the
+/// first event comes after the server had no fleet.
+///
+/// Outside AtelierKit it is read-only: what it shows is `phase` and
+/// `sortedPeers`.
+public struct FleetModel: Equatable, Sendable {
+  public enum Phase: Equatable, Sendable {
+    /// Not connected to the Atelier server.
+    case disconnected
+    /// Subscribed, or subscribing, with the snapshot on its way.
+    case syncing
+    /// The snapshot is loaded and events apply as they come.
+    case live
+    /// The server has no fleet, why being its error's message: `fleet` is not
+    /// one of its capabilities when it has no Tailscale or runs with
+    /// `--fleet=false`. Tried again on the next connection, or on the first
+    /// `fleet.*` event, which says the fleet came up.
+    case unavailable(String)
+  }
+
+  /// Whether to load a new snapshot.
+  enum Next: Equatable, Sendable {
+    case upToDate
+    case resync
+  }
+
+  public private(set) var phase = Phase.disconnected
+  /// The peers by host.
+  private(set) var peers: [String: FleetPeer] = [:]
+  /// Counts syncs and resets, so the answer to an older one's call is not
+  /// taken for the current one's.
+  private(set) var generation = 0
+  private var subscriptionID: String?
+  /// The events that came while syncing, in order, for whichever
+  /// subscription; only the current one's apply.
+  private var held: [FleetEvent] = []
+
+  init() {}
+
+  /// A fleet as it might stand, for showing it.
+  package init(phase: Phase, peers: [FleetPeer]) {
+    self.phase = phase
+    self.peers = Dictionary(peers.map { ($0.host, $0) }, uniquingKeysWith: { $1 })
+  }
+
+  /// The peers by host name.
+  public var sortedPeers: [FleetPeer] {
+    peers.values.sorted { $0.host < $1.host }
+  }
+
+  /// Disconnected: nothing is known.
+  mutating func reset() {
+    generation += 1
+    phase = .disconnected
+    peers = [:]
+    subscriptionID = nil
+    held = []
+  }
+
+  /// A new connection's sync begins. What it returns is the sync's, for
+  /// `subscribed`, `load` and `unavailable`.
+  mutating func connecting() -> Int {
+    reset()
+    phase = .syncing
+    return generation
+  }
+
+  /// `events.subscribe` answered.
+  mutating func subscribed(_ subscriptionID: String, generation: Int) {
+    guard generation == self.generation else { return }
+    self.subscriptionID = subscriptionID
+  }
+
+  /// `fleet.status` answered with `peers`. The events held while syncing
+  /// apply on top, in order.
+  mutating func load(_ peers: [FleetPeer], generation: Int) -> Next {
+    guard generation == self.generation, phase == .syncing, subscriptionID != nil else {
+      return .upToDate
+    }
+    self.peers = Dictionary(peers.map { ($0.host, $0) }, uniquingKeysWith: { $1 })
+    phase = .live
+    return replay()
+  }
+
+  /// Subscribing or `fleet.status` failed, `message` saying why.
+  mutating func unavailable(_ message: String, generation: Int) -> Next {
+    guard generation == self.generation, phase == .syncing else { return .upToDate }
+    peers = [:]
+    phase = .unavailable(message)
+    // An event already held means the fleet came up meanwhile.
+    return replay()
+  }
+
+  /// An event arrived.
+  mutating func apply(_ event: FleetEvent) -> Next {
+    switch phase {
+    case .disconnected:
+      return .upToDate
+    case .syncing:
+      held.append(event)
+      return .upToDate
+    case .live, .unavailable:
+      // Another subscription's, such as an older connection's.
+      guard event.subscriptionID == subscriptionID else { return .upToDate }
+      if phase != .live || event.change == .unreadable {
+        // A fleet that has just come up, or an event that cannot be read:
+        // only a new snapshot says what the fleet is now.
+        phase = .syncing
+        return .resync
+      }
+      switch event.change {
+      case .added(let peer), .updated(let peer): peers[peer.host] = peer
+      case .removed(let peer): peers[peer.host] = nil
+      case .other, .unreadable: break
+      }
+      return .upToDate
+    }
+  }
+
+  /// Applies the held events. One that asks for a new snapshot leaves the
+  /// rest held for after it.
+  private mutating func replay() -> Next {
+    while !held.isEmpty {
+      let event = held.removeFirst()
+      if apply(event) == .resync { return .resync }
+    }
+    return .upToDate
+  }
+}
