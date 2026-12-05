@@ -4,6 +4,7 @@ package testutil
 import (
 	"os"
 	"testing"
+	"time"
 )
 
 // SocketDir is a temporary directory short enough for socket paths, which
@@ -23,4 +24,17 @@ func SocketDir(t testing.TB) string {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	return dir
+}
+
+// WaitFor waits up to timeout for cond to hold, checking every few
+// milliseconds, and fails the test if it never does.
+func WaitFor(t testing.TB, timeout time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("still waiting after %s", timeout)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }

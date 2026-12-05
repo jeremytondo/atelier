@@ -45,6 +45,20 @@ echo '{"method": "host.status"}' | atelier api call help.method -   # params fro
 
 `api call` prints the method's `result` as JSON: indented on a terminal, on a single line when piped. Params are always a JSON object with `snake_case` fields. A method whose capability isn't `available` on that machine fails with `not_supported`.
 
+## The whole fleet
+
+The local server follows the tailnet's other Atelier servers (the machines its owner owns) and keeps a live snapshot of each, so one call sees them all:
+
+```sh
+atelier fleet list --json                    # peers, and whether the server is connected: status online, connecting or unreachable
+atelier fleet status --json                  # every peer's cached snapshot: host_id, instance_id, capabilities, host_status, last_event
+atelier fleet status ws1 --json              # one peer's
+atelier fleet call ws1 host.status           # forward any method through the local server, as api call does
+atelier fleet call ws1 os.update '{"reboot": false}'
+```
+
+`fleet status` answers from memory, so it's instant even when peers are slow. `fleet call` returns the peer's result, or its error with the matching exit code; it fails with `not_found` (3) for a peer not in the fleet and `unavailable` (7) for one that isn't online. It works only on the local server, never with `-H` to a peer. `atelier events --topic 'fleet.*' --json` streams changes: `fleet.peer.added`, `fleet.peer.updated` and `fleet.peer.removed` carry the peer's snapshot, and `fleet.peer.restarted` its old and new `instance_id`.
+
 ## Errors and exit codes
 
 A failed command exits non-zero and prints the error on standard error. With `--json`, the error is one line of JSON, the same shape as the API's errors:
@@ -69,6 +83,26 @@ atelier events --topic 'host.*' --topic op.event --json
 ```
 
 `events --json` prints one JSON object per line (NDJSON) as each event arrives, flushed immediately: `{"subscription_id", "topic", "seq", "time", "data"}`. Topics are dotted names (`host.*`, `op.*`, `fleet.*`); a filter is a topic, a prefix ending in `.*`, or `*`. `seq` counts from 1, so a gap means events were missed. The command runs until interrupted (exit 0) or the server ends the stream (exit 7, `unavailable`, unless it closed normally). `--timeout` bounds only connecting and subscribing. Read it from a background process, or bound it with `timeout 30s atelier events --json`.
+
+## Long-running operations
+
+Methods that take a while, such as `os.update`, return at once with an op: `{"op_id": "op_01J...", "state": "running", ...}`. Never poll with `sleep`; wait for it:
+
+```sh
+atelier op wait op_01J... --for 15m --json   # waits until the op ends or 15m pass
+atelier op logs op_01J... -f --json          # its output as NDJSON, until it ends
+atelier op get op_01J... --json              # its state, progress, result or error
+atelier op list --state running --json       # what's running
+atelier op cancel op_01J...                  # ask it to stop
+```
+
+`op wait` prints the op as one JSON object: `op_id`, `kind`, `state` (`running`, `succeeded`, `failed` or `canceled`), `result` or `error` (`{"code", "message"}`), and `done`. `--for` may be up to `24h`; `--timeout` only bounds what comes on top of it. Its exit code says how the op ended:
+
+| Exit | `state` | What to do |
+| --- | --- | --- |
+{{op_exit_codes}}
+
+Any other exit code is an error from the table above, with nothing on standard output. `op logs -f` exits the same way when the op ends. Live op events also arrive through `atelier events --topic op.event --json`, with `data.kind` `progress` or `done`; add `--topic op.log` for their log lines, `data.kind` `log`. Finished ops, and each op's log, are kept within bounds `atelier api describe op.get` states.
 
 ## Keep this skill current
 

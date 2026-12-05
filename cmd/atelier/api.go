@@ -1,19 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 )
@@ -26,16 +25,9 @@ func newStatusCmd(g *globalFlags) *cobra.Command {
 --json prints the result as the API returns it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			result, err := g.call(cmd, "server.status", nil)
-			if err != nil {
+			s, printed, err := callOrPrint[server.Status](g, cmd, "server.status", nil)
+			if printed || err != nil {
 				return err
-			}
-			if g.json {
-				return printJSON(cmd.OutOrStdout(), result)
-			}
-			var s server.Status
-			if err := json.Unmarshal(result, &s); err != nil {
-				return rpc.Errorf(rpc.CodeInternal, "decoding server.status: %v", err)
 			}
 			rows := [][2]string{
 				{"Atelier", s.AtelierVersion},
@@ -69,16 +61,9 @@ and how the server admitted you. Run it first, to be sure you're on the
 machine you meant.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			result, err := g.call(cmd, "server.whoami", nil)
-			if err != nil {
+			w, printed, err := callOrPrint[server.Whoami](g, cmd, "server.whoami", nil)
+			if printed || err != nil {
 				return err
-			}
-			if g.json {
-				return printJSON(cmd.OutOrStdout(), result)
-			}
-			var w server.Whoami
-			if err := json.Unmarshal(result, &w); err != nil {
-				return rpc.Errorf(rpc.CodeInternal, "decoding server.whoami: %v", err)
 			}
 			_, err = fmt.Fprint(cmd.OutOrStdout(), columns([][2]string{
 				{"Host", w.Host},
@@ -183,20 +168,9 @@ func newAPIDescribeCmd(g *globalFlags) *cobra.Command {
 		Long:  `Calls help.method. --json prints the method's description as the API returns it.`,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			params, err := json.Marshal(rpc.HelpMethodParams{Method: args[0]})
-			if err != nil {
+			doc, printed, err := callOrPrint[rpc.MethodDoc](g, cmd, "help.method", rpc.HelpMethodParams{Method: args[0]})
+			if printed || err != nil {
 				return err
-			}
-			result, err := g.call(cmd, "help.method", params)
-			if err != nil {
-				return err
-			}
-			if g.json {
-				return printJSON(cmd.OutOrStdout(), result)
-			}
-			var doc rpc.MethodDoc
-			if err := json.Unmarshal(result, &doc); err != nil {
-				return rpc.Errorf(rpc.CodeInternal, "decoding help.method: %v", err)
 			}
 			_, err = io.WriteString(cmd.OutOrStdout(), rpc.RenderMethodMarkdown(doc))
 			return err
@@ -220,11 +194,7 @@ error.data.code maps to; see atelier skill show.`,
   echo '{"method": "host.status"}' | atelier api call help.method -`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var arg string
-			if len(args) == 2 {
-				arg = args[1]
-			}
-			params, err := readParams(arg, len(args) == 2, cmd.InOrStdin())
+			params, err := readParams(args[1:], cmd.InOrStdin())
 			if err != nil {
 				return err
 			}
@@ -255,51 +225,25 @@ server closing the stream normally exits 0, and any other end exits 7
 (unavailable).`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
-			subCtx, cancel := g.bounded(ctx)
-			defer cancel()
-			c, err := g.connect(subCtx)
-			if err != nil {
-				return err
-			}
-			defer c.Close()
-			stream, err := c.Subscribe(subCtx, topics)
-			cancel()
-			if err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return err
-			}
-			defer stream.Close()
 			out := cmd.OutOrStdout()
+			var start func(context.Context, *client.Client) (bool, error)
 			if !g.json {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Streaming %s from %s. Press Ctrl-C to stop.\n", strings.Join(topics, ", "), c.Target().Endpoint)
-			}
-			for {
-				ev, err := stream.Next(ctx)
-				switch {
-				case ctx.Err() != nil, errors.Is(err, io.EOF):
-					return nil
-				case err != nil:
-					return err
+				start = func(_ context.Context, c *client.Client) (bool, error) {
+					fmt.Fprintf(cmd.ErrOrStderr(), "Streaming %s from %s. Press Ctrl-C to stop.\n", strings.Join(topics, ", "), c.Target().Endpoint)
+					return false, nil
 				}
+			}
+			err := g.follow(cmd, topics, start, func(ev rpc.Event) (bool, error) {
 				if g.json {
-					// Never indented: one event per line, written at once.
-					line, err := json.Marshal(ev)
-					if err != nil {
-						return err
-					}
-					if _, err := out.Write(append(line, '\n')); err != nil {
-						return err
-					}
-					continue
+					return false, writeLine(out, ev)
 				}
-				if _, err := fmt.Fprintf(out, "%s  %s  #%d  %s\n", ev.Time.Format(time.RFC3339), ev.Topic, ev.Seq, ev.Data); err != nil {
-					return err
-				}
+				_, err := fmt.Fprintf(out, "%s  %s  #%d  %s\n", ev.Time.Format(time.RFC3339), ev.Topic, ev.Seq, ev.Data)
+				return false, err
+			})
+			if errors.Is(err, io.EOF) {
+				return nil
 			}
+			return err
 		},
 	}
 	cmd.Flags().StringSliceVar(&topics, "topic", []string{"*"}, "a topic `filter`: host.changed, host.*, or *; repeat it for more")

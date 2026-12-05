@@ -7,13 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http/httptrace"
 	"os"
+	"os/signal"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/jeremytondo/atelier/internal/client"
+	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -58,15 +63,133 @@ func (g *globalFlags) bounded(ctx context.Context) (context.Context, context.Can
 }
 
 // call makes one non-streaming call to the target, within --timeout.
-func (g *globalFlags) call(cmd *cobra.Command, method string, params json.RawMessage) (json.RawMessage, error) {
-	ctx, cancel := g.bounded(cmd.Context())
+// params marshal to a JSON object, or are nil for {}.
+func (g *globalFlags) call(cmd *cobra.Command, method string, params any) (json.RawMessage, error) {
+	return g.callWithin(cmd, 0, method, params)
+}
+
+// callOrPrint calls method with params, as call does. With --json it prints
+// the result and reports printed; otherwise it decodes the result as T.
+func callOrPrint[T any](g *globalFlags, cmd *cobra.Command, method string, params any) (v T, printed bool, err error) {
+	result, err := g.call(cmd, method, params)
+	if err != nil {
+		return v, false, err
+	}
+	if g.json {
+		return v, true, printJSON(cmd.OutOrStdout(), result)
+	}
+	if err := json.Unmarshal(result, &v); err != nil {
+		return v, false, rpc.Errorf(rpc.CodeInternal, "decoding %s: %v", method, err)
+	}
+	return v, false, nil
+}
+
+// encodeParams marshals params, nil meaning none.
+func encodeParams(params any) (json.RawMessage, error) {
+	if params == nil {
+		return nil, nil
+	}
+	if raw, ok := params.(json.RawMessage); ok {
+		return raw, nil
+	}
+	data, err := json.Marshal(params)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "encoding the params: %v", err)
+	}
+	return data, nil
+}
+
+// callWithin makes one non-streaming call to the target that may take extra
+// longer than --timeout, as op.wait does by design. Resolving the target
+// and connecting to it, including TLS, still must take at most --timeout;
+// the whole call, at most --timeout plus extra.
+func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method string, params any) (json.RawMessage, error) {
+	raw, err := encodeParams(params)
+	if err != nil {
+		return nil, err
+	}
+	connectCtx, cancelConnect := g.bounded(cmd.Context())
+	defer cancelConnect()
+	ctx, cancel := context.WithCancel(cmd.Context())
 	defer cancel()
-	c, err := g.connect(ctx)
+	if g.timeout > 0 {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, g.timeout+extra)
+		defer stop()
+	}
+	c, err := g.connect(connectCtx)
 	if err != nil {
 		return nil, err
 	}
 	defer c.Close()
-	return c.Call(ctx, method, params)
+	// If --timeout passes before the call has a connection, give up.
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
+	defer context.AfterFunc(connectCtx, func() {
+		if !connected.Load() {
+			cancel()
+		}
+	})()
+	result, err := c.Call(ctx, method, raw)
+	if err != nil && !connected.Load() && errors.Is(connectCtx.Err(), context.DeadlineExceeded) {
+		return nil, rpc.Errorf(rpc.CodeTimeout, "%s didn't answer in time", c.Target().Endpoint)
+	}
+	return result, err
+}
+
+// follow streams the events on topics. It connects and subscribes within
+// --timeout, then runs start, if not nil, within what's left of it, then
+// hands each event to each, until start or each reports done or fails, the
+// server ends the stream, which returns io.EOF, or the command is
+// interrupted, which returns nil.
+func (g *globalFlags) follow(cmd *cobra.Command, topics []string, start func(context.Context, *client.Client) (done bool, err error), each func(rpc.Event) (done bool, err error)) error {
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// interrupted drops the error an interrupt causes.
+	interrupted := func(err error) error {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+	setupCtx, cancel := g.bounded(ctx)
+	defer cancel()
+	c, err := g.connect(setupCtx)
+	if err != nil {
+		return interrupted(err)
+	}
+	defer c.Close()
+	stream, err := c.Subscribe(setupCtx, topics)
+	if err != nil {
+		return interrupted(err)
+	}
+	defer stream.Close()
+	if start != nil {
+		if done, err := start(setupCtx, c); done || err != nil {
+			return interrupted(err)
+		}
+	}
+	cancel()
+	for {
+		ev, err := stream.Next(ctx)
+		if err != nil {
+			return interrupted(err)
+		}
+		if done, err := each(ev); done || err != nil {
+			return err
+		}
+	}
+}
+
+// writeLine writes v as one line of JSON, never indented, at once: a line
+// of NDJSON.
+func writeLine(w io.Writer, v any) error {
+	line, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(append(line, '\n'))
+	return err
 }
 
 // Exit codes, by error.data.code. An error without one of these codes exits
@@ -82,6 +205,29 @@ var exitCodes = []struct {
 	{rpc.CodeRefused, 5, "Understood but not allowed, for example from this listener or caller. Don't retry as is."},
 	{rpc.CodeTimeout, 6, "No answer within `--timeout`. The machine may be off or asleep; retry later or raise `--timeout`."},
 	{rpc.CodeUnavailable, 7, "The server, or something it needs, can't be reached right now. Retrying later may work."},
+}
+
+// opExits are the exit statuses op wait and op logs -f end with, by the
+// op's state. The agent guide's table is generated from this list.
+var opExits = []struct {
+	state  op.State
+	exit   int
+	advice string
+}{
+	{op.Succeeded, 0, "The op succeeded; `result` holds what it did."},
+	{op.Failed, 8, "The op failed; `error.code` and `error.message` say why, and `atelier op logs <op_id>` shows its output."},
+	{op.Canceled, 9, "The op was canceled, by `atelier op cancel` or the server shutting down."},
+	{op.Running, 10, "Still running after `--for` (`op wait` only). Wait again with the same `op_id`; nothing was lost."},
+}
+
+// opExit is the exit status for an op that's in state.
+func opExit(state op.State) int {
+	for _, e := range opExits {
+		if e.state == state {
+			return e.exit
+		}
+	}
+	return 1
 }
 
 // exitCode is the exit status for an error with code.
@@ -219,15 +365,18 @@ func printValue(w io.Writer, v any) error {
 	return printJSON(w, data)
 }
 
-// readParams reads api call's params: inline JSON, @file, - for standard
-// input, or {} when there are none. They must be a JSON object.
-func readParams(arg string, given bool, stdin io.Reader) (json.RawMessage, error) {
+// readParams reads a command's params from args, its last optional
+// argument: inline JSON, @file, - for standard input, or {} when args is
+// empty. They must be a JSON object.
+func readParams(args []string, stdin io.Reader) (json.RawMessage, error) {
+	if len(args) == 0 {
+		return json.RawMessage("{}"), nil
+	}
+	arg := args[0]
 	var data []byte
 	var err error
 	source := "the params"
 	switch {
-	case !given:
-		return json.RawMessage("{}"), nil
 	case arg == "-":
 		source = "standard input"
 		data, err = io.ReadAll(stdin)

@@ -36,7 +36,8 @@ const HostEnv = "ATELIER_HOST"
 // ServePort is the port Tailscale Serve exposes serve.sock on.
 const ServePort = "8443"
 
-// maxResponse bounds a response body or WebSocket message the client reads.
+// maxResponse bounds a response body or WebSocket message the client reads,
+// unless SetReadLimit says otherwise.
 const maxResponse = 64 << 20
 
 // Target is a server to talk to.
@@ -185,6 +186,7 @@ func socketTarget(path string) Target {
 type Client struct {
 	target Target
 	http   *http.Client
+	limit  int64
 	nextID atomic.Int64
 }
 
@@ -205,12 +207,17 @@ func New(target Target) *Client {
 		transport.DialContext = new(net.Dialer).DialContext
 		transport.TLSHandshakeTimeout = 0
 	}
-	return &Client{target: target, http: &http.Client{
+	return &Client{target: target, limit: maxResponse, http: &http.Client{
 		Transport: transport,
 		// A redirect could send the request somewhere else; report it instead.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }
+
+// SetReadLimit bounds each response body and event message the client reads
+// to n bytes; a larger one fails the call, or ends the stream. Set it before
+// using the client.
+func (c *Client) SetReadLimit(n int64) { c.limit = n }
 
 // Target is the server the client calls.
 func (c *Client) Target() Target { return c.target }
@@ -238,9 +245,12 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 		return nil, c.unreachable(ctx, err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, c.limit+1))
 	if err != nil {
 		return nil, c.unreachable(ctx, err)
+	}
+	if int64(len(data)) > c.limit {
+		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s answered %s with more than %d bytes", c.target.Endpoint, method, c.limit)
 	}
 	r, ok := decodeResponse(data)
 	if !ok {

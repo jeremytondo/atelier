@@ -89,8 +89,8 @@ One Go method registry drives validation, JSON schemas, CLI introspection, and `
 | `help.*` | `help.all`, `help.method`. Live catalog of methods on the connected server: JSON schemas, examples, notes, safety tags. Also served at `/api/help` and `/llms.txt`. | Always · `read_only` | Phase 1 |
 | `host.*` | `host.status`. Machine identity and health: hostname, OS/arch, VM flag, role, Atelier and OS image versions, Tailscale state. | Always · `read_only` | Phase 1 |
 | `events.*` | `events.subscribe`, `events.unsubscribe`, `event`. Topic-filtered NDJSON/WS push stream (`host.*`, `op.*`, `fleet.*`). | `/ws` · `read_only` | Phase 1 |
-| `fleet.*` | `fleet.list`, `fleet.status`, `fleet.call`. Tailnet peer discovery, <1ms cached snapshots, transparent RPC forwarding to any peer host. | `tailscale` · mixed | Phase 2 |
-| `op.*` | `op.list`, `op.get`, `op.wait`, `op.cancel`, `op.event`. Unified async job model: returns `op_id`, streams structured progress and logs, deterministic waiting. | Always · mixed | Phase 2 |
+| `fleet.*` | `fleet.list`, `fleet.status`, `fleet.call`. Tailnet peer discovery, <1ms cached snapshots, transparent RPC forwarding to any peer host. | `fleet` · mixed | Phase 2 |
+| `op.*` | `op.list`, `op.get`, `op.wait`, `op.cancel`, `op.event`, `op.log`. Unified async job model: returns `op_id`, streams structured progress (`op.event`) and paced log lines (`op.log`), deterministic waiting. | Always · mixed | Phase 2 |
 | `os.*` | `os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`. Wraps `internal/linux` (bootc). Mutating calls return `op_id` and default safe (`reboot: false`). | `os` (bootc) · mutating | Phase 2 |
 | `mise.*` | `mise.status`, `mise.upgrade`. Inspect outdated tools and run streaming `mise upgrade` ops across the fleet. | `mise` · mixed | Phase 3 |
 | `service.*` | `service.list`, `service.restart`, `service.logs`. Inspect and restart managed user services (`rex`, `t3`, `atelier`) via `systemd`/`launchd`. | `systemd`/`launchd` · mixed | Phase 3 |
@@ -111,7 +111,7 @@ One Go method registry drives validation, JSON schemas, CLI introspection, and `
     "api_revision": 1, "api_min_revision": 1,
     "host_id": "4362a220-...", "instance_id": "daabe9a9-...",
     "pid": 13257, "started_at": "2026-12-02T20:00:00Z",
-    "capabilities": ["server", "help", "host", "events", "os", "mise", "rex", "t3"],
+    "capabilities": ["server", "help", "host", "events", "op", "os", "fleet", "mise", "rex", "t3"],
     "listeners": [
       { "endpoint": "unix:///run/user/1000/atelier/server.sock", "admission": "peer_credentials", "primary": true },
       { "endpoint": "tailnet-serve:///run/user/1000/atelier/serve.sock", "admission": "tailscale_owner" }
@@ -151,21 +151,21 @@ Strict field rejection plus readable string codes prevent silent no-ops and let 
 -> { "jsonrpc": "2.0", "id": 7, "method": "os.update", "params": { "reboot": false } }
 <- { "jsonrpc": "2.0", "id": 7, "result": { "op_id": "op_01J...", "state": "running" } }
 
-// Live structured stream over /ws: subscribe to op.*, then each op event
-// arrives as an "event" notification with topic op.event
+// Live structured stream over /ws: progress and the end arrive as "event"
+// notifications with topic op.event, log lines with topic op.log
 // (or deterministic `atelier op wait op_01J... --for 15m --json`)
--> { "jsonrpc": "2.0", "id": 8, "method": "events.subscribe", "params": { "topics": ["op.*"] } }
+-> { "jsonrpc": "2.0", "id": 8, "method": "events.subscribe", "params": { "topics": ["op.event", "op.log"] } }
 <- { "jsonrpc": "2.0", "id": 8, "result": { "subscription_id": "sub_9f2c..." } }
 <- { "jsonrpc": "2.0", "method": "event", "params": {
-     "subscription_id": "sub_9f2c...", "topic": "op.event", "seq": 1, "time": "2026-12-02T15:04:05Z",
-     "data": { "op_id": "op_01J...", "kind": "log", "stream": "stdout", "line": "Pulling manifest..." } } }
+     "subscription_id": "sub_9f2c...", "topic": "op.log", "seq": 1, "time": "2026-12-02T15:04:05Z",
+     "data": { "op_id": "op_01J...", "kind": "log", "line_no": 1, "stream": "stdout", "line": "Pulling manifest..." } } }
 <- { "jsonrpc": "2.0", "method": "event", "params": {
      "subscription_id": "sub_9f2c...", "topic": "op.event", "seq": 2, "time": "2026-12-02T15:04:31Z",
      "data": { "op_id": "op_01J...", "kind": "done", "state": "succeeded",
                "result": { "staged": "v0.9.3", "reboot_required": true } } } }
 ```
 
-This eliminates fragile `sleep` polling loops for agents and shares one progress and log path with `Atelier.app`.
+This eliminates fragile `sleep` polling loops for agents and shares one progress and log path with `Atelier.app`. Log lines have their own topic, and an op's output is paced (a burst, then a few hundred lines a second, slowing a chattier program), so a client following progress, or a fleet peer, is never flooded by a chatty job; fleet peers follow `op.event` only.
 
 **4. Local provider (`mac.*`)**
 

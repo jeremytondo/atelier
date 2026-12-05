@@ -7,7 +7,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/host"
+	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/socket"
@@ -40,8 +42,9 @@ func newServerCmd(g *globalFlags) *cobra.Command {
 
 func newServerRunCmd() *cobra.Command {
 	var socketPath, serveSocket string
+	var followFleet bool
 	cmd := &cobra.Command{
-		Use:   "run [--socket PATH] [--serve-socket PATH]",
+		Use:   "run [--socket PATH] [--serve-socket PATH] [--fleet=false]",
 		Short: "Run the server in the foreground until interrupted",
 		Long: `Serves the API on two Unix sockets that never share a trust boundary:
 
@@ -51,6 +54,10 @@ func newServerRunCmd() *cobra.Command {
 server.sock defaults to $XDG_RUNTIME_DIR/atelier/server.sock on Linux and
 ~/Library/Application Support/Atelier/server.sock on macOS, or $ATELIER_SOCKET.
 serve.sock sits next to it, unless $ATELIER_SERVE_SOCKET says otherwise.
+
+It also follows the tailnet's other Atelier servers for fleet.*: the online
+Linux and macOS machines this machine's tailnet owner owns, found with
+tailscale status every 30 seconds. --fleet=false turns that off.
 
 SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 		Args: cobra.NoArgs,
@@ -70,15 +77,20 @@ SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 			if err != nil {
 				return err
 			}
+			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
 			srv, err := server.New(server.Config{
 				SocketPath:      socketPath,
 				ServeSocketPath: serveSocket,
 				HostIDPath:      hostID,
 				Probes:          host.DefaultProbes(),
-				Logger:          slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil)),
+				Logger:          logger,
 			})
 			if err != nil {
 				return err
+			}
+			osapi.Register(srv, osapi.Config{})
+			if followFleet {
+				fleet.Register(srv, fleet.Config{})
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
@@ -87,5 +99,6 @@ SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 	}
 	cmd.Flags().StringVar(&socketPath, "socket", "", "server.sock's `path`")
 	cmd.Flags().StringVar(&serveSocket, "serve-socket", "", "serve.sock's `path`")
+	cmd.Flags().BoolVar(&followFleet, "fleet", true, "follow the tailnet's other Atelier servers for fleet.*")
 	return cmd
 }

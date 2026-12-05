@@ -35,6 +35,8 @@ So far it does these things:
 - `atelier version` prints the versions of the parts of Atelier on the machine: the core, and on Atelier for Linux, the image.
 - `atelier server run` runs the Atelier server, which serves the API on this machine; `atelier server install` runs it as the user's service (systemd on Linux, launchd on macOS) and exposes it to the tailnet through Tailscale Serve on `:8443`, and `status`, `start`, `stop`, `logs` and `uninstall` manage it. See [Running the Atelier server](docs/operations.md), which also has the cross-host smoke check, `atelier -H <peer> whoami --json`.
 - `atelier status`, `whoami`, `api list|describe|call` and `events` talk to a server's API: this machine's, or a tailnet peer's with `-H`. `atelier skill setup|status|show` installs the guide agents use to drive them.
+- `atelier op list|get|logs|cancel|wait` follows the long-running ops a server runs, such as the API's `os.*` (`os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`), which change an Atelier for Linux machine through bootc; `op wait --for` waits with a deterministic exit code. See [OS updates over the API](docs/operations.md#os-updates-over-the-api).
+- `atelier fleet list|status|call` sees the tailnet's other Atelier servers through this one, from a warm cache, and forwards calls to them. See [Fleet](docs/operations.md#fleet).
 
 Run `atelier --help` for the details.
 
@@ -78,6 +80,9 @@ Unlike on Linux, setup adds no SSH keys to `~/.ssh/authorized_keys`, since a Mac
 | `internal/server` | The server: one registry served on `server.sock` and `serve.sock` |
 | `internal/client` | Calling a server's API, on this machine or a tailnet peer |
 | `internal/host` | The machine the server runs on: its `host_id` and `host.status` |
+| `internal/op` | Long-running jobs as ops: `op.*`, their progress and log lines |
+| `internal/osapi` | `os.*`: an Atelier for Linux machine's system, over the API |
+| `internal/fleet` | `fleet.*`: the tailnet's other Atelier servers, followed and called through this one |
 | `internal/socket` | Where the server's sockets live |
 | `internal/service` | Running the server as a systemd or launchd service, and its Tailscale Serve mapping |
 | `internal/setup` | Setting up a machine, step by step |

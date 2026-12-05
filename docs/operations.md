@@ -65,6 +65,36 @@ It never touches `:443` (T3 Code) or `:7297` (Rex). `--no-serve` skips this step
 
 These commands manage the machine they run on, so `-H` doesn't apply. `start`, `stop` and `logs` don't need the socket paths, so they work even without `$XDG_RUNTIME_DIR`. Errors follow the CLI's exit codes: `refused` (5) for a Tailscale permission problem or a definition atelier didn't write, `not_found` (3) when the service isn't installed, and `unavailable` (7) when systemd, launchd or Tailscale can't be reached.
 
+## OS updates over the API
+
+On Atelier for Linux, the server serves `os.*` (`os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`), the API's `atelier os`; the `os` capability is absent on macOS and on machines without the Atelier for Linux image and `bootc`. Changes run as ops: `os.update`, `os.switch` and `os.rollback` reboot only when called with `"reboot": true`, and `os.reboot` always reboots.
+
+bootc needs root. The server can't answer a password prompt, so it runs `sudo -n`, and where sudo would ask for a password, `os.*` fails with `refused` (5). Let the server's user run exactly the commands `os.*` runs, and nothing else, without a password, once, with `sudo visudo -f /etc/sudoers.d/atelier-os`, as one line:
+
+```
+<user> ALL=(root) NOPASSWD: /usr/bin/bootc status --json, /usr/bin/bootc upgrade --download-only, /usr/bin/bootc upgrade --from-downloaded, /usr/bin/bootc upgrade --from-downloaded --apply, /usr/bin/bootc rollback, /usr/bin/bootc rollback --apply, /usr/bin/systemctl reboot, /usr/bin/bootc ^switch --download-only ghcr\.io/jeremytondo/atelier-linux:(stable|dev|v[0-9]+\.[0-9]+\.[0-9]+)$
+```
+
+The last rule is a regular expression, which needs sudo 1.9.10 or later, for the channels `os.switch` takes. Or run the server as root. `atelier os` itself still asks for sudo's password as usual.
+
+That rule trusts every caller the server admits to change and reboot the machine: local processes running as the server's user on `server.sock`, and, over Tailscale Serve, the tailnet user who owns the machine, from any of their other machines. Every node that owner owns is trusted to call mutating methods, `os.reboot` included, through `serve.sock`. Don't run the service on a machine other people log in to.
+
+Once an `os.*` op has started running bootc it can't be canceled: `op.cancel` fails with `refused` (5), since stopping bootc midway could leave the system broken, and sudo runs it as root, out of the server's reach. A server that shuts down meanwhile doesn't wait for it; bootc carries on and finishes on its own.
+
+## Fleet
+
+`atelier server run` follows the tailnet's other Atelier servers for `fleet.*` (`--fleet=false` turns it off). Every 30 seconds it reads `tailscale status --json` and follows the online Linux and macOS peers owned by the same tailnet user as this machine, leaving out tagged machines and machines shared in from other tailnets. It keeps one `/ws` connection to each peer's `serve.sock`, at `https://<peer>.<tailnet>.ts.net:8443`: it hydrates the peer's snapshot with `server.status` and `host.status`, follows its `host.*`, `op.event`, `os.*`, `mise.*`, `service.*`, `rex.*` and `t3.*` events (not its ops' `op.log` lines), and checks it with `server.status` every 30 seconds, publishing a change to its capabilities or `api_revision` as `fleet.peer.updated`. A lost peer is marked `unreachable`, with `last_error`, and retried with exponential backoff up to a minute apart; a peer that comes back with a new `instance_id` is announced as `fleet.peer.restarted`. Peers' `fleet.*` events are never followed, so servers that follow each other can't echo them.
+
+There's no separate peer authentication: Tailscale Serve on the peer stamps each request with this machine's owner login, which is the peer's owner too, so the peer's `tailscale_owner` admission lets it in. `fleet` is live once `tailscale status` has answered; on a machine without Tailscale, `fleet.*` fails with `not_supported` (4).
+
+`fleet.call` forwards any method to a peer, but only for local callers on `server.sock`: over `serve.sock` it's `refused` (5), so a peer can't relay calls through this server to the rest of the fleet, and it never forwards `fleet.call` itself.
+
+```sh
+atelier fleet list
+atelier fleet status ws1 --json
+atelier fleet call ws1 host.status
+```
+
 ## Cross-host smoke check
 
 This proves one machine reaches another's server through Tailscale Serve. It needs:

@@ -187,11 +187,11 @@ func TestEndpoints(t *testing.T) {
 			var names []string
 			for _, m := range catalog.Methods {
 				names = append(names, m.Name)
-				if m.Safety != rpc.ReadOnly {
-					t.Errorf("%s is %s, want read_only", m.Name, m.Safety)
+				if wantSafety := map[bool]rpc.Safety{true: rpc.Mutating, false: rpc.ReadOnly}[m.Name == "op.cancel"]; m.Safety != wantSafety {
+					t.Errorf("%s is %s, want %s", m.Name, m.Safety, wantSafety)
 				}
 			}
-			want := []string{"events.subscribe", "events.unsubscribe", "help.all", "help.method", "host.status", "server.ping", "server.status", "server.whoami"}
+			want := []string{"events.subscribe", "events.unsubscribe", "help.all", "help.method", "host.status", "op.cancel", "op.get", "op.list", "op.wait", "server.ping", "server.status", "server.whoami"}
 			if diff := cmp.Diff(want, names); diff != "" {
 				t.Errorf("/api/help methods (-want +got):\n%s", diff)
 			}
@@ -248,7 +248,7 @@ func TestServerStatus(t *testing.T) {
 	if st.AtelierVersion != "v0.4.0" || st.PID != os.Getpid() || st.StartedAt.IsZero() {
 		t.Errorf("atelier_version = %q, pid = %d, started_at = %v", st.AtelierVersion, st.PID, st.StartedAt)
 	}
-	if diff := cmp.Diff([]string{"server", "help", "host", "events"}, st.Capabilities); diff != "" {
+	if diff := cmp.Diff([]string{"server", "help", "host", "events", "op"}, st.Capabilities); diff != "" {
 		t.Errorf("capabilities (-want +got):\n%s", diff)
 	}
 	wantListeners := []ListenerInfo{
@@ -785,5 +785,79 @@ func TestStartFailsCleanly(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "server.sock")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("server.sock remains after a failed start: %v", err)
+	}
+}
+
+func TestBackgroundWork(t *testing.T) {
+	dir := testutil.SocketDir(t)
+	s, err := New(Config{SocketPath: filepath.Join(dir, "server.sock"), ServeSocketPath: filepath.Join(dir, "serve.sock"), HostIDPath: filepath.Join(dir, "host_id"), Probes: fakeProbes()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Work added before Start waits for it.
+	started, stopped := make(chan struct{}), make(chan struct{})
+	s.Go(func(ctx context.Context) {
+		close(started)
+		<-ctx.Done()
+		close(stopped)
+	})
+	select {
+	case <-started:
+		t.Fatal("background work ran before Start")
+	case <-time.After(20 * time.Millisecond):
+	}
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background work didn't run after Start")
+	}
+
+	// Shutdown stops it and waits for it.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stopped:
+	default:
+		t.Error("Shutdown returned before the background work did")
+	}
+
+	// Work added once Shutdown has begun never runs.
+	ran := make(chan struct{})
+	s.Go(func(context.Context) { close(ran) })
+	select {
+	case <-ran:
+		t.Error("background work ran after Shutdown")
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+func TestRunFailingToStart(t *testing.T) {
+	dir := testutil.SocketDir(t)
+	serve := filepath.Join(dir, "serve.sock")
+	if err := os.WriteFile(serve, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{SocketPath: filepath.Join(dir, "server.sock"), ServeSocketPath: serve, HostIDPath: filepath.Join(dir, "host_id"), Probes: fakeProbes()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := make(chan struct{})
+	s.Go(func(context.Context) { close(ran) })
+	if err := s.Run(context.Background()); err == nil {
+		t.Fatal("Run succeeded with serve.sock blocked")
+	}
+	if s.Context().Err() == nil {
+		t.Error("the server's lifetime outlived a failed Run")
+	}
+	select {
+	case <-ran:
+		t.Error("background work ran though the server never started")
+	case <-time.After(20 * time.Millisecond):
 	}
 }

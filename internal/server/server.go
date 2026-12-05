@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/host"
+	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -43,6 +44,12 @@ const (
 
 // maxRequest bounds a request body or WebSocket message.
 const maxRequest = 1 << 20
+
+// shutdownTimeout bounds Run's shutdown. It's longer than twice the time an
+// op's program has to stop (op.Exec's 5s SIGTERM grace), so a program that
+// ignores SIGTERM is killed and its output drained, plus the WebSocket
+// close wait.
+const shutdownTimeout = 12 * time.Second
 
 // Config configures a server.
 type Config struct {
@@ -70,6 +77,7 @@ type Server struct {
 	startedAt  time.Time
 	listeners  []Listener
 	bus        *bus
+	ops        *op.Engine
 
 	capMu sync.RWMutex
 	caps  []capability
@@ -82,11 +90,17 @@ type Server struct {
 	servers []*http.Server
 	serving sync.WaitGroup // the Serve goroutines
 	errc    chan error
-	// closing is closed when Shutdown starts. mu orders it with ws.Add, so
-	// Shutdown's ws.Wait can't race a WebSocket connection starting.
+	// closing is closed when Shutdown starts. mu orders it with ws.Add and
+	// background.Add, so Shutdown's waits can't race a WebSocket connection
+	// or background work starting.
 	mu      sync.Mutex
 	closing chan struct{}
 	ws      sync.WaitGroup
+	// started is set by Start, which starts the work Go queued in pending
+	// before it. background counts the work running.
+	started    bool
+	pending    []func(ctx context.Context)
+	background sync.WaitGroup
 }
 
 // New returns a server for cfg, reading or creating its host_id. It doesn't
@@ -129,22 +143,54 @@ func New(cfg Config) (*Server, error) {
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
-	for _, name := range []string{"server", "help", "host", capEvents} {
+	for _, name := range []string{"server", "help", "host", capEvents, op.Capability} {
 		s.AddCapability(name, func(context.Context) bool { return true })
 	}
+	s.ops = op.NewEngine(s.ctx, func(ev op.Event) {
+		if err := s.Publish(ev.Topic(), ev); err != nil {
+			s.log.Warn("publishing an op event", "op_id", ev.OpID, "err", err)
+		}
+	})
 	s.reg = rpc.New(s.hasCapability)
 	s.register()
 	s.registerEvents()
 	host.Register(s.reg, s.host)
+	op.Register(s.reg, s.ops)
 	return s, nil
 }
 
 // Registry is the server's method registry, for adding methods before Start.
 func (s *Server) Registry() *rpc.Registry { return s.reg }
 
+// Ops is the server's op engine, which methods that start long-running jobs
+// use. Its ops are canceled when Shutdown begins.
+func (s *Server) Ops() *op.Engine { return s.ops }
+
+// Logger is the server's logger, for what's registered on it.
+func (s *Server) Logger() *slog.Logger { return s.log }
+
 // Context is the server's lifetime: it's canceled when Shutdown begins, so
 // background work started for the server stops with it.
 func (s *Server) Context() context.Context { return s.ctx }
+
+// Go runs f in the background with the server's lifetime, Context, which
+// is canceled when Shutdown begins. Before Start, f waits for Start to
+// begin serving; once Shutdown has begun, f never runs. Shutdown waits for
+// f to return, so f must return promptly once its context is done.
+func (s *Server) Go(f func(ctx context.Context)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-s.closing:
+		return
+	default:
+	}
+	if !s.started {
+		s.pending = append(s.pending, f)
+		return
+	}
+	s.background.Go(func() { f(s.ctx) })
+}
 
 // capability is a capability and the probe that says whether it's live.
 type capability struct {
@@ -233,13 +279,28 @@ func (s *Server) Start() error {
 		})
 		s.log.Info("listening", "endpoint", l.Endpoint(), "admission", l.Admission)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.started = true
+	select {
+	case <-s.closing:
+	default:
+		for _, f := range s.pending {
+			s.background.Go(func() { f(s.ctx) })
+		}
+	}
+	s.pending = nil
 	return nil
 }
 
-// Shutdown cancels the calls in flight, stops serving, waits for those
-// calls and closes WebSocket connections, until ctx is done. It returns once both sockets are closed and
-// their files removed.
+// Shutdown cancels the calls and ops in flight, stops serving, waits for
+// those calls, ops and background work (see Go) and closes WebSocket
+// connections, until ctx is done.
+// It returns once both sockets are closed and their files removed.
 func (s *Server) Shutdown(ctx context.Context) error {
+	// Cancel the lifetime first, so a call that closing stops already sees
+	// the server shutting down.
+	s.cancel()
 	s.mu.Lock()
 	select {
 	case <-s.closing:
@@ -247,7 +308,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		close(s.closing)
 	}
 	s.mu.Unlock()
-	s.cancel()
 	errs := make([]error, len(s.servers))
 	done := make(chan struct{})
 	go func() {
@@ -257,7 +317,11 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 		shutdowns.Wait()
 		s.serving.Wait()
-		s.ws.Wait()
+		var rest sync.WaitGroup
+		rest.Go(s.ws.Wait)
+		rest.Go(s.ops.Wait)
+		rest.Go(s.background.Wait)
+		rest.Wait()
 		close(done)
 	}()
 	select {
@@ -271,6 +335,8 @@ func (s *Server) Shutdown(ctx context.Context) error {
 // Run serves until ctx is done or serving fails, then shuts down.
 func (s *Server) Run(ctx context.Context) error {
 	if err := s.Start(); err != nil {
+		// Nothing ran, and nothing tied to the lifetime may outlive it.
+		s.cancel()
 		return err
 	}
 	var err error
@@ -279,7 +345,7 @@ func (s *Server) Run(ctx context.Context) error {
 	case err = <-s.errc:
 	}
 	s.log.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
 	return errors.Join(err, s.Shutdown(shutdownCtx))
 }
