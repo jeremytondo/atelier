@@ -363,15 +363,15 @@ func (l Launchd) Install(ctx context.Context, definition []byte) error {
 	return l.launchctl(ctx, "bootstrap", l.domain(), l.Path)
 }
 
-// Uninstall stops the service only when what launchd has loaded under the
-// label came from Path, or its print doesn't say where from: another plist
-// with the same label, such as Atelier.app's agent, isn't this one's to stop.
+// Uninstall stops the service only when launchd loaded it from Path itself:
+// another plist with the same label, such as Atelier.app's agent, isn't
+// this one's to stop.
 func (l Launchd) Uninstall(ctx context.Context) error {
 	state, err := l.State(ctx)
 	if err != nil {
 		return err
 	}
-	if state.State != "not_loaded" && (state.Definition == "" || filepath.Clean(state.Definition) == filepath.Clean(l.Path)) {
+	if filepath.IsAbs(l.Path) && state.Definition == l.Path {
 		if err := l.launchctl(ctx, "bootout", l.service()); err != nil {
 			return err
 		}

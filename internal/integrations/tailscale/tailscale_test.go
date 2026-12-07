@@ -1,6 +1,7 @@
 package tailscale
 
 import (
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
@@ -108,5 +109,27 @@ func TestOwnedPeers(t *testing.T) {
 	status.User["42"] = UserProfile{ID: 42, LoginName: "tagged-devices"}
 	if peers := status.OwnedPeers(); len(peers) != 0 {
 		t.Errorf("OwnedPeers() of a tagged node = %d peers, want none", len(peers))
+	}
+}
+
+func TestPickCommand(t *testing.T) {
+	onPath := func(string) (string, error) { return "/opt/homebrew/bin/tailscale", nil }
+	missing := func(string) (string, error) { return "", errors.New("not found") }
+	app := func(path string) bool { return path == MacAppCommand }
+	none := func(string) bool { return false }
+	for _, tc := range []struct {
+		goos     string
+		lookPath func(string) (string, error)
+		exists   func(string) bool
+		want     string
+	}{
+		{"darwin", onPath, app, "tailscale"},
+		{"darwin", missing, app, MacAppCommand},
+		{"darwin", missing, none, "tailscale"},
+		{"linux", missing, app, "tailscale"},
+	} {
+		if got := pickCommand(tc.goos, tc.lookPath, tc.exists); got != tc.want {
+			t.Errorf("pickCommand(%s, ...) = %q, want %q", tc.goos, got, tc.want)
+		}
 	}
 }

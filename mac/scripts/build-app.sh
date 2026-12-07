@@ -4,9 +4,7 @@
 # certificate is used when the keychain has one; an ad hoc build, as in CI,
 # loses the permission on every rebuild.
 #
-# It carries neither the Go `atelier` nor the server's LaunchAgent that runs
-# it, which mac/scripts/package.sh adds to the release, so the development
-# app never registers that agent and leaves the server to whatever runs it.
+# Only a release carries the Go `atelier` and the LaunchAgent that runs it.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 identity=$(security find-identity -v -p codesigning |

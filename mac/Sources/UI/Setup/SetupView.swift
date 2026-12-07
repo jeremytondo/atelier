@@ -2,7 +2,7 @@ import AtelierKit
 import SwiftUI
 
 /// The setup page: one section each for Accessibility, opening at login, the
-/// Atelier server, the keys, and the configuration, each saying how things stand and offering
+/// keys, and the configuration, each saying how things stand and offering
 /// what can be done about it. System type and colors; the one thing drawn by
 /// hand is `Design`'s keycaps.
 struct SetupView: View {
@@ -31,30 +31,20 @@ struct SetupView: View {
         Section(
           // An item the user removed is their choice: neither good nor a problem.
           title: "Open at Login",
-          isGood: login.needsAttention ? false : login.kind == .enabled ? true : nil
+          isGood: login.needsAttention || model.server?.needsAttention == true
+            ? false : login.kind == .enabled ? true : nil
         ) {
+          // The server Atelier runs is in Login Items too, under Atelier.
           Text(
             [
               login.summary, login.advice,
               "macOS Login Items decides this; Atelier asks only once, when the installed app first opens.",
+              model.server?.summary, model.server?.advice,
             ].compactMap(\.self).joined(separator: " "))
         } actions: {
           Button("Open Login Items Settings…") { act(.openLoginSettings) }
           if login.kind == .notRegistered, model.canAddLoginItem {
             Button("Add Atelier to Login Items") { act(.addLoginItem) }
-          }
-        }
-      }
-      if let server = model.server, server.kind != .notCarried {
-        Section(title: "Atelier Server", isGood: !server.needsAttention) {
-          Text(
-            [
-              server.summary, server.advice,
-              "To reach it from your other machines, run atelier server install once in a terminal; it points Tailscale Serve at the server, which Tailscale may ask you to allow.",
-            ].compactMap(\.self).joined(separator: " "))
-        } actions: {
-          if server.kind == .requiresApproval {
-            Button("Open Login Items Settings…") { act(.openLoginSettings) }
           }
         }
       }

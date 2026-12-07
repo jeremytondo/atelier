@@ -29,24 +29,13 @@ It never touches `:443` (T3 Code) or `:7297` (Rex). `--no-serve` skips this step
 
 ### On a Mac with Atelier.app
 
-A desktop Mac doesn't need `install` to run the server: `Atelier.app` runs it from inside itself. The released app carries a LaunchAgent, `Contents/Library/LaunchAgents/dev.atelier.server.plist`, whose `BundleProgram` is the app's own `Contents/Helpers/atelier`, and registers it with `SMAppService` whenever the installed app opens. macOS then starts the server at every login and lists it under Atelier in Login Items, and replacing the app replaces the server, so the app, `atelier-mac`, and the running server are always one build. The agent runs `atelier server run --log ~/Library/Logs/Atelier/server.log` with the default socket paths and a fixed `PATH` of `/opt/homebrew/bin:/usr/local/bin` and the system's, where Homebrew and Tailscale's own command-line installer put `tailscale`.
+A desktop Mac doesn't need `install` to run the server: `Atelier.app` runs it from inside itself, so the app, `atelier-mac` and the running server are always one build. The released app carries a LaunchAgent, `Contents/Library/LaunchAgents/dev.atelier.server.plist`, whose `BundleProgram` is the app's own `Contents/Helpers/atelier`, and asks `SMAppService` for it whenever it opens. macOS then starts the server at every login and lists it under Atelier in Login Items, and an agent switched off there stays off. The agent runs `atelier server run --log` with the default socket paths and a fixed `PATH` (`/opt/homebrew/bin`, `/usr/local/bin` and the system's); the server also finds `tailscale` inside `/Applications/Tailscale.app`.
 
-What the app leaves to you is Tailscale Serve, since changing it may need Tailscale's permission. On such a Mac, `atelier server install` writes no plist and starts nothing; it only points Serve's `:8443` at `serve.sock`, with the same checks and the same permission errors as above. It knows the app runs the server when any of these holds:
+When the app opens and launchd hasn't loaded the agent, as after Homebrew took it out of launchd for an upgrade, the app unregisters and registers it again, which has launchd load it from the app as it is now. It does the same, once a run, when the server it connects to isn't the build it carries, as after mise replaced the app with both running. `atelier-mac restart` returns before that has finished, so give it a few seconds before `atelier-mac doctor`.
 
-- the `atelier` running `install` is the one inside an app's `Contents/Helpers`, as the one Homebrew or mise links onto `PATH` is, and that app carries the agent;
-- `/Applications/Atelier.app` or `~/Applications/Atelier.app` carries the agent;
-- what launchd has loaded as `dev.atelier.server` came from inside an app, wherever the app is.
+`install` knows the app runs the server when `/Applications/Atelier.app` carries the agent. It then writes no plist and starts nothing; it only points Serve's `:8443` at `serve.sock`, with the same checks and permission errors as above, since that may need Tailscale's permission, which the app doesn't ask for. `status`, `start` and `stop` act on the app's agent, by its label: `start` is `launchctl kickstart`, and `stop` sends `SIGTERM`, after which launchd leaves the server stopped until `start` or the next login.
 
-The first two need nothing running, so they hold even before the app has been opened after an install or upgrade.
-
-The app's agent and the one `install` writes on a Mac without the app have the same label, `dev.atelier.server`, so `atelier server status`, `service.restart`, and the cask's `uninstall launchctl:` reach whichever runs. launchd runs only one service per label, so two servers never fight over `server.sock`, but which agent wins at login is left to chance. So a plist from an earlier `install` on a Mac that now has the app is a conflict: `install` and `status` report it, `atelier-mac doctor` lists it as a problem, the app registers nothing while it is there, and the way out is:
-
-```sh
-atelier server uninstall --no-serve   # removes only the plist install wrote
-atelier-mac restart                   # the app has its own agent loaded
-```
-
-`uninstall` asks launchd to stop the server only when what it has loaded came from that plist, never the app's. Homebrew's upgrade and uninstall delete that plist too, as part of the cask's `uninstall launchctl:`.
+The app's agent and the one `install` writes have the same label, `dev.atelier.server`, so launchd never runs both. A plist an earlier `install` wrote would hold the label, so the app registers nothing while it's there, `atelier-mac doctor` reports it, and `install` removes it, stopping its server only when launchd loaded that one. Then run `atelier-mac restart`, so the app loads its own. `uninstall` likewise never stops the app's agent. Homebrew's `uninstall launchctl:` deletes that plist too.
 
 ### Prerequisites
 
@@ -78,11 +67,11 @@ atelier-mac restart                   # the app has its own agent loaded
 
 | Command | Does |
 | -- | -- |
-| `atelier server status [--json]` | The service's state, whether `server.sock` and `serve.sock` answer `server.ping`, and what Serve's `:8443` points at. `serve.sock` refuses local callers, which counts as answering. On a Mac with Atelier.app the service is the app's agent (`app_agent`), and a competing plist is reported as `conflict`; `loaded_from` is the plist launchd loaded the server from, and `pid` its process. |
-| `atelier server start` / `stop` | Starts or stops the installed service. A stopped service starts again at the next login. On a Mac with Atelier.app they start and stop the server the app's agent runs (`kickstart`, and `SIGTERM`, which launchd doesn't restart); only the app can load its agent, so `start` says to open Atelier when launchd hasn't. |
+| `atelier server status [--json]` | The service's state, whether `server.sock` and `serve.sock` answer `server.ping`, and what Serve's `:8443` points at. `serve.sock` refuses local callers, which counts as answering. On a Mac with Atelier.app the service is the app's agent (`app_runs_server`). |
+| `atelier server start` / `stop` | Starts or stops the installed service. A stopped service starts again at the next login. On a Mac with Atelier.app they start and stop the server the app's agent runs. |
 | `atelier server logs [-n LINES] [-f]` | `journalctl --user -u atelier.service` on Linux; tails `server.log` on macOS, which the app's agent writes too. |
 | `atelier server uninstall [--no-serve]` | Turns off Serve's `:8443` if it points at this server's `serve.sock`, stops and disables the service, and removes the definition it installed. Logs are kept. `--no-serve` leaves Tailscale alone. When Tailscale isn't running or logged in, `:8443` isn't served, so uninstall notes that and carries on; check `tailscale serve status` once it's back. If Tailscale refuses, turn the mapping off as root: `sudo tailscale serve --https=8443 off`. On a Mac with Atelier.app it never touches the app's agent. |
-| `atelier server run [--log FILE]` | Runs the server in the foreground, as the service does. `--log` appends everything it writes, a crash included, to `FILE`; a leading `~/` is the home directory, since launchd passes the app's agent its arguments as they are. |
+| `atelier server run [--log]` | Runs the server in the foreground, as the service does. `--log` appends everything it writes, a crash included, to `~/Library/Logs/Atelier/server.log`, or says why it can't and keeps to stderr. |
 
 These commands manage the machine they run on, so `-H` doesn't apply. `start`, `stop` and `logs` don't need the socket paths, so they work even without `$XDG_RUNTIME_DIR`. Errors follow the CLI's exit codes: `refused` (5) for a Tailscale permission problem or a definition atelier didn't write, `not_found` (3) when the service isn't installed, and `unavailable` (7) when systemd, launchd or Tailscale can't be reached.
 

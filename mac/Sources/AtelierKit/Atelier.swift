@@ -98,7 +98,9 @@ public struct Atelier: Sendable {
     }
     // Only the one running Atelier has a first launch, and runs the server.
     atelier.login.begin()
-    atelier.serverAgent.begin()
+    // It waits on macOS and launchd, which app launch must not.
+    let serverAgent = atelier.serverAgent
+    Task.detached { await serverAgent.begin() }
     // And only it offers mac.* to the Atelier server, for as long as it runs.
     // The server forgets the namespace and the fleet subscription when a
     // connection ends, so each one registers and subscribes again.
@@ -110,14 +112,14 @@ public struct Atelier: Sendable {
     link.start { method, params in
       await provider.answer(method, params)
     } onConnect: { link in
-      // A server of another build than this app's, launched from this app,
-      // as after an upgrade that left it running, is restarted as this one;
-      // the connection ends here, and the next is to the new server.
+      // A server of another build than the one this app carries, as after an
+      // upgrade that left it running, is reloaded from the app; the
+      // connection ends here, and the next is to the new server.
       if let status = try? await link.call("server.status"),
         case .string(let version)? = status["atelier_version"],
-        atelier.serverAgent.connected(version: version)
+        await atelier.serverAgent.connected(version: version)
       {
-        throw RPCError(.unavailable, "The Atelier server is restarting as this app's build.")
+        throw RPCError(.unavailable, "The Atelier server is reloading as this app's build.")
       }
       do throws(RPCError) {
         _ = try await link.call("provider.register", params: MacProvider.registration)

@@ -34,51 +34,31 @@ On an upgrade Homebrew quits a running Atelier, which finishes any command in pr
 
 ### The server inside the app
 
-The installed app runs this Mac's [Atelier server](../../docs/operations.md#on-a-mac-with-atelierapp) from its own `Contents/Helpers/atelier`, through a LaunchAgent it carries, `dev.atelier.server`, which it asks macOS for each time it opens. It shows under Atelier in Login Items; switched off there, the server stops and Atelier leaves it off. Its log is `~/Library/Logs/Atelier/server.log`. `atelier server install`, run once, only points Tailscale Serve at it.
-
-Before quitting Atelier, on an upgrade and on uninstall alike, the cask's `uninstall launchctl:` takes the server out of launchd, so an old server never outlives its app. It also deletes `~/Library/LaunchAgents/dev.atelier.server.plist`, which is where an earlier `atelier server install` put its own agent. That ends that conflict in the app's favour. Homebrew reopens an Atelier it quit, and the new app has its agent loaded again. When Atelier was closed, the server stays down until Atelier is next opened, or the next login. Homebrew also looks for a system-wide service of that name, which Atelier never installs. When it finds none it skips that pass and asks for no password.
-
-To remove Atelier and its Serve mapping both, run `atelier server uninstall` before `brew uninstall`, while the command is still there.
+The app runs this Mac's Atelier server from inside itself; [operations](../../docs/operations.md#on-a-mac-with-atelierapp) covers how, and how an upgrade replaces it. `atelier-mac restart` returns before the server is back, so wait a few seconds before `atelier-mac doctor`. To take Atelier's Serve mapping away too, run `atelier server uninstall` before `brew uninstall`, while the command is still there.
 
 ### With mise
 
-mise's `brew-cask:` backend installs the same casks without Homebrew, from the global config:
+mise's `brew-cask:` backend installs the same casks without Homebrew:
 
 ```toml
 [bootstrap.packages]
 "brew-cask:jeremytondo/tap/atelier@dev" = "latest"   # or jeremytondo/tap/atelier
 ```
 
-Read against mise's source (`v2026.12.4`), it checks the download's sha256, removes the quarantine, swaps the app into `/Applications` in one step, and links `atelier-mac` and `atelier` into `/opt/homebrew/bin`, as Homebrew does. To read a tap's cask it needs Ruby 3: `apply` installs one, `--dry-run` does not. It ignores the cask's `depends_on macos:`, `caveats`, and `uninstall`, and its `conflicts_with` never matches a tap's full name. So:
-
-- An upgrade neither quits Atelier nor stops its server. Both keep running the old build until `atelier-mac restart`. The new Atelier then finds the server another build and restarts it from the new app, once. Until then `atelier-mac doctor` reports both as older builds.
-- mise warns that macOS may drop privacy permissions when it replaces an app. Atelier's are tied to its signature, which a release keeps, so they should stay. The checklist below confirms it.
-- Plain `mise prune` leaves Atelier installed, because mise cannot run an `uninstall` stanza, and `prune --force` removes the app without one. Before removing it that way, run `atelier server uninstall` and quit Atelier. Then run `launchctl bootout gui/$UID/dev.atelier.server`.
-- Name one channel only. Both install `/Applications/Atelier.app`, and mise will not stop the second from replacing the first.
+It checks the download, installs the app and links both commands as Homebrew does, but it skips the cask's `uninstall` stanza, `caveats` and `conflicts_with`. So an upgrade leaves the old app and server running until `atelier-mac restart`, after which the new app reloads the server. `mise prune` won't remove the cask. Name one channel only, since both install `/Applications/Atelier.app`. To read the tap's cask, mise needs Ruby 3, which `apply` installs and `--dry-run` doesn't. This was read from mise's source (`v2026.12.4`), not tried.
 
 ### Checking a release on a Mac
 
-None of this can be tested off a Mac, so check a release that changes how Atelier is installed by hand on one, with the development channel:
+Nothing here can be tested off a Mac, so check a release that changes how Atelier is installed by hand, on the development channel:
 
-1. **Dry runs.** `brew install --cask --dry-run jeremytondo/tap/atelier@dev` and, with the entry above, `mise bootstrap packages apply --dry-run` name the expected version and change nothing.
-2. **Install.** Install with Homebrew and open Atelier.
-   - `codesign --verify --deep --strict /Applications/Atelier.app` and `spctl -a -vv /Applications/Atelier.app` pass.
-   - Login Items lists Atelier.
-   - `launchctl print gui/$UID/dev.atelier.server` is running, with its `path` inside the app.
-   - `atelier server status` says the app runs it, and `~/Library/Logs/Atelier/server.log` grows.
-3. **Serve.** `atelier server install` writes nothing to `~/Library/LaunchAgents` and sets up Serve on `:8443`. `atelier -H <this Mac> status` answers from a peer, and `atelier-mac doctor` passes.
-4. **Login Items.** Switch Atelier off in Login Items. The server stops, and both the Setup window and `atelier-mac doctor` say so. Switch it back on.
-5. **An earlier install.** On a Mac that ran `atelier server install` before it had the app, `atelier server status` and `atelier-mac doctor` report the conflict, and the app registers nothing. `atelier server uninstall --no-serve` and `atelier-mac restart` end it, and the server then runs from the app.
-6. **Upgrade with Homebrew while running.** Run `brew upgrade --cask atelier@dev` with Atelier and the server running.
-   - Atelier reopens, and the server has a new pid.
-   - `atelier-mac doctor` finds the app, `atelier-mac`, and the server all the new build.
-   - The Accessibility permission held: the leader menu works, and the Setup window does not open.
-7. **Upgrade with Homebrew while closed.** Quit Atelier and upgrade. The server stays down until Atelier is opened, then runs the new build.
-8. **Upgrade with mise while running.** Release again and run `mise bootstrap packages apply`.
-   - `atelier-mac doctor` reports the old builds.
-   - `atelier-mac restart` brings the new app up, and it restarts the server once. `atelier-mac doctor` then passes.
-   - The Accessibility permission held.
-9. **Uninstall.** Run `atelier server uninstall`, then `brew uninstall --cask atelier@dev`. `launchctl print gui/$UID/dev.atelier.server` finds nothing, `tailscale serve status` no longer lists `:8443`, and Login Items no longer lists Atelier.
+1. **Dry runs.** `brew install --cask --dry-run jeremytondo/tap/atelier@dev` and `mise bootstrap packages apply --dry-run` name the new version and change nothing.
+2. **Install.** Install with Homebrew and open Atelier. `codesign --verify --deep --strict` and `spctl -a -vv` pass on `/Applications/Atelier.app`. Login Items lists Atelier, `launchctl print gui/$UID/dev.atelier.server` is running with its `path` inside the app, and `~/Library/Logs/Atelier/server.log` grows.
+3. **Serve.** `atelier server install` writes nothing to `~/Library/LaunchAgents` and serves `:8443`, a peer reaches the Mac with `atelier -H <mac> status`, and `atelier-mac doctor` passes.
+4. **An earlier install.** With a plist from `atelier server install` on a Mac without the app, install the app: it registers nothing, and doctor names the plist. `atelier server install` then `atelier-mac restart` leave the server running from the app.
+5. **Upgrade with Homebrew while running.** `brew upgrade --cask atelier@dev`: it asks for no password, Atelier reopens, and the server is the new build. The Accessibility permission held.
+6. **Upgrade with mise while running.** `mise bootstrap packages apply`, then `atelier-mac restart`. A few seconds later doctor passes, and the Accessibility permission held.
+7. **Login Items.** Switching Atelier off there stops the server, and Setup and doctor say so.
+8. **Uninstall.** `atelier server uninstall`, then `brew uninstall --cask atelier@dev`: launchd has no `dev.atelier.server`, `tailscale serve status` has no `:8443`, and Login Items no longer lists Atelier.
 
 ## Releasing
 

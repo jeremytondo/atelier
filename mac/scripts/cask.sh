@@ -6,16 +6,12 @@
 #
 # The cask runs nothing of Atelier's and leaves quarantine to Homebrew, as
 # official casks do. The command waits until the app's first launch is
-# confirmed, so the caveats say to open Atelier first. The app, once open,
-# runs the Atelier server from inside itself with its own LaunchAgent.
+# confirmed, so the caveats say to open Atelier first.
 # Homebrew runs a cask's steps in a sandbox without the network, which counts
 # Atelier's socket, so a step could not ask the running app anything.
 #
-# mise's brew-cask: installs the same cask without Homebrew. It reads every
-# stanza here, but leaves out depends_on macos:, conflicts_with, uninstall,
-# and caveats, so mise neither quits Atelier nor stops its server on an
-# upgrade; Atelier restarts a server of another build itself when it next
-# opens. See mac/docs/releases.md.
+# mise's brew-cask: installs the same cask, without the uninstall stanza or
+# the caveats; see mac/docs/releases.md.
 #
 # usage: mac/scripts/cask.sh dev|stable VERSION BUILD SHA256
 set -euo pipefail
@@ -67,13 +63,10 @@ cask "$token" do
   binary "#{appdir}/Atelier.app/Contents/Helpers/atelier-mac"
   binary "#{appdir}/Atelier.app/Contents/Helpers/atelier"
 
-  # On an upgrade or an uninstall Homebrew first takes the server's agent out
-  # of launchd, deleting any ~/Library/LaunchAgents/dev.atelier.server.plist
-  # an earlier \`atelier server install\` wrote, which shares its label. Then it
-  # quits a running Atelier, which finishes a command in progress first; on
-  # an upgrade it opens the new one afterwards, which starts the new server.
-  # One that was closed stays closed, and its server down, until it is opened
-  # or the next login.
+  # On an upgrade or an uninstall Homebrew takes the app's server out of
+  # launchd, then quits a running Atelier, which finishes a command in progress
+  # first; on an upgrade it opens the new one afterwards, which loads the new
+  # server. See "On a Mac with Atelier.app" in docs/operations.md.
   uninstall launchctl: "dev.atelier.server",
             quit:      "com.elevenideas.Atelier"
 

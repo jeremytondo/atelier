@@ -73,9 +73,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 sed -i '' -E \
   -e "s/(static let version = )\"[^\"]*\"/\1\"$version\"/" \
-  -e "s/(static let number = )\"[^\"]*\"/\1\"$build\"/" "$identity_file"
+  -e "s/(static let number = )\"[^\"]*\"/\1\"$build\"/" \
+  -e "s/(static let core = )\"[^\"]*\"/\1\"$core_version\"/" "$identity_file"
 grep -q "static let version = \"$version\"" "$identity_file" || die 'could not write the version into Build.swift'
 grep -q "static let number = \"$build\"" "$identity_file" || die 'could not write the build into Build.swift'
+grep -q "static let core = \"$core_version\"" "$identity_file" || die 'could not write the core version into Build.swift'
 
 # Signed below, once the commands are inside, so the build itself signs ad hoc.
 # SwiftPM's resource bundle targets, such as AtelierKit's, refuse a named
@@ -94,9 +96,8 @@ mkdir -p "$app/Contents/Helpers"
 ditto "$command_built" "$app/Contents/Helpers/atelier-mac"
 ditto "$go_built" "$app/Contents/Helpers/atelier"
 rm -f "$go_built"
-# The server's LaunchAgent, which the app registers with SMAppService and
-# which runs Contents/Helpers/atelier. Only a build with that inside carries
-# it, so the development build has none. Signing the app below seals it.
+# The server's LaunchAgent, which runs Contents/Helpers/atelier; see "On a Mac
+# with Atelier.app" in docs/operations.md.
 agent="$app/Contents/Library/LaunchAgents/dev.atelier.server.plist"
 mkdir -p "$(dirname "$agent")"
 ditto "$root/App/LaunchAgents/dev.atelier.server.plist" "$agent"
@@ -124,12 +125,6 @@ core_name=$("$app/Contents/Helpers/atelier" version | awk '/^Atelier Core / {pri
 [[ $core_name == "$core_version" ]] || die "the bundled atelier names itself $core_name, not $core_version"
 [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist") == com.elevenideas.Atelier ]] ||
   die 'the app does not have the released bundle identifier'
-# The agent runs the atelier checked above, under the label `atelier server`
-# and the cask's `uninstall launchctl:` know.
-[[ $(/usr/libexec/PlistBuddy -c 'Print :Label' "$agent") == dev.atelier.server ]] ||
-  die 'the server LaunchAgent does not have the label dev.atelier.server'
-[[ $(/usr/libexec/PlistBuddy -c 'Print :BundleProgram' "$agent") == Contents/Helpers/atelier ]] ||
-  die 'the server LaunchAgent does not run the bundled atelier'
 
 if $notarize; then
   credentials=(--key "$ATELIER_APP_STORE_CONNECT_KEY_PATH" --key-id "$ATELIER_APP_STORE_CONNECT_KEY_ID"

@@ -1,22 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!--
-The Atelier server, run from inside Atelier.app. mac/scripts/package.sh puts
-this at Contents/Library/LaunchAgents/ beside Contents/Helpers/atelier before
-signing, and the installed app registers it with SMAppService when it opens,
-so macOS runs the server at every login, lists it in Login Items, and runs
-the new one when the app is replaced.
-
-The label is the one `atelier server install` gives the agent it writes on
-Macs without the app, so launchd never runs both, and `atelier server`,
-`service.restart`, and the cask's `uninstall launchctl:` reach whichever
-runs. BundleProgram is relative to the app, and the arguments start with the
-program's name, as ProgramArguments does. The server finds its sockets in
-~/Library/Application Support/Atelier, as the app does. A plist can't name
-the user's home, so the log path is expanded by the server itself; PATH is
-fixed for the same reason, and is where Homebrew, and Tailscale's own
-command-line installer, put `tailscale`.
--->
+<!-- The Atelier server, run from inside Atelier.app; see "On a Mac with
+Atelier.app" in docs/operations.md. -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
@@ -29,7 +14,6 @@ command-line installer, put `tailscale`.
 		<string>server</string>
 		<string>run</string>
 		<string>--log</string>
-		<string>~/Library/Logs/Atelier/server.log</string>
 	</array>
 	<key>EnvironmentVariables</key>
 	<dict>

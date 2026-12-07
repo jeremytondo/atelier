@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -258,22 +259,21 @@ func TestServiceConfigWithoutRuntimeDir(t *testing.T) {
 // serve.sock on the tailnet, and says the app runs the server.
 func TestServerInstallBesideApp(t *testing.T) {
 	runner, cfg := fakeService(t, service.MacOS)
-	apps := t.TempDir()
-	agent := filepath.Join(apps, "Atelier.app", service.AppAgentPath)
+	cfg.AppPath = filepath.Join(t.TempDir(), "Atelier.app")
+	agent := filepath.Join(cfg.AppPath, service.AppAgentPath)
 	if err := os.MkdirAll(filepath.Dir(agent), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(agent, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg.Applications = []string{apps}
 	serviceConfig = func(bool) (service.Config, error) { return cfg, nil }
 
 	stdout, stderr, code := cli(t, "", "server", "install")
 	if code != 0 {
 		t.Fatalf("install exited %d\n%s", code, stderr)
 	}
-	for _, want := range []string{"Server     run by Atelier.app's agent, " + agent, "Tailscale  https :8443 -> unix:" + cfg.ServeSocket} {
+	for _, want := range []string{"Server     run by Atelier.app, " + agent, "Tailscale  https :8443 -> unix:" + cfg.ServeSocket} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("output lacks %q:\n%s", want, stdout)
 		}
@@ -282,9 +282,6 @@ func TestServerInstallBesideApp(t *testing.T) {
 		if call[0] == "launchctl" {
 			t.Errorf("ran %q", call)
 		}
-	}
-	if _, err := os.Stat(filepath.Join(cfg.Home, "Library", "LaunchAgents", "dev.atelier.server.plist")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("wrote a plist of its own: %v", err)
 	}
 
 	stdout, stderr, code = cli(t, "", "server", "status")
@@ -296,28 +293,44 @@ func TestServerInstallBesideApp(t *testing.T) {
 	}
 }
 
-func TestExpandHome(t *testing.T) {
-	t.Setenv("HOME", "/Users/me")
-	for in, want := range map[string]string{
-		"~/Library/Logs/Atelier/server.log": "/Users/me/Library/Logs/Atelier/server.log",
-		"/var/log/atelier.log":              "/var/log/atelier.log",
-	} {
-		if got, err := expandHome(in); err != nil || got != want {
-			t.Errorf("expandHome(%q) = %q, %v; want %q", in, got, err, want)
+// server run --log sends the process's own stdout and stderr to the log,
+// so it's tried in a child process of this test.
+func TestAppendOutputTo(t *testing.T) {
+	if path := os.Getenv("ATELIER_TEST_LOG"); path != "" {
+		if err := appendOutputTo(path); err != nil {
+			t.Fatal(err)
 		}
+		os.Stdout.WriteString("to stdout\n")
+		os.Stderr.WriteString("to stderr\n")
+		os.Exit(0)
 	}
-	for _, in := range []string{"server.log", "~me/server.log", "~"} {
-		if _, err := expandHome(in); err == nil {
-			t.Errorf("expandHome(%q) succeeded", in)
-		}
+	path := filepath.Join(t.TempDir(), "Logs", "server.log")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("earlier\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestAppendOutputTo$")
+	child.Env = append(os.Environ(), "ATELIER_TEST_LOG="+path)
+	if out, err := child.CombinedOutput(); err != nil || len(out) != 0 {
+		t.Fatalf("child: %v, wrote %q outside the log", err, out)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "earlier\nto stdout\nto stderr\n" {
+		t.Errorf("log = %q", got)
 	}
 }
 
-func TestServerRunLogNeedsAnAbsolutePath(t *testing.T) {
-	_, stderr, code := cli(t, "", "server", "run", "--log", "server.log", "--json")
-	var report struct{ Error *rpc.Error }
-	oneLine(t, stderr, &report)
-	if code != 2 || report.Error.Data.Code != rpc.CodeBadRequest || !strings.Contains(report.Error.Message, "--log") {
-		t.Errorf("exit %d, %s; want 2, bad_request naming --log", code, stderr)
+// When the log can't be opened, the server says so and keeps to stderr.
+func TestServerRunLogFallsBackToStderr(t *testing.T) {
+	_, cfg := fakeService(t, service.MacOS)
+	// A file where the log's folder should be.
+	if err := os.WriteFile(filepath.Join(cfg.Home, "Library"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	logToService(&stderr)
+	if !strings.Contains(stderr.String(), "logging to stderr") {
+		t.Errorf("stderr = %q", stderr.String())
 	}
 }

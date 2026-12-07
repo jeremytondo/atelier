@@ -4,8 +4,8 @@ import SwiftUI
 
 /// The setup window: what Atelier needs from macOS and how it is driven, on
 /// one compact page. It opens on the installed app's first launch and from
-/// the menu bar. macOS sends no word when a permission, the login item, or
-/// the server's agent changes, so the page is read again whenever its window gets the keyboard,
+/// the menu bar. macOS sends no word when a permission or the login item
+/// changes, so the page is read again whenever its window gets the keyboard,
 /// which is what coming back from System Settings does.
 @MainActor
 public final class Setup: NSObject, NSWindowDelegate {

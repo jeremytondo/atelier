@@ -4,188 +4,132 @@ import MacOS
 import Synchronization
 import os
 
-/// The `serverAgent` subject: the Atelier server the installed app runs
-/// from inside itself. A released app carries a LaunchAgent, labeled
-/// dev.atelier.server, that runs its own Contents/Helpers/atelier, and asks
-/// macOS for it whenever it opens, so the server starts at every login,
-/// shows in Login Items, and is replaced along with the app. A build that
-/// carries none, as a development build does not, or that is not installed,
-/// asks for nothing and leaves the server to whatever runs it.
+/// The `serverAgent` subject: the Atelier server a released app runs from a
+/// LaunchAgent it carries, which it asks macOS for whenever it opens. See "On
+/// a Mac with Atelier.app" in docs/operations.md. A build that carries none,
+/// as a development build does not, or that is not installed, asks for
+/// nothing and leaves the server to whatever runs it.
 ///
-/// `atelier server install` writes an agent with the same label on a Mac
-/// without the app. launchd runs one service per label, so the two never
-/// both run, but which one does would be left to chance. Atelier never
-/// competes: while that agent is there it asks for nothing, and says how to
-/// remove it, here and in `atelier-mac doctor`.
-///
-/// An upgrade replaces the server with the app. Homebrew takes the agent out
-/// of launchd on the way and the new app, once open, has it loaded again;
-/// mise replaces the app with both still running, and the new app, once
-/// open, finds the server another build and restarts it.
+/// Everything here asks macOS or launchd and may wait on them, so it runs
+/// off the main actor.
 public final class ServerAgent: Sendable {
   private struct State {
     /// Why the last request to macOS came to nothing, if it did.
     var failure: String?
-    /// Whether this run restarted a server of another build already.
-    var restarted = false
+    /// Whether this run reloaded the agent for a server of another build.
+    var reloadedForBuild = false
   }
 
   private let mac: any Mac
+  /// The server's version this build carries; see `Build.core`.
+  private let core: String
   private let state = Mutex(State())
   private let log = Logger(subsystem: "com.elevenideas.Atelier", category: "server-agent")
 
-  init(mac: any Mac) {
+  init(mac: any Mac, core: String = Build.core) {
     self.mac = mac
+    self.core = core
   }
 
-  /// For the one running Atelier, as it starts: asks macOS to run the server
-  /// from this app, unless macOS was asked before and launchd has it loaded,
-  /// or the user switched it off in Login Items.
-  package func begin() {
-    guard mac.isInstalled, let status = mac.serverAgentStatus, mac.handWrittenServerAgent == nil
-    else { return }
-    let refusal: String?
-    switch status {
-    case .requiresApproval:
-      // Switched off in Login Items, or awaiting approval: theirs to decide.
+  /// For the one running Atelier, as it starts: has launchd load the agent,
+  /// unless it has it loaded already or the user switched it off in Login
+  /// Items. Homebrew takes it out of launchd on an upgrade, so the new app
+  /// finds it registered and not loaded.
+  package func begin() async {
+    guard mac.isInstalled, let status = mac.serverAgentStatus else { return }
+    guard !mac.hasInstalledServerAgent else {
+      // launchd runs one agent per label; this one is install's to remove.
+      log.notice(
+        "Not running the Atelier server while ~/Library/LaunchAgents/\(BundledServer.label, privacy: .public).plist holds its label; atelier server install removes it."
+      )
       return
-    case .enabled:
-      // Registered, and launchd has lost it, as when Homebrew took it out of
-      // launchd for an upgrade, or the agent that held its label was
-      // removed. A server launchd has loaded, from wherever, is left be.
-      guard mac.loadedServerAgent() == nil else { return }
-      refusal = mac.registerServerAgent(again: true)
-    case .notRegistered, .notFound:
-      refusal = mac.registerServerAgent(again: false)
     }
-    state.withLock {
-      $0.failure = refusal.map { "macOS did not take Atelier's server: \($0)" }
+    switch status {
+    case .requiresApproval: return
+    case .enabled where mac.isServerAgentLoaded: return
+    case .enabled, .notRegistered, .notFound: await reload()
     }
   }
 
-  /// The app is connected to a server of `version`. When that is not this
-  /// app's build, and launchd runs it from this app, as after mise replaced
-  /// the app with both running, it is restarted from the app as it is now.
-  /// Only once a run, so a server that stays another build cannot keep
-  /// restarting. True when it was asked to restart.
-  @discardableResult
-  package func connected(version: String) -> Bool {
-    guard mac.isInstalled, mac.serverAgentStatus != nil, mac.handWrittenServerAgent == nil,
-      !CoreVersion.matches(version, version: Build.version, build: Build.number),
-      let loaded = mac.loadedServerAgent(), isThisApp(loaded)
+  /// The app is connected to a server of `version`. When that is not the
+  /// build this app carries, as after mise replaced the app with both
+  /// running, it reloads the agent, once a run, so the server runs from the
+  /// app as it is now. True when it did.
+  package func connected(version: String) async -> Bool {
+    guard mac.isInstalled, !core.isEmpty, version != core,
+      mac.serverAgentStatus == .enabled, !mac.hasInstalledServerAgent
     else { return false }
     let first = state.withLock { state in
-      defer { state.restarted = true }
-      return !state.restarted
+      defer { state.reloadedForBuild = true }
+      return !state.reloadedForBuild
     }
     guard first else { return false }
-    if let refusal = mac.restartServerAgent() {
-      log.error(
-        "Could not restart the Atelier server of \(version, privacy: .public): \(refusal, privacy: .public)"
-      )
-    }
+    log.notice("Reloading the Atelier server, which is \(version, privacy: .public)")
+    await reload()
     return true
   }
 
-  /// What macOS and launchd say now. Neither sends word of changes, so ask
-  /// when it matters; this asks launchd.
-  public func status() -> ServerAgentStatus {
-    guard let status = mac.serverAgentStatus else {
-      return ServerAgentStatus(.notCarried, other: nil, failure: nil)
+  private func reload() async {
+    let failure = await mac.reloadServerAgent()
+    if let failure {
+      log.error("macOS did not take Atelier's server: \(failure, privacy: .public)")
     }
-    if let handWritten = mac.handWrittenServerAgent {
-      return ServerAgentStatus(.conflict, other: handWritten, failure: nil)
-    }
-    let loaded = mac.loadedServerAgent()
-    // A failure is old news once macOS has the agent after all.
-    if status == .requiresApproval || (status == .enabled && loaded != nil) {
-      state.withLock { $0.failure = nil }
-    }
-    let failure = state.withLock(\.failure)
-    switch status {
-    case .enabled:
-      guard let loaded else { return ServerAgentStatus(.notLoaded, other: nil, failure: failure) }
-      return isThisApp(loaded)
-        ? ServerAgentStatus(.enabled, other: nil, failure: nil)
-        : ServerAgentStatus(.elsewhere, other: loaded.definition, failure: nil)
-    case .requiresApproval: return ServerAgentStatus(.requiresApproval, other: nil, failure: nil)
-    case .notRegistered: return ServerAgentStatus(.notRegistered, other: nil, failure: failure)
-    case .notFound: return ServerAgentStatus(.notFound, other: nil, failure: failure)
-    }
+    state.withLock { $0.failure = failure.map { "macOS did not take Atelier's server: \($0)" } }
   }
 
-  /// True when launchd loaded the server from the agent this app carries.
-  /// The print not saying where from counts as this app's: the one other
-  /// agent with the label, `atelier server install`'s, is checked for apart.
-  private func isThisApp(_ loaded: LoadedServerAgent) -> Bool {
-    guard let definition = loaded.definition else { return true }
-    let carried = URL(filePath: mac.appPath)
-      .appending(path: "Contents/Library/LaunchAgents/dev.atelier.server.plist")
-    return URL(filePath: definition).resolvingSymlinksInPath().path
-      == carried.resolvingSymlinksInPath().path
+  /// What macOS and launchd say now; nil for a build that carries no server.
+  /// Neither sends word of changes, so ask when it matters.
+  public func status() -> ServerAgentStatus? {
+    guard let status = mac.serverAgentStatus else { return nil }
+    let loaded = status == .enabled && mac.isServerAgentLoaded
+    // A failure is old news once launchd has the agent after all.
+    if loaded || status == .requiresApproval { state.withLock { $0.failure = nil } }
+    return ServerAgentStatus(status, loaded: loaded, failure: state.withLock(\.failure))
   }
 }
 
 public struct ServerAgentStatus: Equatable, Sendable {
   public enum Kind: String, Sendable {
-    /// launchd runs the server from this app's agent.
-    case enabled
-    case requiresApproval, notRegistered, notFound
-    /// Registered, and launchd has not loaded it.
+    case enabled, requiresApproval, notRegistered, notFound
+    /// Registered, and launchd has not loaded it, so the server is not running.
     case notLoaded
-    /// The agent `atelier server install` wrote holds the label.
-    case conflict
-    /// launchd runs the server from another app's agent.
-    case elsewhere
-    /// This build carries no server.
-    case notCarried
   }
 
   public let kind: Kind
-  /// The other agent's plist, for a conflict or a server run from elsewhere.
-  public let other: String?
   /// Why the last request to macOS came to nothing, if it did.
   public let failure: String?
 
-  init(_ kind: Kind, other: String?, failure: String?) {
-    self.kind = kind
-    self.other = other
+  init(_ status: LoginItemStatus, loaded: Bool, failure: String?) {
+    kind =
+      switch status {
+      case .enabled: loaded ? .enabled : .notLoaded
+      case .requiresApproval: .requiresApproval
+      case .notRegistered: .notRegistered
+      case .notFound: .notFound
+      }
     self.failure = failure
   }
 
   /// True when something stands between Atelier and running the server.
-  public var needsAttention: Bool {
-    kind != .enabled && kind != .notCarried
-  }
+  public var needsAttention: Bool { kind != .enabled }
 
   public var summary: String {
-    let other = other ?? "another agent"
-    return switch kind {
+    switch kind {
     case .enabled: "Atelier runs the Atelier server, now and at every login."
     case .requiresApproval: "Atelier runs the Atelier server once you allow it in Login Items."
     case .notRegistered: failure ?? "Atelier does not run the Atelier server."
     case .notFound: failure ?? "macOS cannot find the Atelier server in Atelier."
-    case .notLoaded:
-      failure ?? "macOS has Atelier's server, but launchd has not loaded it, so it is not running."
-    case .conflict:
-      "\(other), from an earlier atelier server install, holds the Atelier server's label, so Atelier does not run its own."
-    case .elsewhere: "launchd runs the Atelier server from \(other), not from this Atelier."
-    case .notCarried: "This build of Atelier does not carry the Atelier server."
+    case .notLoaded: failure ?? "launchd has not loaded the Atelier server, so it is not running."
     }
   }
 
   /// What to do about it; nil when there is nothing to do.
   public var advice: String? {
     switch kind {
-    case .enabled, .notCarried: nil
-    case .requiresApproval:
-      "Allow Atelier under Login Items & Extensions in System Settings."
-    case .notRegistered: "Open Atelier from the Applications folder, which asks macOS to run it."
-    case .notFound: "Reinstall Atelier, then open it."
-    case .notLoaded: "Run atelier-mac restart, which has it loaded again."
-    case .conflict:
-      "Remove it with atelier server uninstall --no-serve, then run atelier-mac restart."
-    case .elsewhere: "Quit and remove the other Atelier, then run atelier-mac restart."
+    case .enabled: nil
+    case .requiresApproval: "Allow Atelier under Login Items & Extensions in System Settings."
+    case .notRegistered, .notLoaded: "Run atelier-mac restart, which asks macOS for it again."
+    case .notFound: "Open Atelier from the Applications folder, then look again."
     }
   }
 }

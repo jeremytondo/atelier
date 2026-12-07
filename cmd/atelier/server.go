@@ -2,11 +2,11 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -19,6 +19,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/rexapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
+	"github.com/jeremytondo/atelier/internal/service"
 	"github.com/jeremytondo/atelier/internal/serviceapi"
 	"github.com/jeremytondo/atelier/internal/socket"
 	"github.com/jeremytondo/atelier/internal/t3api"
@@ -50,10 +51,10 @@ func newServerCmd(g *globalFlags) *cobra.Command {
 }
 
 func newServerRunCmd() *cobra.Command {
-	var socketPath, serveSocket, logFile string
-	var followFleet bool
+	var socketPath, serveSocket string
+	var followFleet, toLog bool
 	cmd := &cobra.Command{
-		Use:   "run [--socket PATH] [--serve-socket PATH] [--fleet=false] [--log FILE]",
+		Use:   "run [--socket PATH] [--serve-socket PATH] [--fleet=false] [--log]",
 		Short: "Run the server in the foreground until interrupted",
 		Long: `Serves the API on two Unix sockets that never share a trust boundary:
 
@@ -68,22 +69,17 @@ It also follows the tailnet's other Atelier servers for fleet.*: the online
 Linux and macOS machines this machine's tailnet owner owns, found with
 tailscale status every 30 seconds. --fleet=false turns that off.
 
---log appends everything the server writes to FILE rather than to stderr;
-a leading ~/ in FILE is the home directory. It's for Atelier.app's
-LaunchAgent, which can't name the user's home in its plist.
+--log appends everything the server writes to the service's log,
+~/Library/Logs/Atelier/server.log, rather than to stderr. Atelier.app's
+LaunchAgent runs it so, since a plist inside an app can't name the home
+directory. When the log can't be opened, it says so and keeps to stderr.
 
 SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var err error
-			output := cmd.ErrOrStderr()
-			if logFile != "" {
-				log, err := appendToLog(logFile)
-				if err != nil {
-					return err
-				}
-				defer log.Close()
-				output = log
+			if toLog {
+				logToService(cmd.ErrOrStderr())
 			}
 			if socketPath == "" {
 				if socketPath, err = socket.DefaultPath(); err != nil {
@@ -99,7 +95,7 @@ SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 			if err != nil {
 				return err
 			}
-			logger := slog.New(slog.NewTextHandler(output, nil))
+			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
 			srv, err := server.New(server.Config{
 				SocketPath:      socketPath,
 				ServeSocketPath: serveSocket,
@@ -126,48 +122,42 @@ SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 	cmd.Flags().StringVar(&socketPath, "socket", "", "server.sock's `path`")
 	cmd.Flags().StringVar(&serveSocket, "serve-socket", "", "serve.sock's `path`")
 	cmd.Flags().BoolVar(&followFleet, "fleet", true, "follow the tailnet's other Atelier servers for fleet.*")
-	cmd.Flags().StringVar(&logFile, "log", "", "append the server's output to `FILE` rather than stderr")
+	cmd.Flags().BoolVar(&toLog, "log", false, "append the server's output to the service's log rather than stderr")
 	return cmd
 }
 
-// appendToLog opens the log at path for appending, creating it and its
-// folder, and makes it this process's stdout and stderr, so a panic, which
-// the runtime writes to the descriptor itself, lands there too. A leading ~/
-// is the home directory: launchd passes arguments as they are, and a plist
-// inside an app can't know whose home it runs in.
-func appendToLog(path string) (*os.File, error) {
-	path, err := expandHome(path)
-	if err != nil {
-		return nil, err
+// logToService sends this process's output to the service's log. When it
+// can't, it says so on stderr and leaves the output there: under launchd,
+// failing would only have the server restarted, unseen, again and again.
+func logToService(stderr io.Writer) {
+	cfg, err := serviceConfig(false)
+	if err == nil {
+		var m *service.Manager
+		if m, err = service.New(cfg); err == nil {
+			err = appendOutputTo(m.LogPath())
+		}
 	}
+	if err != nil {
+		fmt.Fprintf(stderr, "atelier: logging to stderr, not the service's log: %v\n", err)
+	}
+}
+
+// appendOutputTo makes the file at path, appended to, this process's stdout
+// and stderr, so the logger, and a panic, which the runtime writes to the
+// descriptor itself, land there.
+func appendOutputTo(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, err
+		return err
 	}
 	log, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	defer log.Close()
 	for _, fd := range []int{1, 2} {
 		if err := unix.Dup2(int(log.Fd()), fd); err != nil {
-			log.Close()
-			return nil, fmt.Errorf("sending output to %s: %w", path, err)
+			return fmt.Errorf("sending output to %s: %w", path, err)
 		}
 	}
-	return log, nil
-}
-
-// expandHome replaces a leading ~/ in path with the home directory, and
-// requires the result to be absolute.
-func expandHome(path string) (string, error) {
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		path = filepath.Join(home, rest)
-	}
-	if !filepath.IsAbs(path) {
-		return "", rpc.Errorf(rpc.CodeBadRequest, "--log needs an absolute path, or one starting with ~/, not %q", path)
-	}
-	return path, nil
+	return nil
 }

@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"os"
+	"os/exec"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,9 +60,31 @@ type UserProfile struct {
 	DisplayName string
 }
 
+// MacAppCommand is the tailscale command inside Tailscale's Mac app.
+const MacAppCommand = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+
+// Command is the tailscale command to run: tailscale, when it's on PATH, or
+// on macOS the one in Tailscale's app, which is there whether or not its
+// command-line link is, as under Atelier.app's agent, whose PATH is fixed.
+func Command() string {
+	return pickCommand(runtime.GOOS, exec.LookPath, func(path string) bool {
+		_, err := os.Stat(path)
+		return err == nil
+	})
+}
+
+func pickCommand(goos string, lookPath func(string) (string, error), exists func(string) bool) string {
+	if goos == "darwin" {
+		if _, err := lookPath("tailscale"); err != nil && exists(MacAppCommand) {
+			return MacAppCommand
+		}
+	}
+	return "tailscale"
+}
+
 // ReadStatus runs `tailscale status --json`. Any user can ask.
 func ReadStatus(ctx context.Context) (Status, error) {
-	out, err := command.Output(ctx, "tailscale", "status", "--json")
+	out, err := command.Output(ctx, Command(), "status", "--json")
 	if err != nil {
 		return Status{}, err
 	}

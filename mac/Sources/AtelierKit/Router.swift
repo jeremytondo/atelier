@@ -71,9 +71,11 @@ extension Atelier {
       login: AppReport.Login(
         status: login.kind.rawValue, needsAttention: login.needsAttention,
         summary: login.summary, advice: login.advice),
-      server: AppReport.ServerAgent(
-        status: server.kind.rawValue, needsAttention: server.needsAttention,
-        summary: server.summary, advice: server.advice),
+      server: server.map {
+        AppReport.ServerAgent(
+          status: $0.kind.rawValue, needsAttention: $0.needsAttention, summary: $0.summary,
+          advice: $0.advice)
+      },
       configurationFile: configuration.filePath,
       configurationProblems: configuration.problems.map {
         AppReport.Problem(location: $0.location, message: $0.message)
