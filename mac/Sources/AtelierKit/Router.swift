@@ -64,12 +64,18 @@ extension Atelier {
   func report() async -> AppReport {
     let configuration = await config.show()
     let login = login.status()
+    let server = serverAgent.status()
     return AppReport(
       version: Build.version, build: Build.number, path: runner.mac.appPath,
       hasAccessibility: permissions.hasAccessibility,
       login: AppReport.Login(
         status: login.kind.rawValue, needsAttention: login.needsAttention,
         summary: login.summary, advice: login.advice),
+      server: server.map {
+        AppReport.ServerAgent(
+          status: $0.kind.rawValue, needsAttention: $0.needsAttention, summary: $0.summary,
+          advice: $0.advice)
+      },
       configurationFile: configuration.filePath,
       configurationProblems: configuration.problems.map {
         AppReport.Problem(location: $0.location, message: $0.message)

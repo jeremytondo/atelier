@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/command"
+	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -48,8 +49,13 @@ var systemPrograms = map[string][]string{
 
 // Program is the path ExecRunner runs name from: a system tool's fixed
 // location, the first directory's when none has it, so a missing tool fails
-// rather than being looked up on PATH; any other name is left as is.
+// rather than being looked up on PATH; tailscale as tailscale.Command finds
+// it, which on a Mac may be inside Tailscale's app; any other name is left
+// as is.
 func Program(name string) string {
+	if name == "tailscale" {
+		return tailscale.Command()
+	}
 	dirs, ok := systemPrograms[name]
 	if !ok {
 		return name
@@ -77,7 +83,14 @@ type UnitState struct {
 	// Since is when systemd last saw the unit become active, or zero when
 	// it hasn't, or launchd, which doesn't say.
 	Since time.Time
+	// Definition is the plist launchd loaded the service from, as its print
+	// names it; empty for systemd.
+	Definition string
 }
+
+// Running reports whether the service runs: systemd's active, or launchd's
+// running.
+func (u UnitState) Running() bool { return u.State == "active" || u.State == "running" }
 
 // Controller drives one user service in its platform's service manager:
 // Systemd on Linux, Launchd on macOS.
@@ -92,6 +105,9 @@ type Controller interface {
 	// Install writes the service's definition and (re)loads it, so it runs
 	// now and at every login.
 	Install(ctx context.Context, definition []byte) error
+	// Enable has the installed service run at every login, and starts it
+	// if it isn't running, leaving a running one alone.
+	Enable(ctx context.Context) error
 	// Uninstall stops the service, keeps it from starting at login, and
 	// removes its definition.
 	Uninstall(ctx context.Context) error
@@ -153,7 +169,10 @@ func systemdTime(s string) time.Time {
 }
 
 func (s Systemd) Start(ctx context.Context) error { return s.systemctl(ctx, "start", s.Unit) }
-func (s Systemd) Stop(ctx context.Context) error  { return s.systemctl(ctx, "stop", s.Unit) }
+func (s Systemd) Enable(ctx context.Context) error {
+	return s.systemctl(ctx, "enable", "--now", s.Unit)
+}
+func (s Systemd) Stop(ctx context.Context) error { return s.systemctl(ctx, "stop", s.Unit) }
 func (s Systemd) Restart(ctx context.Context) error {
 	if s.NoBlock {
 		return s.systemctl(ctx, "--no-block", "restart", s.Unit)
@@ -229,6 +248,9 @@ type Launchd struct {
 	// UID is the user's ID, which names their gui domain.
 	UID    int
 	Runner Runner
+	// Shared means another plist may have the same label, as Atelier.app's
+	// agent does; then Uninstall stops only a service loaded from Path.
+	Shared bool
 }
 
 // launchd's bootout returns before the service is gone, and bootstrapping it
@@ -267,6 +289,8 @@ func (l Launchd) State(ctx context.Context) (UnitState, error) {
 			case "pid":
 				state.Detail = "pid " + value
 				state.PID, _ = strconv.Atoi(value)
+			case "path":
+				state.Definition = value
 			}
 		}
 		if strings.HasSuffix(line, "{") {
@@ -285,6 +309,15 @@ func (l Launchd) Start(ctx context.Context) error {
 		return l.launchctl(ctx, "kickstart", l.service())
 	}
 	return l.launchctl(ctx, "bootstrap", l.domain(), l.Path)
+}
+
+// Enable clears any `launchctl disable`, then starts the agent: kickstart,
+// without -k, leaves a running one alone.
+func (l Launchd) Enable(ctx context.Context) error {
+	if err := l.launchctl(ctx, "enable", l.service()); err != nil {
+		return err
+	}
+	return l.Start(ctx)
 }
 
 func (l Launchd) Stop(ctx context.Context) error {
@@ -358,9 +391,24 @@ func (l Launchd) Install(ctx context.Context, definition []byte) error {
 	return l.launchctl(ctx, "bootstrap", l.domain(), l.Path)
 }
 
+// Uninstall stops the service and removes Path. When the label is Shared,
+// it stops the service only when launchd loaded it from Path itself: another
+// plist with the label, such as Atelier.app's agent, isn't this one's to stop.
 func (l Launchd) Uninstall(ctx context.Context) error {
-	if err := l.Stop(ctx); err != nil {
-		return err
+	if !l.Shared {
+		if err := l.Stop(ctx); err != nil {
+			return err
+		}
+	} else {
+		state, err := l.State(ctx)
+		if err != nil {
+			return err
+		}
+		if filepath.IsAbs(l.Path) && state.Definition == l.Path {
+			if err := l.launchctl(ctx, "bootout", l.service()); err != nil {
+				return err
+			}
+		}
 	}
 	if err := os.Remove(l.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err

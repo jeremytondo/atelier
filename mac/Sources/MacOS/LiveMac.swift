@@ -52,6 +52,16 @@ package struct LiveMac: Mac {
     LoginItem.openSettings()
   }
 
+  package var serverAgentStatus: LoginItemStatus? { ServerLaunchAgent.status }
+
+  package func reloadServerAgent() async -> String? {
+    await ServerLaunchAgent.reload()
+  }
+
+  package var isServerAgentLoaded: Bool { ServerLaunchAgent.isLoaded }
+
+  package var hasInstalledServerAgent: Bool { ServerLaunchAgent.isInLaunchAgents }
+
   package func focus() async -> Focus {
     let app = NSWorkspace.shared.frontmostApplication?.processIdentifier
     return await census.focus(of: app == getpid() ? nil : app)

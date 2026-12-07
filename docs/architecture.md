@@ -15,7 +15,7 @@ An *atelier* is a studio or workshop used by an artist, designer, or artisan. At
 ## Core principles
 
 1. **Glue, not reinvention.** I use available, well-developed tools where they make sense instead of rolling my own: **Rex** for terminals and OSC 7501, **T3 Code** for agent threads, **Tailscale** for networking and auth, `mise` for tools, `bootc` for the Linux OS. Atelier is the glue between them.
-2. **Symmetric server.** One Go binary (`atelier`) runs `atelier server` on Mac (`launchd`, desktop or headless) and Linux (`systemd`). The RPC, streaming ops, and push events are identical everywhere, gated by live `capabilities[]`.
+2. **Symmetric server.** One Go binary (`atelier`) runs `atelier server` on Mac (`launchd`, desktop or headless) and Linux (`systemd`). On a desktop Mac, `Atelier.app` bundles and runs it; see [operations](operations.md#on-a-mac-with-atelierapp). The RPC, streaming ops, and push events are identical everywhere, gated by live `capabilities[]`.
 3. **Split sockets + Tailscale Serve.** Local callers use `server.sock` (`0600`, `peer_credentials`). Tailscale Serve (`:8443`) targets a separate `serve.sock` (`tailscale_owner`). That is a hard trust boundary with zero custom TLS or tokens.
 4. **Agent-first CLI & API.** Self-describing JSON schemas (`help.all`, `/llms.txt`), strict unknown-field rejection, readable string error codes, universal `--json`/NDJSON, deterministic `op wait`, `whoami`, and a self-updating `atelier skill`.
 
@@ -93,7 +93,7 @@ One Go method registry drives validation, JSON schemas, CLI introspection, and `
 | `op.*` | `op.list`, `op.get`, `op.wait`, `op.cancel`, `op.event`, `op.log`. Unified async job model: returns `op_id`, streams structured progress (`op.event`) and paced log lines (`op.log`), deterministic waiting. | Always · mixed | Phase 2 |
 | `os.*` | `os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`. Wraps `internal/linux` (bootc). Mutating calls return `op_id` and default safe (`reboot: false`). | `os` (bootc) · mutating | Phase 2 |
 | `mise.*` | `mise.status`, `mise.upgrade`. Inspect outdated tools and run streaming `mise upgrade` ops, one at a time, across the fleet. | `mise` · mixed | Phase 3 |
-| `service.*` | `service.list`, `service.restart`, `service.logs`. Inspect, restart and read the logs of the managed user services: `atelier` (`atelier.service` / `dev.atelier.server`), `rex` (`rex.service`; none on macOS) and `t3` (`t3code.service` / `com.t3tools.t3code.service`), via `systemd`/`launchd`. | `systemd`/`launchd` · mixed | Phase 3 |
+| `service.*` | `service.list`, `service.restart`, `service.logs`. Inspect, restart and read the logs of the managed user services: `atelier` (`atelier.service` / `dev.atelier.server`), `rex` (`rex.service` / `dev.atelier.rex`, on a workstation) and `t3` (`t3code.service` / `com.t3tools.t3code.service`), via `systemd`/`launchd`. | `systemd`/`launchd` · mixed | Phase 3 |
 | `rex.*` / `t3.*` | `rex.sessions`, `rex.status`, `rex.focus`, `t3.status`, `t3.projects`, `t3.threads`. Observe Rex sessions and OSC 7501 status, and T3 Code projects and threads, without duplicating their UIs. | `rex` / `t3` · mixed | Phase 3 |
 | `provider.*` / `mac.*` | `provider.register`, `provider.unregister`: reverse RPC, on every server, with registering local-only (`server.sock`'s `/ws`). A provider's methods, such as `Atelier.app`'s `mac.*` (see [`mac/README.md`](../mac/README.md#the-mac-provider)), are gated by a capability named after the namespace (`mac`) and callable over either socket, `serve.sock` included; `mac.*` is absent on Linux, headless Macs, and while the app isn't running. | `provider.*` always · `mac.*` `mac` · mixed | Phase 4 |
 
@@ -196,6 +196,7 @@ Split sockets enforce the local-only registration boundary at the listener level
 | `atelier api list` / `atelier api describe <m>` / `atelier api call <m> [json\|@file\|-]` | Live introspection against the connected server. Accepts inline JSON, `@file.json`, or `-` for stdin. Pretty on a TTY, compact when piped. |
 | `atelier events --json` / `atelier op wait <id> --for 15m --json` | Flushed NDJSON lines for streaming. Deterministic exit code and final JSON payload for waiting, with no `sleep` loops. |
 | `atelier skill setup\|status\|show` | Installs Atelier's agent skill (Claude Code, Codex, etc.) backed by the binary itself. Upgrading `atelier` automatically updates what agents know. |
+| `atelier doctor [--json]` | Local health: one `atelier` on `PATH`, the service and its Serve mapping, and Rex and T3 Code, which may be missing, stopped or incompatible without ever blocking the server. Exits 1 when something needs fixing. |
 | `--timeout 10s` and non-TTY safety | Connect and non-streaming calls fail fast if a peer is offline. Non-TTY and `--json` never hang on interactive prompts. |
 
 ## 3. Key interaction flows
@@ -227,9 +228,9 @@ The API is symmetric across Mac and Linux: no PTY scraping, no 30s timeouts, no 
 | Path | Role |
 | -- | -- |
 | `cmd/atelier/` | **CLI and server entry point.** Thin Cobra CLI (`-H/--host`, `api`, `whoami`, `server`, `skill`) and a single Go binary for Mac and Linux. |
-| `internal/` | **Engine, RPC registry, server, and integrations.** `rpc` (schemas and validation), `server`, `client`, `op`, `host`, `fleet`, the namespaces' `osapi`, `miseapi`, `serviceapi`, `rexapi` and `t3api`, `service`, `setup`, `linux`, and `integrations/` (`bootc`, `mise`, `tailscale`, `rex`, `t3`, …); see the [README's layout](../README.md#layout). |
+| `internal/` | **Engine, RPC registry, server, and integrations.** `rpc` (schemas and validation), `server`, `client`, `op`, `host`, `fleet`, the namespaces' `osapi`, `miseapi`, `serviceapi`, `rexapi` and `t3api`, `service`, `setup`, `doctor`, `linux`, and `integrations/` (`bootc`, `mise`, `tailscale`, `rex`, `t3`, …); see the [README's layout](../README.md#layout). |
 | `os/` | **Fedora bootc Linux OS image** (`Atelier OS`) for workstations and VMs. Bootstraps `mise` and `atelier`. Published at `ghcr.io/jeremytondo/atelier-os`. |
-| `mac/` | **Native `Atelier.app`.** Optional macOS client for Spaces, ordered windows, Quick Apps, the leader HUD, and notifications. Registers `mac.*`. |
+| `mac/` | **Native `Atelier.app`.** Optional macOS client for Spaces, ordered windows, Quick Apps, the leader HUD, and notifications. Registers `mac.*`, and runs the Mac's `atelier server` from inside its bundle. |
 
 ## 5. Phase 1 foundation scope
 

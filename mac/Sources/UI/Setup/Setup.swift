@@ -69,6 +69,9 @@ public final class Setup: NSObject, NSWindowDelegate {
     model.hasAccessibility = atelier.permissions.hasAccessibility
     model.login = atelier.login.status()
     model.canAddLoginItem = atelier.login.isInstalled
+    // Asking launchd takes a moment, so not on the main thread.
+    let serverAgent = atelier.serverAgent
+    model.server = await Task.detached { serverAgent.status() }.value
     model.leaderKeyPieces = report.leaderKeyPieces
     model.windowListModifierPieces = report.windowListModifierPieces
     model.spaceListModifierPieces = report.spaceListModifierPieces
@@ -83,6 +86,7 @@ final class SetupModel {
   var hasAccessibility = true
   var login: LoginStatus?
   var canAddLoginItem = false
+  var server: ServerAgentStatus?
   var leaderKeyPieces: [String]?
   var windowListModifierPieces: [String] = []
   /// Nil when the list of Spaces is turned off.

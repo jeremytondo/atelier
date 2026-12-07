@@ -92,7 +92,6 @@ func testManager(t *testing.T, platform Platform) (*Manager, *fakeRunner) {
 		Binary:      "/opt/atelier/bin/atelier",
 		Socket:      filepath.Join(socketDir, "server.sock"),
 		ServeSocket: filepath.Join(socketDir, "serve.sock"),
-		Path:        "/opt/homebrew/bin:/usr/bin:/bin",
 		Runner:      runner,
 		Ping: func(context.Context, string) error {
 			return rpc.NewError(rpc.CodeUnavailable, "not running")
@@ -184,22 +183,16 @@ func TestRenderRefusesNewlines(t *testing.T) {
 			t.Errorf("%s: Render accepted a path with a newline", platform)
 		}
 	}
-	// PATH and the log only go in the plist.
+	// PATH and the log, from the home directory, only go in the plist.
 	linux, _ := testManager(t, Linux)
-	linux.Path = "/bin\n/usr/bin"
 	linux.Home = "/home/a\nb"
 	if _, err := linux.Render(); err != nil {
 		t.Errorf("Linux checked what its unit doesn't hold: %v", err)
 	}
-	for name, edit := range map[string]func(*Manager){
-		"PATH": func(m *Manager) { m.Path = "/bin\n/usr/bin" },
-		"log":  func(m *Manager) { m.Home = "/Users/a\nb" },
-	} {
-		mac, _ := testManager(t, MacOS)
-		edit(mac)
-		if _, err := mac.Render(); err == nil {
-			t.Errorf("macOS accepted a %s with a newline", name)
-		}
+	mac, _ := testManager(t, MacOS)
+	mac.Home = "/Users/a\nb"
+	if _, err := mac.Render(); err == nil {
+		t.Errorf("macOS accepted a home with a newline")
 	}
 }
 
@@ -209,7 +202,6 @@ func TestRenderLaunchdPlist(t *testing.T) {
 	m.Binary = "/Users/A & B/bin/<atelier>"
 	m.Socket = "/Users/A & B/Library/Application Support/Atelier/server.sock"
 	m.ServeSocket = `/Users/A & B/Library/Application Support/Atelier/"serve".sock`
-	m.Path = "/opt/homebrew/bin:/usr/bin"
 	got, err := m.Render()
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +226,7 @@ func TestRenderLaunchdPlist(t *testing.T) {
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
-		<string>/opt/homebrew/bin:/usr/bin</string>
+		<string>/Users/A &amp; B/.local/bin:/Users/A &amp; B/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>
@@ -256,17 +248,19 @@ func TestRenderLaunchdPlist(t *testing.T) {
 	assertWellFormed(t, got)
 }
 
-func TestRenderLaunchdPlistWithoutPath(t *testing.T) {
+// TestRenderLaunchdPlistIgnoresTheShell gives the server the same PATH
+// whichever shell installs it, so installing again changes nothing.
+func TestRenderLaunchdPlistIgnoresTheShell(t *testing.T) {
 	m, _ := testManager(t, MacOS)
-	m.Path = ""
-	data, err := m.Render()
+	t.Setenv("PATH", "/one/bin")
+	first, err := m.Render()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "EnvironmentVariables") {
-		t.Errorf("plist sets EnvironmentVariables with no PATH:\n%s", data)
+	t.Setenv("PATH", "/another/bin:/usr/bin")
+	if second, _ := m.Render(); !bytes.Equal(first, second) {
+		t.Errorf("the plist follows the shell's PATH:\n%s\n%s", first, second)
 	}
-	assertWellFormed(t, data)
 }
 
 // assertWellFormed fails unless data is well-formed XML.
@@ -884,7 +878,7 @@ func TestLaunchdStateReadsOnlyTheService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (UnitState{State: "running", Detail: "pid 4242", PID: 4242}); got != want {
+	if want := (UnitState{State: "running", Detail: "pid 4242", PID: 4242, Definition: "/Users/me/Library/LaunchAgents/dev.atelier.server.plist"}); got != want {
 		t.Errorf("State = %+v, want %+v", got, want)
 	}
 	// A nested dictionary's state and pid aren't the service's.
@@ -1221,5 +1215,208 @@ func TestProgram(t *testing.T) {
 		if got := Program(name); !slices.Contains(want, got) {
 			t.Errorf("Program(%q) = %q, want one of %q", name, got, want)
 		}
+	}
+}
+
+func TestInstallRex(t *testing.T) {
+	m, runner := testManager(t, Linux)
+	path := filepath.Join(m.Home, ".config", "systemd", "user", "rex.service")
+	if m.RexUnitPath() != path {
+		t.Fatalf("RexUnitPath() = %q, want %q", m.RexUnitPath(), path)
+	}
+	if got, want := m.RexServeSocket(), "/run/user/501/rex-serve.sock"; got != want {
+		t.Errorf("RexServeSocket() = %q, want %q", got, want)
+	}
+
+	// The unit the dotfiles tracked is replaced, and Rex restarted.
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("[Service]\nExecStart=/old/rex\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := m.InstallRex(context.Background())
+	if err != nil || !changed {
+		t.Fatalf("InstallRex() = %v, %v, want a change", changed, err)
+	}
+	unit, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(unit), "ExecStart=%h/.local/share/mise/installs/http-rex/latest/rex server run --extra-listen tailnet-serve://%t/rex-serve.sock\n") {
+		t.Errorf("rex.service =\n%s", unit)
+	}
+	want := [][]string{
+		{"systemctl", "--user", "daemon-reload"},
+		{"systemctl", "--user", "enable", "rex.service"},
+		{"systemctl", "--user", "restart", "rex.service"},
+	}
+	if diff := cmp.Diff(want, runner.calls); diff != "" {
+		t.Errorf("calls (-want +got):\n%s", diff)
+	}
+
+	// Running it again leaves Rex's sessions alone.
+	runner.calls = nil
+	if changed, err := m.InstallRex(context.Background()); err != nil || changed {
+		t.Fatalf("InstallRex() again = %v, %v, want no change", changed, err)
+	}
+	if diff := cmp.Diff([][]string{{"systemctl", "--user", "enable", "--now", "rex.service"}}, runner.calls); diff != "" {
+		t.Errorf("calls again (-want +got):\n%s", diff)
+	}
+}
+
+// TestInstallRexOnMacOS writes Rex's LaunchAgent on a headless Mac, and
+// loads it; again, it only makes sure launchd runs it.
+func TestInstallRexOnMacOS(t *testing.T) {
+	m, runner := testManager(t, MacOS)
+	const print = "launchctl print gui/501/dev.atelier.rex"
+	runner.reply(print, "", errors.New(`Could not find service "dev.atelier.rex" in domain for user gui: 501`))
+	plist := filepath.Join(m.Home, "Library", "LaunchAgents", "dev.atelier.rex.plist")
+	if m.RexUnitPath() != plist || m.RexUnit() != "dev.atelier.rex" {
+		t.Fatalf("RexUnitPath() = %q, RexUnit() = %q", m.RexUnitPath(), m.RexUnit())
+	}
+	socket := filepath.Join(m.Home, ".local", "state", "atelier", "rex-serve.sock")
+	if got := m.RexServeSocket(); got != socket {
+		t.Errorf("RexServeSocket() = %q, want %q", got, socket)
+	}
+
+	changed, err := m.InstallRex(context.Background())
+	if err != nil || !changed {
+		t.Fatalf("InstallRex() = %v, %v, want a change", changed, err)
+	}
+	data, err := os.ReadFile(plist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"<!-- Installed by `atelier setup`",
+		"<string>dev.atelier.rex</string>",
+		"<string>" + filepath.Join(m.Home, ".local", "share", "mise", "installs", "http-rex", "latest", "rex") + "</string>\n\t\t<string>server</string>\n\t\t<string>run</string>\n\t\t<string>--extra-listen</string>\n\t\t<string>tailnet-serve://" + socket + "</string>\n\t</array>",
+		"<string>" + filepath.Join(m.Home, "Library", "Logs", "Atelier", "rex.log") + "</string>",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("the plist doesn't hold %q:\n%s", want, data)
+		}
+	}
+	if !strings.Contains(string(data), "<string>"+launchdPath(m.Home)+"</string>") {
+		t.Errorf("the plist doesn't set the fixed PATH:\n%s", data)
+	}
+	// Rex makes its socket, in a directory that's there.
+	if info, err := os.Stat(filepath.Dir(socket)); err != nil || !info.IsDir() {
+		t.Errorf("the socket's directory: %v", err)
+	}
+	want := [][]string{
+		{"launchctl", "print", "gui/501/dev.atelier.rex"},
+		{"launchctl", "enable", "gui/501/dev.atelier.rex"},
+		{"launchctl", "bootstrap", "gui/501", plist},
+	}
+	if diff := cmp.Diff(want, runner.calls); diff != "" {
+		t.Errorf("calls (-want +got):\n%s", diff)
+	}
+
+	// Again, with the agent loaded: enabled, in case it was disabled, and
+	// kickstarted without -k, which starts it only if it isn't running.
+	runner.calls = nil
+	runner.reply(print, "gui/501/dev.atelier.rex = {\n\tstate = running\n}", nil)
+	if changed, err := m.InstallRex(context.Background()); err != nil || changed {
+		t.Fatalf("InstallRex() again = %v, %v, want no change", changed, err)
+	}
+	want = [][]string{
+		{"launchctl", "enable", "gui/501/dev.atelier.rex"},
+		{"launchctl", "print", "gui/501/dev.atelier.rex"},
+		{"launchctl", "kickstart", "gui/501/dev.atelier.rex"},
+	}
+	if diff := cmp.Diff(want, runner.calls); diff != "" {
+		t.Errorf("calls again (-want +got):\n%s", diff)
+	}
+}
+
+// TestEnsure installs the server only when its definition changed, unlike
+// Install, which always restarts it. Otherwise it only enables and starts
+// it, which puts back one that was disabled, and leaves a running one alone,
+// whichever shell runs it.
+func TestEnsure(t *testing.T) {
+	for _, platform := range []Platform{Linux, MacOS} {
+		t.Run(string(platform), func(t *testing.T) {
+			m, runner := testManager(t, platform)
+			restart := []string{"systemctl", "--user", "restart", "atelier.service"}
+			enable := [][]string{{"systemctl", "--user", "enable", "--now", "atelier.service"}}
+			if platform == MacOS {
+				restart = []string{"launchctl", "bootstrap", "gui/501", m.UnitPath()}
+				enable = [][]string{
+					{"launchctl", "enable", "gui/501/dev.atelier.server"},
+					{"launchctl", "print", "gui/501/dev.atelier.server"},
+					{"launchctl", "bootstrap", "gui/501", m.UnitPath()},
+				}
+			}
+			t.Setenv("PATH", "/one/bin")
+			if changed, err := m.Ensure(context.Background()); err != nil || !changed {
+				t.Fatalf("Ensure() = %v, %v, want an install", changed, err)
+			}
+			if !slices.ContainsFunc(runner.calls, func(c []string) bool { return slices.Equal(c, restart) }) {
+				t.Errorf("calls = %q, want %q", runner.calls, restart)
+			}
+
+			// Unchanged, from another shell: only enabled and started.
+			t.Setenv("PATH", "/another/bin:/usr/bin")
+			runner.calls = nil
+			if changed, err := m.Ensure(context.Background()); err != nil || changed {
+				t.Fatalf("Ensure() again = %v, %v, want no change", changed, err)
+			}
+			if diff := cmp.Diff(enable, runner.calls); diff != "" {
+				t.Errorf("calls again (-want +got):\n%s", diff)
+			}
+
+			// Changed: installed again.
+			m.Binary = "/opt/atelier/new/atelier"
+			runner.calls = nil
+			if changed, err := m.Ensure(context.Background()); err != nil || !changed {
+				t.Fatalf("Ensure() after a change = %v, %v, want an install", changed, err)
+			}
+			if data, _ := os.ReadFile(m.UnitPath()); !strings.Contains(string(data), "/opt/atelier/new/atelier") {
+				t.Errorf("the definition wasn't replaced:\n%s", data)
+			}
+		})
+	}
+}
+
+func TestServeStatus(t *testing.T) {
+	m, runner := testManager(t, Linux)
+	runner.reply(strings.Join(serveStatusCall, " "), `{"TCP":{"7297":{"HTTPS":true}},"Web":{"ws1.tailnet.ts.net:7297":{"Handlers":{"/":{"Proxy":"unix:/run/user/501/rex-serve.sock"}}}}}`, nil)
+	if s := m.ServeStatus(context.Background(), "7297", "/run/user/501/rex-serve.sock"); !s.Configured || s.Target != "unix:/run/user/501/rex-serve.sock" {
+		t.Errorf("ServeStatus(7297) = %+v", s)
+	}
+	if s := m.ServeStatus(context.Background(), "7297", "/elsewhere.sock"); s.Configured || s.Target == "" {
+		t.Errorf("ServeStatus(7297) of another socket = %+v", s)
+	}
+	if s := m.ServeStatus(context.Background(), "8443", m.ServeSocket); s.Configured || s.Target != "" || s.HTTPSPort != "8443" {
+		t.Errorf("ServeStatus(8443) = %+v, want nothing", s)
+	}
+}
+
+// TestEnsureServe points a free port at a socket, as root with SudoServe,
+// leaves one already pointing there, and refuses one pointing elsewhere.
+func TestEnsureServe(t *testing.T) {
+	m, runner := testManager(t, Linux)
+	var sudo [][]string
+	m.SudoServe = func(_ context.Context, args ...string) error {
+		sudo = append(sudo, args)
+		return nil
+	}
+	if changed, err := m.EnsureServe(context.Background(), "7297", "/run/user/501/rex-serve.sock"); err != nil || !changed {
+		t.Fatalf("EnsureServe() = %v, %v", changed, err)
+	}
+	if diff := cmp.Diff([][]string{{"tailscale", "serve", "--bg", "--yes", "--https=7297", "unix:/run/user/501/rex-serve.sock"}}, sudo); diff != "" {
+		t.Errorf("as root (-want +got):\n%s", diff)
+	}
+	runner.reply(strings.Join(serveStatusCall, " "), `{"TCP":{"7297":{"HTTPS":true}},"Web":{"ws1.tailnet.ts.net:7297":{"Handlers":{"/":{"Proxy":"unix:/run/user/501/rex-serve.sock"}}}}}`, nil)
+	if changed, err := m.EnsureServe(context.Background(), "7297", "/run/user/501/rex-serve.sock"); err != nil || changed {
+		t.Errorf("EnsureServe() again = %v, %v, want nothing done", changed, err)
+	}
+	if _, err := m.EnsureServe(context.Background(), "7297", "/elsewhere.sock"); rpc.AsError(err).Data.Code != rpc.CodeRefused {
+		t.Errorf("EnsureServe() of a taken port = %v, want refused", err)
+	}
+	if len(sudo) != 1 {
+		t.Errorf("ran as root %q", sudo)
 	}
 }

@@ -8,6 +8,8 @@ It came here from its own repository, `jeremytondo/atelier-next`, which still ho
 
 Atelier needs macOS 27 on Apple silicon. `brew install --cask jeremytondo/tap/atelier` installs the stable app with both `atelier-mac` and the bundled `atelier` CLI/server on your path, and `jeremytondo/tap/atelier@dev` the newest development build instead; afterwards `atelier-mac doctor` checks the installation. [Installing and releasing](docs/releases.md) covers updating, switching channels, and how a release is made: the `Mac release` workflow, dispatched by `mise run mac:release:dev` and `mac:release:patch|minor|major`, publishes to this repository under `mac/dev` and `mac/vX.Y.Z` and updates the tap. Coming from the Hammerspoon version is covered in `docs/releases.md` of `jeremytondo/atelier-next`.
 
+The installed app runs this Mac's [Atelier server](../docs/operations.md#on-a-mac-with-atelierapp) from inside itself. To reach it from your other machines, run `atelier server install` once.
+
 Atelier goes by the order of your Spaces, so turn off "Automatically rearrange Spaces based on most recent use" in System Settings, under Desktop & Dock. Left on, macOS moves a Space whenever one of its windows comes forward.
 
 ## The Hammerspoon version
@@ -37,7 +39,7 @@ The development app appears in the menu bar. It needs the Accessibility permissi
 
 `atelier-mac --help` lists what the command can ask the running app, one subcommand per request, such as `atelier-mac desktops new` or `atelier-mac windows move by -1`. The two talk over `atelier.sock` in `~/Library/Application Support/Atelier/`, where the app also keeps the window lists between runs. Changing Desktops needs macOS 27.
 
-`atelier-mac doctor` checks the installation and changes nothing; it works with no app running and exits with 1 when something is wrong. `atelier-mac quit` and `atelier-mac restart` end and restart the app once any command in progress is done. `atelier-mac doctor --help` and the others say the rest.
+`atelier-mac doctor` checks the installation and changes nothing; it works with no app running and exits with 1 when something is wrong. It also asks the installed app's own `atelier` whether the server answers, is the build the app carries, and is on the tailnet. `atelier-mac quit` and `atelier-mac restart` end and restart the app once any command in progress is done. `atelier-mac doctor --help` and the others say the rest.
 
 ### How the code is laid out
 

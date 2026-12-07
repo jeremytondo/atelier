@@ -10,6 +10,9 @@
 # Homebrew runs a cask's steps in a sandbox without the network, which counts
 # Atelier's socket, so a step could not ask the running app anything.
 #
+# mise's brew-cask: installs the same cask, without the uninstall stanza or
+# the caveats; see mac/docs/releases.md.
+#
 # usage: mac/scripts/cask.sh dev|stable VERSION BUILD SHA256
 set -euo pipefail
 [[ $# -eq 4 ]] || {
@@ -60,10 +63,12 @@ cask "$token" do
   binary "#{appdir}/Atelier.app/Contents/Helpers/atelier-mac"
   binary "#{appdir}/Atelier.app/Contents/Helpers/atelier"
 
-  # On an upgrade Homebrew quits a running Atelier with this and opens the new
-  # one afterwards; one that was closed stays closed. Atelier finishes a command
-  # in progress before it goes.
-  uninstall quit: "com.elevenideas.Atelier"
+  # On an upgrade or an uninstall Homebrew takes the app's server out of
+  # launchd, then quits a running Atelier, which finishes a command in progress
+  # first; on an upgrade it opens the new one afterwards, which loads the new
+  # server. See "On a Mac with Atelier.app" in docs/operations.md.
+  uninstall launchctl: "dev.atelier.server",
+            quit:      "com.elevenideas.Atelier"
 
   # The configuration in ~/.config/atelier is yours and is never removed.
   zap trash: "~/Library/Application Support/Atelier"
@@ -73,6 +78,9 @@ cask "$token" do
     This cask installs Atelier.app along with the \`atelier\` and \`atelier-mac\` commands.
     Open Atelier once before using \`atelier-mac\`; until macOS confirms the
     app's first launch, the command waits.
+    Atelier runs the Atelier server from inside the app, now and at every
+    login. To reach it from your other machines, run \`atelier server install\`
+    once, which only points Tailscale Serve at it.
     Your configuration and the window lists are kept through upgrades, channel
     changes, and uninstalling; \`atelier-mac config open\` opens the configuration.
     Run \`atelier-mac doctor\` after an upgrade. If Homebrew could not quit Atelier,

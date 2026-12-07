@@ -32,8 +32,10 @@ func defaultServiceConfig(server bool) (service.Config, error) {
 		Home:       home,
 		ConfigHome: os.Getenv("XDG_CONFIG_HOME"),
 		UID:        os.Getuid(),
-		Path:       os.Getenv("PATH"),
 		Runner:     service.ExecRunner{},
+	}
+	if cfg.Platform == service.MacOS {
+		cfg.AppPath = service.DefaultAppPath
 	}
 	if !server {
 		return cfg, nil
@@ -98,16 +100,23 @@ Tailscale Serve proxies HTTPS on :8443 to serve.sock, so the tailnet owner
 reaches it as atelier -H <this machine>. :443 and :7297 are left alone.
 --no-serve skips Tailscale, for a machine that stays off the tailnet.
 
-Changing Tailscale Serve needs root or the Tailscale operator; allow this
+On a Mac with /Applications/Atelier.app, the app runs the server from its
+own LaunchAgent, so install starts nothing and only sets up Tailscale Serve.
+It removes a plist an earlier install wrote, which would keep the app's
+agent from loading; run atelier-mac restart afterwards.
+
+atelier setup runs this, makes the owner Tailscale's operator, and on Linux
+turns on linger, so a machine it set up needs nothing more. Elsewhere:
+changing Tailscale Serve needs root or the Tailscale operator; allow this
 user once with: sudo tailscale set --operator=$USER
 If Tailscale still refuses, install with --no-serve and run the
-tailscale serve command the error prints with sudo.
-
-A headless Linux host also needs linger, so the server runs without a login
-session: loginctl enable-linger $USER
+tailscale serve command the error prints with sudo. A headless Linux host
+also needs linger, so the server runs without a login session:
+loginctl enable-linger $USER
 
 Running install again updates the service, for example after moving the
-binary.`,
+binary, and always restarts the server; atelier setup restarts it only when
+the service changed.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			m, err := manager(true)
@@ -125,12 +134,19 @@ binary.`,
 			if result.Serve != nil {
 				serve = fmt.Sprintf("https :%s -> %s", result.Serve.HTTPSPort, result.Serve.Target)
 			}
-			_, err = fmt.Fprint(cmd.OutOrStdout(), columns([][2]string{
+			rows := [][2]string{
 				{"Installed", result.UnitPath},
 				{"Started", fmt.Sprintf("%s (%s)", result.Unit, result.Manager)},
 				{"Command", service.ShellJoin(result.Command)},
-				{"Tailscale", serve},
-			}))
+			}
+			if result.AppRunsServer {
+				rows = [][2]string{{"Server", "run by Atelier.app, " + result.UnitPath}}
+			}
+			if result.Removed != "" {
+				rows = append(rows, [2]string{"Removed", result.Removed + "; run atelier-mac restart so Atelier starts the server"})
+			}
+			rows = append(rows, [2]string{"Tailscale", serve})
+			_, err = fmt.Fprint(cmd.OutOrStdout(), columns(rows))
 			return err
 		},
 	}
@@ -196,7 +212,7 @@ type serviceAction struct {
 func newServerStartCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "start [--json]",
-		Short: "Start the installed service",
+		Short: "Start the installed service, or the server Atelier.app runs",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			m, err := manager(false)
@@ -214,7 +230,7 @@ func newServerStartCmd(g *globalFlags) *cobra.Command {
 func newServerStopCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "stop [--json]",
-		Short: "Stop the installed service, until start or the next login",
+		Short: "Stop the installed service, or the server Atelier.app runs, until start or the next login",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			m, err := manager(false)
@@ -259,8 +275,11 @@ whenever it can report; read the state from the output.`,
 				return printValue(cmd.OutOrStdout(), s)
 			}
 			installed := s.UnitPath
-			if !s.Installed {
+			switch {
+			case !s.Installed:
 				installed = "no"
+			case s.AppRunsServer:
+				installed = "by Atelier.app, " + s.UnitPath
 			}
 			state := s.State
 			if s.Detail != "" {

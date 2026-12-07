@@ -3,6 +3,8 @@
 # Accessibility permission to the app's signature, so a development
 # certificate is used when the keychain has one; an ad hoc build, as in CI,
 # loses the permission on every rebuild.
+#
+# Only a release carries the Go `atelier` and the LaunchAgent that runs it.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 identity=$(security find-identity -v -p codesigning |

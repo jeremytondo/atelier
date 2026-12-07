@@ -31,12 +31,15 @@ struct SetupView: View {
         Section(
           // An item the user removed is their choice: neither good nor a problem.
           title: "Open at Login",
-          isGood: login.needsAttention ? false : login.kind == .enabled ? true : nil
+          isGood: login.needsAttention || model.server?.needsAttention == true
+            ? false : login.kind == .enabled ? true : nil
         ) {
+          // The server Atelier runs is in Login Items too, under Atelier.
           Text(
             [
               login.summary, login.advice,
               "macOS Login Items decides this; Atelier asks only once, when the installed app first opens.",
+              model.server?.summary, model.server?.advice,
             ].compactMap(\.self).joined(separator: " "))
         } actions: {
           Button("Open Login Items Settings…") { act(.openLoginSettings) }

@@ -18,6 +18,14 @@ final class FakeMac: Mac, Sendable {
     var loginRefusal: String?
     /// What a login item that was added becomes: enabled, or awaiting approval.
     var registeredLoginItemStatus = LoginItemStatus.enabled
+    /// What macOS says of the server's agent; nil for a build without one.
+    var serverAgentStatus: LoginItemStatus?
+    /// Why macOS refuses to register the server's agent; nil to register it.
+    var serverAgentRefusal: String?
+    /// Whether launchd has the server's agent loaded.
+    var isServerAgentLoaded = false
+    /// Whether the agent `atelier server install` wrote is there.
+    var hasInstalledServerAgent = false
     var displays: [DisplaySpaces] = []
     /// The full-screen and Split View Spaces whose apps could be named.
     var spaceNames: [UInt64: String] = [:]
@@ -213,6 +221,23 @@ final class FakeMac: Mac, Sendable {
   func openLoginItemSettings() {
     state.withLock { $0.requests.append("open login item settings") }
   }
+
+  var serverAgentStatus: LoginItemStatus? { state.withLock(\.serverAgentStatus) }
+
+  /// Registered, launchd loads it.
+  func reloadServerAgent() async -> String? {
+    state.withLock { state in
+      state.requests.append("reload server agent")
+      guard state.serverAgentRefusal == nil else { return state.serverAgentRefusal }
+      state.serverAgentStatus = .enabled
+      state.isServerAgentLoaded = true
+      return nil
+    }
+  }
+
+  var isServerAgentLoaded: Bool { state.withLock(\.isServerAgentLoaded) }
+
+  var hasInstalledServerAgent: Bool { state.withLock(\.hasInstalledServerAgent) }
 
   func focus() async -> Focus {
     state.withLock { state in

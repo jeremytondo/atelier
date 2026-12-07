@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Build the Atelier.app that ships: a Release build with the `atelier-mac` and
-# Go `atelier` commands inside it, signed with Developer ID, notarized, stapled,
-# and zipped into mac/dist/. App, both commands, and dist/release.json must
-# name the same build, or nothing is produced. Publishing is another step; this
-# uploads nothing.
+# Go `atelier` commands inside it, and the LaunchAgent that runs that `atelier`
+# as the Mac's server, signed with Developer ID, notarized, stapled, and zipped
+# into mac/dist/. App, both commands, and dist/release.json must name the same
+# build, or nothing is produced. Publishing is another step; this uploads
+# nothing.
 #
 # usage: mac/scripts/package.sh dev|stable VERSION BUILD [--skip-notarization]
 #   CHANNEL  dev or stable (stamps the bundled `atelier` version accordingly)
@@ -72,9 +73,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 sed -i '' -E \
   -e "s/(static let version = )\"[^\"]*\"/\1\"$version\"/" \
-  -e "s/(static let number = )\"[^\"]*\"/\1\"$build\"/" "$identity_file"
+  -e "s/(static let number = )\"[^\"]*\"/\1\"$build\"/" \
+  -e "s/(static let core = )\"[^\"]*\"/\1\"$core_version\"/" "$identity_file"
 grep -q "static let version = \"$version\"" "$identity_file" || die 'could not write the version into Build.swift'
 grep -q "static let number = \"$build\"" "$identity_file" || die 'could not write the build into Build.swift'
+grep -q "static let core = \"$core_version\"" "$identity_file" || die 'could not write the core version into Build.swift'
 
 # Signed below, once the commands are inside, so the build itself signs ad hoc.
 # SwiftPM's resource bundle targets, such as AtelierKit's, refuse a named
@@ -93,6 +96,12 @@ mkdir -p "$app/Contents/Helpers"
 ditto "$command_built" "$app/Contents/Helpers/atelier-mac"
 ditto "$go_built" "$app/Contents/Helpers/atelier"
 rm -f "$go_built"
+# The server's LaunchAgent, which runs Contents/Helpers/atelier; see "On a Mac
+# with Atelier.app" in docs/operations.md.
+agent="$app/Contents/Library/LaunchAgents/dev.atelier.server.plist"
+mkdir -p "$(dirname "$agent")"
+ditto "$root/App/LaunchAgents/dev.atelier.server.plist" "$agent"
+plutil -lint -s "$agent" || die 'the server LaunchAgent is not a valid plist'
 
 # Inside out: the bundled commands and AtelierKit's resource bundle first, then
 # the app that contains them.

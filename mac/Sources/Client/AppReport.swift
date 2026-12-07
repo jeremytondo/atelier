@@ -29,24 +29,46 @@ public struct AppReport: Codable, Equatable, Sendable {
     }
   }
 
+  /// The Atelier server's LaunchAgent that the app carries, as macOS has it.
+  public struct ServerAgent: Codable, Equatable, Sendable {
+    /// One of enabled, requiresApproval, notRegistered, notFound, notLoaded,
+    /// or blockedByInstalledAgent.
+    public var status: String
+    /// True when something stands between the app and running the server.
+    public var needsAttention: Bool
+    public var summary: String
+    public var advice: String?
+
+    public init(status: String, needsAttention: Bool, summary: String, advice: String?) {
+      self.status = status
+      self.needsAttention = needsAttention
+      self.summary = summary
+      self.advice = advice
+    }
+  }
+
   public var version: String
   public var build: String
   /// Where the running app is on disk.
   public var path: String
   public var hasAccessibility: Bool
   public var login: Login
+  /// Nil from a build that carries no server, or one from before this was
+  /// reported.
+  public var server: ServerAgent?
   public var configurationFile: String?
   public var configurationProblems: [Problem]
 
   public init(
     version: String, build: String, path: String, hasAccessibility: Bool, login: Login,
-    configurationFile: String?, configurationProblems: [Problem]
+    server: ServerAgent? = nil, configurationFile: String?, configurationProblems: [Problem]
   ) {
     self.version = version
     self.build = build
     self.path = path
     self.hasAccessibility = hasAccessibility
     self.login = login
+    self.server = server
     self.configurationFile = configurationFile
     self.configurationProblems = configurationProblems
   }

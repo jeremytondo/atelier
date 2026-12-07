@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -250,5 +252,85 @@ func TestServiceConfigWithoutRuntimeDir(t *testing.T) {
 		if _, err := defaultServiceConfig(true); err == nil {
 			t.Error("defaultServiceConfig(true) succeeded without XDG_RUNTIME_DIR")
 		}
+	}
+}
+
+// On a Mac whose Atelier.app carries the server's agent, install only puts
+// serve.sock on the tailnet, and says the app runs the server.
+func TestServerInstallBesideApp(t *testing.T) {
+	runner, cfg := fakeService(t, service.MacOS)
+	cfg.AppPath = filepath.Join(t.TempDir(), "Atelier.app")
+	agent := filepath.Join(cfg.AppPath, service.AppAgentPath)
+	if err := os.MkdirAll(filepath.Dir(agent), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agent, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	serviceConfig = func(bool) (service.Config, error) { return cfg, nil }
+
+	stdout, stderr, code := cli(t, "", "server", "install")
+	if code != 0 {
+		t.Fatalf("install exited %d\n%s", code, stderr)
+	}
+	for _, want := range []string{"Server     run by Atelier.app, " + agent, "Tailscale  https :8443 -> unix:" + cfg.ServeSocket} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("output lacks %q:\n%s", want, stdout)
+		}
+	}
+	for _, call := range runner.calls {
+		if call[0] == "launchctl" {
+			t.Errorf("ran %q", call)
+		}
+	}
+
+	stdout, stderr, code = cli(t, "", "server", "status")
+	if code != 0 {
+		t.Fatalf("status exited %d\n%s", code, stderr)
+	}
+	if !strings.Contains(stdout, "Installed    by Atelier.app, "+agent) {
+		t.Errorf("status doesn't name the app's agent:\n%s", stdout)
+	}
+}
+
+// server run --log sends the process's own stdout and stderr to the log,
+// so it's tried in a child process of this test.
+func TestAppendOutputTo(t *testing.T) {
+	if path := os.Getenv("ATELIER_TEST_LOG"); path != "" {
+		if err := appendOutputTo(path); err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout.WriteString("to stdout\n")
+		os.Stderr.WriteString("to stderr\n")
+		os.Exit(0)
+	}
+	path := filepath.Join(t.TempDir(), "Logs", "server.log")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("earlier\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestAppendOutputTo$")
+	child.Env = append(os.Environ(), "ATELIER_TEST_LOG="+path)
+	if out, err := child.CombinedOutput(); err != nil || len(out) != 0 {
+		t.Fatalf("child: %v, wrote %q outside the log", err, out)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "earlier\nto stdout\nto stderr\n" {
+		t.Errorf("log = %q", got)
+	}
+}
+
+// When the log can't be opened, the server says so and keeps to stderr.
+func TestServerRunLogFallsBackToStderr(t *testing.T) {
+	_, cfg := fakeService(t, service.MacOS)
+	// A file where the log's folder should be.
+	if err := os.WriteFile(filepath.Join(cfg.Home, "Library"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	logToService(&stderr)
+	if !strings.Contains(stderr.String(), "logging to stderr") {
+		t.Errorf("stderr = %q", stderr.String())
 	}
 }

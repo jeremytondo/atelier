@@ -3,33 +3,122 @@ package mise
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
-func TestChooseModules(t *testing.T) {
+func TestModules(t *testing.T) {
 	home := t.TempDir()
-	wrote, err := ChooseModules(home, "workstation")
-	if err != nil || !wrote {
-		t.Fatalf("ChooseModules() = %v, %v, want true", wrote, err)
+	if modules, err := Modules(home); err != nil || modules != nil {
+		t.Fatalf("Modules() with no file = %q, %v", modules, err)
+	}
+	if err := SetModules(home, "workstation", "work"); err != nil {
+		t.Fatal(err)
 	}
 	data, err := os.ReadFile(ModulesFile(home))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "# The dotfiles' modules this machine loads, config.<name>.toml each.\nenv = [\"workstation\"]\n"
+	want := "# The dotfiles' modules this machine loads, config.<name>.toml each.\n" +
+		"# atelier setup writes the machine's role here.\n" +
+		"env = [\"workstation\", \"work\"]\n"
 	if string(data) != want {
 		t.Errorf("modules file = %q, want %q", data, want)
 	}
+	if modules, err := Modules(home); err != nil || !slices.Equal(modules, []string{"workstation", "work"}) {
+		t.Errorf("Modules() = %q, %v", modules, err)
+	}
 
-	// The owner's own choice stays.
-	if err := os.WriteFile(ModulesFile(home), []byte("env = []\n"), 0o644); err != nil {
-		t.Fatal(err)
+	// A file written by hand, as mise's --save-env does.
+	for content, want := range map[string][]string{
+		"env = []\n":                                         {},
+		"# a comment\nenv=['x']\n":                           {"x"},
+		"  env = [ \"desktop\" ] # mine\n":                   {"desktop"},
+		"[settings]\nexperimental = true\n":                  nil,
+		"env = [\n  \"desktop\", # the role\n  'work',\n]\n": {"desktop", "work"},
+		"[settings]\nenv = [\"not top-level\"]\n":            nil,
+	} {
+		if err := os.WriteFile(ModulesFile(home), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if modules, err := Modules(home); err != nil || !slices.Equal(modules, want) {
+			t.Errorf("Modules() of %q = %q, %v, want %q", content, modules, err, want)
+		}
 	}
-	if wrote, err := ChooseModules(home, "workstation"); err != nil || wrote {
-		t.Fatalf("ChooseModules() again = %v, %v, want false", wrote, err)
+}
+
+// TestSetModulesKeepsTheRest replaces only the top-level env list.
+func TestSetModulesKeepsTheRest(t *testing.T) {
+	for content, want := range map[string]string{
+		"# mine\nenv = ['desktop', \"work\"] # roles\n\n[settings]\nexperimental = true\n": "# mine\nenv = [\"workstation\", \"work\"]\n\n[settings]\nexperimental = true\n",
+		"env = [\n  \"desktop\",\n]\nexperimental = true\n":                                "env = [\"workstation\", \"work\"]\nexperimental = true\n",
+		"[settings]\nexperimental = true\n":                                                "env = [\"workstation\", \"work\"]\n[settings]\nexperimental = true\n",
+		"\"env\" = [\"desktop\"]\n":                                                        "env = [\"workstation\", \"work\"]\n",
+		"'env' = [\"desktop\"]\n":                                                          "env = [\"workstation\", \"work\"]\n",
+	} {
+		home := t.TempDir()
+		if err := os.MkdirAll(filepath.Dir(ModulesFile(home)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(ModulesFile(home), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := SetModules(home, "workstation", "work"); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(ModulesFile(home)); string(got) != want {
+			t.Errorf("SetModules() on %q = %q, want %q", content, got, want)
+		}
+		// Written through a file beside it, which is gone.
+		if entries, _ := os.ReadDir(filepath.Dir(ModulesFile(home))); len(entries) != 1 {
+			t.Errorf("SetModules() left %v", entries)
+		}
 	}
-	if data, _ := os.ReadFile(ModulesFile(home)); string(data) != "env = []\n" {
-		t.Errorf("modules file = %q, want it unchanged", data)
+}
+
+// TestSetModulesRefusesWhatItCantRead leaves an env it can't read alone.
+func TestSetModulesRefusesWhatItCantRead(t *testing.T) {
+	for _, content := range []string{
+		"env = \"desktop\"\n",
+		"env = [\"desktop\"\n",
+		"env = [\"desktop\" \"work\"]\n",
+		"env = ['''desktop''']\n",
+		"env = [\"desktop\"] extra = 1\n",
+	} {
+		home := t.TempDir()
+		if err := os.MkdirAll(filepath.Dir(ModulesFile(home)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(ModulesFile(home), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Modules(home); err == nil {
+			t.Errorf("Modules() read %q", content)
+		}
+		if err := SetModules(home, "workstation"); err == nil || !strings.Contains(err.Error(), `write env = ["workstation"] there yourself`) {
+			t.Errorf("SetModules() on %q = %v", content, err)
+		}
+		if got, _ := os.ReadFile(ModulesFile(home)); string(got) != content {
+			t.Errorf("SetModules() changed %q to %q", content, got)
+		}
+	}
+}
+
+func TestOlder(t *testing.T) {
+	for _, tt := range []struct {
+		a, b string
+		want bool
+	}{
+		{"2026.12.3", "2026.12.4", true},
+		{"2026.9.10", "2026.12.4", true},
+		{"2026.12.4", "2026.12.4", false},
+		{"2027.1.0", "2026.12.4", false},
+		{"2026.12", "2026.12.4", true},
+	} {
+		if got := Older(tt.a, tt.b); got != tt.want {
+			t.Errorf("Older(%s, %s) = %v", tt.a, tt.b, got)
+		}
 	}
 }
 

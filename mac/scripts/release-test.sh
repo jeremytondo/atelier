@@ -60,6 +60,9 @@ for channel in dev stable; do
   ruby -c "$cask" >/dev/null
   grep -Fq 'binary "#{appdir}/Atelier.app/Contents/Helpers/atelier-mac"' "$cask" || fail "$channel cask omits atelier-mac"
   grep -Fq 'binary "#{appdir}/Atelier.app/Contents/Helpers/atelier"' "$cask" || fail "$channel cask omits bundled atelier"
+  # Homebrew takes the app's server out of launchd before it quits the app.
+  grep -Fxq '  uninstall launchctl: "dev.atelier.server",' "$cask" || fail "$channel cask does not unload the server agent"
+  grep -Fxq '            quit:      "com.elevenideas.Atelier"' "$cask" || fail "$channel cask does not quit Atelier"
 done
 grep -Fq 'url "https://github.com/jeremytondo/atelier/releases/download/mac/dev/Atelier-#{version.csv.first}-#{version.csv.second}.zip"' \
   "$temporary/dev.rb" || fail 'dev cask does not download from mac/dev'

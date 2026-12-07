@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +19,9 @@ import (
 	"github.com/jeremytondo/atelier/internal/command"
 )
 
-// Mise is one mise installation.
+// Mise is one mise installation. Streams.Dir is where it runs: mise reads
+// the config files there, so setup runs it in the home directory, where no
+// project's untrusted mise.toml can stop it.
 type Mise struct {
 	Path string
 	command.Streams
@@ -37,7 +40,7 @@ func Find(home string) (string, error) {
 // Installed returns the newest installed version of a tool, or "" when none
 // is installed.
 func (m Mise) Installed(ctx context.Context, tool string) (string, error) {
-	out, err := command.Output(ctx, m.Path, "ls", "--installed", "--json", tool)
+	out, err := command.OutputIn(ctx, m.Dir, m.Path, "ls", "--installed", "--json", tool)
 	if err != nil {
 		return "", err
 	}
@@ -62,7 +65,7 @@ func (m Mise) Install(ctx context.Context, spec string) error {
 // Which returns the path of a program from an installed version of a tool,
 // which needn't be in any config.
 func (m Mise) Which(ctx context.Context, tool, version, program string) (string, error) {
-	path, err := command.Output(ctx, m.Path, "exec", tool+"@"+version, "--", "sh", "-c", `command -v "$0"`, program)
+	path, err := command.OutputIn(ctx, m.Dir, m.Path, "exec", tool+"@"+version, "--", "sh", "-c", `command -v "$0"`, program)
 	if err != nil {
 		return "", err
 	}
@@ -110,27 +113,245 @@ func ModulesFile(home string) string {
 	return filepath.Join(home, ".config", "mise", "miserc.local.toml")
 }
 
-// ChooseModules writes ModulesFile with the given modules, unless it's
-// already there, in which case it's the owner's choice and stays as it is. It
-// reports whether it wrote the file. A module the dotfiles don't define loads
-// nothing.
-func ChooseModules(home string, modules ...string) (bool, error) {
-	path := ModulesFile(home)
-	if _, err := os.Stat(path); err == nil {
-		return false, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, err
+// Modules returns the modules ModulesFile chooses, or none when there's no
+// file, or it has no env list.
+func Modules(home string) ([]string, error) {
+	data, err := os.ReadFile(ModulesFile(home))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	env, err := findEnv(string(data))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", ModulesFile(home), err)
+	}
+	return env.modules, nil
+}
+
+// SetModules makes ModulesFile choose the given modules. It replaces only
+// the file's top-level env list, keeping the rest, such as [settings], and
+// refuses an env list it can't read, rather than lose what it says. A
+// module the dotfiles don't define loads nothing.
+func SetModules(home string, modules ...string) error {
+	path := ModulesFile(home)
 	quoted := make([]string, len(modules))
 	for i, module := range modules {
 		quoted[i] = strconv.Quote(module)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return false, err
+	line := "env = [" + strings.Join(quoted, ", ") + "]\n"
+	data, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		content := "# The dotfiles' modules this machine loads, config.<name>.toml each.\n" +
+			"# atelier setup writes the machine's role here.\n" + line
+		return writeFile(path, content)
+	case err != nil:
+		return err
 	}
-	content := "# The dotfiles' modules this machine loads, config.<name>.toml each.\n" +
-		"env = [" + strings.Join(quoted, ", ") + "]\n"
-	return true, os.WriteFile(path, []byte(content), 0o644)
+	env, err := findEnv(string(data))
+	if err != nil {
+		return fmt.Errorf("%s: %w, so it's left as it is; write env = [%s] there yourself, then run setup again", path, err, strings.Join(quoted, ", "))
+	}
+	// A top-level key goes before any table, so a new one goes first.
+	content := line + string(data)
+	if env.found {
+		content = string(data[:env.start]) + line + string(data[env.end:])
+	}
+	return writeFile(path, content)
+}
+
+// writeFile replaces path with content in one step, through a file beside
+// it, so mise never reads half of it and a failed write leaves the old one.
+func writeFile(path, content string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// env is a miserc file's top-level env list: its modules, and the lines it
+// spans, from start to end.
+type env struct {
+	modules    []string
+	start, end int
+	found      bool
+}
+
+// envKey is the env key, bare or quoted either way.
+var envKey = regexp.MustCompile(`^[ \t]*(env|"env"|'env')[ \t]*=`)
+
+// findEnv finds the top-level env list in a miserc file: an array of
+// strings, quoted either way, on one line or several. An env that's
+// anything else is an error.
+func findEnv(data string) (env, error) {
+	for offset := 0; offset < len(data); {
+		end := strings.IndexByte(data[offset:], '\n')
+		if end < 0 {
+			end = len(data)
+		} else {
+			end += offset + 1
+		}
+		line := data[offset:end]
+		if strings.HasPrefix(strings.TrimSpace(line), "[") {
+			// A table: top-level keys come before any.
+			return env{}, nil
+		}
+		if loc := envKey.FindStringIndex(line); loc != nil {
+			modules, after, err := parseArray(data, offset+loc[1])
+			if err != nil {
+				return env{}, fmt.Errorf("can't read its env list: %w", err)
+			}
+			return env{modules: modules, start: offset, end: after, found: true}, nil
+		}
+		offset = end
+	}
+	return env{}, nil
+}
+
+// parseArray parses the TOML array of strings at data[i:], and the rest of
+// its last line, which may only hold a comment. It returns the strings, and
+// where the next line starts.
+func parseArray(data string, i int) ([]string, int, error) {
+	// skip passes spaces, and with lines set, newlines and comments too.
+	skip := func(lines bool) {
+		for i < len(data) {
+			switch c := data[i]; {
+			case c == ' ' || c == '\t' || c == '\r':
+				i++
+			case lines && c == '\n':
+				i++
+			case lines && c == '#':
+				for i < len(data) && data[i] != '\n' {
+					i++
+				}
+			default:
+				return
+			}
+		}
+	}
+	skip(false)
+	if i >= len(data) || data[i] != '[' {
+		return nil, 0, errors.New("it isn't an array")
+	}
+	i++
+	modules := []string{}
+	for {
+		skip(true)
+		if i >= len(data) {
+			return nil, 0, errors.New("the array doesn't end")
+		}
+		if data[i] == ']' {
+			i++
+			break
+		}
+		if strings.HasPrefix(data[i:], `"""`) || strings.HasPrefix(data[i:], `'''`) {
+			return nil, 0, errors.New("it holds a multi-line string")
+		}
+		quote := data[i]
+		if quote != '"' && quote != '\'' {
+			return nil, 0, errors.New("it holds something other than strings")
+		}
+		j := i + 1
+		for j < len(data) && data[j] != quote && data[j] != '\n' {
+			if quote == '"' && data[j] == '\\' {
+				j++
+			}
+			j++
+		}
+		if j >= len(data) || data[j] != quote {
+			return nil, 0, errors.New("a string doesn't end")
+		}
+		module := data[i+1 : j]
+		if quote == '"' {
+			var err error
+			if module, err = strconv.Unquote(data[i : j+1]); err != nil {
+				return nil, 0, fmt.Errorf("can't read %s", data[i:j+1])
+			}
+		}
+		modules = append(modules, module)
+		i = j + 1
+		skip(true)
+		switch {
+		case i < len(data) && data[i] == ',':
+			i++
+		case i >= len(data) || data[i] != ']':
+			return nil, 0, errors.New("its strings aren't separated by commas")
+		}
+	}
+	skip(false)
+	if i < len(data) && data[i] == '#' {
+		for i < len(data) && data[i] != '\n' {
+			i++
+		}
+	}
+	switch {
+	case i == len(data):
+		return modules, i, nil
+	case data[i] == '\n':
+		return modules, i + 1, nil
+	}
+	return nil, 0, errors.New("something follows the array on its line")
+}
+
+// Version returns mise's version, such as 2026.12.4.
+func (m Mise) Version(ctx context.Context) (string, error) {
+	out, err := command.OutputIn(ctx, m.Dir, m.Path, "version")
+	if err != nil {
+		return "", err
+	}
+	for _, field := range strings.Fields(out) {
+		if field[0] >= '0' && field[0] <= '9' {
+			return field, nil
+		}
+	}
+	return "", fmt.Errorf("mise version printed no version: %q", out)
+}
+
+// SelfUpdate updates mise to its latest release.
+func (m Mise) SelfUpdate(ctx context.Context) error {
+	return m.Run(ctx, m.Path, "self-update", "--yes")
+}
+
+// Older reports whether mise version a is older than b, comparing their
+// dot-separated numbers.
+func Older(a, b string) bool {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := range max(len(as), len(bs)) {
+		var x, y int
+		if i < len(as) {
+			x, _ = strconv.Atoi(as[i])
+		}
+		if i < len(bs) {
+			y, _ = strconv.Atoi(bs[i])
+		}
+		if x != y {
+			return x < y
+		}
+	}
+	return false
+}
+
+// Uninstall removes every installed version of a tool.
+func (m Mise) Uninstall(ctx context.Context, tool string) error {
+	return m.Run(ctx, m.Path, "uninstall", "--all", tool)
 }
 
 // Adopted reports whether the dotfiles are adopted. Adoption records the

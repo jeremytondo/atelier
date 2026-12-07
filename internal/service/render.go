@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/template"
@@ -28,10 +29,10 @@ RestartSec=2
 WantedBy=default.target
 `))
 
-// The plist's comment can't hold "--", which marker doesn't.
+// The plist's comment can't hold "--", which no note does.
 var launchdPlist = template.Must(template.New("plist").Funcs(template.FuncMap{"xml": xmlEscape}).Parse(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- ` + marker + ` -->
+<!-- {{.Note}} -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
@@ -42,13 +43,11 @@ var launchdPlist = template.Must(template.New("plist").Funcs(template.FuncMap{"x
 		<string>{{xml .}}</string>
 {{- end}}
 	</array>
-{{- if .Path}}
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
 		<string>{{xml .Path}}</string>
 	</dict>
-{{- end}}
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
@@ -70,7 +69,7 @@ func (m *Manager) Render() ([]byte, error) {
 	// Only what the platform's definition holds is checked.
 	emitted := args
 	if m.Platform == MacOS {
-		emitted = append(slices.Clone(args), m.Path, m.LogPath())
+		emitted = append(slices.Clone(args), m.Home)
 	}
 	for _, arg := range emitted {
 		if strings.ContainsAny(arg, "\x00\n\r") {
@@ -87,10 +86,7 @@ func (m *Manager) Render() ([]byte, error) {
 		}
 		err = systemdUnit.Execute(&buf, struct{ ExecStart string }{strings.Join(quoted, " ")})
 	case MacOS:
-		err = launchdPlist.Execute(&buf, struct {
-			Label, Path, Log string
-			Args             []string
-		}{Label, m.Path, m.LogPath(), args})
+		return renderPlist(marker, Label, launchdPath(m.Home), m.LogPath(), args)
 	default:
 		err = unsupported(m.Platform)
 	}
@@ -98,6 +94,29 @@ func (m *Manager) Render() ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// launchdPath is $PATH for the LaunchAgents install writes: launchd's own
+// is too bare to find the user's tools. It's fixed, rather than the
+// installing shell's, so installing again from another shell leaves the
+// definition, and the running server, as they are.
+func launchdPath(home string) string {
+	return strings.Join([]string{
+		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".local", "share", "mise", "shims"),
+		"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+	}, ":")
+}
+
+// renderPlist renders a LaunchAgent's plist, headed by note, that runs
+// args, with PATH set to path, and logs to log.
+func renderPlist(note, label, path, log string, args []string) ([]byte, error) {
+	var buf bytes.Buffer
+	err := launchdPlist.Execute(&buf, struct {
+		Note, Label, Path, Log string
+		Args                   []string
+	}{note, label, path, log, args})
+	return buf.Bytes(), err
 }
 
 // args is the server's command line. It names both sockets, so the server

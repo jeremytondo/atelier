@@ -1,0 +1,120 @@
+import Client
+import Foundation
+import MacOS
+import Testing
+
+@testable import AtelierKit
+
+/// The Atelier server the installed app runs from a LaunchAgent it carries:
+/// loaded when the app opens, never beside the agent an earlier install
+/// wrote, and reloaded once when it is another build.
+@Suite struct ServerAgentTests {
+  private let core = "v0.3.0-dev.42"
+
+  /// An installed app that carries the agent, which macOS has as `status`.
+  private func installedMac(_ status: LoginItemStatus = .notRegistered, loaded: Bool = false)
+    -> FakeMac
+  {
+    let mac = FakeMac()
+    mac.change {
+      $0.isInstalled = true
+      $0.serverAgentStatus = status
+      $0.isServerAgentLoaded = loaded
+    }
+    return mac
+  }
+
+  @Test func anInstalledAppHasItsServerLoaded() async {
+    let mac = installedMac()
+    let agent = ServerAgent(mac: mac, core: core)
+    await agent.begin()
+    #expect(mac.requests == ["reload server agent"])
+    #expect(agent.status()?.kind == .enabled)
+    #expect(agent.status()?.needsAttention == false)
+  }
+
+  @Test func aLoadedAgentIsLeftBeAndOneLaunchdLostIsReloaded() async {
+    let running = installedMac(.enabled, loaded: true)
+    await ServerAgent(mac: running, core: core).begin()
+    #expect(running.requests.isEmpty)
+    // As after Homebrew took it out of launchd for an upgrade.
+    let lost = installedMac(.enabled)
+    #expect(ServerAgent(mac: lost, core: core).status()?.kind == .notLoaded)
+    await ServerAgent(mac: lost, core: core).begin()
+    #expect(lost.requests == ["reload server agent"])
+    #expect(lost.isServerAgentLoaded)
+  }
+
+  @Test func anAgentSwitchedOffInLoginItemsStaysOff() async {
+    let mac = installedMac(.requiresApproval)
+    let agent = ServerAgent(mac: mac, core: core)
+    await agent.begin()
+    #expect(await agent.connected(version: "v0.0.1") == false)
+    #expect(mac.requests.isEmpty)
+    let status = agent.status()
+    #expect(status?.kind == .requiresApproval)
+    #expect(status?.needsAttention == true)
+    #expect(status?.advice?.contains("Login Items") == true)
+  }
+
+  @Test func nothingIsAskedBesideTheAgentAnEarlierInstallWrote() async {
+    // Whatever launchd has under the label may be that agent's server.
+    let mac = installedMac(.notRegistered, loaded: true)
+    mac.change { $0.hasInstalledServerAgent = true }
+    let agent = ServerAgent(mac: mac, core: core)
+    await agent.begin()
+    #expect(await agent.connected(version: "v0.0.1") == false)
+    #expect(mac.requests.isEmpty)
+    let status = agent.status()
+    #expect(status?.kind == .blockedByInstalledAgent)
+    #expect(status?.needsAttention == true)
+    #expect(status?.advice?.hasPrefix("Run atelier server install, which removes it") == true)
+  }
+
+  @Test func aBuildThatCarriesNoServerOrIsNotInstalledAsksNothing() async {
+    let development = FakeMac()
+    development.change { $0.isInstalled = true }
+    let none = ServerAgent(mac: development, core: "")
+    await none.begin()
+    #expect(await none.connected(version: "v0.0.1") == false)
+    #expect(none.status() == nil)
+    let elsewhere = FakeMac()
+    elsewhere.change { $0.serverAgentStatus = .notRegistered }
+    await ServerAgent(mac: elsewhere, core: core).begin()
+    #expect(development.requests.isEmpty)
+    #expect(elsewhere.requests.isEmpty)
+  }
+
+  @Test func aRefusalIsReportedUntilLaunchdHasTheAgent() async {
+    let mac = installedMac()
+    mac.change { $0.serverAgentRefusal = "Operation not permitted" }
+    let agent = ServerAgent(mac: mac, core: core)
+    await agent.begin()
+    #expect(agent.status()?.kind == .notRegistered)
+    #expect(agent.status()?.summary.contains("Operation not permitted") == true)
+    mac.change {
+      $0.serverAgentStatus = .enabled
+      $0.isServerAgentLoaded = true
+    }
+    #expect(agent.status()?.kind == .enabled)
+    #expect(agent.status()?.failure == nil)
+  }
+
+  @Test func aServerOfAnotherBuildIsReloadedOnce() async {
+    let mac = installedMac(.enabled, loaded: true)
+    let agent = ServerAgent(mac: mac, core: core)
+    #expect(await agent.connected(version: core) == false)
+    // A stable release of the same version is another build.
+    #expect(await agent.connected(version: "v0.3.0") == true)
+    #expect(await agent.connected(version: "v0.0.1-dev.1") == false)
+    #expect(mac.requests == ["reload server agent"])
+  }
+
+  @Test func theReportCarriesTheServerAgent() async throws {
+    let mac = installedMac(.requiresApproval)
+    let reply = await Atelier(mac).reply(to: Request(name: "doctor"))
+    let report = try JSONDecoder().decode(AppReport.self, from: Data(reply.output.utf8))
+    #expect(report.server?.status == "requiresApproval")
+    #expect(report.server?.needsAttention == true)
+  }
+}

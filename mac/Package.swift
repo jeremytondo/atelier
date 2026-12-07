@@ -29,7 +29,7 @@ let package = Package(
       ],
       // The one copy of mac.*'s registration, which the Go server's tests read too.
       resources: [.copy("Provider/provider-register.json")]),
-    .target(name: "MacOS", dependencies: ["DesktopBridge"]),
+    .target(name: "MacOS", dependencies: ["DesktopBridge", "Client"]),
     .target(name: "DesktopBridge"),
     .target(name: "Client"),
     .target(name: "ServerLink"),

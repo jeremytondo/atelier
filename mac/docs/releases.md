@@ -17,7 +17,7 @@ Install by full name the first time, which also adds the tap:
 brew install --cask jeremytondo/tap/atelier        # or jeremytondo/tap/atelier@dev
 ```
 
-After that the short names do: `brew upgrade --cask atelier`, `brew uninstall --cask atelier@dev`. Desktop Macs using the cask get `atelier` from Homebrew rather than mise (so there is only one `atelier` on `PATH`). After installing or upgrading, run `atelier-mac doctor`; it checks that the command, the installed app, and the running app are the same build. Open Atelier once before using `atelier-mac`; until you confirm the app's first launch, macOS holds the command too.
+After that the short names do: `brew upgrade --cask atelier`, `brew uninstall --cask atelier@dev`. Desktop Macs using the cask get `atelier` from the app rather than from mise's `github:` backend (so there is only one `atelier` on `PATH`). After installing or upgrading, run `atelier-mac doctor`; it checks that the command, the installed app, and the running app are the same build. Open Atelier once before using `atelier-mac`; until you confirm the app's first launch, macOS holds the command too.
 
 An installation from a release of `jeremytondo/atelier-next` upgrades like any other: the cask names the same app, and only where it downloads from has changed.
 
@@ -31,6 +31,34 @@ brew install --cask jeremytondo/tap/atelier@dev
 Installing, upgrading, switching, and uninstalling all leave `~/.config/atelier/` and the window lists alone. `brew uninstall --zap` removes the window lists and the record of the first launch, and never the configuration.
 
 On an upgrade Homebrew quits a running Atelier, which finishes any command in progress first, and opens the new one afterwards; an Atelier that was closed stays closed. Homebrew's quit needs permission to control Atelier, and says so when it lacks it. The old app then keeps running beside the new command: `atelier-mac doctor` reports the older build still running, and `atelier-mac restart` replaces it with the installed one. The cask cannot do that for you, since Homebrew runs a cask's steps without the network, which counts Atelier's socket.
+
+### The server inside the app
+
+The app runs this Mac's Atelier server from inside itself; [operations](../../docs/operations.md#on-a-mac-with-atelierapp) covers how, and how an upgrade replaces it. `atelier-mac restart` returns before the server is back, so wait a few seconds before `atelier-mac doctor`. To take Atelier's Serve mapping away too, run `atelier server uninstall` before `brew uninstall`, while the command is still there.
+
+### With mise
+
+mise's `brew-cask:` backend installs the same casks without Homebrew. This is how the owner's desktop Macs get Atelier: the dotfiles' desktop module lists the cask, and `atelier setup` then removes its own bootstrap copy of `atelier`, so only the app's is on `PATH` (see [Setting up a machine](../../docs/operations.md#setting-up-a-machine)):
+
+```toml
+[bootstrap.packages]
+"brew-cask:jeremytondo/tap/atelier@dev" = "latest"   # or jeremytondo/tap/atelier
+```
+
+It checks the download, installs the app and links both commands as Homebrew does, but it skips the cask's `uninstall` stanza, `caveats` and `conflicts_with`. So an upgrade leaves the old app and server running until `atelier-mac restart`, after which the new app reloads the server. `mise prune` won't remove the cask. Name one channel only, since both install `/Applications/Atelier.app`. To read the tap's cask, mise needs Ruby 3, which `apply` installs and `--dry-run` doesn't. This was read from mise's source (`v2026.12.4`), not tried.
+
+### Checking a release on a Mac
+
+Nothing here can be tested off a Mac, so check a release that changes how Atelier is installed by hand, on the development channel:
+
+1. **Dry runs.** `brew install --cask --dry-run jeremytondo/tap/atelier@dev` and `mise bootstrap packages apply --dry-run` name the new version and change nothing.
+2. **Install.** Install with Homebrew and open Atelier. `codesign --verify --deep --strict` and `spctl -a -vv` pass on `/Applications/Atelier.app`. Login Items lists Atelier, `launchctl print gui/$UID/dev.atelier.server` is running with its `path` inside the app, and `~/Library/Logs/Atelier/server.log` grows.
+3. **Serve.** `atelier server install` writes nothing to `~/Library/LaunchAgents` and serves `:8443`, a peer reaches the Mac with `atelier -H <mac> status`, and `atelier-mac doctor` passes.
+4. **An earlier install.** With a plist from `atelier server install` on a Mac without the app, install the app: it registers nothing, and doctor names the plist. `atelier server install` then `atelier-mac restart` leave the server running from the app.
+5. **Upgrade with Homebrew while running.** `brew upgrade --cask atelier@dev`: it asks for no password, Atelier reopens, and the server is the new build. The Accessibility permission held.
+6. **Upgrade with mise while running.** `mise bootstrap packages apply`, then `atelier-mac restart`. A few seconds later doctor passes, and the Accessibility permission held.
+7. **Login Items.** Switching Atelier off there stops the server, and Setup and doctor say so.
+8. **Uninstall.** `atelier server uninstall`, then `brew uninstall --cask atelier@dev`: launchd has no `dev.atelier.server`, `tailscale serve status` has no `:8443`, and Login Items no longer lists Atelier.
 
 ## Releasing
 

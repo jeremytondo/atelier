@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -34,19 +33,6 @@ func TestVersion(t *testing.T) {
 				t.Errorf("version printed %q, want %q", got, tt.want)
 			}
 		})
-	}
-}
-
-func TestSetupNeedsDotfilesWithoutTerminal(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	var stdout, stderr strings.Builder
-	err := run(context.Background(), []string{"setup", "--token-stdin"}, strings.NewReader("gho_secret\n"), &stdout, &stderr)
-	var exit exitError
-	if !errors.As(err, &exit) || exit.code != 2 {
-		t.Fatalf("setup = %v, want exit status 2", err)
-	}
-	if got := stderr.String(); got != "atelier setup: name the dotfiles repository with --dotfiles OWNER/REPO\n" {
-		t.Errorf("stderr = %q", got)
 	}
 }
 

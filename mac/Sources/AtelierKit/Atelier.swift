@@ -16,6 +16,8 @@ public struct Atelier: Sendable {
   public let holds: Holds
   public let permissions: Permissions
   public let login: Login
+  /// The Atelier server this app runs from inside itself.
+  public let serverAgent: ServerAgent
   public let config: Config
   public let quickApps: QuickApps
   public let leader: Leader
@@ -44,6 +46,7 @@ public struct Atelier: Sendable {
     desktops = Desktops(workspace: workspace)
     permissions = Permissions(mac: mac)
     login = Login(mac: mac, stateFolder: stateFolder)
+    serverAgent = ServerAgent(mac: mac)
     config = Config(store: store, installation: Task { await store.start() })
     notices = Notices()
     quickApps = QuickApps(workspace: workspace, config: store)
@@ -93,8 +96,11 @@ public struct Atelier: Sendable {
       // and must find it still running, so closing is taken back.
       if delivered { mac.terminate() } else { Task { await atelier.runner.reopen() } }
     }
-    // Only the one running Atelier has a first launch.
+    // Only the one running Atelier has a first launch, and runs the server.
     atelier.login.begin()
+    // It waits on macOS and launchd, which app launch must not.
+    let serverAgent = atelier.serverAgent
+    Task.detached { await serverAgent.begin() }
     // And only it offers mac.* to the Atelier server, for as long as it runs.
     // The server forgets the namespace and the fleet subscription when a
     // connection ends, so each one registers and subscribes again.
@@ -106,6 +112,15 @@ public struct Atelier: Sendable {
     link.start { method, params in
       await provider.answer(method, params)
     } onConnect: { link in
+      // A server of another build than the one this app carries, as after an
+      // upgrade that left it running, is reloaded from the app; the
+      // connection ends here, and the next is to the new server.
+      if let status = try? await link.call("server.status"),
+        case .string(let version)? = status["atelier_version"],
+        await atelier.serverAgent.connected(version: version)
+      {
+        throw RPCError(.unavailable, "The Atelier server is reloading as this app's build.")
+      }
       do throws(RPCError) {
         _ = try await link.call("provider.register", params: MacProvider.registration)
       } catch {
