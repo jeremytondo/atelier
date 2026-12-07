@@ -28,10 +28,10 @@ RestartSec=2
 WantedBy=default.target
 `))
 
-// The plist's comment can't hold "--", which marker doesn't.
+// The plist's comment can't hold "--", which no note does.
 var launchdPlist = template.Must(template.New("plist").Funcs(template.FuncMap{"xml": xmlEscape}).Parse(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- ` + marker + ` -->
+<!-- {{.Note}} -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
@@ -87,10 +87,7 @@ func (m *Manager) Render() ([]byte, error) {
 		}
 		err = systemdUnit.Execute(&buf, struct{ ExecStart string }{strings.Join(quoted, " ")})
 	case MacOS:
-		err = launchdPlist.Execute(&buf, struct {
-			Label, Path, Log string
-			Args             []string
-		}{Label, m.Path, m.LogPath(), args})
+		return renderPlist(marker, Label, m.Path, m.LogPath(), args)
 	default:
 		err = unsupported(m.Platform)
 	}
@@ -98,6 +95,17 @@ func (m *Manager) Render() ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// renderPlist renders a LaunchAgent's plist, headed by note, that runs
+// args, with PATH set to path unless it's empty, and logs to log.
+func renderPlist(note, label, path, log string, args []string) ([]byte, error) {
+	var buf bytes.Buffer
+	err := launchdPlist.Execute(&buf, struct {
+		Note, Label, Path, Log string
+		Args                   []string
+	}{note, label, path, log, args})
+	return buf.Bytes(), err
 }
 
 // args is the server's command line. It names both sockets, so the server

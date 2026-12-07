@@ -63,7 +63,7 @@ so nothing is left to do by hand afterwards:
   workstation  a headless machine: every Atelier OS machine, and a Mac with
                --role workstation, such as a Mac mini. The workstation module
                installs atelier, Rex and T3 Code, and setup runs the Atelier
-               server as a service, and on Linux, Rex's too.
+               server and Rex's as services.
 
 On Atelier OS, the atelier-setup bootstrap installs mise, gh and atelier, then
 runs this. On a Mac, Atelier's installer does the same:
@@ -72,16 +72,17 @@ runs this. On a Mac, Atelier's installer does the same:
   curl -fsSL .../install.sh | sh -s -- --role workstation   # a headless Mac
 
 Before the dotfiles: a Mac installs Apple's Command Line Tools, for git; then
-setup logs in to GitHub; Linux adds the GitHub account's SSH keys, when it has
-none, and on bare metal joins the tailnet; setup makes the owner Tailscale's
-operator; Linux turns on linger and sets zsh as the login shell; and setup
-writes the role to ~/.config/mise/miserc.local.toml. Then it adopts the
-dotfiles, jeremytondo/dotfiles. Then it wires what they installed: on a
-desktop, it removes its own bootstrap copy of atelier, so only Atelier.app's
-is on PATH; it runs the Atelier server as a service on a workstation, and
-Rex's on Linux; and it points Tailscale Serve's :8443 at Atelier's server and,
-on Linux, :7297 at Rex's. Last, it checks the services, as atelier doctor
-does.
+setup logs in to GitHub and writes the role to
+~/.config/mise/miserc.local.toml; Linux adds the GitHub account's SSH keys,
+when it has none, and on bare metal joins the tailnet; setup makes the owner
+Tailscale's operator; and Linux turns on linger and sets zsh as the login
+shell. Then it adopts the dotfiles, jeremytondo/dotfiles. Then it wires what
+they installed: on a desktop, it removes its own bootstrap copy of atelier
+once Atelier.app's is on PATH, and points Tailscale Serve's :8443 at the
+server the app runs; on a workstation, it runs the Atelier server and Rex's
+as services, with Serve's :8443 and :7297. It restarts a server only when
+its service changed or isn't running. Last, it checks the services, as
+atelier doctor does.
 
 With --token-stdin, setup logs in with the token and asks nothing:
 

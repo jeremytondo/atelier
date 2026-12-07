@@ -8,7 +8,7 @@ Every machine runs `atelier server` as a service for its user, and exposes its `
 atelier server install
 ```
 
-`atelier setup` does this, and everything in [Prerequisites](#prerequisites), on every machine it sets up: on a workstation it installs the service from the workstation module's `atelier`, and on a desktop Mac it points Serve at the server `Atelier.app` runs. Run `install` by hand only on a machine setup didn't set up.
+`atelier setup` does this, and everything in [Prerequisites](#prerequisites), on every machine it sets up: on a workstation it installs the service from the workstation module's `atelier`, and on a desktop Mac it points Serve at the server `Atelier.app` runs. Setup restarts the server only when its definition changed or it isn't running, so running setup again doesn't cut short what the server is doing; after `mise upgrade`, `atelier service restart atelier` starts the new build. Run `install` by hand only on a machine setup didn't set up, or to restart the server with its definition rewritten: `install` always restarts it.
 
 `install` writes the service definition, starts the server now and at every login, and then points Tailscale Serve at `serve.sock`:
 
@@ -73,7 +73,7 @@ The app's agent and the one `install` writes have the same label, `dev.atelier.s
 | `atelier server start` / `stop` | Starts or stops the installed service. A stopped service starts again at the next login. On a Mac with Atelier.app they start and stop the server the app's agent runs. |
 | `atelier server logs [-n LINES] [-f]` | `journalctl --user -u atelier.service` on Linux; tails `server.log` on macOS, which the app's agent writes too. |
 | `atelier server uninstall [--no-serve]` | Turns off Serve's `:8443` if it points at this server's `serve.sock`, stops and disables the service, and removes the definition it installed. Logs are kept. `--no-serve` leaves Tailscale alone. When Tailscale isn't running or logged in, `:8443` isn't served, so uninstall notes that and carries on; check `tailscale serve status` once it's back. If Tailscale refuses, turn the mapping off as root: `sudo tailscale serve --https=8443 off`. On a Mac with Atelier.app it never touches the app's agent. |
-| `atelier doctor [--json]` | Checks the machine as a whole, and changes nothing: one `atelier` on `PATH` (on a desktop Mac, only `Atelier.app`'s, with no mise copy beside it), the service and `:8443`, and Rex and T3 Code; on a Linux workstation also Tailscale's operator, `rex.service` and `:7297`. Exits 1 when something needs fixing; `atelier setup` fixes most of it. See [Rex and T3 Code alongside Atelier](#rex-and-t3-code-alongside-atelier). |
+| `atelier doctor [--json]` | Checks the machine as a whole, and changes nothing: one `atelier` on `PATH` (on a desktop Mac, only `Atelier.app`'s, with no mise copy beside it), the service and `:8443`, and Rex and T3 Code; on a workstation also Rex's service and `:7297`, and on Linux Tailscale's operator. Exits 1 when something needs fixing; `atelier setup` fixes most of it. See [Rex and T3 Code alongside Atelier](#rex-and-t3-code-alongside-atelier). |
 | `atelier server run [--log]` | Runs the server in the foreground, as the service does. `--log` appends everything it writes, a crash included, to `~/Library/Logs/Atelier/server.log`, or says why it can't and keeps to stderr. |
 
 These commands manage the machine they run on, so `-H` doesn't apply. `start`, `stop` and `logs` don't need the socket paths, so they work even without `$XDG_RUNTIME_DIR`. Errors follow the CLI's exit codes: `refused` (5) for a Tailscale permission problem or a definition atelier didn't write, `not_found` (3) when the service isn't installed, and `unavailable` (7) when systemd, launchd or Tailscale can't be reached.
@@ -117,7 +117,7 @@ Only these services can be named; any other name fails with `not_found` (3) and 
 | Name | Linux (systemd user unit) | macOS (launchd label, `gui/<uid>`) | Log |
 | -- | -- | -- | -- |
 | `atelier` | `atelier.service` | `dev.atelier.server` | The journal on Linux; `~/Library/Logs/Atelier/server.log` on macOS. |
-| `rex` | `rex.service`, which `atelier setup` installs on a workstation | none: unsupported | The journal. |
+| `rex` | `rex.service`, which `atelier setup` installs on a workstation | `dev.atelier.rex`, which `atelier setup` installs on a headless Mac; a desktop Mac's `Rex.app` runs its own server, which isn't managed | The journal on Linux; `~/Library/Logs/Atelier/rex.log` on macOS. |
 | `t3` | `t3code.service` | `com.t3tools.t3code.service` | `$T3CODE_HOME/userdata/logs/boot-service.log` (`~/.t3` unless `$T3CODE_HOME` is absolute); on Linux, the journal until that file exists. |
 
 The methods need the `systemd` capability on Linux (systemd's user manager answers) or `launchd` on macOS (`launchctl` reads the user's `gui` domain), checked every 30 seconds. `systemctl` and `journalctl` run from `/usr/bin` or `/bin`, `launchctl` from `/bin` and `tail` from `/usr/bin` or `/bin`, never from `PATH`. `service.list` reads within 15 seconds.
@@ -134,7 +134,19 @@ atelier service logs t3 -n 50 -f     # cancels the op when interrupted
 
 Rex and T3 Code are released on their own schedules: Rex comes from mise (`http:rex` on a workstation) or `Rex.app` (on a desktop Mac), and T3 Code updates itself. The Atelier server never depends on either. Their capabilities are live only while they answer, and a Rex or T3 Code that's missing, stopped, or answers in a way Atelier doesn't read only takes `rex.*` or `t3.*` away. `atelier doctor` reports which, and so does `atelier setup` at its end: on a workstation, where both are expected, a missing or stopped one is a problem; on a desktop it's only noted; an incompatible one is a problem everywhere.
 
-On a Linux workstation, `atelier setup` owns Rex's service and its tailnet address together, since they share a socket: it writes `~/.config/systemd/user/rex.service`, which runs mise's `latest` Rex with `--extra-listen tailnet-serve://%t/rex-serve.sock`, and points Tailscale Serve's `:7297` at `/run/user/<uid>/rex-serve.sock`, as root. Running setup again replaces a unit that changed, and restarts Rex only then, since a restart starts the programs in its sessions over. `mise upgrade` installs a new Rex, but the server keeps the old one until `atelier service restart rex`. A headless Mac runs no Rex service yet: Rex's server has no LaunchAgent there, so setup leaves it out.
+On a workstation, `atelier setup` owns Rex's service and its tailnet address together, since they share a socket (`internal/service/rex.go` holds both):
+
+| | Linux | Headless Mac |
+| -- | -- | -- |
+| Service | systemd user unit `rex.service` | LaunchAgent `dev.atelier.rex`; Rex sets up no launchd service of its own |
+| Definition | `~/.config/systemd/user/rex.service` | `~/Library/LaunchAgents/dev.atelier.rex.plist` |
+| Runs | `~/.local/share/mise/installs/http-rex/latest/rex server run --extra-listen tailnet-serve://<socket>` | the same |
+| Socket | `/run/user/<uid>/rex-serve.sock` (`%t`) | `~/.local/state/atelier/rex-serve.sock` |
+| `:7297` | `sudo tailscale serve --bg --yes --https=7297 unix:<socket>` | the same, as the user, whom the Tailscale app lets change Serve |
+
+A Mac has no runtime directory, so its socket lives in setup's state directory: it stays put, unlike `$TMPDIR`, whose files macOS cleans away when they go unused for days; it's well inside a socket path's 104 bytes; and it has no space, which `~/Library/Application Support`, where Atelier's own sockets are, has and a `tailnet-serve://` URL can't hold. If the Tailscale app won't point `:7297` at it, as a sandboxed one may not, setup says so and carries on, and `atelier doctor` reports `:7297` until it's mapped.
+
+Running setup again replaces a definition that changed, and restarts Rex only then, since a restart starts the programs in its sessions over; otherwise it only makes sure Rex runs. `mise upgrade` installs a new Rex, but the server keeps the old one until `atelier service restart rex`.
 
 ### Rex (`rex.*`)
 

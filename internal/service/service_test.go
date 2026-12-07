@@ -1269,10 +1269,119 @@ func TestInstallRex(t *testing.T) {
 	if diff := cmp.Diff([][]string{{"systemctl", "--user", "enable", "--now", "rex.service"}}, runner.calls); diff != "" {
 		t.Errorf("calls again (-want +got):\n%s", diff)
 	}
+}
 
-	mac, _ := testManager(t, MacOS)
-	if _, err := mac.InstallRex(context.Background()); err == nil {
-		t.Error("InstallRex() on macOS succeeded")
+// TestInstallRexOnMacOS writes Rex's LaunchAgent on a headless Mac, and
+// loads it; again, it only makes sure launchd runs it.
+func TestInstallRexOnMacOS(t *testing.T) {
+	m, runner := testManager(t, MacOS)
+	const print = "launchctl print gui/501/dev.atelier.rex"
+	runner.reply(print, "", errors.New(`Could not find service "dev.atelier.rex" in domain for user gui: 501`))
+	plist := filepath.Join(m.Home, "Library", "LaunchAgents", "dev.atelier.rex.plist")
+	if m.RexUnitPath() != plist || m.RexUnit() != "dev.atelier.rex" {
+		t.Fatalf("RexUnitPath() = %q, RexUnit() = %q", m.RexUnitPath(), m.RexUnit())
+	}
+	socket := filepath.Join(m.Home, ".local", "state", "atelier", "rex-serve.sock")
+	if got := m.RexServeSocket(); got != socket {
+		t.Errorf("RexServeSocket() = %q, want %q", got, socket)
+	}
+
+	changed, err := m.InstallRex(context.Background())
+	if err != nil || !changed {
+		t.Fatalf("InstallRex() = %v, %v, want a change", changed, err)
+	}
+	data, err := os.ReadFile(plist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"<!-- Installed by `atelier setup`",
+		"<string>dev.atelier.rex</string>",
+		"<string>" + filepath.Join(m.Home, ".local", "share", "mise", "installs", "http-rex", "latest", "rex") + "</string>\n\t\t<string>server</string>\n\t\t<string>run</string>\n\t\t<string>--extra-listen</string>\n\t\t<string>tailnet-serve://" + socket + "</string>\n\t</array>",
+		"<string>" + filepath.Join(m.Home, "Library", "Logs", "Atelier", "rex.log") + "</string>",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("the plist doesn't hold %q:\n%s", want, data)
+		}
+	}
+	if strings.Contains(string(data), "EnvironmentVariables") {
+		t.Errorf("the plist sets an environment, which would change with setup's:\n%s", data)
+	}
+	// Rex makes its socket, in a directory that's there.
+	if info, err := os.Stat(filepath.Dir(socket)); err != nil || !info.IsDir() {
+		t.Errorf("the socket's directory: %v", err)
+	}
+	want := [][]string{
+		{"launchctl", "print", "gui/501/dev.atelier.rex"},
+		{"launchctl", "enable", "gui/501/dev.atelier.rex"},
+		{"launchctl", "bootstrap", "gui/501", plist},
+	}
+	if diff := cmp.Diff(want, runner.calls); diff != "" {
+		t.Errorf("calls (-want +got):\n%s", diff)
+	}
+
+	// Again, with the agent loaded: kickstart without -k starts it only if
+	// it isn't running.
+	runner.calls = nil
+	runner.reply(print, "gui/501/dev.atelier.rex = {\n\tstate = running\n}", nil)
+	if changed, err := m.InstallRex(context.Background()); err != nil || changed {
+		t.Fatalf("InstallRex() again = %v, %v, want no change", changed, err)
+	}
+	want = [][]string{
+		{"launchctl", "print", "gui/501/dev.atelier.rex"},
+		{"launchctl", "kickstart", "gui/501/dev.atelier.rex"},
+	}
+	if diff := cmp.Diff(want, runner.calls); diff != "" {
+		t.Errorf("calls again (-want +got):\n%s", diff)
+	}
+}
+
+// TestEnsure installs the server only when its definition changed or it
+// isn't running, unlike Install, which always restarts it.
+func TestEnsure(t *testing.T) {
+	for _, platform := range []Platform{Linux, MacOS} {
+		t.Run(string(platform), func(t *testing.T) {
+			m, runner := testManager(t, platform)
+			restart := []string{"systemctl", "--user", "restart", "atelier.service"}
+			state := strings.Join([]string{"systemctl", "--user", "show", "--timestamp=utc", "atelier.service", "--property=LoadState,ActiveState,SubState,UnitFileState,MainPID,ActiveEnterTimestamp"}, " ")
+			running := "LoadState=loaded\nActiveState=active\nSubState=running"
+			if platform == MacOS {
+				restart = []string{"launchctl", "bootstrap", "gui/501", m.UnitPath()}
+				state = printCall
+				running = "gui/501/dev.atelier.server = {\n\tstate = running\n\tpid = 4\n}"
+			}
+			if _, installed, err := m.Ensure(context.Background()); err != nil || !installed {
+				t.Fatalf("Ensure() = %v, %v, want an install", installed, err)
+			}
+			if !slices.ContainsFunc(runner.calls, func(c []string) bool { return slices.Equal(c, restart) }) {
+				t.Errorf("calls = %q, want %q", runner.calls, restart)
+			}
+
+			// Unchanged and running: left alone.
+			runner.reply(state, running, nil)
+			runner.calls = nil
+			if _, installed, err := m.Ensure(context.Background()); err != nil || installed {
+				t.Fatalf("Ensure() again = %v, %v, want nothing done", installed, err)
+			}
+			if diff := cmp.Diff([][]string{strings.Split(state, " ")}, runner.calls); diff != "" {
+				t.Errorf("calls again (-want +got):\n%s", diff)
+			}
+
+			// Changed: installed again.
+			m.Binary = "/opt/atelier/new/atelier"
+			if platform == MacOS {
+				// Running, until install unloads it.
+				runner.queue(state, reply{out: running}, reply{out: running})
+				runner.reply(state, "", notLoaded)
+			}
+			runner.calls = nil
+			if _, installed, err := m.Ensure(context.Background()); err != nil || !installed {
+				t.Fatalf("Ensure() after a change = %v, %v, want an install", installed, err)
+			}
+			if data, _ := os.ReadFile(m.UnitPath()); !strings.Contains(string(data), "/opt/atelier/new/atelier") {
+				t.Errorf("the definition wasn't replaced:\n%s", data)
+			}
+		})
 	}
 }
 

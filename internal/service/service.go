@@ -17,6 +17,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -260,6 +261,27 @@ func (m *Manager) Install(ctx context.Context, serve bool) (InstallResult, error
 	}
 	err = m.serve(ctx, &result)
 	return result, err
+}
+
+// Ensure is Install without Tailscale Serve, for atelier setup, which runs
+// it on every run. It leaves a running service alone when its definition
+// hasn't changed, so a run that changes nothing doesn't restart the server
+// and cut short what it's doing; Install, which a person runs, always
+// restarts it. It reports whether it installed.
+func (m *Manager) Ensure(ctx context.Context) (InstallResult, bool, error) {
+	if !m.AppRunsServer() {
+		content, err := m.Render()
+		if err != nil {
+			return InstallResult{}, false, err
+		}
+		if current, err := os.ReadFile(m.UnitPath()); err == nil && bytes.Equal(current, content) {
+			if state, err := m.Controller().State(ctx); err == nil && (state.State == "active" || state.State == "running") {
+				return InstallResult{Platform: m.Platform, Manager: m.ServiceManager(), Unit: m.Unit(), UnitPath: m.UnitPath(), Command: m.args()}, false, nil
+			}
+		}
+	}
+	result, err := m.Install(ctx, false)
+	return result, true, err
 }
 
 // serveFree refuses when :8443 already proxies something other than

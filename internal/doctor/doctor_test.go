@@ -245,6 +245,47 @@ func TestRunOnADesktop(t *testing.T) {
 	}
 }
 
+// TestRunOnAHeadlessMac checks Rex's LaunchAgent and Serve's :7297, which
+// a sandboxed Tailscale app may have refused setup.
+func TestRunOnAHeadlessMac(t *testing.T) {
+	home := t.TempDir()
+	runner := fakeRunner{replies: map[string]string{
+		"launchctl print gui/501/dev.atelier.server": "gui/501/dev.atelier.server = {\n\tstate = running\n\tpid = 42\n}",
+		"launchctl print gui/501/dev.atelier.rex":    "gui/501/dev.atelier.rex = {\n\tstate = running\n\tpid = 43\n}",
+	}}
+	serveSock := filepath.Join(home, "serve.sock")
+	runner.replies["tailscale serve status --json"] = `{"TCP":{"8443":{"HTTPS":true}},"Web":{"mac.tailnet.ts.net:8443":{"Handlers":{"/":{"Proxy":"unix:` + serveSock + `"}}}}}`
+	m, err := service.New(service.Config{
+		Platform: service.MacOS, Home: home, UID: 501, AppPath: filepath.Join(home, "Atelier.app"),
+		Socket: filepath.Join(home, "server.sock"), ServeSocket: serveSock,
+		Runner: runner, Ping: func(context.Context, string) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, m.UnitPath(), "<!-- Installed by `atelier server install`; `atelier server uninstall` removes it. -->\n")
+	cfg := Config{
+		Role: setup.Workstation, User: "tester", Home: home, Service: m,
+		Rex: func(context.Context) (rex.Version, error) {
+			return rex.Version{RexVersion: "0.1.0", APIRevision: 27}, nil
+		},
+		T3: func(context.Context) (t3.Environment, error) { return t3.Environment{ServerVersion: "0.9.0"}, nil },
+		Operator: func(context.Context) (string, error) {
+			t.Error("doctor asked a Mac for Tailscale's operator")
+			return "", nil
+		},
+	}
+
+	checks := byName(Run(context.Background(), cfg))
+	want := "dev.atelier.rex running; Tailscale Serve doesn't serve :7297; `atelier setup` sets it up"
+	if got := checks["rex service"]; got.OK || got.Detail != want {
+		t.Errorf("rex service = %+v, want a problem: %q", got, want)
+	}
+	if got := checks["atelier service"]; !got.OK {
+		t.Errorf("atelier service = %+v", got)
+	}
+}
+
 // TestRunOffTheTailnet doesn't blame the services for Serve when Tailscale
 // can't be asked, as on a VM off the tailnet.
 func TestRunOffTheTailnet(t *testing.T) {

@@ -63,8 +63,9 @@ func newDoctorCmd(g *globalFlags) *cobra.Command {
   tailscale operator  on a Linux workstation, the owner is Tailscale's
                       operator, so t3 pair --tailscale needs no sudo
   rex                 a Rex server answers, and speaks what Atelier reads
-  rex service         on a Linux workstation, rex.service runs, and Serve's
-                      :7297 points at its socket
+  rex service         on a workstation, Rex's service (rex.service, or
+                      dev.atelier.rex on a Mac) runs, and Serve's :7297
+                      points at its socket
   t3                  a T3 Code server answers, and describes itself as
                       Atelier expects
 

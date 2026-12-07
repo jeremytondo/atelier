@@ -9,20 +9,26 @@
 // brew-cask:, and the configs. Setup owns what needs root, the machine's
 // identity, or a socket and a port kept in step: Tailscale and its operator,
 // linger, SSH keys, the Command Line Tools, the machine's role, the Atelier
-// service, and on Linux, Rex's service and both their Tailscale Serve
+// service, and on a workstation, Rex's service, and their Tailscale Serve
 // mappings.
 //
-// It runs in three phases. Before the dotfiles arrive, it readies the
-// machine and writes its role, so the first bootstrap applies the role's
-// module. Then it adopts the dotfiles. Then it wires what they installed:
+// It runs in three phases. Before the dotfiles arrive, it writes the
+// machine's role, right after logging in to GitHub, so the first bootstrap
+// applies the role's module, and readies the machine. Then it adopts the
+// dotfiles. Then it wires what they installed:
 //
 //   - desktop, a Mac used at its screen: Atelier.app, which the desktop
 //     module installs, runs the server, so setup removes its own bootstrap
 //     copy of atelier, so only the app's is on PATH, and points Tailscale
 //     Serve's :8443 at the app's server.
 //   - workstation, a headless Linux machine or Mac: setup runs the
-//     workstation module's atelier as a service, with Serve's :8443, and on
-//     Linux, Rex's server as rex.service, with Serve's :7297.
+//     workstation module's atelier as a service, with Serve's :8443, and
+//     Rex's server as a service too, rex.service or the dev.atelier.rex
+//     LaunchAgent, with Serve's :7297.
+//
+// Setup only restarts a service whose definition it changed, or that isn't
+// running, so running it again doesn't cut short what the servers are
+// doing.
 //
 // The atelier-setup bootstrap in the Linux image installs mise, gh and the
 // core, then hands off to this. On a Mac, the core's install.sh does the
@@ -211,7 +217,13 @@ func Run(ctx context.Context, opts Options, ui UI) error {
 	if opts.MacOS {
 		steps = append(steps, step{"Install the Command Line Tools", s.installCommandLineTools})
 	}
-	steps = append(steps, step{"Log in to GitHub", s.logIn})
+	// The role is written right after the login, before Tailscale and the
+	// rest, so a run that stops on the way still leaves the machine with
+	// its role, and a bootstrap by hand applies the role's module.
+	steps = append(steps,
+		step{"Log in to GitHub", s.logIn},
+		step{"Choose the " + role + " role", s.writeRole},
+	)
 	// A Mac is where SSH sessions start, not where they arrive.
 	if !opts.MacOS {
 		steps = append(steps, step{"Add SSH keys", s.addSSHKeys})
@@ -232,10 +244,7 @@ func Run(ctx context.Context, opts Options, ui UI) error {
 			step{"Set the login shell to " + filepath.Base(opts.Shell), s.setShell},
 		)
 	}
-	steps = append(steps,
-		step{"Choose the " + role + " role", s.writeRole},
-		step{"Adopt the dotfiles", s.adopt},
-	)
+	steps = append(steps, step{"Adopt the dotfiles", s.adopt})
 
 	// After them: wire what they installed.
 	if role == Desktop {
@@ -244,10 +253,10 @@ func Run(ctx context.Context, opts Options, ui UI) error {
 			step{"Put Atelier.app's server on the tailnet", s.serveApp},
 		)
 	} else {
-		steps = append(steps, step{"Install the Atelier server", s.installServer})
-		if !opts.MacOS {
-			steps = append(steps, step{"Run Rex's server", s.runRex})
-		}
+		steps = append(steps,
+			step{"Install the Atelier server", s.installServer},
+			step{"Run Rex's server", s.runRex},
+		)
 	}
 	if opts.Health != nil {
 		steps = append(steps, step{"Check the services", s.checkHealth})
@@ -575,6 +584,10 @@ func (s *setup) service() (*service.Manager, error) {
 // which brings its own. Only the app's is then left on PATH, and it's always
 // the same build as the app and the server it runs. The setup running now
 // keeps running from the removed copy.
+//
+// It only removes the copy once the app's atelier is on PATH, as
+// brew-cask: links it into /opt/homebrew/bin, so the machine is never left
+// without one. Otherwise the copy stays, and `atelier doctor` reports it.
 func (s *setup) removeBootstrapCore(ctx context.Context) error {
 	m, err := s.service()
 	if err != nil {
@@ -591,7 +604,45 @@ func (s *setup) removeBootstrapCore(ctx context.Context) error {
 		s.ui.Already("only Atelier.app's atelier is installed")
 		return nil
 	}
+	path, resolved := s.commandOutsideMise()
+	switch {
+	case path == "":
+		s.ui.Say("No atelier outside mise is on PATH, so the bootstrap copy stays; the desktop module's brew-cask: links Atelier.app's into /opt/homebrew/bin. Check `mise bootstrap packages status`, then run setup again. `atelier doctor` reports the copy until then.")
+		return nil
+	case !strings.HasPrefix(resolved, evalSymlinks(m.AppPath)+string(filepath.Separator)):
+		s.ui.Say(fmt.Sprintf("%s, the first atelier on PATH outside mise, is %s, not Atelier.app's, so the bootstrap copy stays. Remove that one, then run setup again. `atelier doctor` reports the copy until then.", path, resolved))
+		return nil
+	}
 	return s.mise.Uninstall(ctx, CoreTool)
+}
+
+// commandOutsideMise finds the first atelier on PATH that mise didn't
+// install, skipping mise's shims and installs, and where its links lead;
+// "" when there's none.
+func (s *setup) commandOutsideMise() (path, resolved string) {
+	misePrefix := filepath.Join(s.opts.Home, ".local", "share", "mise") + string(filepath.Separator)
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" || strings.HasPrefix(filepath.Clean(dir)+string(filepath.Separator), misePrefix) {
+			continue
+		}
+		path := filepath.Join(dir, "atelier")
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			continue
+		}
+		if info, err := os.Stat(resolved); err == nil && info.Mode().IsRegular() {
+			return path, resolved
+		}
+	}
+	return "", ""
+}
+
+// evalSymlinks is path with its links followed, or path when they can't be.
+func evalSymlinks(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
 }
 
 // serveApp points Tailscale Serve's :8443 at the server Atelier.app runs.
@@ -624,16 +675,25 @@ func (s *setup) installServer(ctx context.Context) error {
 	if _, err := os.Stat(m.Binary); err != nil {
 		return fmt.Errorf("the dotfiles' workstation module installs atelier (%s), but it isn't at %s; check `mise ls %s`, then run setup again", CoreTool, m.Binary, CoreTool)
 	}
-	if _, err := m.Install(ctx, false); err != nil {
+	_, installed, err := m.Ensure(ctx)
+	if err != nil {
 		return err
+	}
+	if !installed {
+		s.ui.Already(m.Unit() + " is installed and running")
 	}
 	return s.serve(ctx, m, service.ServePort, m.ServeSocket)
 }
 
 // runRex runs Rex's server, which the workstation module installs, as
-// rex.service, and points Tailscale Serve's :7297 at its socket, for the Rex
-// apps on other machines. Rex is released on its own schedule, so a machine
-// without it carries on without its server.
+// rex.service on Linux, or the dev.atelier.rex LaunchAgent on a Mac, and
+// points Tailscale Serve's :7297 at its socket, for the Rex apps on other
+// machines. Rex is released on its own schedule, so a machine without it
+// carries on without its server.
+//
+// A Mac's Tailscale app may be sandboxed away from a socket in its user's
+// home, so there a Serve mapping that fails is only reported, and `atelier
+// doctor` reports :7297 until it's made.
 func (s *setup) runRex(ctx context.Context) error {
 	m, err := s.service()
 	if err != nil {
@@ -648,9 +708,14 @@ func (s *setup) runRex(ctx context.Context) error {
 		return err
 	}
 	if !changed {
-		s.ui.Already(service.RexUnitName + " is installed")
+		s.ui.Already(m.RexUnit() + " is installed")
 	}
-	return s.serve(ctx, m, service.RexServePort, m.RexServeSocket())
+	err = s.serve(ctx, m, service.RexServePort, m.RexServeSocket())
+	if err != nil && s.opts.MacOS {
+		s.ui.Say(fmt.Sprintf("Tailscale Serve's :%s isn't pointed at Rex's socket, so the Rex apps on other machines can't reach this one: %v. A sandboxed Tailscale app may not reach %s. `atelier doctor` reports :%s until it's mapped.", service.RexServePort, err, m.RexServeSocket(), service.RexServePort))
+		return nil
+	}
+	return err
 }
 
 // serve points Tailscale Serve's HTTPS port at a socket, unless it already

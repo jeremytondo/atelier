@@ -116,7 +116,8 @@ also needs linger, so the server runs without a login session:
 loginctl enable-linger $USER
 
 Running install again updates the service, for example after moving the
-binary.`,
+binary, and always restarts the server; atelier setup restarts it only when
+the service changed.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			m, err := manager(true)

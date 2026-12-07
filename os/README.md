@@ -143,13 +143,13 @@ The image's `atelier-setup` is a short bootstrap. It installs what setup needs, 
 1. The bootstrap installs mise in the home directory with mise's official installer, so `mise self-update` works.
 2. It installs gh and the Atelier core through mise, without writing mise's global config. The dotfiles' entries for them then use these same installations.
 3. It hands off to `atelier setup`, which logs gh in to GitHub.
-4. If `~/.ssh/authorized_keys` has no keys, it adds the ones on the GitHub account. A machine from the installer starts with only a password, while VMs get keys from cloud-init.
-5. On bare metal, it joins the machine to the tailnet with `tailscale up --qr --operator=<user>`. VMs skip this step.
-6. When the machine is on the tailnet, it makes the owner Tailscale's operator, with `sudo tailscale set --operator=<user>`, naming the user rather than `$USER`, which sudo may make root. The operator changes Tailscale Serve without sudo, as `t3 pair --tailscale` does. A VM that joined some other way gets this too.
-7. It checks that the dotfiles repository exists.
-8. It turns on linger, so the user's services, Atelier's and Rex's among them, and the dotfile history watcher run without a login session.
-9. It sets the login shell to zsh.
-10. It writes the machine's role, `workstation`, since Atelier OS is headless. The role is a mise module: `~/.config/mise/miserc.local.toml` gets `env = ["workstation"]`, so mise also loads the dotfiles' `config.workstation.toml`. See [Roles](#roles).
+4. It writes the machine's role, `workstation`, since Atelier OS is headless, before anything else changes the machine, so a run that stops partway still leaves it with its role. The role is a mise module: `~/.config/mise/miserc.local.toml` gets `env = ["workstation"]`, so mise also loads the dotfiles' `config.workstation.toml`. See [Roles](#roles).
+5. If `~/.ssh/authorized_keys` has no keys, it adds the ones on the GitHub account. A machine from the installer starts with only a password, while VMs get keys from cloud-init.
+6. On bare metal, it joins the machine to the tailnet with `tailscale up --qr --operator=<user>`. VMs skip this step.
+7. When the machine is on the tailnet, it makes the owner Tailscale's operator, with `sudo tailscale set --operator=<user>`, naming the user rather than `$USER`, which sudo may make root. The operator changes Tailscale Serve without sudo, as `t3 pair --tailscale` does. A VM that joined some other way gets this too.
+8. It checks that the dotfiles repository exists.
+9. It turns on linger, so the user's services, Atelier's and Rex's among them, and the dotfile history watcher run without a login session.
+10. It sets the login shell to zsh.
 
 Then it adopts the dotfiles:
 
@@ -157,7 +157,7 @@ Then it adopts the dotfiles:
 
 Then it wires what they installed:
 
-12. It runs the core as `atelier.service`, as `atelier server install` does, from mise's `latest` link, so it follows `mise upgrade`; then it points Tailscale Serve's `:8443` at the server's `serve.sock`, so the Mac's `fleet.status` reaches it.
+12. It runs the core as `atelier.service`, as `atelier server install` does, from mise's `latest` link, so it follows `mise upgrade`. Unlike `atelier server install`, it restarts the server only when the unit changed or the server isn't running. Then it points Tailscale Serve's `:8443` at the server's `serve.sock`, so the Mac's `fleet.status` reaches it.
 13. It runs Rex's server as `rex.service`, a user unit setup writes, with `--extra-listen tailnet-serve://%t/rex-serve.sock`, and points Serve's `:7297` at that socket, with `sudo tailscale serve --bg --https=7297 unix:/run/user/<uid>/rex-serve.sock`. Both halves of that contract live in setup, so they never drift apart. The Rex app then connects to `https://<host>.<tailnet>.ts.net:7297`. If Rex isn't installed, setup carries on without it.
 14. It checks the services, as `atelier doctor` does: Atelier, Rex and T3 Code, which the dotfiles install and which updates itself.
 15. It records that setup is done, in `~/.local/state/atelier/setup-done`, and starts a zsh login shell.
@@ -180,7 +180,7 @@ gh auth token | ssh <vm> atelier-setup --token-stdin
 
 Setup never accepts a token as an argument or an environment variable, and never prints one. The token is stored only in gh's login file, `~/.config/gh/hosts.yml`.
 
-If setup fails or is interrupted, it names the step that failed and leaves you in a plain shell. It starts again at the next interactive login, and skips the steps that already finished. You can also run `atelier-setup`, or `atelier setup`, by hand at any time: on a machine that's set up, it puts back anything that drifted, such as Tailscale's operator or a Serve mapping, without restarting Rex. SSH commands, scp, sftp and remote editors never start it.
+If setup fails or is interrupted, it names the step that failed and leaves you in a plain shell. It starts again at the next interactive login, and skips the steps that already finished. You can also run `atelier-setup`, or `atelier setup`, by hand at any time: on a machine that's set up, it puts back anything that drifted, such as Tailscale's operator or a Serve mapping, without restarting the Atelier server or Rex. SSH commands, scp, sftp and remote editors never start it.
 
 ### Roles
 
@@ -188,7 +188,7 @@ A machine's role says how its owner uses it. Setup knows the roles, and the dotf
 
 | Role | Machine | Chosen by | Module installs | Setup wires |
 | -- | -- | -- | -- | -- |
-| `workstation` | Headless, reached over SSH or through apps such as T3 Code. Every Atelier OS machine, and a headless Mac. | Setup, on Linux; `atelier setup --role workstation` on a Mac | The core and Rex with mise; T3 Code and its service | The Atelier service and `:8443`; on Linux, `rex.service` and `:7297` |
+| `workstation` | Headless, reached over SSH or through apps such as T3 Code. Every Atelier OS machine, and a headless Mac. | Setup, on Linux; `atelier setup --role workstation` on a Mac | The core and Rex with mise; T3 Code and its service | The Atelier service and `:8443`; Rex's service, `rex.service` or a headless Mac's `dev.atelier.rex` LaunchAgent, and `:7297` |
 | `desktop` | A Mac used at its screen. | Setup, by default on a Mac | `Atelier.app` and `Rex.app` with mise's `brew-cask:`, without Homebrew | Removes setup's own copy of the core; `:8443` for the server `Atelier.app` runs |
 
 A machine keeps its role when setup runs again; `--role` changes it, keeping any other modules the file lists. What the old role set up stays until `mise bootstrap unapply <role>` removes it.

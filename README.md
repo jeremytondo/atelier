@@ -32,7 +32,7 @@ The Atelier core is the part of Atelier that holds its logic and connects the ot
 
 So far it does these things:
 
-- `atelier setup` sets up a machine for its owner as a `desktop` (a Mac used at its screen) or a `workstation` (every Atelier OS machine, and a headless Mac), adopts the owner's dotfiles, and wires the whole stack: Tailscale's operator, the Atelier service and its Tailscale Serve mapping, and on Linux, Rex's service and its mapping. On Atelier OS, the image's `atelier-setup` bootstrap installs the core and runs it on first login. See [Setting up a new machine](os/README.md#setting-up-a-new-machine). On a Mac, `install.sh` does the same. See [Setting up a Mac](#setting-up-a-mac).
+- `atelier setup` sets up a machine for its owner as a `desktop` (a Mac used at its screen) or a `workstation` (every Atelier OS machine, and a headless Mac), adopts the owner's dotfiles, and wires the whole stack: Tailscale's operator, the Atelier service and its Tailscale Serve mapping, and on a workstation, Rex's service and its mapping. On Atelier OS, the image's `atelier-setup` bootstrap installs the core and runs it on first login. See [Setting up a new machine](os/README.md#setting-up-a-new-machine). On a Mac, `install.sh` does the same. See [Setting up a Mac](#setting-up-a-mac).
 - `atelier doctor` checks how this machine's parts fit together: one `atelier` on `PATH`, the service and its Serve mapping, and Rex and T3 Code, which are released on their own schedules and may be missing, stopped or incompatible without ever stopping the server.
 - `atelier os` shows and manages an Atelier OS machine's system through bootc: `update`, `channel` and `rollback`, each asking before it reboots. See [Updating a machine](os/README.md#updating-a-machine).
 - `atelier version` prints the versions of the parts of Atelier on the machine: the core, and on Atelier OS, the image.
@@ -52,7 +52,7 @@ The core comes from mise, from this repository's releases, in one of two ways, b
 | Role | Machines | `atelier` comes from | The server runs from |
 | -- | -- | -- | -- |
 | `desktop` | A Mac used at its screen | `Atelier.app`, which the dotfiles' desktop module installs with mise's `brew-cask:`, with no Homebrew; its `atelier` is linked into `/opt/homebrew/bin` | The app's own LaunchAgent |
-| `workstation` | Every Atelier OS machine, and a headless Mac such as a Mac mini | The workstation module's `github:jeremytondo/atelier` | `atelier server install`'s systemd unit or LaunchAgent |
+| `workstation` | Every Atelier OS machine, and a headless Mac such as a Mac mini | The workstation module's `github:jeremytondo/atelier` | `atelier server install`'s systemd unit or LaunchAgent, beside Rex's |
 
 The workstation module lists the core like this:
 
@@ -84,13 +84,13 @@ Setup then does the following:
 
 1. It installs Apple's Command Line Tools. macOS asks first, in a dialog on the Mac's screen, and setup waits until the install finishes. If the dialog is closed, `xcode-select --install` opens it again.
 2. It logs in to GitHub with a device code: open the address it shows, or scan its QR code when `qrencode` is installed, and enter the code. gh keeps the login in the Keychain, or in a plain-text file when it can't (`gh auth status` says which), and git uses it over HTTPS.
-3. When the Mac is on the tailnet, it makes its owner Tailscale's operator, with `sudo tailscale set --operator=<user>`. The Tailscale app joins the tailnet, not setup; a Mac that isn't on it yet gets this, and the Serve mapping below, when setup runs again once it is. The Tailscale app already lets its user change Serve, so if it takes no operator, setup says so and carries on.
-4. It writes the role to `~/.config/mise/miserc.local.toml`, so the dotfiles load its module.
+3. It writes the role to `~/.config/mise/miserc.local.toml`, so the dotfiles load its module, before anything else changes the Mac.
+4. When the Mac is on the tailnet, it makes its owner Tailscale's operator, with `sudo tailscale set --operator=<user>`. The Tailscale app joins the tailnet, not setup; a Mac that isn't on it yet gets this, and the Serve mappings below, when setup runs again once it is. The Tailscale app already lets its user change Serve, so if it takes no operator, setup says so and carries on.
 5. It adopts the owner's dotfiles, `jeremytondo/dotfiles`, which install the tools; on a desktop, `Atelier.app` and `Rex.app` too, with mise's `brew-cask:`.
-6. On a desktop, it removes its bootstrap copy of the core, then points Tailscale Serve's `:8443` at the server `Atelier.app` runs, as `atelier server install` does beside the app; that also removes a LaunchAgent an earlier `atelier server install` wrote, and setup then says to run `atelier-mac restart`. Open Atelier once, so it starts the server at every login. On a workstation, it installs the core's server as a LaunchAgent, with `:8443`.
+6. On a desktop, it removes its bootstrap copy of the core, once `Atelier.app`'s `atelier` is on the `PATH` through `/opt/homebrew/bin` (until then it keeps the copy, says why, and `atelier doctor` reports it), then points Tailscale Serve's `:8443` at the server `Atelier.app` runs, as `atelier server install` does beside the app; that also removes a LaunchAgent an earlier `atelier server install` wrote, and setup then says to run `atelier-mac restart`. Open Atelier once, so it starts the server at every login. On a workstation, it installs the core's server as a LaunchAgent, with `:8443`, and Rex's server as the `dev.atelier.rex` LaunchAgent, with `:7297`. See [Rex and T3 Code alongside Atelier](docs/operations.md#rex-and-t3-code-alongside-atelier).
 7. It checks the services, as `atelier doctor` does, and shows what it found.
 
-Unlike on Linux, setup adds no SSH keys to `~/.ssh/authorized_keys`, since a Mac is where SSH sessions start rather than where they arrive. It also leaves the login shell alone, since a Mac already uses zsh, and has no linger to turn on. A headless Mac runs no Rex service yet: Rex's server has no LaunchAgent, so the workstation module installs only its command there. When setup finishes, it starts a new zsh login shell with the dotfiles in place. If it stops partway, run the same command again. Running `atelier setup` again later keeps the Mac's role, and puts back Tailscale's operator and the Serve mapping if they drifted.
+Unlike on Linux, setup adds no SSH keys to `~/.ssh/authorized_keys`, since a Mac is where SSH sessions start rather than where they arrive. It also leaves the login shell alone, since a Mac already uses zsh, and has no linger to turn on. When setup finishes, it starts a new zsh login shell with the dotfiles in place. If it stops partway, run the same command again. Running `atelier setup` again later keeps the Mac's role, puts back Tailscale's operator and the Serve mappings if they drifted, and restarts neither server unless its LaunchAgent changed or it isn't running.
 
 ### Layout
 

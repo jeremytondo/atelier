@@ -65,12 +65,12 @@ const checkTimeout = 5 * time.Second
 // Run checks the machine. The checks never change anything.
 func Run(ctx context.Context, cfg Config) []Check {
 	checks := []Check{copies(cfg), atelierService(ctx, cfg)}
-	linuxWorkstation := cfg.Service != nil && cfg.Service.Platform == service.Linux && cfg.Role == setup.Workstation
-	if linuxWorkstation {
+	workstation := cfg.Service != nil && cfg.Role == setup.Workstation
+	if workstation && cfg.Service.Platform == service.Linux {
 		checks = append(checks, operator(ctx, cfg))
 	}
 	checks = append(checks, rexCheck(ctx, cfg))
-	if linuxWorkstation {
+	if workstation {
 		checks = append(checks, rexService(ctx, cfg))
 	}
 	return append(checks, t3Check(ctx, cfg))
@@ -211,7 +211,7 @@ func rexCheck(ctx context.Context, cfg Config) Check {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	c := Check{Name: "rex"}
-	expected := cfg.Role == setup.Workstation && cfg.Service != nil && cfg.Service.Platform == service.Linux
+	expected := cfg.Role == setup.Workstation
 	v, err := cfg.Rex(ctx)
 	switch {
 	case err == nil:
@@ -226,20 +226,21 @@ func rexCheck(ctx context.Context, cfg Config) Check {
 	return c
 }
 
-// rexService checks rex.service and Serve's :7297, which setup keeps in
-// step on a Linux workstation.
+// rexService checks Rex's service, rex.service or the dev.atelier.rex
+// LaunchAgent, and Serve's :7297, which setup keeps in step on a
+// workstation.
 func rexService(ctx context.Context, cfg Config) Check {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	c := Check{Name: "rex service"}
 	m := cfg.Service
-	state, err := service.Systemd{Unit: service.RexUnitName, Runner: m.Runner}.State(ctx)
+	state, err := m.RexController().State(ctx)
 	if err != nil {
 		c.Detail = err.Error()
 		return c
 	}
-	parts := []string{service.RexUnitName + " " + state.State}
-	active := state.State == "active"
+	parts := []string{m.RexUnit() + " " + state.State}
+	active := state.State == "active" || state.State == "running"
 	target := tailscale.UnixTarget(m.RexServeSocket())
 	serveOK := true
 	switch proxy, ok, err := m.ServeProxy(ctx, service.RexServePort); {

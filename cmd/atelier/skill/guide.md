@@ -71,7 +71,7 @@ atelier op wait <op_id> --for 15m --json                    # result: upgraded a
 
 ## Services
 
-The server manages three user services, `atelier`, `rex` and `t3` (systemd units on Linux, launchd agents on macOS; rex has none on macOS):
+The server manages three user services, `atelier`, `rex` and `t3` (systemd units on Linux, launchd agents on macOS; on a desktop Mac, Rex.app runs its own server, which isn't managed):
 
 ```sh
 atelier service list --json                  # each one's state, active, pid and since
