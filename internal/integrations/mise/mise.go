@@ -149,7 +149,7 @@ func SetModules(home string, modules ...string) error {
 		}
 		content := "# The dotfiles' modules this machine loads, config.<name>.toml each.\n" +
 			"# atelier setup writes the machine's role here.\n" + line
-		return os.WriteFile(path, []byte(content), 0o644)
+		return writeFile(path, content)
 	case err != nil:
 		return err
 	}
@@ -162,7 +162,29 @@ func SetModules(home string, modules ...string) error {
 	if env.found {
 		content = string(data[:env.start]) + line + string(data[env.end:])
 	}
-	return os.WriteFile(path, []byte(content), 0o644)
+	return writeFile(path, content)
+}
+
+// writeFile replaces path with content in one step, through a file beside
+// it, so mise never reads half of it and a failed write leaves the old one.
+func writeFile(path, content string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // env is a miserc file's top-level env list: its modules, and the lines it
@@ -173,7 +195,8 @@ type env struct {
 	found      bool
 }
 
-var envKey = regexp.MustCompile(`^[ \t]*env[ \t]*=`)
+// envKey is the env key, bare or quoted either way.
+var envKey = regexp.MustCompile(`^[ \t]*(env|"env"|'env')[ \t]*=`)
 
 // findEnv finds the top-level env list in a miserc file: an array of
 // strings, quoted either way, on one line or several. An env that's
@@ -287,11 +310,6 @@ func parseArray(data string, i int) ([]string, int, error) {
 	}
 	return nil, 0, errors.New("something follows the array on its line")
 }
-
-// MinVersion is the oldest mise the dotfiles' modules work with: the
-// desktop module's brew-cask: tools need 2026.12.4. It's their highest
-// min_version.
-const MinVersion = "2026.12.4"
 
 // Version returns mise's version, such as 2026.12.4.
 func (m Mise) Version(ctx context.Context) (string, error) {

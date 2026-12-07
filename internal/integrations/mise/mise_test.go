@@ -54,6 +54,8 @@ func TestSetModulesKeepsTheRest(t *testing.T) {
 		"# mine\nenv = ['desktop', \"work\"] # roles\n\n[settings]\nexperimental = true\n": "# mine\nenv = [\"workstation\", \"work\"]\n\n[settings]\nexperimental = true\n",
 		"env = [\n  \"desktop\",\n]\nexperimental = true\n":                                "env = [\"workstation\", \"work\"]\nexperimental = true\n",
 		"[settings]\nexperimental = true\n":                                                "env = [\"workstation\", \"work\"]\n[settings]\nexperimental = true\n",
+		"\"env\" = [\"desktop\"]\n":                                                        "env = [\"workstation\", \"work\"]\n",
+		"'env' = [\"desktop\"]\n":                                                          "env = [\"workstation\", \"work\"]\n",
 	} {
 		home := t.TempDir()
 		if err := os.MkdirAll(filepath.Dir(ModulesFile(home)), 0o755); err != nil {
@@ -67,6 +69,10 @@ func TestSetModulesKeepsTheRest(t *testing.T) {
 		}
 		if got, _ := os.ReadFile(ModulesFile(home)); string(got) != want {
 			t.Errorf("SetModules() on %q = %q, want %q", content, got, want)
+		}
+		// Written through a file beside it, which is gone.
+		if entries, _ := os.ReadDir(filepath.Dir(ModulesFile(home))); len(entries) != 1 {
+			t.Errorf("SetModules() left %v", entries)
 		}
 	}
 }

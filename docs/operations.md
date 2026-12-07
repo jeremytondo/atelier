@@ -28,7 +28,7 @@ Setup writes the role as the top-level `env = ["<role>"]` of `~/.config/mise/mis
 
 1. On a Mac, it installs Apple's Command Line Tools, for git. macOS asks first, in a dialog on the Mac's screen, and setup waits until the install finishes. If the dialog is closed, `xcode-select --install` opens it again.
 2. It logs in to GitHub with a device code, or with the token `--token-stdin` reads. gh keeps the login, in the Keychain on a Mac, and git uses it over HTTPS.
-3. It checks that mise is at least 2026.12.4, which the dotfiles' modules need. A Mac's mise, which `install.sh` put in `~/.local/bin`, updates itself with `mise self-update`; on Linux setup stops and says to.
+3. It checks that mise is new enough for the role's module: 2026.12.4 on a desktop, 2026.10.21 on a workstation. An older one updates itself with `mise self-update`, since the bootstrap installed it in the home directory; if that fails, setup stops and says so.
 4. It writes the role.
 5. On Linux, it adds the GitHub account's SSH keys when `~/.ssh/authorized_keys` has none, joins the tailnet on bare metal (`tailscale up --qr --operator=<user>`), makes the owner Tailscale's operator once the machine is on the tailnet, turns on linger, so the user's services run without a login session, and sets zsh as the login shell. A Mac is where SSH sessions start, not where they arrive; its Tailscale app joins the tailnet and lets its user change Serve, with no operator; and its LaunchAgents and zsh need nothing.
 6. It adopts the dotfiles with `mise bootstrap --adopt jeremytondo/dotfiles --take-remote-all`, which installs the shared tools and configs and the role's module, or runs `mise bootstrap` once they're adopted. `--dotfiles OWNER/REPO` adopts another repository, for testing.

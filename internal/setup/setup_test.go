@@ -37,7 +37,7 @@ echo "mise $*" >>"$FAKE_DIR/log"
 [ "$(pwd)" = "$HOME" ] || echo "mise ran in $(pwd)" >>"$FAKE_DIR/log"
 case $1 in
 version) cat "$FAKE_DIR/mise-version" 2>/dev/null || echo "2026.12.4 linux-x64 (2026-12-01)" ;;
-self-update) echo "2027.1.0 macos-arm64 (2027-01-02)" >"$FAKE_DIR/mise-version" ;;
+self-update) [ ! -e "$FAKE_DIR/self-update-fails" ] || exit 1; echo "2027.1.0 macos-arm64 (2027-01-02)" >"$FAKE_DIR/mise-version" ;;
 ls)
 	case $4 in
 	gh) installed=$FAKE_DIR/gh-installed ;;
@@ -1121,9 +1121,19 @@ func TestRunOnMacOSKeepsTheBootstrapCopy(t *testing.T) {
 	}
 }
 
-// TestRunOnMacOSUpdatesMise updates a mise too old for the desktop module
-// before the role is written, and Linux stops for it.
-func TestRunOnMacOSUpdatesMise(t *testing.T) {
+// TestRunUpdatesMise updates a mise too old for the role's module before
+// the role is written, on a Mac and on Linux, and stops when it can't.
+func TestRunUpdatesMise(t *testing.T) {
+	updated := func(t *testing.T, log []string) bool {
+		t.Helper()
+		i := slices.Index(log, "mise self-update --yes")
+		if i > slices.Index(log, "mise bootstrap --yes") {
+			t.Errorf("calls = %q, want mise updated before the bootstrap", log)
+		}
+		return i >= 0
+	}
+
+	// The desktop module needs 2026.12.4.
 	f := macFixture(t)
 	f.done(t)
 	f.cltInstalled(t)
@@ -1131,18 +1141,39 @@ func TestRunOnMacOSUpdatesMise(t *testing.T) {
 	if err := Run(context.Background(), f.opts, &fakeUI{}); err != nil {
 		t.Fatal(err)
 	}
-	log := f.log(t)
-	if i := slices.Index(log, "mise self-update --yes"); i < 0 || i > slices.Index(log, "mise bootstrap --yes") {
-		t.Errorf("calls = %q, want mise updated before the bootstrap", log)
+	if !updated(t, f.log(t)) {
+		t.Errorf("a desktop's mise 2026.11.16 wasn't updated")
 	}
 
+	// The workstation module needs only 2026.10.21.
 	linux := newFixture(t)
 	linux.done(t)
 	linux.touch(t, filepath.Join(linux.dir, "mise-version"), "2026.11.16 linux-x64 (2026-11-16)\n")
+	if err := Run(context.Background(), linux.opts, &fakeUI{}); err != nil {
+		t.Fatal(err)
+	}
+	if updated(t, linux.log(t)) {
+		t.Errorf("a workstation's mise 2026.11.16 was updated")
+	}
+
+	linux = newFixture(t)
+	linux.done(t)
+	linux.touch(t, filepath.Join(linux.dir, "mise-version"), "2026.10.4 linux-x64 (2026-10-04)\n")
+	if err := Run(context.Background(), linux.opts, &fakeUI{}); err != nil {
+		t.Fatal(err)
+	}
+	if !updated(t, linux.log(t)) {
+		t.Errorf("a workstation's mise 2026.10.4 wasn't updated")
+	}
+
+	linux = newFixture(t)
+	linux.done(t)
+	linux.touch(t, filepath.Join(linux.dir, "mise-version"), "2026.10.4 linux-x64 (2026-10-04)\n")
+	linux.touch(t, filepath.Join(linux.dir, "self-update-fails"), "")
 	err := Run(context.Background(), linux.opts, &fakeUI{})
 	var step *StepError
-	if !errors.As(err, &step) || step.Step != "Check mise's version" || !strings.Contains(err.Error(), "mise self-update") {
-		t.Fatalf("Run() on Linux = %v, want it to stop for mise", err)
+	if !errors.As(err, &step) || step.Step != "Check mise's version" || !strings.Contains(err.Error(), "older than 2026.10.21") {
+		t.Fatalf("Run() = %v, want it to stop for mise", err)
 	}
 	if _, err := os.Stat(mise.ModulesFile(linux.home)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("setup wrote the role before mise was new enough: %v", err)

@@ -50,6 +50,11 @@ const (
 // config.<role>.toml.
 var Roles = []string{Desktop, Workstation}
 
+// minMise is the oldest mise each role's module works with, its
+// min_version: the desktop's brew-cask: tools need 2026.12.4, and the
+// workstation's http:rex 2026.10.21.
+var minMise = map[string]string{Desktop: "2026.12.4", Workstation: "2026.10.21"}
+
 // ErrInProgress means another run of setup holds the lock.
 var ErrInProgress = errors.New("setup is already in progress")
 
@@ -442,23 +447,23 @@ func (s *setup) makeOperator(ctx context.Context) error {
 	return s.asRoot(ctx, "tailscale", "set", "--operator="+s.opts.User)
 }
 
-// checkMise makes sure mise is new enough for the dotfiles' modules before
-// they arrive: an older one stops at their min_version. A Mac's mise, which
-// install.sh put in ~/.local/bin, updates itself; Atelier OS's is updated by
-// hand.
+// checkMise makes sure mise is new enough for the role's module before it
+// arrives: an older one stops at its min_version. The bootstrap installed
+// mise in the home directory, on Linux and on a Mac, so it updates itself.
 func (s *setup) checkMise(ctx context.Context) error {
 	version, err := s.mise.Version(ctx)
 	if err != nil {
 		return err
 	}
-	if !mise.Older(version, mise.MinVersion) {
+	want := minMise[s.role]
+	if !mise.Older(version, want) {
 		s.ui.Already("mise " + version + " is new enough")
 		return nil
 	}
-	if !s.opts.MacOS {
-		return fmt.Errorf("mise %s is older than %s, which the dotfiles need; update it with `mise self-update`, then run setup again", version, mise.MinVersion)
+	if err := s.mise.SelfUpdate(ctx); err != nil {
+		return fmt.Errorf("mise %s is older than %s, which the %s module needs, and `mise self-update` failed (%v); update mise, then run setup again", version, want, s.role, err)
 	}
-	return s.mise.SelfUpdate(ctx)
+	return nil
 }
 
 // enableLinger keeps the user's services running without a login session, so
