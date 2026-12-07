@@ -60,7 +60,30 @@ for channel in dev stable; do
   ruby -c "$cask" >/dev/null
   grep -Fq 'binary "#{appdir}/Atelier.app/Contents/Helpers/atelier-mac"' "$cask" || fail "$channel cask omits atelier-mac"
   grep -Fq 'binary "#{appdir}/Atelier.app/Contents/Helpers/atelier"' "$cask" || fail "$channel cask omits bundled atelier"
+  # Homebrew takes the app's server agent out of launchd before it quits the
+  # app, as rex-app's cask does for Rex's server.
+  grep -Fxq '  uninstall launchctl: "dev.atelier.server",' "$cask" || fail "$channel cask does not unload the server agent"
+  grep -Fxq '            quit:      "com.elevenideas.Atelier"' "$cask" || fail "$channel cask does not quit Atelier"
+  # The cask is written through an unquoted heredoc, so a backquote that is
+  # not escaped would run a command instead of reaching the cask.
+  # shellcheck disable=SC2016 # The backquotes are the text looked for.
+  grep -Fq 'an earlier `atelier server install` wrote' "$cask" || fail "$channel cask lost a quoted command"
+  # shellcheck disable=SC2016
+  grep -Fq 'run `atelier server install`' "$cask" || fail "$channel cask caveats omit the Tailscale Serve step"
 done
+
+# The server's LaunchAgent that package.sh puts in the app runs the bundled
+# atelier, under the label the casks' uninstall stanza and `atelier server`
+# name, logging where `atelier server logs` reads.
+agent="$root/App/LaunchAgents/dev.atelier.server.plist"
+if command -v plutil >/dev/null; then
+  plutil -lint -s "$agent" || fail 'the server LaunchAgent is not a valid plist'
+fi
+grep -Fq '<string>dev.atelier.server</string>' "$agent" || fail 'the server LaunchAgent has another label'
+grep -Fq '<key>BundleProgram</key>' "$agent" || fail 'the server LaunchAgent does not run a program in the app'
+grep -Fq '<string>Contents/Helpers/atelier</string>' "$agent" || fail 'the server LaunchAgent does not run the bundled atelier'
+grep -Fq '<string>~/Library/Logs/Atelier/server.log</string>' "$agent" || fail 'the server LaunchAgent logs elsewhere'
+grep -Fq 'App/LaunchAgents/dev.atelier.server.plist' "$root/scripts/package.sh" || fail 'package.sh does not bundle the server LaunchAgent'
 grep -Fq 'url "https://github.com/jeremytondo/atelier/releases/download/mac/dev/Atelier-#{version.csv.first}-#{version.csv.second}.zip"' \
   "$temporary/dev.rb" || fail 'dev cask does not download from mac/dev'
 grep -Fq 'url "https://github.com/jeremytondo/atelier/releases/download/mac/v#{version.csv.first}/' \

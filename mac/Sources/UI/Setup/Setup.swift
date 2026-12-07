@@ -4,8 +4,8 @@ import SwiftUI
 
 /// The setup window: what Atelier needs from macOS and how it is driven, on
 /// one compact page. It opens on the installed app's first launch and from
-/// the menu bar. macOS sends no word when a permission or the login item
-/// changes, so the page is read again whenever its window gets the keyboard,
+/// the menu bar. macOS sends no word when a permission, the login item, or
+/// the server's agent changes, so the page is read again whenever its window gets the keyboard,
 /// which is what coming back from System Settings does.
 @MainActor
 public final class Setup: NSObject, NSWindowDelegate {
@@ -69,6 +69,9 @@ public final class Setup: NSObject, NSWindowDelegate {
     model.hasAccessibility = atelier.permissions.hasAccessibility
     model.login = atelier.login.status()
     model.canAddLoginItem = atelier.login.isInstalled
+    // Asking launchd takes a moment, so not on the main thread.
+    let serverAgent = atelier.serverAgent
+    model.server = await Task.detached { serverAgent.status() }.value
     model.leaderKeyPieces = report.leaderKeyPieces
     model.windowListModifierPieces = report.windowListModifierPieces
     model.spaceListModifierPieces = report.spaceListModifierPieces
@@ -83,6 +86,7 @@ final class SetupModel {
   var hasAccessibility = true
   var login: LoginStatus?
   var canAddLoginItem = false
+  var server: ServerAgentStatus?
   var leaderKeyPieces: [String]?
   var windowListModifierPieces: [String] = []
   /// Nil when the list of Spaces is turned off.

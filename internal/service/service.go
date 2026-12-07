@@ -6,7 +6,9 @@
 //     (~/.config/systemd/user by default)
 //   - macOS: a launchd LaunchAgent labeled dev.atelier.server, at
 //     ~/Library/LaunchAgents/dev.atelier.server.plist, logging to
-//     ~/Library/Logs/Atelier/server.log
+//     ~/Library/Logs/Atelier/server.log; or, on a Mac with Atelier.app,
+//     the agent the app carries, which install leaves to the app (see
+//     AppAgent)
 //
 // Either way, Tailscale Serve proxies HTTPS on :8443 to serve.sock. The
 // service definitions are rendered from templates, and every program the
@@ -71,8 +73,14 @@ type Config struct {
 	ServeSocket string
 	// Path is $PATH for the server on macOS, where launchd's own is too
 	// bare to find tailscale. systemd's is left as is.
-	Path   string
-	Runner Runner
+	Path string
+	// Executable is this atelier binary's own path, with symlinks resolved,
+	// and Applications the folders an installed Atelier.app may be in, such
+	// as /Applications and ~/Applications. On macOS they tell whether
+	// Atelier.app runs the server; see AppAgent. Either may be empty.
+	Executable   string
+	Applications []string
+	Runner       Runner
 	// Ping calls server.ping on the socket at path. Nil uses the client.
 	Ping func(ctx context.Context, path string) error
 }
@@ -151,7 +159,7 @@ func (m *Manager) Unit() string {
 // Controller drives the service in this platform's manager.
 func (m *Manager) Controller() Controller {
 	if m.Platform == MacOS {
-		return Launchd{Label: Label, Path: m.UnitPath(), LogPath: m.LogPath(), UID: m.UID, Runner: m.Runner}
+		return m.launchd()
 	}
 	return Systemd{Unit: UnitName, Path: m.UnitPath(), Runner: m.Runner}
 }
@@ -212,16 +220,27 @@ type InstallResult struct {
 	Manager  string   `json:"manager"`
 	Unit     string   `json:"unit"`
 	UnitPath string   `json:"unit_path"`
-	Command  []string `json:"command" doc:"The server's command line."`
+	Command  []string `json:"command,omitempty" doc:"The server's command line; absent when Atelier.app runs the server."`
 	// Serve is nil when Tailscale Serve was skipped.
 	Serve *ServeMapping `json:"tailscale_serve"`
+	// AppAgent is the plist of Atelier.app's agent, when the app runs the
+	// server and install wrote nothing; UnitPath is the same.
+	AppAgent string `json:"app_agent,omitempty"`
+	// Notes are what was left alone, and why.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // Install writes the service's definition, (re)starts the service so it runs
 // now and at every login, then, if serve is set, points Tailscale Serve's
 // :8443 at serve.sock. It refuses, before changing anything, when :8443
 // already proxies somewhere else. Running it again updates an earlier install.
+//
+// On a Mac whose Atelier.app runs the server it writes and starts nothing,
+// and only points Serve at serve.sock; see AppAgent.
 func (m *Manager) Install(ctx context.Context, serve bool) (InstallResult, error) {
+	if agent := m.AppAgent(ctx); agent != "" {
+		return m.installBesideApp(ctx, serve, agent)
+	}
 	result := InstallResult{Platform: m.Platform, Manager: m.ServiceManager(), Unit: m.Unit(), UnitPath: m.UnitPath(), Command: m.args()}
 	if err := needPaths(map[string]string{"binary": m.Binary, "server.sock": m.Socket, "serve.sock": m.ServeSocket}); err != nil {
 		return result, err
@@ -234,12 +253,8 @@ func (m *Manager) Install(ctx context.Context, serve bool) (InstallResult, error
 		return result, err
 	}
 	if serve {
-		// Never take :8443 from something else. A config that can't be read
-		// fails the serve command below with a better explanation.
-		if config, err := m.serveConfig(ctx); err == nil {
-			if proxy, ok := config.Proxy(ServePort); ok && proxy != tailscale.UnixTarget(m.ServeSocket) {
-				return result, rpc.Errorf(rpc.CodeRefused, "Tailscale Serve's :%s already points at %s, not this server's serve.sock, so it's left alone; turn it off with `tailscale serve --https=%s off` and run `atelier server install` again, or install with --no-serve", ServePort, proxy, ServePort)
-			}
+		if err := m.serveFree(ctx); err != nil {
+			return result, err
 		}
 	}
 	if err := m.Controller().Install(ctx, content); err != nil {
@@ -248,12 +263,36 @@ func (m *Manager) Install(ctx context.Context, serve bool) (InstallResult, error
 	if !serve {
 		return result, nil
 	}
+	if err := m.serve(ctx); err != nil {
+		return result, err
+	}
+	result.Serve = &ServeMapping{HTTPSPort: ServePort, Target: m.serveTarget()}
+	return result, nil
+}
+
+// serveTarget is Tailscale Serve's name for serve.sock.
+func (m *Manager) serveTarget() string { return tailscale.UnixTarget(m.ServeSocket) }
+
+// serveFree refuses when :8443 already proxies something other than
+// serve.sock: install never takes it from something else. A config that
+// can't be read is left for serve to fail on, with a better explanation.
+func (m *Manager) serveFree(ctx context.Context) error {
+	if config, err := m.serveConfig(ctx); err == nil {
+		if proxy, ok := config.Proxy(ServePort); ok && proxy != m.serveTarget() {
+			return rpc.Errorf(rpc.CodeRefused, "Tailscale Serve's :%s already points at %s, not this server's serve.sock, so it's left alone; turn it off with `tailscale serve --https=%s off` and run `atelier server install` again, or install with --no-serve", ServePort, proxy, ServePort)
+		}
+	}
+	return nil
+}
+
+// serve points Tailscale Serve's :8443 at serve.sock, once serveFree has
+// said it may.
+func (m *Manager) serve(ctx context.Context) error {
 	args := tailscale.ServeArgs(ServePort, m.ServeSocket)
 	if _, err := m.Runner.Output(ctx, "tailscale", args...); err != nil {
-		return result, serveError(err, "atelier server install", args)
+		return serveError(err, "atelier server install", args)
 	}
-	result.Serve = &ServeMapping{HTTPSPort: ServePort, Target: tailscale.UnixTarget(m.ServeSocket)}
-	return result, nil
+	return nil
 }
 
 // UninstallResult is what Uninstall did.
@@ -273,6 +312,11 @@ type UninstallResult struct {
 // the service, and removes the unit file. It only removes what install
 // wrote, and running it again does nothing. The logs are kept. When both
 // steps fail, the error carries both, with the service's code.
+//
+// Atelier.app's agent is never touched: on a Mac with the app, uninstall
+// removes only an agent an earlier install wrote, which is how such a Mac
+// gets rid of the conflict, and launchd is asked to stop it only when what
+// it has loaded came from that file.
 func (m *Manager) Uninstall(ctx context.Context, serve bool) (UninstallResult, error) {
 	result := UninstallResult{Platform: m.Platform, Unit: m.Unit(), Notes: []string{}}
 	if serve {
@@ -300,6 +344,13 @@ func (m *Manager) Uninstall(ctx context.Context, serve bool) (UninstallResult, e
 		}
 	} else {
 		result.Notes = append(result.Notes, fmt.Sprintf("no %s to remove", m.UnitPath()))
+	}
+	if agent := m.AppAgent(ctx); agent != "" {
+		note := fmt.Sprintf("Atelier.app's agent (%s) runs the server and was left alone; it goes with the app", agent)
+		if result.Removed != "" {
+			note += "; reopen Atelier (`atelier-mac restart`) so it starts its server, if launchd ran the removed one"
+		}
+		result.Notes = append(result.Notes, note)
 	}
 	return result, joinErrors(serviceErr, serveErr)
 }
@@ -373,21 +424,37 @@ func (m *Manager) serveConfig(ctx context.Context) (tailscale.ServeConfig, error
 	return tailscale.ParseServeConfig([]byte(out))
 }
 
-// Start starts the installed service.
+// Start starts the installed service, or the server Atelier.app's agent
+// runs on a Mac without one.
 func (m *Manager) Start(ctx context.Context) error {
 	if _, err := m.requireFile(false); err != nil {
+		if agent := m.besideApp(ctx, err); agent != "" {
+			return m.startBesideApp(ctx, agent)
+		}
 		return err
 	}
 	return m.Controller().Start(ctx)
 }
 
-// Stop stops the installed service. It starts again at the next login, or
-// with Start.
+// Stop stops the installed service, or the server Atelier.app's agent runs
+// on a Mac without one. It starts again at the next login, or with Start.
 func (m *Manager) Stop(ctx context.Context) error {
 	if _, err := m.requireFile(false); err != nil {
+		if agent := m.besideApp(ctx, err); agent != "" {
+			return m.stopBesideApp(ctx)
+		}
 		return err
 	}
 	return m.Controller().Stop(ctx)
+}
+
+// besideApp is Atelier.app's agent when err says install wrote no agent and
+// the app runs the server instead, or "".
+func (m *Manager) besideApp(ctx context.Context, err error) string {
+	if rpc.AsError(err).Data.Code != rpc.CodeNotFound {
+		return ""
+	}
+	return m.AppAgent(ctx)
 }
 
 // Logs writes the server's log to stdout: the last lines lines, then, if
@@ -422,7 +489,13 @@ type Status struct {
 	Manager   string   `json:"manager"`
 	Unit      string   `json:"unit"`
 	UnitPath  string   `json:"unit_path"`
-	Installed bool     `json:"installed"`
+	Installed bool     `json:"installed" doc:"Whether install's service, or on a Mac Atelier.app's agent, runs the server."`
+	// AppAgent is the plist of Atelier.app's agent, when the app runs the
+	// server; UnitPath is the same.
+	AppAgent string `json:"app_agent,omitempty"`
+	// Conflict says why the service install wrote, or someone else's file
+	// in its place, competes with Atelier.app's agent, and what to do.
+	Conflict string `json:"conflict,omitempty"`
 	// State is systemd's ActiveState (active, inactive, failed, ...), or its
 	// LoadState when the unit isn't loaded (not-found, masked, ...); or
 	// launchd's state (running, waiting, ...) or not_loaded; unknown when
@@ -430,7 +503,11 @@ type Status struct {
 	State string `json:"state"`
 	// Detail is systemd's SubState and whether the unit is enabled, or
 	// launchd's pid.
-	Detail         string       `json:"detail,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	// PID is the service's main process, or 0 when it has none.
+	PID int `json:"pid,omitempty"`
+	// LoadedFrom is the plist launchd loaded the service from, on macOS.
+	LoadedFrom     string       `json:"loaded_from,omitempty"`
 	StateError     string       `json:"state_error,omitempty"`
 	ServerSocket   SocketStatus `json:"server_socket"`
 	ServeSocket    SocketStatus `json:"serve_socket"`
@@ -449,12 +526,17 @@ func (m *Manager) Status(ctx context.Context) (Status, error) {
 		return s, err
 	}
 	s.Installed = file == fileManaged
+	agent := m.AppAgent(ctx)
+	if agent != "" {
+		s.Installed, s.UnitPath, s.AppAgent = true, agent, agent
+		s.Conflict = m.conflict(file, agent)
+	}
 
 	if state, err := m.Controller().State(ctx); err != nil {
 		s.State, s.StateError = "unknown", err.Error()
 	} else {
-		s.State, s.Detail = state.State, state.Detail
-		if file == fileForeign {
+		s.State, s.Detail, s.PID, s.LoadedFrom = state.State, state.Detail, state.PID, state.Definition
+		if file == fileForeign && agent == "" {
 			// Someone else's file: describe it all the same.
 			s.StateError = m.foreignMessage()
 		}

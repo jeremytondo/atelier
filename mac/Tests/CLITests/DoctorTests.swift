@@ -169,4 +169,171 @@ import Testing
     try FileManager.default.removeItem(at: helpers.appending(path: "atelier-mac"))
     #expect(InstalledApp.read(app) == nil)
   }
+
+  // MARK: - The server
+
+  private let carrying = InstalledApp(
+    path: "/Applications/Atelier.app", version: "0.3.0", build: "42")
+
+  /// `atelier server status --json` for a server the app's agent runs.
+  private func service(
+    conflict: String? = nil, pid: Int? = 4242, answering: Bool = true,
+    serve: String = #"{"https_port": "8443", "target": "unix:/s/serve.sock", "configured": true}"#
+  ) -> String {
+    let agent = "/Applications/Atelier.app/Contents/Library/LaunchAgents/dev.atelier.server.plist"
+    var fields = [
+      #""platform": "darwin", "installed": true, "state": "running", "app_agent": "\#(agent)""#,
+      #""loaded_from": "\#(agent)", "unit_path": "\#(agent)""#,
+      answering
+        ? #""server_socket": {"path": "/s/server.sock", "answering": true}"#
+        : #""server_socket": {"path": "/s/server.sock", "answering": false, "error": "connection refused"}"#,
+      #""tailscale_serve": \#(serve)"#,
+    ]
+    if let conflict { fields.append(#""conflict": "\#(conflict)""#) }
+    if let pid { fields.append(#""pid": \#(pid)"#) }
+    return "{" + fields.joined(separator: ", ") + "}"
+  }
+
+  private func status(_ version: String = "v0.3.0-dev.42", pid: Int = 4242) -> String {
+    #"{"atelier_version": "\#(version)", "pid": \#(pid), "api_revision": 3}"#
+  }
+
+  /// What the installed app's atelier answers: `service` to server status,
+  /// `status` to status; nil fails.
+  private func checked(service: String?, status: String?) -> (ServerCheck, [[String]]) {
+    var asked: [[String]] = []
+    let check = ServerCheck.make(atelier: "/Applications/Atelier.app/Contents/Helpers/atelier") {
+      _, arguments in
+      asked.append(arguments)
+      guard let answer = arguments.first == "server" ? service : status else {
+        return .failure(ServerCheck.RunError(reason: "atelier: it failed"))
+      }
+      return .success(answer)
+    }
+    return (check, asked)
+  }
+
+  @Test func aServerOfTheInstalledBuildOnTheTailnetHasNoProblems() {
+    let (check, asked) = checked(service: service(), status: status())
+    #expect(
+      asked == [
+        ["server", "status", "--json"], ["status", "--json", "--timeout", "5s", "-H", "local"],
+      ])
+    #expect(check.problems(for: carrying).isEmpty)
+    #expect(check.serverText(for: carrying) == "v0.3.0-dev.42 (pid 4242)")
+    #expect(check.serveText == "https :8443 -> unix:/s/serve.sock")
+    // A stable app goes with a server named by its version alone.
+    let (stable, _) = checked(service: service(), status: status("v0.3.0"))
+    #expect(stable.problems(for: carrying).isEmpty)
+  }
+
+  @Test func aServerOfAnotherBuildIsAProblem() {
+    let (check, _) = checked(service: service(), status: status("v0.2.1"))
+    let problems = check.problems(for: carrying)
+    #expect(problems.count == 1)
+    #expect(
+      problems[0].hasPrefix(
+        "The running Atelier server is v0.2.1 and the installed app is 0.3.0 (42)."))
+    #expect(problems[0].contains("atelier-mac restart"))
+    #expect(check.serverText(for: carrying).hasSuffix("not the installed app's build"))
+  }
+
+  @Test func aServerThatIsNotAnsweringIsAProblemAndIsNotAskedMore() {
+    let (check, asked) = checked(service: service(pid: nil, answering: false), status: status())
+    #expect(asked.count == 1)
+    let problems = check.problems(for: carrying)
+    #expect(problems.count == 1)
+    #expect(problems[0].contains("not answering at /s/server.sock (connection refused)"))
+    #expect(check.serverText(for: carrying) == "not answering")
+  }
+
+  @Test func aCompetingAgentAndAServerLaunchdDoesNotRunAreProblems() {
+    let (conflict, _) = checked(
+      service: service(conflict: "~/Library/LaunchAgents/dev.atelier.server.plist is also labeled"),
+      status: status())
+    #expect(conflict.problems(for: carrying) == [
+      "Two LaunchAgents can run the Atelier server: ~/Library/LaunchAgents/dev.atelier.server.plist is also labeled."
+    ])
+    let (byHand, _) = checked(service: service(pid: 4242), status: status(pid: 99))
+    #expect(byHand.problems(for: carrying).count == 1)
+    #expect(
+      byHand.problems(for: carrying)[0].contains(
+        "(pid 99) is not the one launchd runs (pid 4242)"))
+    let (noLaunchd, _) = checked(service: service(pid: nil), status: status(pid: 99))
+    #expect(noLaunchd.problems(for: carrying)[0].contains("is not one launchd runs"))
+  }
+
+  @Test func aServerOffTheTailnetIsAProblemOnlyWithTailscale() {
+    let (missing, _) = checked(
+      service: service(serve: #"{"https_port": "8443", "configured": false}"#), status: status())
+    #expect(missing.problems(for: carrying).count == 1)
+    #expect(missing.problems(for: carrying)[0].contains("Run atelier server install once"))
+    #expect(missing.serveText == "not serving :8443")
+    let (taken, _) = checked(
+      service: service(
+        serve: #"{"https_port": "8443", "target": "http://127.0.0.1:9", "configured": false}"#),
+      status: status())
+    #expect(taken.problems(for: carrying)[0].contains("points at http://127.0.0.1:9"))
+    let (none, _) = checked(
+      service: service(
+        serve: #"{"https_port": "8443", "configured": false, "error": "tailscale: not found"}"#),
+      status: status())
+    #expect(none.problems(for: carrying).isEmpty)
+    #expect(none.serveText == "unknown: tailscale: not found")
+  }
+
+  @Test func anAtelierThatCannotDescribeTheServerIsAProblem() {
+    let (failed, _) = checked(service: nil, status: nil)
+    #expect(failed.problems(for: carrying) == [
+      "The installed app's atelier could not describe the Atelier server (atelier: it failed). Run atelier server status to see more."
+    ])
+    let (unreadable, _) = checked(service: "not json", status: nil)
+    #expect(unreadable.failure == "its answer could not be read")
+  }
+
+  @Test func theAppAndTheCheckFromOutsideNeverSayTheSameThingTwice() {
+    let (check, _) = checked(
+      service: service(conflict: "the agent install wrote competes"), status: status())
+    var appReport = report()
+    appReport.server = AppReport.ServerAgent(
+      status: "conflict", needsAttention: true, summary: "Conflict summary.", advice: nil)
+    let installed = InstalledApp(
+      path: "/Applications/Atelier.app", version: Build.version, build: Build.number)
+    let diagnosis = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: installed, app: .running(appReport),
+      server: check)
+    #expect(diagnosis.problems.filter { $0.contains("Conflict summary.") }.isEmpty)
+    #expect(diagnosis.problems.contains { $0.hasPrefix("Two LaunchAgents") })
+    #expect(diagnosis.text.contains("Server agent   Conflict summary."))
+    #expect(diagnosis.json.contains("\"server\" :"))
+    // Without the check from outside, the app's word is all there is.
+    let alone = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: installed, app: .running(appReport))
+    #expect(alone.problems == ["Conflict summary."])
+    #expect(alone.text.contains("Server         not checked; the installed app carries no server"))
+  }
+
+  @Test func onlyAnAppThatCarriesTheServerIsAskedAboutIt() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(
+      path: "atelier-doctor-\(UUID().uuidString.prefix(8))")
+    let app = folder.appending(path: "Atelier.app")
+    let atelier = app.appending(path: "Contents/Helpers/atelier")
+    try FileManager.default.createDirectory(
+      at: atelier.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data().write(to: atelier)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: atelier.path)
+    let installed = InstalledApp(path: app.path, version: "0.3.0", build: "42")
+    var asked: [String] = []
+    let run: ServerCheck.Run = { program, _ in
+      asked.append(program)
+      return .failure(ServerCheck.RunError(reason: "no"))
+    }
+    #expect(ServerCheck.make(app: installed, run: run) == nil)
+    let agent = app.appending(path: "Contents/Library/LaunchAgents/dev.atelier.server.plist")
+    try FileManager.default.createDirectory(
+      at: agent.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data().write(to: agent)
+    #expect(ServerCheck.make(app: installed, run: run) != nil)
+    #expect(asked == [atelier.path])
+  }
 }

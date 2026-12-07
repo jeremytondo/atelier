@@ -1,7 +1,8 @@
 import Foundation
 import ServiceManagement
 
-/// What macOS says about opening this app at login.
+/// What macOS says about opening this app at login, or about another of its
+/// services, such as the Atelier server's agent.
 package enum LoginItemStatus: Sendable, Equatable {
   case enabled
   /// Registered, and waiting for the user to allow it in Login Items.
@@ -16,8 +17,12 @@ package enum LoginItemStatus: Sendable, Equatable {
 /// The app itself as a login item, which needs no helper app. macOS keeps the
 /// registration, the user's approval, and the switch in Login Items.
 enum LoginItem {
-  static var status: LoginItemStatus {
-    switch SMAppService.mainApp.status {
+  static var status: LoginItemStatus { status(of: .mainApp) }
+
+  /// What macOS says of one of this app's services: the app itself, or an
+  /// agent it carries, which Login Items lists all the same.
+  static func status(of service: SMAppService) -> LoginItemStatus {
+    switch service.status {
     case .enabled: .enabled
     case .requiresApproval: .requiresApproval
     case .notRegistered: .notRegistered

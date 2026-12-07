@@ -35,6 +35,14 @@ func defaultServiceConfig(server bool) (service.Config, error) {
 		Path:       os.Getenv("PATH"),
 		Runner:     service.ExecRunner{},
 	}
+	if self, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(self); err == nil {
+			cfg.Executable = resolved
+		}
+	}
+	if cfg.Platform == service.MacOS {
+		cfg.Applications = []string{"/Applications", filepath.Join(home, "Applications")}
+	}
 	if !server {
 		return cfg, nil
 	}
@@ -98,6 +106,13 @@ Tailscale Serve proxies HTTPS on :8443 to serve.sock, so the tailnet owner
 reaches it as atelier -H <this machine>. :443 and :7297 are left alone.
 --no-serve skips Tailscale, for a machine that stays off the tailnet.
 
+On a Mac with Atelier.app, the app runs the server from inside itself, with
+its own LaunchAgent, so install writes no plist and starts nothing: it only
+points Tailscale Serve at serve.sock, a step the app leaves to you because
+Tailscale may need your permission for it. It says so when an agent an
+earlier install wrote is still there, competing with the app's; remove that
+with atelier server uninstall --no-serve.
+
 Changing Tailscale Serve needs root or the Tailscale operator; allow this
 user once with: sudo tailscale set --operator=$USER
 If Tailscale still refuses, install with --no-serve and run the
@@ -125,12 +140,19 @@ binary.`,
 			if result.Serve != nil {
 				serve = fmt.Sprintf("https :%s -> %s", result.Serve.HTTPSPort, result.Serve.Target)
 			}
-			_, err = fmt.Fprint(cmd.OutOrStdout(), columns([][2]string{
+			rows := [][2]string{
 				{"Installed", result.UnitPath},
 				{"Started", fmt.Sprintf("%s (%s)", result.Unit, result.Manager)},
 				{"Command", service.ShellJoin(result.Command)},
-				{"Tailscale", serve},
-			}))
+			}
+			if result.AppAgent != "" {
+				rows = [][2]string{{"Server", "run by Atelier.app's agent, " + result.AppAgent}}
+			}
+			rows = append(rows, [2]string{"Tailscale", serve})
+			for _, note := range result.Notes {
+				rows = append(rows, [2]string{"Note", note})
+			}
+			_, err = fmt.Fprint(cmd.OutOrStdout(), columns(rows))
 			return err
 		},
 	}
@@ -147,7 +169,11 @@ func newServerUninstallCmd(g *globalFlags) *cobra.Command {
 stops and disables the service, and removes the unit file or plist. It only
 removes what install wrote, and keeps the logs. Running it again does
 nothing. --no-serve leaves Tailscale Serve alone. When Tailscale isn't
-running, :8443 isn't served, so uninstall notes that and carries on.`,
+running, :8443 isn't served, so uninstall notes that and carries on.
+
+On a Mac with Atelier.app, the app's own agent is left alone: uninstall
+removes only a plist an earlier install wrote, stopping it only if launchd
+runs that one. Reopen Atelier afterwards so it starts its server.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			m, err := manager(!noServe)
@@ -196,7 +222,7 @@ type serviceAction struct {
 func newServerStartCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "start [--json]",
-		Short: "Start the installed service",
+		Short: "Start the installed service, or the server Atelier.app runs",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			m, err := manager(false)
@@ -214,7 +240,7 @@ func newServerStartCmd(g *globalFlags) *cobra.Command {
 func newServerStopCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "stop [--json]",
-		Short: "Stop the installed service, until start or the next login",
+		Short: "Stop the installed service, or the server Atelier.app runs, until start or the next login",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			m, err := manager(false)
@@ -244,7 +270,10 @@ func newServerStatusCmd(g *globalFlags) *cobra.Command {
 		Long: `Shows whether the service is installed and running, whether server.sock and
 serve.sock answer server.ping (serve.sock refuses local callers, which still
 counts as answering), and what Tailscale Serve's :8443 points at. It exits 0
-whenever it can report; read the state from the output.`,
+whenever it can report; read the state from the output.
+
+On a Mac with Atelier.app, the service is the app's agent, and a plist an
+earlier install wrote, which competes with it, is reported as a conflict.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			m, err := manager(true)
@@ -259,12 +288,18 @@ whenever it can report; read the state from the output.`,
 				return printValue(cmd.OutOrStdout(), s)
 			}
 			installed := s.UnitPath
-			if !s.Installed {
+			switch {
+			case !s.Installed:
 				installed = "no"
+			case s.AppAgent != "":
+				installed = "by Atelier.app, " + s.AppAgent
 			}
 			state := s.State
 			if s.Detail != "" {
 				state += " (" + s.Detail + ")"
+			}
+			if s.LoadedFrom != "" && s.LoadedFrom != s.UnitPath {
+				state += ", loaded from " + s.LoadedFrom
 			}
 			if s.StateError != "" {
 				state += ": " + s.StateError
@@ -278,14 +313,18 @@ whenever it can report; read the state from the output.`,
 			case s.TailscaleServe.Target != "":
 				serve = fmt.Sprintf("https :%s -> %s (not this server's serve.sock)", s.TailscaleServe.HTTPSPort, s.TailscaleServe.Target)
 			}
-			_, err = fmt.Fprint(cmd.OutOrStdout(), columns([][2]string{
+			rows := [][2]string{
 				{"Service", fmt.Sprintf("%s (%s)", s.Unit, s.Manager)},
 				{"Installed", installed},
 				{"State", state},
 				{"server.sock", describeSocket(s.ServerSocket)},
 				{"serve.sock", describeSocket(s.ServeSocket)},
 				{"Tailscale", serve},
-			}))
+			}
+			if s.Conflict != "" {
+				rows = append(rows, [2]string{"Conflict", s.Conflict})
+			}
+			_, err = fmt.Fprint(cmd.OutOrStdout(), columns(rows))
 			return err
 		},
 	}

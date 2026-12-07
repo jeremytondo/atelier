@@ -15,7 +15,7 @@ An *atelier* is a studio or workshop used by an artist, designer, or artisan. At
 ## Core principles
 
 1. **Glue, not reinvention.** I use available, well-developed tools where they make sense instead of rolling my own: **Rex** for terminals and OSC 7501, **T3 Code** for agent threads, **Tailscale** for networking and auth, `mise` for tools, `bootc` for the Linux OS. Atelier is the glue between them.
-2. **Symmetric server.** One Go binary (`atelier`) runs `atelier server` on Mac (`launchd`, desktop or headless) and Linux (`systemd`). The RPC, streaming ops, and push events are identical everywhere, gated by live `capabilities[]`.
+2. **Symmetric server.** One Go binary (`atelier`) runs `atelier server` on Mac (`launchd`, desktop or headless) and Linux (`systemd`). On a desktop Mac, `Atelier.app` bundles that binary and runs it with a LaunchAgent of its own, so the app and its server are always one build; see [operations](operations.md#on-a-mac-with-atelierapp). The RPC, streaming ops, and push events are identical everywhere, gated by live `capabilities[]`.
 3. **Split sockets + Tailscale Serve.** Local callers use `server.sock` (`0600`, `peer_credentials`). Tailscale Serve (`:8443`) targets a separate `serve.sock` (`tailscale_owner`). That is a hard trust boundary with zero custom TLS or tokens.
 4. **Agent-first CLI & API.** Self-describing JSON schemas (`help.all`, `/llms.txt`), strict unknown-field rejection, readable string error codes, universal `--json`/NDJSON, deterministic `op wait`, `whoami`, and a self-updating `atelier skill`.
 
@@ -229,7 +229,7 @@ The API is symmetric across Mac and Linux: no PTY scraping, no 30s timeouts, no 
 | `cmd/atelier/` | **CLI and server entry point.** Thin Cobra CLI (`-H/--host`, `api`, `whoami`, `server`, `skill`) and a single Go binary for Mac and Linux. |
 | `internal/` | **Engine, RPC registry, server, and integrations.** `rpc` (schemas and validation), `server`, `client`, `op`, `host`, `fleet`, the namespaces' `osapi`, `miseapi`, `serviceapi`, `rexapi` and `t3api`, `service`, `setup`, `linux`, and `integrations/` (`bootc`, `mise`, `tailscale`, `rex`, `t3`, …); see the [README's layout](../README.md#layout). |
 | `os/` | **Fedora bootc Linux OS image** (`Atelier OS`) for workstations and VMs. Bootstraps `mise` and `atelier`. Published at `ghcr.io/jeremytondo/atelier-os`. |
-| `mac/` | **Native `Atelier.app`.** Optional macOS client for Spaces, ordered windows, Quick Apps, the leader HUD, and notifications. Registers `mac.*`. |
+| `mac/` | **Native `Atelier.app`.** Optional macOS client for Spaces, ordered windows, Quick Apps, the leader HUD, and notifications. Registers `mac.*`, and runs the Mac's `atelier server` from inside its bundle. |
 
 ## 5. Phase 1 foundation scope
 

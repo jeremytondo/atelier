@@ -77,6 +77,9 @@ type UnitState struct {
 	// Since is when systemd last saw the unit become active, or zero when
 	// it hasn't, or launchd, which doesn't say.
 	Since time.Time
+	// Definition is the plist launchd loaded the service from, as its print
+	// names it; empty for systemd.
+	Definition string
 }
 
 // Controller drives one user service in its platform's service manager:
@@ -267,6 +270,8 @@ func (l Launchd) State(ctx context.Context) (UnitState, error) {
 			case "pid":
 				state.Detail = "pid " + value
 				state.PID, _ = strconv.Atoi(value)
+			case "path":
+				state.Definition = value
 			}
 		}
 		if strings.HasSuffix(line, "{") {
@@ -358,9 +363,18 @@ func (l Launchd) Install(ctx context.Context, definition []byte) error {
 	return l.launchctl(ctx, "bootstrap", l.domain(), l.Path)
 }
 
+// Uninstall stops the service only when what launchd has loaded under the
+// label came from Path, or its print doesn't say where from: another plist
+// with the same label, such as Atelier.app's agent, isn't this one's to stop.
 func (l Launchd) Uninstall(ctx context.Context) error {
-	if err := l.Stop(ctx); err != nil {
+	state, err := l.State(ctx)
+	if err != nil {
 		return err
+	}
+	if state.State != "not_loaded" && (state.Definition == "" || filepath.Clean(state.Definition) == filepath.Clean(l.Path)) {
+		if err := l.launchctl(ctx, "bootout", l.service()); err != nil {
+			return err
+		}
 	}
 	if err := os.Remove(l.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err

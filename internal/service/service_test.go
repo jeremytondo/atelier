@@ -327,7 +327,9 @@ func TestInstall(t *testing.T) {
 			}
 		}},
 		{MacOS, false, func(m *Manager) [][]string {
+			// The first print looks for Atelier.app's agent.
 			return [][]string{
+				{"launchctl", "print", "gui/501/dev.atelier.server"},
 				serveStatusCall,
 				{"launchctl", "print", "gui/501/dev.atelier.server"},
 				{"launchctl", "enable", "gui/501/dev.atelier.server"},
@@ -338,6 +340,7 @@ func TestInstall(t *testing.T) {
 		{MacOS, true, func(m *Manager) [][]string {
 			// It waits for bootout to finish before bootstrapping.
 			return [][]string{
+				{"launchctl", "print", "gui/501/dev.atelier.server"},
 				serveStatusCall,
 				{"launchctl", "print", "gui/501/dev.atelier.server"},
 				{"launchctl", "bootout", "gui/501/dev.atelier.server"},
@@ -354,7 +357,7 @@ func TestInstall(t *testing.T) {
 			if tc.loaded {
 				fastUnload(t)
 				running := reply{"state = running", nil}
-				runner.queue(printCall, running, running)
+				runner.queue(printCall, running, running, running)
 			}
 			result, err := m.Install(context.Background(), true)
 			if err != nil {
@@ -462,14 +465,26 @@ func TestInstallRefusesForeignFile(t *testing.T) {
 			writeForeign(t, m.UnitPath())
 			_, err := m.Install(context.Background(), true)
 			assertCode(t, err, rpc.CodeRefused)
-			if len(runner.calls) != 0 {
-				t.Errorf("ran %q after refusing", runner.calls)
+			if calls := changing(runner.calls); len(calls) != 0 {
+				t.Errorf("ran %q after refusing", calls)
 			}
 			if got, _ := os.ReadFile(m.UnitPath()); string(got) != "mine\n" {
 				t.Errorf("foreign file changed: %q", got)
 			}
 		})
 	}
+}
+
+// changing leaves out the calls that only look: launchctl print, which
+// looks for Atelier.app's agent too.
+func changing(calls [][]string) [][]string {
+	var out [][]string
+	for _, call := range calls {
+		if len(call) < 2 || call[0] != "launchctl" || call[1] != "print" {
+			out = append(out, call)
+		}
+	}
+	return out
 }
 
 func writeForeign(t *testing.T, path string) {
@@ -588,9 +603,11 @@ func TestUninstall(t *testing.T) {
 					[]string{"systemctl", "--user", "disable", "--now", "atelier.service"},
 					[]string{"systemctl", "--user", "daemon-reload"})
 			} else {
+				// The last print looks for Atelier.app's agent.
 				want = append(want,
 					[]string{"launchctl", "print", "gui/501/dev.atelier.server"},
-					[]string{"launchctl", "bootout", "gui/501/dev.atelier.server"})
+					[]string{"launchctl", "bootout", "gui/501/dev.atelier.server"},
+					[]string{"launchctl", "print", "gui/501/dev.atelier.server"})
 			}
 			if diff := cmp.Diff(want, runner.calls); diff != "" {
 				t.Errorf("calls (-want +got):\n%s", diff)
@@ -614,8 +631,13 @@ func TestUninstallLeavesOtherServeMappings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Nothing installed: only the Serve config is read.
-			if diff := cmp.Diff([][]string{{"tailscale", "serve", "status", "--json"}}, runner.calls); diff != "" {
+			// Nothing installed: only the Serve config is read, and on a Mac
+			// whether Atelier.app's agent is loaded.
+			want := [][]string{{"tailscale", "serve", "status", "--json"}}
+			if platform == MacOS {
+				want = append(want, []string{"launchctl", "print", "gui/501/dev.atelier.server"})
+			}
+			if diff := cmp.Diff(want, runner.calls); diff != "" {
 				t.Errorf("calls (-want +got):\n%s", diff)
 			}
 			if result.ServeRemoved || result.Removed != "" || len(result.Notes) != 2 {
@@ -727,8 +749,8 @@ func TestStartStopNotInstalled(t *testing.T) {
 		m, runner := testManager(t, platform)
 		assertCode(t, m.Start(context.Background()), rpc.CodeNotFound)
 		assertCode(t, m.Stop(context.Background()), rpc.CodeNotFound)
-		if len(runner.calls) != 0 {
-			t.Errorf("%s: ran %q", platform, runner.calls)
+		if calls := changing(runner.calls); len(calls) != 0 {
+			t.Errorf("%s: ran %q", platform, calls)
 		}
 	}
 }
@@ -759,6 +781,7 @@ func TestStatusLinux(t *testing.T) {
 		Installed:      true,
 		State:          "active",
 		Detail:         "running, enabled",
+		PID:            4242,
 		ServerSocket:   SocketStatus{Path: m.Socket, Answering: true},
 		ServeSocket:    SocketStatus{Path: m.ServeSocket, Answering: true},
 		TailscaleServe: ServeStatus{HTTPSPort: "8443", Target: "unix:" + m.ServeSocket, Configured: true},
@@ -884,7 +907,7 @@ func TestLaunchdStateReadsOnlyTheService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (UnitState{State: "running", Detail: "pid 4242", PID: 4242}); got != want {
+	if want := (UnitState{State: "running", Detail: "pid 4242", PID: 4242, Definition: "/Users/me/Library/LaunchAgents/dev.atelier.server.plist"}); got != want {
 		t.Errorf("State = %+v, want %+v", got, want)
 	}
 	// A nested dictionary's state and pid aren't the service's.

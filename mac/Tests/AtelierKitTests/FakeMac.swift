@@ -18,6 +18,14 @@ final class FakeMac: Mac, Sendable {
     var loginRefusal: String?
     /// What a login item that was added becomes: enabled, or awaiting approval.
     var registeredLoginItemStatus = LoginItemStatus.enabled
+    /// What macOS says of the server's agent; nil for a build without one.
+    var serverAgentStatus: LoginItemStatus?
+    /// Why macOS refuses to register the server's agent; nil to register it.
+    var serverAgentRefusal: String?
+    /// What launchd has loaded as the server; nil when nothing.
+    var loadedServerAgent: LoadedServerAgent?
+    /// The agent `atelier server install` wrote, when it is there.
+    var handWrittenServerAgent: String?
     var displays: [DisplaySpaces] = []
     /// The full-screen and Split View Spaces whose apps could be named.
     var spaceNames: [UInt64: String] = [:]
@@ -213,6 +221,35 @@ final class FakeMac: Mac, Sendable {
   func openLoginItemSettings() {
     state.withLock { $0.requests.append("open login item settings") }
   }
+
+  /// Where this app's agent is, as launchd would name it.
+  static let carriedServerAgent =
+    "/Applications/Atelier.app/Contents/Library/LaunchAgents/dev.atelier.server.plist"
+
+  var serverAgentStatus: LoginItemStatus? { state.withLock(\.serverAgentStatus) }
+
+  /// Registered, launchd loads it, unless another holds the label.
+  func registerServerAgent(again: Bool) -> String? {
+    state.withLock { state in
+      state.requests.append(again ? "register server agent again" : "register server agent")
+      guard state.serverAgentRefusal == nil else { return state.serverAgentRefusal }
+      state.serverAgentStatus = .enabled
+      if state.loadedServerAgent == nil {
+        state.loadedServerAgent = LoadedServerAgent(
+          definition: FakeMac.carriedServerAgent, pid: 4242)
+      }
+      return nil
+    }
+  }
+
+  func loadedServerAgent() -> LoadedServerAgent? { state.withLock(\.loadedServerAgent) }
+
+  func restartServerAgent() -> String? {
+    state.withLock { $0.requests.append("restart server agent") }
+    return nil
+  }
+
+  var handWrittenServerAgent: String? { state.withLock(\.handWrittenServerAgent) }
 
   func focus() async -> Focus {
     state.withLock { state in

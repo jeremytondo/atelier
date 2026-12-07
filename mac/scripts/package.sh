@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Build the Atelier.app that ships: a Release build with the `atelier-mac` and
-# Go `atelier` commands inside it, signed with Developer ID, notarized, stapled,
-# and zipped into mac/dist/. App, both commands, and dist/release.json must
-# name the same build, or nothing is produced. Publishing is another step; this
-# uploads nothing.
+# Go `atelier` commands inside it, and the LaunchAgent that runs that `atelier`
+# as the Mac's server, signed with Developer ID, notarized, stapled, and zipped
+# into mac/dist/. App, both commands, and dist/release.json must name the same
+# build, or nothing is produced. Publishing is another step; this uploads
+# nothing.
 #
 # usage: mac/scripts/package.sh dev|stable VERSION BUILD [--skip-notarization]
 #   CHANNEL  dev or stable (stamps the bundled `atelier` version accordingly)
@@ -93,6 +94,13 @@ mkdir -p "$app/Contents/Helpers"
 ditto "$command_built" "$app/Contents/Helpers/atelier-mac"
 ditto "$go_built" "$app/Contents/Helpers/atelier"
 rm -f "$go_built"
+# The server's LaunchAgent, which the app registers with SMAppService and
+# which runs Contents/Helpers/atelier. Only a build with that inside carries
+# it, so the development build has none. Signing the app below seals it.
+agent="$app/Contents/Library/LaunchAgents/dev.atelier.server.plist"
+mkdir -p "$(dirname "$agent")"
+ditto "$root/App/LaunchAgents/dev.atelier.server.plist" "$agent"
+plutil -lint -s "$agent" || die 'the server LaunchAgent is not a valid plist'
 
 # Inside out: the bundled commands and AtelierKit's resource bundle first, then
 # the app that contains them.
@@ -116,6 +124,12 @@ core_name=$("$app/Contents/Helpers/atelier" version | awk '/^Atelier Core / {pri
 [[ $core_name == "$core_version" ]] || die "the bundled atelier names itself $core_name, not $core_version"
 [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist") == com.elevenideas.Atelier ]] ||
   die 'the app does not have the released bundle identifier'
+# The agent runs the atelier checked above, under the label `atelier server`
+# and the cask's `uninstall launchctl:` know.
+[[ $(/usr/libexec/PlistBuddy -c 'Print :Label' "$agent") == dev.atelier.server ]] ||
+  die 'the server LaunchAgent does not have the label dev.atelier.server'
+[[ $(/usr/libexec/PlistBuddy -c 'Print :BundleProgram' "$agent") == Contents/Helpers/atelier ]] ||
+  die 'the server LaunchAgent does not run the bundled atelier'
 
 if $notarize; then
   credentials=(--key "$ATELIER_APP_STORE_CONNECT_KEY_PATH" --key-id "$ATELIER_APP_STORE_CONNECT_KEY_ID"

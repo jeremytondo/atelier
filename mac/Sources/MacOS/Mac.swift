@@ -36,6 +36,28 @@ package protocol Mac: Sendable {
   /// Opens Login Items in System Settings.
   func openLoginItemSettings()
 
+  /// What macOS says of the Atelier server's LaunchAgent that this app
+  /// carries, which runs the app's own `atelier`. Nil when this build carries
+  /// none, as a development build does not.
+  var serverAgentStatus: LoginItemStatus? { get }
+
+  /// Asks macOS to run the Atelier server from this app, now and at every
+  /// login; with `again`, unregistering it first, so launchd loads it afresh.
+  /// Nil when macOS took the request, and otherwise why not.
+  func registerServerAgent(again: Bool) -> String?
+
+  /// What launchd has loaded as the Atelier server in this user's session,
+  /// whoever's agent it is. Nil when nothing. It asks `launchctl`.
+  func loadedServerAgent() -> LoadedServerAgent?
+
+  /// Asks launchd to restart the Atelier server it has loaded, from its
+  /// program as it is on disk now. Nil when it did, and otherwise why not.
+  func restartServerAgent() -> String?
+
+  /// Where the agent `atelier server install` writes on a Mac without this
+  /// app's is, when it is there. It has the label of the one this app carries.
+  var handWrittenServerAgent: String? { get }
+
   /// Where the keyboard is now, read in the background from the frontmost app.
   func focus() async -> Focus
 
