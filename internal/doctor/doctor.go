@@ -137,7 +137,15 @@ func copies(ctx context.Context, cfg Config) Check {
 	if cfg.Service != nil && cfg.Service.AppPath != "" {
 		app, _ = filepath.EvalSymlinks(cfg.Service.AppPath)
 	}
-	mise := filepath.Join(cfg.Home, ".local", "share", "mise") + string(filepath.Separator)
+	miseDir := filepath.Join(cfg.Home, ".local", "share", "mise")
+	mise := miseDir + string(filepath.Separator)
+	// A resolved path is compared with mise's resolved folder too, so a
+	// home reached through a link, such as macOS's /var for /private/var,
+	// still counts a link to mise's copy as mise's.
+	miseResolved := mise
+	if dir, err := filepath.EvalSymlinks(miseDir); err == nil {
+		miseResolved = dir + string(filepath.Separator)
+	}
 	for _, dir := range filepath.SplitList(cfg.Path) {
 		if dir == "" {
 			continue
@@ -155,7 +163,7 @@ func copies(ctx context.Context, cfg Config) Check {
 		switch {
 		case app != "" && strings.HasPrefix(resolved, app+string(filepath.Separator)):
 			kind = appCopy
-		case strings.HasPrefix(path, mise), strings.HasPrefix(resolved, mise):
+		case strings.HasPrefix(path, mise), strings.HasPrefix(resolved, miseResolved):
 			kind = miseCopy
 		}
 		if !slices.ContainsFunc(all, func(f found) bool { return f.kind == kind }) {
