@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/command"
+	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -48,8 +49,13 @@ var systemPrograms = map[string][]string{
 
 // Program is the path ExecRunner runs name from: a system tool's fixed
 // location, the first directory's when none has it, so a missing tool fails
-// rather than being looked up on PATH; any other name is left as is.
+// rather than being looked up on PATH; tailscale as tailscale.Command finds
+// it, which on a Mac may be inside Tailscale's app; any other name is left
+// as is.
 func Program(name string) string {
+	if name == "tailscale" {
+		return tailscale.Command()
+	}
 	dirs, ok := systemPrograms[name]
 	if !ok {
 		return name

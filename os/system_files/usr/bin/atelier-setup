@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Bootstraps setup for this machine's user: installs mise, then gh and the
 # Atelier core through mise, and hands off to `atelier setup`, which logs in to
-# GitHub and adopts the owner's dotfiles. The login hook in /etc/profile.d
-# starts it on each interactive login until setup has finished.
+# GitHub, adopts the owner's dotfiles, jeremytondo/dotfiles, as a
+# workstation, and wires the Atelier and Rex services and Tailscale. The
+# login hook in /etc/profile.d starts it on each interactive login until setup
+# has finished.
 #
-# Usage: atelier-setup [--dotfiles OWNER/REPO] [--token-stdin]
+# Usage: atelier-setup [--token-stdin] [--dotfiles OWNER/REPO]
 #
-#   --dotfiles OWNER/REPO  the GitHub repository to adopt the dotfiles from.
-#                          Without it, setup asks.
 #   --token-stdin          log in with a gh token read from standard input,
 #                          rather than by scanning a QR code. Setup then asks
-#                          nothing, so it needs --dotfiles too:
-#     gh auth token | ssh <host> atelier-setup --token-stdin --dotfiles OWNER/REPO
+#                          nothing:
+#     gh auth token | ssh <host> atelier-setup --token-stdin
+#   --dotfiles OWNER/REPO  adopt another repository's dotfiles, for testing.
 #
 # Each step is skipped when its result is already there, so a run that failed
 # or was interrupted can simply run again.
@@ -27,13 +28,12 @@ core=github:jeremytondo/atelier
 core_latest="${core}[version_prefix=core/v]@latest"
 
 usage() {
-    echo "usage: atelier-setup [--dotfiles OWNER/REPO] [--token-stdin]" >&2
+    echo "usage: atelier-setup [--token-stdin] [--dotfiles OWNER/REPO]" >&2
     exit 2
 }
 
 # Passed on to atelier setup.
 args=("$@")
-dotfiles=""
 # Set by the login hook: this process replaced the login shell.
 login=0
 while [ $# -gt 0 ]; do
@@ -42,10 +42,9 @@ while [ $# -gt 0 ]; do
         --token-stdin) ;;
         --dotfiles)
             [ $# -ge 2 ] || usage
-            dotfiles=$2
             shift
             ;;
-        --dotfiles=*) dotfiles=${1#*=} ;;
+        --dotfiles=*) ;;
         --login) login=1 ;;
         -h | --help)
             sed -n '2,/^$/s/^# \{0,1\}//p' "$0"
@@ -77,17 +76,6 @@ if [ "$(id -u)" = 0 ]; then
 fi
 
 export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
-
-# With no terminal there's no one to ask, so stop before changing anything.
-# atelier setup checks the same, but only once it's installed.
-adopted() {
-    grep -qs '^\[history\.origin\]' "$HOME/.config/mise/config.local.toml" \
-        && [ -e "$HOME/.config/mise/config.toml" ]
-}
-if [ -z "$dotfiles" ] && [ ! -s "$state/dotfiles" ] && ! adopted && [ ! -t 0 ]; then
-    echo "atelier-setup: name the dotfiles repository with --dotfiles OWNER/REPO" >&2
-    exit 2
-fi
 
 # Held until the hand-off, so two logins don't install at once. Commands that
 # might leave a process running close it, so the lock doesn't outlive setup.

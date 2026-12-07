@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -18,8 +20,10 @@ import (
 	"golang.org/x/term"
 
 	"github.com/jeremytondo/atelier/internal/command"
+	"github.com/jeremytondo/atelier/internal/doctor"
 	"github.com/jeremytondo/atelier/internal/integrations/github"
 	"github.com/jeremytondo/atelier/internal/integrations/mise"
+	"github.com/jeremytondo/atelier/internal/service"
 	"github.com/jeremytondo/atelier/internal/setup"
 	"github.com/jeremytondo/atelier/internal/system"
 )
@@ -38,6 +42,7 @@ var zsh = func() string {
 
 type setupFlags struct {
 	dotfiles   string
+	role       string
 	tokenStdin bool
 	// login is set by the bootstrap when the login hook started it: this
 	// process replaced the login shell.
@@ -47,33 +52,52 @@ type setupFlags struct {
 func newSetupCmd() *cobra.Command {
 	var flags setupFlags
 	cmd := &cobra.Command{
-		Use:   "setup [--dotfiles OWNER/REPO] [--token-stdin]",
-		Short: "Set up this machine for its user",
-		Long: `Sets up this machine for its user: a GitHub login, then the owner's dotfiles,
-which bring the tools and everything else. On Atelier OS, the
-atelier-setup bootstrap installs mise, gh and atelier, then runs this. On bare
-metal, setup also joins the machine to the tailnet. VMs stay off it. Atelier
-for Linux machines take the workstation role, the dotfiles' workstation module.
+		Use:   "setup [--role desktop|workstation] [--token-stdin]",
+		Short: "Set up this machine for its owner, and wire the whole stack",
+		Long: `Sets up this machine for its owner as one of two roles, and wires everything,
+so nothing is left to do by hand afterwards:
 
-On a Mac, Atelier's installer does what atelier-setup does:
+  desktop      a Mac used at its screen, the default on a Mac. The dotfiles'
+               desktop module installs Atelier.app and Rex.app with mise;
+               the app runs the Atelier server.
+  workstation  a headless machine: every Atelier OS machine, and a Mac with
+               --role workstation, such as a Mac mini. The workstation module
+               installs atelier, Rex and T3 Code, and setup runs the Atelier
+               server as a service, and on Linux, Rex's too.
+
+On Atelier OS, the atelier-setup bootstrap installs mise, gh and atelier, then
+runs this. On a Mac, Atelier's installer does the same:
 
   curl -fsSL https://raw.githubusercontent.com/jeremytondo/atelier/main/install.sh | sh
+  curl -fsSL .../install.sh | sh -s -- --role workstation   # a headless Mac
 
-A Mac first installs Apple's Command Line Tools, for git.
+Before the dotfiles: a Mac installs Apple's Command Line Tools, for git; then
+setup logs in to GitHub; Linux adds the GitHub account's SSH keys, when it has
+none, and on bare metal joins the tailnet; setup makes the owner Tailscale's
+operator; Linux turns on linger and sets zsh as the login shell; and setup
+writes the role to ~/.config/mise/miserc.local.toml. Then it adopts the
+dotfiles, jeremytondo/dotfiles. Then it wires what they installed: on a
+desktop, it removes its own bootstrap copy of atelier, so only Atelier.app's
+is on PATH; it runs the Atelier server as a service on a workstation, and
+Rex's on Linux; and it points Tailscale Serve's :8443 at Atelier's server and,
+on Linux, :7297 at Rex's. Last, it checks the services, as atelier doctor
+does.
 
-Without --dotfiles, setup asks for the repository. With --token-stdin, setup
-asks nothing, so it needs --dotfiles too:
+With --token-stdin, setup logs in with the token and asks nothing:
 
-  gh auth token | ssh <host> atelier-setup --token-stdin --dotfiles OWNER/REPO
+  gh auth token | ssh <host> atelier-setup --token-stdin
 
+A machine keeps the role it was set up with, unless --role names another.
 Each step is skipped when its result is already there, so a run that failed or
-was interrupted can simply run again.`,
+was interrupted can simply run again, and running it again puts back anything
+that drifted, such as Tailscale's operator or a Serve mapping.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runSetup(cmd, flags)
 		},
 	}
-	cmd.Flags().StringVar(&flags.dotfiles, "dotfiles", "", "the GitHub `OWNER/REPO` to adopt the dotfiles from")
+	cmd.Flags().StringVar(&flags.role, "role", "", "the machine's `role`: desktop (a Mac's default) or workstation (Linux's, and a headless Mac's)")
+	cmd.Flags().StringVar(&flags.dotfiles, "dotfiles", setup.DefaultDotfiles, "the GitHub `OWNER/REPO` to adopt the dotfiles from, for testing")
 	cmd.Flags().BoolVar(&flags.tokenStdin, "token-stdin", false, "log in with a gh token read from standard input, rather than by scanning a QR code")
 	cmd.Flags().BoolVar(&flags.login, "login", false, "started by the login hook, in place of the login shell")
 	_ = cmd.Flags().MarkHidden("login")
@@ -84,6 +108,10 @@ func runSetup(cmd *cobra.Command, flags setupFlags) error {
 	ctx := cmd.Context()
 	stdin, stdout, stderr := cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
 
+	if flags.role != "" && !slices.Contains(setup.Roles, flags.role) {
+		fmt.Fprintf(stderr, "atelier setup: --role is %s, not %q\n", strings.Join(setup.Roles, " or "), flags.role)
+		return exitError{2}
+	}
 	if os.Getuid() == 0 {
 		return errors.New("run atelier setup as your own user, not root")
 	}
@@ -130,7 +158,13 @@ func runSetup(cmd *cobra.Command, flags setupFlags) error {
 		os.Unsetenv(name)
 	}
 	local := filepath.Join(home, ".local")
-	os.Setenv("PATH", filepath.Join(local, "bin")+":"+filepath.Join(local, "share", "mise", "shims")+":"+os.Getenv("PATH"))
+	path := filepath.Join(local, "bin") + ":" + filepath.Join(local, "share", "mise", "shims") + ":" + os.Getenv("PATH")
+	if macOS {
+		// Where mise's brew-cask: links the commands Atelier.app brings, as
+		// the dotfiles' shells find them.
+		path = "/opt/homebrew/bin:" + path
+	}
+	os.Setenv("PATH", path)
 
 	input := bufio.NewReader(stdin)
 	streams := command.Streams{Stdin: stdin, Stdout: stdout, Stderr: stderr}
@@ -157,7 +191,7 @@ func runSetup(cmd *cobra.Command, flags setupFlags) error {
 		Token:       token,
 		Interactive: interactive,
 		Tailnet:     linux && !system.VM(ctx),
-		Role:        role(linux),
+		Role:        flags.role,
 		MacOS:       macOS,
 		User:        me.Username,
 		Home:        home,
@@ -165,14 +199,15 @@ func runSetup(cmd *cobra.Command, flags setupFlags) error {
 		LingerDir:   lingerDir,
 		MisePath:    misePath,
 		GitHub:      github.DeviceFlow{BaseURL: "https://github.com"},
-		Streams:     streams,
+		Service:     func() (service.Config, error) { return serviceConfig(true) },
+		Health: func(ctx context.Context, role string) []string {
+			return doctor.Lines(doctor.Run(ctx, doctorConfig(role)))
+		},
+		Streams: streams,
 	}, &terminalUI{in: input, out: stdout, interactive: interactive, host: host})
 	var step *setup.StepError
 	switch {
 	case err == nil:
-	case errors.Is(err, setup.ErrNeedDotfiles):
-		fmt.Fprintln(stderr, "atelier setup: name the dotfiles repository with --dotfiles OWNER/REPO")
-		return exitError{2}
 	case errors.Is(err, setup.ErrInProgress):
 		fmt.Fprintf(stderr, "Setup is already in progress for %s.\n", me.Username)
 		return giveUp(1)
@@ -191,15 +226,6 @@ func runSetup(cmd *cobra.Command, flags setupFlags) error {
 		}
 	}
 	return nil
-}
-
-// role is the machine's role. Atelier OS is headless, so it's always a
-// workstation. Elsewhere, the owner chooses.
-func role(atelierLinux bool) string {
-	if atelierLinux {
-		return "workstation"
-	}
-	return ""
 }
 
 // execLoginShell replaces this process with a login shell, which releases the

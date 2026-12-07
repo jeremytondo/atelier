@@ -393,6 +393,17 @@ func tailscaleDown(err error) bool {
 	return false
 }
 
+// ServeProxy returns the backend Tailscale Serve's HTTPS port proxies to,
+// and false when it serves nothing there.
+func (m *Manager) ServeProxy(ctx context.Context, port string) (string, bool, error) {
+	config, err := m.serveConfig(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	proxy, ok := config.Proxy(port)
+	return proxy, ok, nil
+}
+
 func (m *Manager) serveConfig(ctx context.Context) (tailscale.ServeConfig, error) {
 	out, err := m.Runner.Output(ctx, "tailscale", tailscale.ServeStatusArgs()...)
 	if err != nil {
@@ -563,7 +574,7 @@ func serveError(err error, retry string, args []string) error {
 	lower := strings.ToLower(msg)
 	for _, s := range []string{"access denied", "must be root", "unauthorized", "permission denied", "not permitted", "operator"} {
 		if strings.Contains(lower, s) {
-			return rpc.Errorf(rpc.CodeRefused, "Tailscale won't let this user change its Serve config (%s). Either allow this user once with `sudo tailscale set --operator=$USER` and run `%s` again, or run it as root yourself: `sudo %s`", msg, retry, ShellJoin(append([]string{"tailscale"}, args...)))
+			return rpc.Errorf(rpc.CodeRefused, "Tailscale won't let this user change its Serve config (%s). Either allow this user once, as `atelier setup` does, with `sudo tailscale set --operator=$USER` and run `%s` again, or run it as root yourself: `sudo %s`", msg, retry, ShellJoin(append([]string{"tailscale"}, args...)))
 		}
 	}
 	return rpc.Errorf(rpc.CodeUnavailable, "configuring Tailscale Serve failed (%s); check that Tailscale is running and logged in with `tailscale status`, then run `%s` again", msg, retry)

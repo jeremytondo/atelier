@@ -3,33 +3,45 @@ package mise
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
-func TestChooseModules(t *testing.T) {
+func TestModules(t *testing.T) {
 	home := t.TempDir()
-	wrote, err := ChooseModules(home, "workstation")
-	if err != nil || !wrote {
-		t.Fatalf("ChooseModules() = %v, %v, want true", wrote, err)
+	if modules, err := Modules(home); err != nil || modules != nil {
+		t.Fatalf("Modules() with no file = %q, %v", modules, err)
+	}
+	if err := SetModules(home, "workstation", "work"); err != nil {
+		t.Fatal(err)
 	}
 	data, err := os.ReadFile(ModulesFile(home))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "# The dotfiles' modules this machine loads, config.<name>.toml each.\nenv = [\"workstation\"]\n"
+	want := "# The dotfiles' modules this machine loads, config.<name>.toml each.\n" +
+		"# atelier setup writes the machine's role here.\n" +
+		"env = [\"workstation\", \"work\"]\n"
 	if string(data) != want {
 		t.Errorf("modules file = %q, want %q", data, want)
 	}
+	if modules, err := Modules(home); err != nil || !slices.Equal(modules, []string{"workstation", "work"}) {
+		t.Errorf("Modules() = %q, %v", modules, err)
+	}
 
-	// The owner's own choice stays.
-	if err := os.WriteFile(ModulesFile(home), []byte("env = []\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if wrote, err := ChooseModules(home, "workstation"); err != nil || wrote {
-		t.Fatalf("ChooseModules() again = %v, %v, want false", wrote, err)
-	}
-	if data, _ := os.ReadFile(ModulesFile(home)); string(data) != "env = []\n" {
-		t.Errorf("modules file = %q, want it unchanged", data)
+	// A file written by hand, as mise's --save-env does.
+	for content, want := range map[string][]string{
+		"env = []\n":                        nil,
+		"# a comment\nenv=['x']\n":          nil,
+		"  env = [ \"desktop\" ] # mine\n":  {"desktop"},
+		"[settings]\nexperimental = true\n": nil,
+	} {
+		if err := os.WriteFile(ModulesFile(home), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if modules, err := Modules(home); err != nil || !slices.Equal(modules, want) {
+			t.Errorf("Modules() of %q = %q, %v, want %q", content, modules, err, want)
+		}
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -110,27 +111,58 @@ func ModulesFile(home string) string {
 	return filepath.Join(home, ".config", "mise", "miserc.local.toml")
 }
 
-// ChooseModules writes ModulesFile with the given modules, unless it's
-// already there, in which case it's the owner's choice and stays as it is. It
-// reports whether it wrote the file. A module the dotfiles don't define loads
-// nothing.
-func ChooseModules(home string, modules ...string) (bool, error) {
-	path := ModulesFile(home)
-	if _, err := os.Stat(path); err == nil {
-		return false, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, err
+// Modules returns the modules ModulesFile chooses, or none when there's no
+// file. It reads only the env list, on one line, which is how SetModules
+// writes it.
+func Modules(home string) ([]string, error) {
+	data, err := os.ReadFile(ModulesFile(home))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		m := envLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		var modules []string
+		for _, quoted := range quotedString.FindAllString(m[1], -1) {
+			if module, err := strconv.Unquote(quoted); err == nil {
+				modules = append(modules, module)
+			}
+		}
+		return modules, nil
+	}
+	return nil, nil
+}
+
+var (
+	envLine      = regexp.MustCompile(`^\s*env\s*=\s*\[(.*)\]`)
+	quotedString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+)
+
+// SetModules writes ModulesFile with the given modules. A module the
+// dotfiles don't define loads nothing.
+func SetModules(home string, modules ...string) error {
+	path := ModulesFile(home)
 	quoted := make([]string, len(modules))
 	for i, module := range modules {
 		quoted[i] = strconv.Quote(module)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return false, err
+		return err
 	}
 	content := "# The dotfiles' modules this machine loads, config.<name>.toml each.\n" +
+		"# atelier setup writes the machine's role here.\n" +
 		"env = [" + strings.Join(quoted, ", ") + "]\n"
-	return true, os.WriteFile(path, []byte(content), 0o644)
+	return os.WriteFile(path, []byte(content), 0o644)
+}
+
+// Uninstall removes every installed version of a tool.
+func (m Mise) Uninstall(ctx context.Context, tool string) error {
+	return m.Run(ctx, m.Path, "uninstall", "--all", tool)
 }
 
 // Adopted reports whether the dotfiles are adopted. Adoption records the

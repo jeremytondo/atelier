@@ -196,6 +196,7 @@ Split sockets enforce the local-only registration boundary at the listener level
 | `atelier api list` / `atelier api describe <m>` / `atelier api call <m> [json\|@file\|-]` | Live introspection against the connected server. Accepts inline JSON, `@file.json`, or `-` for stdin. Pretty on a TTY, compact when piped. |
 | `atelier events --json` / `atelier op wait <id> --for 15m --json` | Flushed NDJSON lines for streaming. Deterministic exit code and final JSON payload for waiting, with no `sleep` loops. |
 | `atelier skill setup\|status\|show` | Installs Atelier's agent skill (Claude Code, Codex, etc.) backed by the binary itself. Upgrading `atelier` automatically updates what agents know. |
+| `atelier doctor [--json]` | Local health: one `atelier` on `PATH`, the service and its Serve mapping, and Rex and T3 Code, which may be missing, stopped or incompatible without ever blocking the server. Exits 1 when something needs fixing. |
 | `--timeout 10s` and non-TTY safety | Connect and non-streaming calls fail fast if a peer is offline. Non-TTY and `--json` never hang on interactive prompts. |
 
 ## 3. Key interaction flows
@@ -227,7 +228,7 @@ The API is symmetric across Mac and Linux: no PTY scraping, no 30s timeouts, no 
 | Path | Role |
 | -- | -- |
 | `cmd/atelier/` | **CLI and server entry point.** Thin Cobra CLI (`-H/--host`, `api`, `whoami`, `server`, `skill`) and a single Go binary for Mac and Linux. |
-| `internal/` | **Engine, RPC registry, server, and integrations.** `rpc` (schemas and validation), `server`, `client`, `op`, `host`, `fleet`, the namespaces' `osapi`, `miseapi`, `serviceapi`, `rexapi` and `t3api`, `service`, `setup`, `linux`, and `integrations/` (`bootc`, `mise`, `tailscale`, `rex`, `t3`, …); see the [README's layout](../README.md#layout). |
+| `internal/` | **Engine, RPC registry, server, and integrations.** `rpc` (schemas and validation), `server`, `client`, `op`, `host`, `fleet`, the namespaces' `osapi`, `miseapi`, `serviceapi`, `rexapi` and `t3api`, `service`, `setup`, `doctor`, `linux`, and `integrations/` (`bootc`, `mise`, `tailscale`, `rex`, `t3`, …); see the [README's layout](../README.md#layout). |
 | `os/` | **Fedora bootc Linux OS image** (`Atelier OS`) for workstations and VMs. Bootstraps `mise` and `atelier`. Published at `ghcr.io/jeremytondo/atelier-os`. |
 | `mac/` | **Native `Atelier.app`.** Optional macOS client for Spaces, ordered windows, Quick Apps, the leader HUD, and notifications. Registers `mac.*`, and runs the Mac's `atelier server` from inside its bundle. |
 

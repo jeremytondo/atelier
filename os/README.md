@@ -72,7 +72,7 @@ To check the image locally before releasing, run `mise run os:build`. It builds 
 
 To check a qcow2, run `mise run os:boot-test <qcow2>`. It boots a throwaway copy in qemu the way Proxmox would, then checks over SSH that it tracks `:stable`, that cloud-init finished cleanly, that the root grew to fill the disk, and the image's settings. It also checks that SSH commands and scp never start first-login setup, while a login with a terminal does. It needs qemu with KVM, xorriso and jq.
 
-To run first-login setup for real as well, name the dotfiles repository:
+To run first-login setup for real as well, name the dotfiles repository (setup's default, here spelled out):
 
 ```sh
 BOOT_TEST_DOTFILES=jeremytondo/dotfiles mise run os:boot-test <qcow2>
@@ -94,7 +94,7 @@ Each release includes an installer ISO, `atelier-os-installer-vX.Y.Z.iso`. It's 
 
    Root stays disabled. Choose **Begin Installation**. The installer downloads `:stable`, about 1.3 GB, and installs it.
 4. Choose **Reboot System**, and remove the stick or detach the ISO.
-5. Log in at the console with your password. First-login setup starts. It logs in to GitHub, adds that account's SSH keys so SSH works from then on, and joins the machine to the tailnet.
+5. Log in at the console with your password. First-login setup starts. It logs in to GitHub, adds that account's SSH keys so SSH works from then on, joins the machine to the tailnet, and wires its services. Nothing is left to do by hand.
 
 The installed machine tracks `:stable`, like one made from the qcow2.
 
@@ -136,57 +136,62 @@ It needs qemu with KVM, edk2's OVMF firmware, podman or docker, jq and openssl. 
 
 ## Setting up a new machine
 
-A new machine sets itself up the first time its user logs in interactively, over SSH or at the console. Setup gets two things from the owner: a GitHub login and the GitHub repository that holds their dotfiles, a mise setup repository. The dotfiles do everything else.
+A new machine sets itself up the first time its user logs in interactively, over SSH or at the console. Setup needs one thing from the owner, a GitHub login. Everything else comes from the owner's dotfiles, [jeremytondo/dotfiles](https://github.com/jeremytondo/dotfiles), a mise setup repository, and from setup itself, which wires what needs root or keeps a socket and a port in step.
 
-The image's `atelier-setup` is a short bootstrap. It installs what setup needs, then hands off to `atelier setup` from the [Atelier core](../README.md#the-atelier-core), which does the rest. Setup runs these steps:
+The image's `atelier-setup` is a short bootstrap. It installs what setup needs, then hands off to `atelier setup` from the [Atelier core](../README.md#the-atelier-core), which does the rest. Setup runs in three phases. First it readies the machine:
 
 1. The bootstrap installs mise in the home directory with mise's official installer, so `mise self-update` works.
 2. It installs gh and the Atelier core through mise, without writing mise's global config. The dotfiles' entries for them then use these same installations.
 3. It hands off to `atelier setup`, which logs gh in to GitHub.
 4. If `~/.ssh/authorized_keys` has no keys, it adds the ones on the GitHub account. A machine from the installer starts with only a password, while VMs get keys from cloud-init.
-5. On bare metal, it joins the machine to the tailnet with `tailscale up --qr`. VMs skip this step.
-6. It asks for the dotfiles repository, as `OWNER/REPO` or a URL, and checks that it exists. It suggests `<your login>/dotfiles` when there is one, so Enter accepts it. The answer is kept in `~/.local/state/atelier/dotfiles` in case setup has to start again.
-7. It turns on linger, so the dotfile history watcher runs without a login session.
-8. It sets the login shell to zsh.
-9. It chooses the machine's role, `workstation`, since Atelier OS is headless. The role is a mise module: `~/.config/mise/miserc.local.toml` gets `env = ["workstation"]`, so mise also loads the dotfiles' `config.workstation.toml`, if they have one. A machine that already has the file keeps its own choice. See [Roles](#roles).
-10. It adopts the dotfiles with `mise bootstrap --adopt <repo> --take-remote-all`, which also installs the tools they list. Where a starter file differs, such as Fedora's `~/.zshrc` or gh's `config.yml`, the dotfiles' version replaces it. On a machine that already adopted them, setup runs `mise bootstrap` instead.
-11. It records that setup is done, in `~/.local/state/atelier/setup-done`, and starts a zsh login shell.
+5. On bare metal, it joins the machine to the tailnet with `tailscale up --qr --operator=<user>`. VMs skip this step.
+6. When the machine is on the tailnet, it makes the owner Tailscale's operator, with `sudo tailscale set --operator=<user>`, naming the user rather than `$USER`, which sudo may make root. The operator changes Tailscale Serve without sudo, as `t3 pair --tailscale` does. A VM that joined some other way gets this too.
+7. It checks that the dotfiles repository exists.
+8. It turns on linger, so the user's services, Atelier's and Rex's among them, and the dotfile history watcher run without a login session.
+9. It sets the login shell to zsh.
+10. It writes the machine's role, `workstation`, since Atelier OS is headless. The role is a mise module: `~/.config/mise/miserc.local.toml` gets `env = ["workstation"]`, so mise also loads the dotfiles' `config.workstation.toml`. See [Roles](#roles).
+
+Then it adopts the dotfiles:
+
+11. It runs `mise bootstrap --adopt jeremytondo/dotfiles --take-remote-all`, which installs the shared tools, the configs, and the workstation module's tools: the core, Rex and T3 Code. Where a starter file differs, such as Fedora's `~/.zshrc` or gh's `config.yml`, the dotfiles' version replaces it. On a machine that already adopted them, setup runs `mise bootstrap` instead.
+
+Then it wires what they installed:
+
+12. It runs the core as `atelier.service`, as `atelier server install` does, from mise's `latest` link, so it follows `mise upgrade`; then it points Tailscale Serve's `:8443` at the server's `serve.sock`, so the Mac's `fleet.status` reaches it.
+13. It runs Rex's server as `rex.service`, a user unit setup writes, with `--extra-listen tailnet-serve://%t/rex-serve.sock`, and points Serve's `:7297` at that socket, with `sudo tailscale serve --bg --https=7297 unix:/run/user/<uid>/rex-serve.sock`. Both halves of that contract live in setup, so they never drift apart. The Rex app then connects to `https://<host>.<tailnet>.ts.net:7297`. If Rex isn't installed, setup carries on without it.
+14. It checks the services, as `atelier doctor` does: Atelier, Rex and T3 Code, which the dotfiles install and which updates itself.
+15. It records that setup is done, in `~/.local/state/atelier/setup-done`, and starts a zsh login shell.
+
+Setup points Serve at its sockets as root, since some versions of `tailscaled` let only root point Serve at a socket. It never takes a port that already points somewhere else: it stops and says how to free it. Off the tailnet, as a VM may be, it leaves the Serve mappings for a later run.
 
 The core updates on its own schedule, through `mise upgrade`, rather than with the image.
 
 On bare metal, setup shows a QR code for GitHub's device login, and a one-time code. Scan the QR code with your phone, enter the code and approve. Setup then continues on its own. If the code expires first, setup offers a new one.
 
-Tailscale then shows a QR code of its own. Scan it and approve the machine in Tailscale to add it to the tailnet. Setup tells VMs from bare metal with `systemd-detect-virt`. If no one is at the terminal, as with `--token-stdin`, setup leaves the tailnet for later. Join then with `sudo tailscale up --qr`.
+Tailscale then shows a QR code of its own. Scan it and approve the machine in Tailscale to add it to the tailnet. Setup tells VMs from bare metal with `systemd-detect-virt`. If no one is at the terminal, as with `--token-stdin`, setup leaves the tailnet for later. Join then with `sudo tailscale up --qr`, and run `atelier-setup` again to wire Tailscale.
 
-A VM can be set up with no prompts by handing it the workstation's gh login and naming the repository:
+A VM can be set up with no prompts by handing it the workstation's gh login:
 
 ```sh
-gh auth token | ssh <vm> atelier-setup --token-stdin --dotfiles jeremytondo/dotfiles
+gh auth token | ssh <vm> atelier-setup --token-stdin
 ```
 
-`--dotfiles` also skips the question in an interactive run. Without a terminal to ask on, setup needs it, and stops before changing anything if it's missing.
+`--dotfiles OWNER/REPO` adopts another repository instead, for testing.
 
 Setup never accepts a token as an argument or an environment variable, and never prints one. The token is stored only in gh's login file, `~/.config/gh/hosts.yml`.
 
-If setup fails or is interrupted, it names the step that failed and leaves you in a plain shell. It starts again at the next interactive login, and skips the steps that already finished. You can also run `atelier-setup` by hand at any time. SSH commands, scp, sftp and remote editors never start it.
+If setup fails or is interrupted, it names the step that failed and leaves you in a plain shell. It starts again at the next interactive login, and skips the steps that already finished. You can also run `atelier-setup`, or `atelier setup`, by hand at any time: on a machine that's set up, it puts back anything that drifted, such as Tailscale's operator or a Serve mapping, without restarting Rex. SSH commands, scp, sftp and remote editors never start it.
 
 ### Roles
 
-A machine's role says how its owner uses it, and the dotfiles decide what each role gets. Roles are [mise modules](https://mise.jdx.dev/bootstrap/modules.html): a role's setup lives in the dotfiles as `config.<role>.toml`, beside `config.toml`, and each machine lists its roles in `~/.config/mise/miserc.local.toml`, which stays on the machine.
+A machine's role says how its owner uses it. Setup knows the roles, and the dotfiles decide what each gets. Roles are [mise modules](https://mise.jdx.dev/bootstrap/modules.html): a role's setup lives in the dotfiles as `config.<role>.toml`, beside `config.toml`, and setup writes the machine's role to `~/.config/mise/miserc.local.toml`, which stays on the machine.
 
-| Role | Machine | Chosen by |
-| -- | -- | -- |
-| `workstation` | Headless, reached over SSH or through apps such as T3 Code. Every Atelier OS machine, and a headless Mac. | Setup, on Atelier OS. By hand elsewhere. |
-| none | One used at its own screen, such as a laptop. It gets only the shared `config.toml`. | |
+| Role | Machine | Chosen by | Module installs | Setup wires |
+| -- | -- | -- | -- | -- |
+| `workstation` | Headless, reached over SSH or through apps such as T3 Code. Every Atelier OS machine, and a headless Mac. | Setup, on Linux; `atelier setup --role workstation` on a Mac | The core and Rex with mise; T3 Code and its service | The Atelier service and `:8443`; on Linux, `rex.service` and `:7297` |
+| `desktop` | A Mac used at its screen. | Setup, by default on a Mac | `Atelier.app` and `Rex.app` with mise's `brew-cask:`, without Homebrew | Removes setup's own copy of the core; `:8443` for the server `Atelier.app` runs |
 
-To give a machine a role by hand, such as a Mac, write the file before adopting the dotfiles, or run `mise bootstrap` after:
-
-```toml
-# ~/.config/mise/miserc.local.toml
-env = ["workstation"]
-```
-
-To take a role away, remove it from the list, then run `mise bootstrap unapply <role>`.
+A machine keeps its role when setup runs again; `--role` changes it, keeping any other modules the file lists. What the old role set up stays until `mise bootstrap unapply <role>` removes it.
 
 ### Revoking GitHub access
 

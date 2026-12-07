@@ -17,7 +17,7 @@ Install by full name the first time, which also adds the tap:
 brew install --cask jeremytondo/tap/atelier        # or jeremytondo/tap/atelier@dev
 ```
 
-After that the short names do: `brew upgrade --cask atelier`, `brew uninstall --cask atelier@dev`. Desktop Macs using the cask get `atelier` from Homebrew rather than mise (so there is only one `atelier` on `PATH`). After installing or upgrading, run `atelier-mac doctor`; it checks that the command, the installed app, and the running app are the same build. Open Atelier once before using `atelier-mac`; until you confirm the app's first launch, macOS holds the command too.
+After that the short names do: `brew upgrade --cask atelier`, `brew uninstall --cask atelier@dev`. Desktop Macs using the cask get `atelier` from the app rather than from mise's `github:` backend (so there is only one `atelier` on `PATH`). After installing or upgrading, run `atelier-mac doctor`; it checks that the command, the installed app, and the running app are the same build. Open Atelier once before using `atelier-mac`; until you confirm the app's first launch, macOS holds the command too.
 
 An installation from a release of `jeremytondo/atelier-next` upgrades like any other: the cask names the same app, and only where it downloads from has changed.
 
@@ -38,7 +38,7 @@ The app runs this Mac's Atelier server from inside itself; [operations](../../do
 
 ### With mise
 
-mise's `brew-cask:` backend installs the same casks without Homebrew:
+mise's `brew-cask:` backend installs the same casks without Homebrew. This is how the owner's desktop Macs get Atelier: the dotfiles' desktop module lists the cask, and `atelier setup` then removes its own bootstrap copy of `atelier`, so only the app's is on `PATH` (see [Setting up a Mac](../../README.md#setting-up-a-mac)):
 
 ```toml
 [bootstrap.packages]

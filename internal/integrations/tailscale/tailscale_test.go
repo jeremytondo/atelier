@@ -133,3 +133,17 @@ func TestPickCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestParseOperator(t *testing.T) {
+	for data, want := range map[string]string{
+		`{"ControlURL":"https://controlplane.tailscale.com","OperatorUser":"jeremy"}`: "jeremy",
+		`{"ControlURL":"https://controlplane.tailscale.com"}`:                         "",
+	} {
+		if got, err := ParseOperator([]byte(data)); err != nil || got != want {
+			t.Errorf("ParseOperator(%s) = %q, %v, want %q", data, got, err, want)
+		}
+	}
+	if _, err := ParseOperator([]byte("not json")); err == nil {
+		t.Error("ParseOperator(not json) succeeded")
+	}
+}

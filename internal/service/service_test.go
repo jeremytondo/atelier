@@ -1223,3 +1223,66 @@ func TestProgram(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallRex(t *testing.T) {
+	m, runner := testManager(t, Linux)
+	path := filepath.Join(m.Home, ".config", "systemd", "user", "rex.service")
+	if m.RexUnitPath() != path {
+		t.Fatalf("RexUnitPath() = %q, want %q", m.RexUnitPath(), path)
+	}
+	if got, want := m.RexServeSocket(), "/run/user/501/rex-serve.sock"; got != want {
+		t.Errorf("RexServeSocket() = %q, want %q", got, want)
+	}
+
+	// The unit the dotfiles tracked is replaced, and Rex restarted.
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("[Service]\nExecStart=/old/rex\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := m.InstallRex(context.Background())
+	if err != nil || !changed {
+		t.Fatalf("InstallRex() = %v, %v, want a change", changed, err)
+	}
+	unit, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(unit), "ExecStart=%h/.local/share/mise/installs/http-rex/latest/rex server run --extra-listen tailnet-serve://%t/rex-serve.sock\n") {
+		t.Errorf("rex.service =\n%s", unit)
+	}
+	want := [][]string{
+		{"systemctl", "--user", "daemon-reload"},
+		{"systemctl", "--user", "enable", "rex.service"},
+		{"systemctl", "--user", "restart", "rex.service"},
+	}
+	if diff := cmp.Diff(want, runner.calls); diff != "" {
+		t.Errorf("calls (-want +got):\n%s", diff)
+	}
+
+	// Running it again leaves Rex's sessions alone.
+	runner.calls = nil
+	if changed, err := m.InstallRex(context.Background()); err != nil || changed {
+		t.Fatalf("InstallRex() again = %v, %v, want no change", changed, err)
+	}
+	if diff := cmp.Diff([][]string{{"systemctl", "--user", "enable", "--now", "rex.service"}}, runner.calls); diff != "" {
+		t.Errorf("calls again (-want +got):\n%s", diff)
+	}
+
+	mac, _ := testManager(t, MacOS)
+	if _, err := mac.InstallRex(context.Background()); err == nil {
+		t.Error("InstallRex() on macOS succeeded")
+	}
+}
+
+func TestServeProxy(t *testing.T) {
+	m, runner := testManager(t, Linux)
+	runner.reply(strings.Join(serveStatusCall, " "), `{"TCP":{"7297":{"HTTPS":true}},"Web":{"ws1.tailnet.ts.net:7297":{"Handlers":{"/":{"Proxy":"unix:/run/user/501/rex-serve.sock"}}}}}`, nil)
+	if proxy, ok, err := m.ServeProxy(context.Background(), "7297"); err != nil || !ok || proxy != "unix:/run/user/501/rex-serve.sock" {
+		t.Errorf("ServeProxy(7297) = %q, %v, %v", proxy, ok, err)
+	}
+	if proxy, ok, err := m.ServeProxy(context.Background(), "8443"); err != nil || ok {
+		t.Errorf("ServeProxy(8443) = %q, %v, %v, want nothing", proxy, ok, err)
+	}
+}

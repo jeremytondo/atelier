@@ -106,13 +106,14 @@ own LaunchAgent, so install starts nothing and only sets up Tailscale Serve.
 It removes a plist an earlier install wrote, which would keep the app's
 agent from loading; run atelier-mac restart afterwards.
 
-Changing Tailscale Serve needs root or the Tailscale operator; allow this
+atelier setup runs this, makes the owner Tailscale's operator, and on Linux
+turns on linger, so a machine it set up needs nothing more. Elsewhere:
+changing Tailscale Serve needs root or the Tailscale operator; allow this
 user once with: sudo tailscale set --operator=$USER
 If Tailscale still refuses, install with --no-serve and run the
-tailscale serve command the error prints with sudo.
-
-A headless Linux host also needs linger, so the server runs without a login
-session: loginctl enable-linger $USER
+tailscale serve command the error prints with sudo. A headless Linux host
+also needs linger, so the server runs without a login session:
+loginctl enable-linger $USER
 
 Running install again updates the service, for example after moving the
 binary.`,

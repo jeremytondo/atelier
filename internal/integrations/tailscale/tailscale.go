@@ -1,5 +1,6 @@
-// Package tailscale reads Tailscale's state. Joining the tailnet needs root,
-// so setup runs `tailscale up` itself, through sudo.
+// Package tailscale reads Tailscale's state. Joining the tailnet and making
+// a user its operator need root, so setup runs `tailscale up` and `tailscale
+// set --operator` itself, through sudo.
 package tailscale
 
 import (
@@ -125,6 +126,27 @@ func Joined(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return status.Running(), nil
+}
+
+// Operator returns the user tailscaled lets change its settings, Serve's
+// among them, without root: OperatorUser in `tailscale debug prefs`, or ""
+// when there's none. Any user can ask.
+func Operator(ctx context.Context) (string, error) {
+	out, err := command.Output(ctx, Command(), "debug", "prefs")
+	if err != nil {
+		return "", err
+	}
+	return ParseOperator([]byte(out))
+}
+
+// ParseOperator reads OperatorUser from the output of `tailscale debug
+// prefs`.
+func ParseOperator(data []byte) (string, error) {
+	var prefs struct{ OperatorUser string }
+	if err := json.Unmarshal(data, &prefs); err != nil {
+		return "", fmt.Errorf("reading tailscale debug prefs: %w", err)
+	}
+	return prefs.OperatorUser, nil
 }
 
 // NodeByIP returns this machine or the peer with the tailnet address ip.
