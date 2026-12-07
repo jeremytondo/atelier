@@ -51,8 +51,9 @@ func (m *Manager) installBesideApp(ctx context.Context, serve bool) (InstallResu
 	if err != nil {
 		return result, err
 	}
+	var served ServeStatus
 	if serve {
-		if err := m.serveFree(ctx); err != nil {
+		if served, err = m.checkServe(ctx, ServePort, m.ServeSocket, "atelier server install"); err != nil {
 			return result, err
 		}
 	}
@@ -66,7 +67,7 @@ func (m *Manager) installBesideApp(ctx context.Context, serve bool) (InstallResu
 	if !serve {
 		return result, nil
 	}
-	err = m.serve(ctx, &result)
+	err = m.serve(ctx, served, &result)
 	return result, err
 }
 

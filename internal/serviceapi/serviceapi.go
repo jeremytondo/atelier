@@ -353,7 +353,7 @@ func (s *svc) state(ctx context.Context, m managed) Service {
 		return out
 	}
 	out.State, out.Detail, out.PID = st.State, st.Detail, st.PID
-	out.Active = st.State == "active" || st.State == "running"
+	out.Active = st.Running()
 	out.Since = st.Since
 	return out
 }

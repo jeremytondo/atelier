@@ -5,9 +5,9 @@
 // Rex and T3 Code are reported, never required: the Atelier server runs
 // without them, and only reads them when they answer. A workstation is
 // expected to run both, so there a missing or stopped one is a problem; on a
-// desktop Mac it's only noted. A Rex or T3 Code that answers in a way
-// Atelier doesn't understand is a problem everywhere, since `rex.*` or
-// `t3.*` then fail.
+// desktop Mac, Rex.app's is only noted, and T3 Code isn't checked. A Rex
+// that answers in a way Atelier doesn't understand is a problem everywhere,
+// since `rex.*` then fails.
 package doctor
 
 import (
@@ -22,7 +22,6 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/integrations/rex"
 	"github.com/jeremytondo/atelier/internal/integrations/t3"
-	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/service"
 	"github.com/jeremytondo/atelier/internal/setup"
 )
@@ -54,8 +53,13 @@ type Config struct {
 	Rex func(context.Context) (rex.Version, error)
 	// T3 asks T3 Code's server to describe itself.
 	T3 func(context.Context) (t3.Environment, error)
+	// Tailnet reports whether the machine is on the tailnet.
+	Tailnet func(context.Context) (bool, error)
 	// Operator returns Tailscale's operator. It's asked only on Linux.
 	Operator func(context.Context) (string, error)
+	// CoreInstalled reports whether mise has the core, setup.CoreTool,
+	// installed. It's asked only on a desktop.
+	CoreInstalled func(context.Context) (bool, error)
 }
 
 // checkTimeout bounds each question a check asks, so a server that hangs
@@ -64,34 +68,76 @@ const checkTimeout = 5 * time.Second
 
 // Run checks the machine. The checks never change anything.
 func Run(ctx context.Context, cfg Config) []Check {
-	checks := []Check{copies(cfg), atelierService(ctx, cfg)}
-	workstation := cfg.Service != nil && cfg.Role == setup.Workstation
+	tn := tailnet(ctx, cfg)
+	checks := []Check{copies(ctx, cfg), atelierService(ctx, cfg, tn)}
+	workstation := cfg.Role == setup.Workstation && cfg.Service != nil
 	if workstation && cfg.Service.Platform == service.Linux {
-		checks = append(checks, operator(ctx, cfg))
+		checks = append(checks, operator(ctx, cfg, tn))
 	}
-	checks = append(checks, rexCheck(ctx, cfg))
 	if workstation {
-		checks = append(checks, rexService(ctx, cfg))
+		checks = append(checks, rexWorkstation(ctx, cfg, tn))
+	} else {
+		checks = append(checks, rexCheck(ctx, cfg))
 	}
-	return append(checks, t3Check(ctx, cfg))
+	if cfg.Role != setup.Desktop {
+		checks = append(checks, t3Check(ctx, cfg))
+	}
+	return checks
 }
 
-// coreInstalls is where mise installs the core from github:jeremytondo/atelier.
-func coreInstalls(home string) string {
-	return filepath.Join(home, ".local", "share", "mise", "installs", "github-jeremytondo-atelier")
+// tailnetState is whether the machine is on the tailnet, or why Tailscale
+// couldn't say.
+type tailnetState struct {
+	joined bool
+	err    error
 }
 
-// copies finds every atelier on PATH. mise's shims dispatch to the tool's
-// own installation, so they aren't copies of their own, though a shim is
-// how a shell without mise activated, such as setup's, finds it. On a
-// desktop Mac,
-// Atelier.app's atelier is the only one, so a mise installation beside it,
-// such as setup's bootstrap copy, is a leftover even when it isn't on PATH.
-func copies(cfg Config) Check {
+func tailnet(ctx context.Context, cfg Config) tailnetState {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	joined, err := cfg.Tailnet(ctx)
+	return tailnetState{joined, err}
+}
+
+// serve describes Tailscale Serve's port as status found it, which should
+// point at what. Off the tailnet, it doesn't apply.
+func (tn tailnetState) serve(status service.ServeStatus, what string) (string, bool) {
+	port := status.HTTPSPort
+	switch {
+	case tn.err != nil:
+		return "Tailscale didn't answer (" + tn.err.Error() + "), so :" + port + " can't be checked", false
+	case !tn.joined:
+		return "off the tailnet, so :" + port + " doesn't apply", true
+	case status.Configured:
+		return "Tailscale Serve :" + port, true
+	case status.Error != "":
+		return "can't read Tailscale Serve: " + status.Error, false
+	case status.Target != "":
+		return fmt.Sprintf("Tailscale Serve's :%s points at %s, not %s", port, status.Target, what), false
+	}
+	return "Tailscale Serve doesn't serve :" + port + "; `atelier setup` sets it up", false
+}
+
+// The kinds of atelier on PATH.
+const (
+	appCopy  = "Atelier.app's"
+	miseCopy = "mise's"
+)
+
+// copies checks the atelier on PATH. The first one wins, so on a desktop it
+// must be Atelier.app's, and on a workstation mise's, through a shim or its
+// installs. Any other copy, mise's shims included, is reported, and a
+// desktop's mise copy, which setup removes once the app's is first, is a
+// leftover even when it isn't on PATH.
+func copies(ctx context.Context, cfg Config) Check {
 	c := Check{Name: "atelier on PATH"}
-	var found []string
-	var shim string
-	seen := map[string]bool{}
+	type found struct{ path, kind string }
+	var all []found
+	app := ""
+	if cfg.Service != nil && cfg.Service.AppPath != "" {
+		app, _ = filepath.EvalSymlinks(cfg.Service.AppPath)
+	}
+	mise := filepath.Join(cfg.Home, ".local", "share", "mise") + string(filepath.Separator)
 	for _, dir := range filepath.SplitList(cfg.Path) {
 		if dir == "" {
 			continue
@@ -101,48 +147,62 @@ func copies(cfg Config) Check {
 		if err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
 			continue
 		}
-		if strings.HasSuffix(filepath.Clean(dir), filepath.Join("mise", "shims")) {
-			if shim == "" {
-				shim = path
-			}
-			continue
-		}
 		resolved, err := filepath.EvalSymlinks(path)
 		if err != nil {
 			resolved = path
 		}
-		if !seen[resolved] {
-			seen[resolved] = true
-			found = append(found, path)
+		kind := resolved
+		switch {
+		case app != "" && strings.HasPrefix(resolved, app+string(filepath.Separator)):
+			kind = appCopy
+		case strings.HasPrefix(path, mise), strings.HasPrefix(resolved, mise):
+			kind = miseCopy
+		}
+		if !slices.ContainsFunc(all, func(f found) bool { return f.kind == kind }) {
+			all = append(all, found{path, kind})
 		}
 	}
-	var leftover string
-	if cfg.Role == setup.Desktop && cfg.Service != nil && cfg.Service.AppRunsServer() {
-		if _, err := os.Stat(coreInstalls(cfg.Home)); err == nil {
-			leftover = coreInstalls(cfg.Home)
-		}
+	if len(all) == 0 {
+		c.Detail = "no atelier on PATH"
+		return c
+	}
+	first := all[0]
+	want := map[string]string{setup.Desktop: appCopy, setup.Workstation: miseCopy}[cfg.Role]
+	var others []string
+	for _, f := range all[1:] {
+		others = append(others, f.path)
 	}
 	switch {
-	case len(found) == 0 && shim != "" && leftover == "":
-		c.OK, c.Detail = true, shim+", mise's shim"
-	case len(found) == 0:
-		c.Detail = "no atelier on PATH"
-	case len(found) > 1:
-		c.Detail = fmt.Sprintf("%d different copies, and the first one wins: %s; keep one", len(found), strings.Join(found, ", "))
-		if cfg.Role == setup.Desktop {
-			c.Detail += ", Atelier.app's (remove mise's with `mise uninstall --all github:jeremytondo/atelier`)"
+	case want != "" && first.kind != want:
+		c.Detail = fmt.Sprintf("%s comes first, not %s atelier", first.path, want)
+		if len(others) > 0 {
+			c.Detail += "; also " + strings.Join(others, ", ")
 		}
-	case leftover != "":
-		c.Detail = fmt.Sprintf("%s, and a leftover mise copy in %s; remove it with `mise uninstall --all github:jeremytondo/atelier`", found[0], leftover)
-	default:
-		c.OK, c.Detail = true, found[0]
+		return c
+	case cfg.Role == setup.Desktop:
+		ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+		defer cancel()
+		installed, err := cfg.CoreInstalled(ctx)
+		switch {
+		case err != nil:
+			c.Detail = fmt.Sprintf("%s; can't ask mise about its copy: %v", first.path, err)
+			return c
+		case installed:
+			c.Detail = fmt.Sprintf("%s, and a leftover mise copy; remove it with `mise uninstall --all %s`", first.path, setup.CoreTool)
+			return c
+		}
 	}
+	if len(others) > 0 {
+		c.Detail = fmt.Sprintf("%s, which wins, and %s; keep one", first.path, strings.Join(others, ", "))
+		return c
+	}
+	c.OK, c.Detail = true, first.path
 	return c
 }
 
-// atelierService checks the server's service and its Serve mapping on
-// :8443.
-func atelierService(ctx context.Context, cfg Config) Check {
+// atelierService checks that the server's service runs, that both its
+// sockets answer, and Serve's :8443.
+func atelierService(ctx context.Context, cfg Config, tn tailnetState) Check {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	c := Check{Name: "atelier service"}
@@ -164,34 +224,32 @@ func atelierService(ctx context.Context, cfg Config) Check {
 	default:
 		parts = append(parts, s.Unit+" "+s.State)
 	}
-	if !s.ServerSocket.Answering {
-		parts = append(parts, "server.sock doesn't answer")
+	for _, socket := range []service.SocketStatus{s.ServerSocket, s.ServeSocket} {
+		if !socket.Answering {
+			parts = append(parts, filepath.Base(socket.Path)+" doesn't answer")
+		}
 	}
-	serveOK := true
-	switch ts := s.TailscaleServe; {
-	case ts.Configured:
-		parts = append(parts, "Tailscale Serve :"+ts.HTTPSPort)
-	case ts.Error != "":
-		// Off the tailnet, as a VM may be, there's nothing to serve.
-		parts = append(parts, "Tailscale isn't reachable, so :"+ts.HTTPSPort+" isn't served")
-	case ts.Target != "":
-		serveOK = false
-		parts = append(parts, fmt.Sprintf("Tailscale Serve's :%s points at %s, not serve.sock", ts.HTTPSPort, ts.Target))
-	default:
-		serveOK = false
-		parts = append(parts, "Tailscale Serve doesn't serve :"+ts.HTTPSPort)
-	}
-	c.OK = s.Installed && s.ServerSocket.Answering && serveOK
+	serve, serveOK := tn.serve(s.TailscaleServe, "serve.sock")
+	parts = append(parts, serve)
+	c.OK = s.Installed && service.UnitState{State: s.State}.Running() && s.ServerSocket.Answering && s.ServeSocket.Answering && serveOK
 	c.Detail = strings.Join(parts, "; ")
 	return c
 }
 
 // operator checks that the owner is Tailscale's operator, so they change
 // Serve, as `t3 pair --tailscale` does, without sudo.
-func operator(ctx context.Context, cfg Config) Check {
+func operator(ctx context.Context, cfg Config, tn tailnetState) Check {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	c := Check{Name: "tailscale operator"}
+	switch {
+	case tn.err != nil:
+		c.Detail = "Tailscale didn't answer: " + tn.err.Error()
+		return c
+	case !tn.joined:
+		c.OK, c.Detail = true, "off the tailnet, so it doesn't apply"
+		return c
+	}
 	op, err := cfg.Operator(ctx)
 	switch {
 	case err != nil:
@@ -206,56 +264,48 @@ func operator(ctx context.Context, cfg Config) Check {
 	return c
 }
 
-// rexCheck asks the Rex server for its version.
-func rexCheck(ctx context.Context, cfg Config) Check {
+// rexVersion asks the Rex server for its version, and describes what it
+// found: ok is false only when Rex answers in a way Atelier doesn't read,
+// and running when a Rex server answered.
+func rexVersion(ctx context.Context, cfg Config) (detail string, ok, running bool) {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	c := Check{Name: "rex"}
-	expected := cfg.Role == setup.Workstation
 	v, err := cfg.Rex(ctx)
 	switch {
 	case err == nil:
-		c.OK, c.Detail = true, fmt.Sprintf("Rex %s, API revision %d", v.RexVersion, v.APIRevision)
+		return fmt.Sprintf("Rex %s, API revision %d", v.RexVersion, v.APIRevision), true, true
 	case errors.Is(err, rex.ErrNotInstalled):
-		c.OK, c.Detail = !expected, "not installed"
+		return "not installed", true, false
 	case errors.Is(err, rex.ErrNotRunning):
-		c.OK, c.Detail = !expected, "installed, but no Rex server is running"
-	default:
-		c.Detail = "doesn't answer as Atelier expects, so rex.* fails: " + err.Error()
+		return "installed, but no Rex server is running", true, false
 	}
-	return c
+	return "doesn't answer as Atelier expects, so rex.* fails: " + err.Error(), false, false
 }
 
-// rexService checks Rex's service, rex.service or the dev.atelier.rex
-// LaunchAgent, and Serve's :7297, which setup keeps in step on a
-// workstation.
-func rexService(ctx context.Context, cfg Config) Check {
+// rexCheck notes the Rex server on a desktop, where Rex.app runs it.
+func rexCheck(ctx context.Context, cfg Config) Check {
+	detail, ok, _ := rexVersion(ctx, cfg)
+	return Check{Name: "rex", OK: ok, Detail: detail}
+}
+
+// rexWorkstation checks a workstation's Rex: that it answers, that its
+// service runs, and Serve's :7297, which setup keeps in step with it.
+func rexWorkstation(ctx context.Context, cfg Config, tn tailnetState) Check {
+	c := Check{Name: "rex"}
+	version, ok, running := rexVersion(ctx, cfg)
+	parts := []string{version}
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	c := Check{Name: "rex service"}
 	m := cfg.Service
 	state, err := m.RexController().State(ctx)
 	if err != nil {
-		c.Detail = err.Error()
-		return c
+		parts = append(parts, err.Error())
+	} else {
+		parts = append(parts, m.RexUnit()+" "+state.State)
 	}
-	parts := []string{m.RexUnit() + " " + state.State}
-	active := state.State == "active" || state.State == "running"
-	target := tailscale.UnixTarget(m.RexServeSocket())
-	serveOK := true
-	switch proxy, ok, err := m.ServeProxy(ctx, service.RexServePort); {
-	case err != nil:
-		parts = append(parts, "Tailscale isn't reachable, so :"+service.RexServePort+" isn't served")
-	case ok && proxy == target:
-		parts = append(parts, "Tailscale Serve :"+service.RexServePort)
-	case ok:
-		serveOK = false
-		parts = append(parts, fmt.Sprintf("Tailscale Serve's :%s points at %s, not %s", service.RexServePort, proxy, target))
-	default:
-		serveOK = false
-		parts = append(parts, "Tailscale Serve doesn't serve :"+service.RexServePort+"; `atelier setup` sets it up")
-	}
-	c.OK = active && serveOK
+	serve, serveOK := tn.serve(m.ServeStatus(ctx, service.RexServePort, m.RexServeSocket()), m.RexServeSocket())
+	parts = append(parts, serve)
+	c.OK = ok && running && err == nil && state.Running() && serveOK
 	c.Detail = strings.Join(parts, "; ")
 	return c
 }

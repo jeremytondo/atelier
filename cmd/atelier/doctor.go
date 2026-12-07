@@ -8,7 +8,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremytondo/atelier/internal/command"
 	"github.com/jeremytondo/atelier/internal/doctor"
+	"github.com/jeremytondo/atelier/internal/integrations/mise"
 	"github.com/jeremytondo/atelier/internal/integrations/rex"
 	"github.com/jeremytondo/atelier/internal/integrations/t3"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
@@ -17,10 +19,8 @@ import (
 	"github.com/jeremytondo/atelier/internal/setup"
 )
 
-// doctorConfig describes this machine for doctor, as role. Tests replace it.
-var doctorConfig = defaultDoctorConfig
-
-func defaultDoctorConfig(role string) doctor.Config {
+// machineDoctor describes this machine for doctor, as role.
+func machineDoctor(role string) doctor.Config {
 	home, _ := os.UserHomeDir()
 	owner := ""
 	if me, err := user.Current(); err == nil {
@@ -40,7 +40,18 @@ func defaultDoctorConfig(role string) doctor.Config {
 			_, env, err := (&t3.Client{Home: t3.Home(home)}).Environment(ctx)
 			return env, err
 		},
+		Tailnet:  tailscale.Joined,
 		Operator: tailscale.Operator,
+		CoreInstalled: func(ctx context.Context) (bool, error) {
+			path, err := mise.Find(home)
+			if err != nil {
+				return false, err
+			}
+			// In the home directory, as setup runs it, away from any
+			// project's untrusted mise.toml.
+			version, err := mise.Mise{Path: path, Streams: command.Streams{Dir: home}}.Installed(ctx, setup.CoreTool)
+			return version != "", err
+		},
 	}
 	if svc, err := serviceConfig(true); err != nil {
 		cfg.ServiceErr = err
@@ -54,29 +65,11 @@ func newDoctorCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "doctor [--json]",
 		Short: "Check how this machine's parts of Atelier fit together",
-		Long: `Checks this machine, and changes nothing:
-
-  atelier on PATH     one atelier, not several; on a desktop Mac, only
-                      Atelier.app's, with no mise copy left beside it
-  atelier service     the server runs and answers, and Tailscale Serve's
-                      :8443 points at it
-  tailscale operator  on a Linux workstation, the owner is Tailscale's
-                      operator, so t3 pair --tailscale needs no sudo
-  rex                 a Rex server answers, and speaks what Atelier reads
-  rex service         on a workstation, Rex's service (rex.service, or
-                      dev.atelier.rex on a Mac) runs, and Serve's :7297
-                      points at its socket
-  t3                  a T3 Code server answers, and describes itself as
-                      Atelier expects
-
-Rex and T3 Code are released on their own schedules, and the Atelier server
-runs without them, so on a desktop one that's missing or stopped is only
-noted; a workstation is expected to run both. atelier setup fixes most of
-what doctor finds.
-
-The checks use the role atelier setup chose for the machine, from
-~/.config/mise/miserc.local.toml. It exits 1 when something needs fixing.
---json prints {"role", "checks": [{"name", "ok", "detail"}]}.`,
+		Long: `Checks this machine, as the role atelier setup chose for it, and changes
+nothing: which atelier comes first on PATH, the Atelier service and Tailscale
+Serve's :8443, and Rex and T3 Code, with Rex's service and :7297 on a
+workstation. It exits 1 when something needs fixing; atelier setup fixes
+most of it. --json prints {"role", "checks": [{"name", "ok", "detail"}]}.`,
 		Args: cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			if g.host != "" {
@@ -87,7 +80,7 @@ The checks use the role atelier setup chose for the machine, from
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			home, _ := os.UserHomeDir()
 			role := setup.RecordedRole(home)
-			checks := doctor.Run(cmd.Context(), doctorConfig(role))
+			checks := doctor.Run(cmd.Context(), machineDoctor(role))
 			var err error
 			if g.json {
 				err = printValue(cmd.OutOrStdout(), struct {

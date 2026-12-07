@@ -88,6 +88,10 @@ type UnitState struct {
 	Definition string
 }
 
+// Running reports whether the service runs: systemd's active, or launchd's
+// running.
+func (u UnitState) Running() bool { return u.State == "active" || u.State == "running" }
+
 // Controller drives one user service in its platform's service manager:
 // Systemd on Linux, Launchd on macOS.
 type Controller interface {
@@ -101,6 +105,9 @@ type Controller interface {
 	// Install writes the service's definition and (re)loads it, so it runs
 	// now and at every login.
 	Install(ctx context.Context, definition []byte) error
+	// Enable has the installed service run at every login, and starts it
+	// if it isn't running, leaving a running one alone.
+	Enable(ctx context.Context) error
 	// Uninstall stops the service, keeps it from starting at login, and
 	// removes its definition.
 	Uninstall(ctx context.Context) error
@@ -162,7 +169,10 @@ func systemdTime(s string) time.Time {
 }
 
 func (s Systemd) Start(ctx context.Context) error { return s.systemctl(ctx, "start", s.Unit) }
-func (s Systemd) Stop(ctx context.Context) error  { return s.systemctl(ctx, "stop", s.Unit) }
+func (s Systemd) Enable(ctx context.Context) error {
+	return s.systemctl(ctx, "enable", "--now", s.Unit)
+}
+func (s Systemd) Stop(ctx context.Context) error { return s.systemctl(ctx, "stop", s.Unit) }
 func (s Systemd) Restart(ctx context.Context) error {
 	if s.NoBlock {
 		return s.systemctl(ctx, "--no-block", "restart", s.Unit)
@@ -299,6 +309,15 @@ func (l Launchd) Start(ctx context.Context) error {
 		return l.launchctl(ctx, "kickstart", l.service())
 	}
 	return l.launchctl(ctx, "bootstrap", l.domain(), l.Path)
+}
+
+// Enable clears any `launchctl disable`, then starts the agent: kickstart,
+// without -k, leaves a running one alone.
+func (l Launchd) Enable(ctx context.Context) error {
+	if err := l.launchctl(ctx, "enable", l.service()); err != nil {
+		return err
+	}
+	return l.Start(ctx)
 }
 
 func (l Launchd) Stop(ctx context.Context) error {

@@ -32,7 +32,6 @@ func defaultServiceConfig(server bool) (service.Config, error) {
 		Home:       home,
 		ConfigHome: os.Getenv("XDG_CONFIG_HOME"),
 		UID:        os.Getuid(),
-		Path:       os.Getenv("PATH"),
 		Runner:     service.ExecRunner{},
 	}
 	if cfg.Platform == service.MacOS {

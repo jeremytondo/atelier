@@ -12,7 +12,6 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"syscall"
 
@@ -54,44 +53,22 @@ func newSetupCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "setup [--role desktop|workstation] [--token-stdin]",
 		Short: "Set up this machine for its owner, and wire the whole stack",
-		Long: `Sets up this machine for its owner as one of two roles, and wires everything,
-so nothing is left to do by hand afterwards:
+		Long: `Sets up this machine for its owner as one of two roles, adopts the owner's
+dotfiles, and wires the whole stack, so nothing is left to do by hand:
 
-  desktop      a Mac used at its screen, the default on a Mac. The dotfiles'
-               desktop module installs Atelier.app and Rex.app with mise;
-               the app runs the Atelier server.
-  workstation  a headless machine: every Atelier OS machine, and a Mac with
-               --role workstation, such as a Mac mini. The workstation module
-               installs atelier, Rex and T3 Code, and setup runs the Atelier
-               server and Rex's as services.
+  desktop      a Mac used at its screen, where Atelier.app runs the server;
+               a Mac's default.
+  workstation  a headless machine: every Atelier OS machine, and a Mac set up
+               with --role workstation. Setup runs the Atelier server and
+               Rex's as services.
 
-On Atelier OS, the atelier-setup bootstrap installs mise, gh and atelier, then
-runs this. On a Mac, Atelier's installer does the same:
-
-  curl -fsSL https://raw.githubusercontent.com/jeremytondo/atelier/main/install.sh | sh
-  curl -fsSL .../install.sh | sh -s -- --role workstation   # a headless Mac
-
-Before the dotfiles: a Mac installs Apple's Command Line Tools, for git; then
-setup logs in to GitHub and writes the role to
-~/.config/mise/miserc.local.toml; Linux adds the GitHub account's SSH keys,
-when it has none, and on bare metal joins the tailnet; setup makes the owner
-Tailscale's operator; and Linux turns on linger and sets zsh as the login
-shell. Then it adopts the dotfiles, jeremytondo/dotfiles. Then it wires what
-they installed: on a desktop, it removes its own bootstrap copy of atelier
-once Atelier.app's is on PATH, and points Tailscale Serve's :8443 at the
-server the app runs; on a workstation, it runs the Atelier server and Rex's
-as services, with Serve's :8443 and :7297. It restarts a server only when
-its service changed or isn't running. Last, it checks the services, as
-atelier doctor does.
-
-With --token-stdin, setup logs in with the token and asks nothing:
+A machine keeps its role unless --role names another. Running setup again
+skips what's done and puts back what drifted. With --token-stdin, setup logs
+in with the token and asks nothing:
 
   gh auth token | ssh <host> atelier-setup --token-stdin
 
-A machine keeps the role it was set up with, unless --role names another.
-Each step is skipped when its result is already there, so a run that failed or
-was interrupted can simply run again, and running it again puts back anything
-that drifted, such as Tailscale's operator or a Serve mapping.`,
+docs/operations.md, under "Setting up a machine", has each step.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runSetup(cmd, flags)
@@ -109,10 +86,6 @@ func runSetup(cmd *cobra.Command, flags setupFlags) error {
 	ctx := cmd.Context()
 	stdin, stdout, stderr := cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
 
-	if flags.role != "" && !slices.Contains(setup.Roles, flags.role) {
-		fmt.Fprintf(stderr, "atelier setup: --role is %s, not %q\n", strings.Join(setup.Roles, " or "), flags.role)
-		return exitError{2}
-	}
 	if os.Getuid() == 0 {
 		return errors.New("run atelier setup as your own user, not root")
 	}
@@ -202,7 +175,7 @@ func runSetup(cmd *cobra.Command, flags setupFlags) error {
 		GitHub:      github.DeviceFlow{BaseURL: "https://github.com"},
 		Service:     func() (service.Config, error) { return serviceConfig(true) },
 		Health: func(ctx context.Context, role string) []string {
-			return doctor.Lines(doctor.Run(ctx, doctorConfig(role)))
+			return doctor.Lines(doctor.Run(ctx, machineDoctor(role)))
 		},
 		Streams: streams,
 	}, &terminalUI{in: input, out: stdout, interactive: interactive, host: host})

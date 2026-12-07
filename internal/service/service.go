@@ -71,9 +71,10 @@ type Config struct {
 	// Only Install, Status and Uninstall's Tailscale step need them.
 	Socket      string
 	ServeSocket string
-	// Path is $PATH for the server on macOS, where launchd's own is too
-	// bare to find tailscale. systemd's is left as is.
-	Path string
+	// SudoServe, when set, runs `tailscale` with args as root, for
+	// EnsureServe on Linux, where some versions of tailscaled let only root
+	// point Serve at a socket. atelier setup sets it.
+	SudoServe func(ctx context.Context, args ...string) error
 	// AppPath is where Atelier.app is installed on a Mac, normally
 	// DefaultAppPath; see AppRunsServer. Empty means there's none.
 	AppPath string
@@ -248,8 +249,9 @@ func (m *Manager) Install(ctx context.Context, serve bool) (InstallResult, error
 	if _, err := m.requireFile(true); err != nil {
 		return result, err
 	}
+	var served ServeStatus
 	if serve {
-		if err := m.serveFree(ctx); err != nil {
+		if served, err = m.checkServe(ctx, ServePort, m.ServeSocket, "atelier server install"); err != nil {
 			return result, err
 		}
 	}
@@ -259,50 +261,126 @@ func (m *Manager) Install(ctx context.Context, serve bool) (InstallResult, error
 	if !serve {
 		return result, nil
 	}
-	err = m.serve(ctx, &result)
+	err = m.serve(ctx, served, &result)
 	return result, err
 }
 
 // Ensure is Install without Tailscale Serve, for atelier setup, which runs
-// it on every run. It leaves a running service alone when its definition
-// hasn't changed, so a run that changes nothing doesn't restart the server
-// and cut short what it's doing; Install, which a person runs, always
-// restarts it. It reports whether it installed.
-func (m *Manager) Ensure(ctx context.Context) (InstallResult, bool, error) {
-	if !m.AppRunsServer() {
-		content, err := m.Render()
-		if err != nil {
-			return InstallResult{}, false, err
-		}
-		if current, err := os.ReadFile(m.UnitPath()); err == nil && bytes.Equal(current, content) {
-			if state, err := m.Controller().State(ctx); err == nil && (state.State == "active" || state.State == "running") {
-				return InstallResult{Platform: m.Platform, Manager: m.ServiceManager(), Unit: m.Unit(), UnitPath: m.UnitPath(), Command: m.args()}, false, nil
-			}
-		}
+// it on every run: it restarts the server only when its definition changed,
+// so a run that changes nothing doesn't cut short what the server is doing;
+// otherwise it only enables and starts it. Install, which a person runs,
+// always restarts it. Ensure reports whether the definition changed.
+func (m *Manager) Ensure(ctx context.Context) (bool, error) {
+	if err := needPaths(map[string]string{"binary": m.Binary, "server.sock": m.Socket, "serve.sock": m.ServeSocket}); err != nil {
+		return false, err
 	}
-	result, err := m.Install(ctx, false)
-	return result, true, err
+	content, err := m.Render()
+	if err != nil {
+		return false, err
+	}
+	if _, err := m.requireFile(true); err != nil {
+		return false, err
+	}
+	return ensure(ctx, m.Controller(), m.UnitPath(), content)
 }
 
-// serveFree refuses when :8443 already proxies something other than
-// serve.sock: install never takes it from something else. A config that
-// can't be read fails serve with a better explanation.
-func (m *Manager) serveFree(ctx context.Context) error {
-	if config, err := m.serveConfig(ctx); err == nil {
-		if proxy, ok := config.Proxy(ServePort); ok && proxy != tailscale.UnixTarget(m.ServeSocket) {
-			return rpc.Errorf(rpc.CodeRefused, "Tailscale Serve's :%s already points at %s, not this server's serve.sock, so it's left alone; turn it off with `tailscale serve --https=%s off` and run `atelier server install` again, or install with --no-serve", ServePort, proxy, ServePort)
+// ensure runs the service ctl drives from definition, at path. An
+// unchanged definition is only enabled and started, which leaves a
+// running service alone and puts back one that was disabled or stopped;
+// a changed one is installed, which restarts the service. It reports
+// whether the definition changed.
+func ensure(ctx context.Context, ctl Controller, path string, definition []byte) (bool, error) {
+	current, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	if bytes.Equal(current, definition) {
+		return false, ctl.Enable(ctx)
+	}
+	return true, ctl.Install(ctx, definition)
+}
+
+// serve points Tailscale Serve's :8443 at serve.sock, unless status, which
+// checkServe read, says it already does, and says so in result.
+func (m *Manager) serve(ctx context.Context, status ServeStatus, result *InstallResult) error {
+	if !status.Configured {
+		if err := m.runServe(ctx, ServePort, m.ServeSocket, "atelier server install"); err != nil {
+			return err
 		}
 	}
+	result.Serve = &ServeMapping{HTTPSPort: ServePort, Target: tailscale.UnixTarget(m.ServeSocket)}
 	return nil
 }
 
-// serve points Tailscale Serve's :8443 at serve.sock, and says so in result.
-func (m *Manager) serve(ctx context.Context, result *InstallResult) error {
-	args := tailscale.ServeArgs(ServePort, m.ServeSocket)
-	if _, err := m.Runner.Output(ctx, "tailscale", args...); err != nil {
-		return serveError(err, "atelier server install", args)
+// ServeStatus reports what Tailscale Serve does with an HTTPS port, and
+// whether it points at socket. A config that can't be read is its Error.
+func (m *Manager) ServeStatus(ctx context.Context, port, socket string) ServeStatus {
+	s, err := m.serveStatus(ctx, port, socket)
+	if err != nil {
+		s.Error = err.Error()
 	}
-	result.Serve = &ServeMapping{HTTPSPort: ServePort, Target: tailscale.UnixTarget(m.ServeSocket)}
+	return s
+}
+
+func (m *Manager) serveStatus(ctx context.Context, port, socket string) (ServeStatus, error) {
+	s := ServeStatus{HTTPSPort: port}
+	out, err := m.Runner.Output(ctx, "tailscale", tailscale.ServeStatusArgs()...)
+	if err != nil {
+		return s, err
+	}
+	config, err := tailscale.ParseServeConfig([]byte(out))
+	if err != nil {
+		return s, err
+	}
+	if proxy, ok := config.Proxy(port); ok {
+		s.Target, s.Configured = proxy, proxy == tailscale.UnixTarget(socket)
+	}
+	return s, nil
+}
+
+// EnsureServe points Tailscale Serve's HTTPS port at socket, for atelier
+// setup, unless it already does, and reports whether it changed Serve. It
+// never takes a port that points somewhere else. With SudoServe set, it
+// changes Serve as root.
+func (m *Manager) EnsureServe(ctx context.Context, port, socket string) (bool, error) {
+	return m.ensureServe(ctx, port, socket, "atelier setup")
+}
+
+// ensureServe is EnsureServe, whose errors say to run retry again.
+func (m *Manager) ensureServe(ctx context.Context, port, socket, retry string) (bool, error) {
+	s, err := m.checkServe(ctx, port, socket, retry)
+	if err != nil || s.Configured {
+		return false, err
+	}
+	return true, m.runServe(ctx, port, socket, retry)
+}
+
+// checkServe reads what Tailscale Serve does with port, and refuses when
+// it points somewhere other than socket: setup and install never take a
+// port from something else.
+func (m *Manager) checkServe(ctx context.Context, port, socket, retry string) (ServeStatus, error) {
+	s, err := m.serveStatus(ctx, port, socket)
+	switch {
+	case err != nil:
+		return s, serveError(err, retry, tailscale.ServeStatusArgs())
+	case s.Target != "" && !s.Configured:
+		return s, rpc.Errorf(rpc.CodeRefused, "Tailscale Serve's :%s points at %s, not %s, so it's left alone; turn it off with `sudo tailscale serve --https=%s off`, then run `%s` again", port, s.Target, socket, port, retry)
+	}
+	return s, nil
+}
+
+// runServe points Tailscale Serve's port at socket.
+func (m *Manager) runServe(ctx context.Context, port, socket, retry string) error {
+	var err error
+	args := tailscale.ServeArgs(port, socket)
+	if m.SudoServe != nil {
+		err = m.SudoServe(ctx, append([]string{"tailscale"}, args...)...)
+	} else {
+		_, err = m.Runner.Output(ctx, "tailscale", args...)
+	}
+	if err != nil {
+		return serveError(err, retry, args)
+	}
 	return nil
 }
 
@@ -377,15 +455,14 @@ func joinErrors(errs ...error) error {
 
 // serveOff turns off :8443 if it points at serve.sock.
 func (m *Manager) serveOff(ctx context.Context, result *UninstallResult) error {
-	config, err := m.serveConfig(ctx)
+	s, err := m.serveStatus(ctx, ServePort, m.ServeSocket)
 	if err == nil {
-		proxy, ok := config.Proxy(ServePort)
 		switch {
-		case !ok:
+		case s.Target == "":
 			result.Notes = append(result.Notes, "Tailscale Serve doesn't serve :"+ServePort)
 			return nil
-		case proxy != tailscale.UnixTarget(m.ServeSocket):
-			result.Notes = append(result.Notes, fmt.Sprintf("Tailscale Serve's :%s points at %s, not this server's serve.sock, so it's left alone", ServePort, proxy))
+		case !s.Configured:
+			result.Notes = append(result.Notes, fmt.Sprintf("Tailscale Serve's :%s points at %s, not this server's serve.sock, so it's left alone", ServePort, s.Target))
 			return nil
 		}
 		_, err = m.Runner.Output(ctx, "tailscale", tailscale.ServeOffArgs(ServePort)...)
@@ -413,25 +490,6 @@ func tailscaleDown(err error) bool {
 		}
 	}
 	return false
-}
-
-// ServeProxy returns the backend Tailscale Serve's HTTPS port proxies to,
-// and false when it serves nothing there.
-func (m *Manager) ServeProxy(ctx context.Context, port string) (string, bool, error) {
-	config, err := m.serveConfig(ctx)
-	if err != nil {
-		return "", false, err
-	}
-	proxy, ok := config.Proxy(port)
-	return proxy, ok, nil
-}
-
-func (m *Manager) serveConfig(ctx context.Context) (tailscale.ServeConfig, error) {
-	out, err := m.Runner.Output(ctx, "tailscale", tailscale.ServeStatusArgs()...)
-	if err != nil {
-		return tailscale.ServeConfig{}, err
-	}
-	return tailscale.ParseServeConfig([]byte(out))
 }
 
 // Start starts the installed service, or the server Atelier.app's agent runs.
@@ -473,12 +531,14 @@ type SocketStatus struct {
 	Error     string `json:"error,omitempty"`
 }
 
-// ServeStatus is what Tailscale Serve does with :8443.
+// ServeStatus is what Tailscale Serve does with an HTTPS port: :8443, in
+// Status.
 type ServeStatus struct {
 	HTTPSPort string `json:"https_port"`
-	// Target is the backend :8443 proxies to, if any.
+	// Target is the backend the port proxies to, if any.
 	Target string `json:"target,omitempty"`
-	// Configured means Target is this server's serve.sock.
+	// Configured means Target is the socket asked about: this server's
+	// serve.sock, in Status.
 	Configured bool   `json:"configured"`
 	Error      string `json:"error,omitempty"`
 }
@@ -536,16 +596,7 @@ func (m *Manager) Status(ctx context.Context) (Status, error) {
 	// there means the server answered.
 	s.ServeSocket = m.check(ctx, m.ServeSocket, true)
 
-	s.TailscaleServe.HTTPSPort = ServePort
-	config, err := m.serveConfig(ctx)
-	if err != nil {
-		s.TailscaleServe.Error = err.Error()
-		return s, nil
-	}
-	if proxy, ok := config.Proxy(ServePort); ok {
-		s.TailscaleServe.Target = proxy
-		s.TailscaleServe.Configured = proxy == tailscale.UnixTarget(m.ServeSocket)
-	}
+	s.TailscaleServe = m.ServeStatus(ctx, ServePort, m.ServeSocket)
 	return s, nil
 }
 

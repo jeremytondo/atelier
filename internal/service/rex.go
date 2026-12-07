@@ -1,13 +1,12 @@
 package service
 
 import (
-	"bytes"
 	"context"
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 )
 
 // On a workstation, Rex's server runs as a user service, and listens on a
@@ -109,33 +108,20 @@ func (m *Manager) rexDefinition() ([]byte, error) {
 		return rexUnit, nil
 	case MacOS:
 		args := []string{RexBinary(m.Home), "server", "run", "--extra-listen", "tailnet-serve://" + m.RexServeSocket()}
-		return renderPlist(rexNote, RexLabel, "", m.RexLogPath(), args)
+		return renderPlist(rexNote, RexLabel, launchdPath(m.Home), m.RexLogPath(), args)
 	}
 	return nil, unsupported(m.Platform)
 }
 
 // InstallRex writes Rex's service and runs it, now and at every login. It
-// reports whether the definition changed. An unchanged one is only started,
-// never restarted, since a restart starts the programs in Rex's sessions
-// over. A changed one, such as the unit the dotfiles used to track, is
-// replaced and restarted.
+// reports whether the definition changed. An unchanged one is only enabled
+// and started, never restarted, since a restart starts the programs in
+// Rex's sessions over. A changed one, such as the unit the dotfiles used to
+// track, is replaced and restarted.
 func (m *Manager) InstallRex(ctx context.Context) (bool, error) {
 	definition, err := m.rexDefinition()
 	if err != nil {
 		return false, err
-	}
-	current, err := os.ReadFile(m.RexUnitPath())
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false, err
-	}
-	ctl := m.RexController()
-	if bytes.Equal(current, definition) {
-		if s, ok := ctl.(Systemd); ok {
-			return false, s.systemctl(ctx, "enable", "--now", RexUnitName)
-		}
-		// launchd starts a loaded agent that isn't running, or loads one
-		// that isn't loaded; a running one is left alone.
-		return false, ctl.Start(ctx)
 	}
 	if m.Platform == MacOS {
 		// Rex makes the socket, but not its directory.
@@ -143,5 +129,30 @@ func (m *Manager) InstallRex(ctx context.Context) (bool, error) {
 			return false, err
 		}
 	}
-	return true, ctl.Install(ctx, definition)
+	return ensure(ctx, m.RexController(), m.RexUnitPath(), definition)
+}
+
+// RemoveRex removes Rex's service from a Mac that's now a desktop, where
+// Rex.app is the server, and, if serve is set, turns off Tailscale Serve's
+// :7297 when it points at the service's socket. It reports whether it
+// removed anything.
+func (m *Manager) RemoveRex(ctx context.Context, serve bool) (bool, error) {
+	removed := false
+	if _, err := os.Stat(m.RexUnitPath()); err == nil {
+		if err := m.RexController().Uninstall(ctx); err != nil {
+			return false, err
+		}
+		removed = true
+	}
+	if !serve {
+		return removed, nil
+	}
+	s, err := m.serveStatus(ctx, RexServePort, m.RexServeSocket())
+	if err != nil || !s.Configured {
+		return removed, err
+	}
+	if _, err := m.Runner.Output(ctx, "tailscale", tailscale.ServeOffArgs(RexServePort)...); err != nil {
+		return removed, serveError(err, "atelier setup", tailscale.ServeOffArgs(RexServePort))
+	}
+	return true, nil
 }

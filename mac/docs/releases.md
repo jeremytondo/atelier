@@ -38,7 +38,7 @@ The app runs this Mac's Atelier server from inside itself; [operations](../../do
 
 ### With mise
 
-mise's `brew-cask:` backend installs the same casks without Homebrew. This is how the owner's desktop Macs get Atelier: the dotfiles' desktop module lists the cask, and `atelier setup` then removes its own bootstrap copy of `atelier`, so only the app's is on `PATH` (see [Setting up a Mac](../../README.md#setting-up-a-mac)):
+mise's `brew-cask:` backend installs the same casks without Homebrew. This is how the owner's desktop Macs get Atelier: the dotfiles' desktop module lists the cask, and `atelier setup` then removes its own bootstrap copy of `atelier`, so only the app's is on `PATH` (see [Setting up a machine](../../docs/operations.md#setting-up-a-machine)):
 
 ```toml
 [bootstrap.packages]

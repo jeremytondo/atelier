@@ -36,12 +36,6 @@ func (g GH) Token(ctx context.Context) (string, error) {
 	return command.Output(ctx, g.Path, "auth", "token", "--hostname", Host)
 }
 
-// RepoName returns GitHub's name for a repository given as OWNER/REPO or a
-// URL, and fails when it doesn't exist.
-func (g GH) RepoName(ctx context.Context, repo string) (string, error) {
-	return command.Output(ctx, g.Path, "repo", "view", repo, "--json", "nameWithOwner", "--jq", ".nameWithOwner")
-}
-
 // User returns the login gh is logged in as.
 func (g GH) User(ctx context.Context) (string, error) {
 	return command.Output(ctx, g.Path, "api", "user", "--jq", ".login")

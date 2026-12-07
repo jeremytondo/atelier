@@ -18,6 +18,7 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/command"
 	"github.com/jeremytondo/atelier/internal/integrations/github"
+	"github.com/jeremytondo/atelier/internal/integrations/mise"
 	"github.com/jeremytondo/atelier/internal/service"
 )
 
@@ -33,7 +34,10 @@ import (
 const (
 	fakeMise = `#!/bin/sh
 echo "mise $*" >>"$FAKE_DIR/log"
+[ "$(pwd)" = "$HOME" ] || echo "mise ran in $(pwd)" >>"$FAKE_DIR/log"
 case $1 in
+version) cat "$FAKE_DIR/mise-version" 2>/dev/null || echo "2026.12.4 linux-x64 (2026-12-01)" ;;
+self-update) echo "2027.1.0 macos-arm64 (2027-01-02)" >"$FAKE_DIR/mise-version" ;;
 ls)
 	case $4 in
 	gh) installed=$FAKE_DIR/gh-installed ;;
@@ -66,13 +70,6 @@ case "$1 $2" in
 "auth status") [ -e "$FAKE_DIR/logged-in" ] ;;
 "auth login") cat >"$FAKE_DIR/logged-in" ;;
 "auth token") cat "$FAKE_DIR/logged-in" ;;
-"repo view")
-	case $3 in
-	*/missing) echo "GraphQL: Could not resolve to a Repository" >&2; exit 1 ;;
-	https://github.com/*) echo "${3#https://github.com/}" ;;
-	*) echo "$3" ;;
-	esac
-	;;
 "api user") echo octo ;;
 "api users/octo/keys") [ ! -e "$FAKE_DIR/gh-keys" ] || cat "$FAKE_DIR/gh-keys" ;;
 esac
@@ -237,8 +234,12 @@ func newFixture(t *testing.T) *fixture {
 		LingerDir: filepath.Join(dir, "linger"),
 		MisePath:  filepath.Join(bin, "mise"),
 		Service:   func() (service.Config, error) { return f.svc, nil },
+		Health:    func(context.Context, string) []string { return nil },
 		Streams:   command.Streams{Stdout: os.Stderr, Stderr: os.Stderr},
 	}
+	wait := serviceStartWait
+	serviceStartWait = 10 * time.Millisecond
+	t.Cleanup(func() { serviceStartWait = wait })
 	return f
 }
 
@@ -340,6 +341,7 @@ var startCalls = []string{
 	"mise ls --installed --json gh",
 	"mise exec gh@2.96.0 -- sh -c command -v \"$0\" gh",
 	"gh auth status --hostname github.com",
+	"mise version",
 }
 
 func TestRunWithToken(t *testing.T) {
@@ -361,15 +363,15 @@ func TestRunWithToken(t *testing.T) {
 		"mise exec gh@2.96.0 -- sh -c command -v \"$0\" gh",
 		"gh auth status --hostname github.com",
 		"gh auth login --hostname github.com --with-token",
+		"mise version",
 		"gh api user --jq .login",
 		"gh api users/octo/keys --jq .[].key",
 		"tailscale status --json",
-		"gh repo view https://github.com/octo/dotfiles --json nameWithOwner --jq .nameWithOwner",
 		"sudo -n loginctl enable-linger tester",
 		"getent passwd tester",
 		"sudo -n usermod --shell /usr/bin/zsh tester",
 		"gh auth token --hostname github.com",
-		"mise bootstrap --adopt octo/dotfiles --take-remote-all --yes",
+		"mise bootstrap --adopt https://github.com/octo/dotfiles --take-remote-all --yes",
 		"systemctl --user daemon-reload",
 		"systemctl --user enable atelier.service",
 		"systemctl --user restart atelier.service",
@@ -383,19 +385,21 @@ func TestRunWithToken(t *testing.T) {
 	wantShown := []string{
 		"==> Install gh",
 		"==> Log in to GitHub",
+		"==> Check mise's version",
+		"    mise 2026.12.4 is new enough",
 		"==> Choose the workstation role",
 		"==> Add SSH keys",
 		"Added the SSH keys on octo's GitHub account.",
 		"==> Make tester Tailscale's operator",
-		"    this machine isn't on the tailnet; once it is, run setup again to wire Tailscale",
-		"==> Check the dotfiles",
+		"    this machine isn't on the tailnet, so Tailscale is left for a later run of setup",
 		"==> Turn on linger",
 		"==> Set the login shell to zsh",
 		"==> Adopt the dotfiles",
 		"==> Install the Atelier server",
-		"This machine isn't on the tailnet, so Tailscale Serve's :8443 is left for a later run of setup.",
+		"    this machine isn't on the tailnet, so Tailscale Serve's :8443 is left for a later run of setup",
 		"==> Run Rex's server",
-		"This machine isn't on the tailnet, so Tailscale Serve's :7297 is left for a later run of setup.",
+		"    this machine isn't on the tailnet, so Tailscale Serve's :7297 is left for a later run of setup",
+		"==> Check the services",
 		"==> Record that setup is done",
 	}
 	if diff := cmp.Diff(wantShown, ui.shown); diff != "" {
@@ -414,7 +418,7 @@ func TestRunWithToken(t *testing.T) {
 	// The service runs the workstation module's atelier, through mise's
 	// latest link, which follows upgrades.
 	unit := f.read(t, filepath.Join(f.home, ".config", "systemd", "user", "atelier.service"))
-	if want := "ExecStart=" + CoreBinary(f.home) + " server run"; !strings.Contains(unit, want) {
+	if want := "ExecStart=" + coreBinary(f.home) + " server run"; !strings.Contains(unit, want) {
 		t.Errorf("atelier.service doesn't run %q:\n%s", want, unit)
 	}
 	if rex := f.read(t, filepath.Join(f.home, ".config", "systemd", "user", "rex.service")); !strings.Contains(rex, "--extra-listen tailnet-serve://%t/rex-serve.sock") {
@@ -447,7 +451,6 @@ func TestRunWiresALinuxWorkstation(t *testing.T) {
 		"sudo tailscale up --qr --operator=tester",
 		"tailscale status --json",
 		"tailscale debug prefs",
-		"gh repo view jeremytondo/dotfiles --json nameWithOwner --jq .nameWithOwner",
 		"sudo loginctl enable-linger tester",
 		"getent passwd tester",
 		"sudo usermod --shell /usr/bin/zsh tester",
@@ -470,13 +473,14 @@ func TestRunWiresALinuxWorkstation(t *testing.T) {
 	wantShown := []string{
 		"==> Log in to GitHub",
 		"    gh is logged in to github.com",
+		"==> Check mise's version",
+		"    mise 2026.12.4 is new enough",
 		"==> Choose the workstation role",
 		"==> Add SSH keys",
 		"    ~/.ssh/authorized_keys has keys",
 		"==> Join the tailnet",
 		"==> Make tester Tailscale's operator",
 		"    tester is Tailscale's operator",
-		"==> Check the dotfiles",
 		"==> Turn on linger",
 		"==> Set the login shell to zsh",
 		"==> Adopt the dotfiles",
@@ -521,7 +525,7 @@ func TestRunAgainSkipsWhatsDone(t *testing.T) {
 		"gh auth token --hostname github.com",
 		"mise bootstrap --yes",
 		// A restart would cut short what the server is doing.
-		"systemctl --user show --timestamp=utc atelier.service --property=LoadState,ActiveState,SubState,UnitFileState,MainPID,ActiveEnterTimestamp",
+		"systemctl --user enable --now atelier.service",
 		"tailscale serve status --json",
 		// A restart would start the programs in Rex's sessions over.
 		"systemctl --user enable --now rex.service",
@@ -533,14 +537,14 @@ func TestRunAgainSkipsWhatsDone(t *testing.T) {
 	wantShown := []string{
 		"==> Log in to GitHub",
 		"    gh is logged in to github.com",
+		"==> Check mise's version",
+		"    mise 2026.12.4 is new enough",
 		"==> Choose the workstation role",
 		"    ~/.config/mise/miserc.local.toml chooses it",
 		"==> Add SSH keys",
 		"    ~/.ssh/authorized_keys has keys",
 		"==> Make tester Tailscale's operator",
 		"    tester is Tailscale's operator",
-		"==> Check the dotfiles",
-		"    the dotfiles are adopted",
 		"==> Turn on linger",
 		"    linger is on",
 		"==> Set the login shell to zsh",
@@ -548,11 +552,12 @@ func TestRunAgainSkipsWhatsDone(t *testing.T) {
 		"==> Adopt the dotfiles",
 		"    the dotfiles are adopted; bootstrapping again",
 		"==> Install the Atelier server",
-		"    atelier.service is installed and running",
+		"    atelier.service is installed",
 		"    Tailscale Serve's :8443 points at " + f.svc.ServeSocket,
 		"==> Run Rex's server",
 		"    rex.service is installed",
 		"    Tailscale Serve's :7297 points at /run/user/1000/rex-serve.sock",
+		"==> Check the services",
 		"==> Record that setup is done",
 	}
 	if diff := cmp.Diff(wantShown, ui.shown); diff != "" {
@@ -575,9 +580,9 @@ func TestRunPutsBackWhatDrifted(t *testing.T) {
 
 	log := f.log(t)
 	for _, want := range []string{
-		"sudo tailscale set --operator=tester",
-		"sudo tailscale serve --bg --yes --https=8443 unix:" + f.svc.ServeSocket,
-		"sudo tailscale serve --bg --yes --https=7297 unix:/run/user/1000/rex-serve.sock",
+		"sudo -n tailscale set --operator=tester",
+		"sudo -n tailscale serve --bg --yes --https=8443 unix:" + f.svc.ServeSocket,
+		"sudo -n tailscale serve --bg --yes --https=7297 unix:/run/user/1000/rex-serve.sock",
 	} {
 		if !slices.Contains(log, want) {
 			t.Errorf("setup didn't run %q; it ran:\n%s", want, strings.Join(log, "\n"))
@@ -615,7 +620,7 @@ func TestRunWithoutRex(t *testing.T) {
 	f := newFixture(t)
 	f.done(t)
 	f.touch(t, filepath.Join(f.dir, "no-role-tools"), "")
-	f.touch(t, CoreBinary(f.home), "")
+	f.touch(t, coreBinary(f.home), "")
 	ui := &fakeUI{}
 
 	if err := Run(context.Background(), f.opts, ui); err != nil {
@@ -639,7 +644,7 @@ func TestRunWithoutTheWorkstationsAtelier(t *testing.T) {
 
 	err := Run(context.Background(), f.opts, &fakeUI{})
 	var step *StepError
-	if !errors.As(err, &step) || step.Step != "Install the Atelier server" || !strings.Contains(err.Error(), CoreBinary(f.home)) {
+	if !errors.As(err, &step) || step.Step != "Install the Atelier server" || !strings.Contains(err.Error(), coreBinary(f.home)) {
 		t.Fatalf("Run() = %v, want the server's step to name the missing atelier", err)
 	}
 }
@@ -663,11 +668,26 @@ func TestRunChoosesTheRole(t *testing.T) {
 			wantSaid: "This machine was a desktop. What that role set up stays until `mise bootstrap unapply desktop` removes it.",
 		},
 		{name: "other modules", recorded: "env = [\"work\"]\n", want: "env = [\"workstation\", \"work\"]\n"},
+		{
+			name: "both roles", macOS: true, recorded: "env = [\n  'desktop',\n  'workstation',\n]\n", role: Desktop,
+			want:     "env = [\"desktop\"]\n",
+			wantSaid: "This machine was a workstation. What that role set up stays until `mise bootstrap unapply workstation` removes it.",
+		},
+		{
+			name: "mise's own settings", recorded: "[settings]\nexperimental = true\n",
+			want: "env = [\"workstation\"]\n[settings]\nexperimental = true\n",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
 			if tt.macOS {
 				f = macFixture(t)
+				if tt.role == Workstation || strings.Contains(tt.recorded, "workstation") && tt.role == "" {
+					// A Mac with Atelier.app can't be a workstation.
+					if err := os.RemoveAll(f.svc.AppPath); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			f.opts.Role = tt.role
 			if tt.recorded != "" {
@@ -722,24 +742,6 @@ func TestRunStopsWithoutToken(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(StateDir(f.home), "setup-done")); !errors.Is(err, os.ErrNotExist) {
 		t.Error("setup recorded that it's done")
-	}
-}
-
-func TestRunStopsOnMissingRepository(t *testing.T) {
-	f := newFixture(t)
-	f.touch(t, filepath.Join(f.dir, "logged-in"), "")
-	f.touch(t, filepath.Join(f.home, ".ssh", "authorized_keys"), "ssh-ed25519 AAAA octo\n")
-	f.opts.Dotfiles = "octo/missing"
-
-	err := Run(context.Background(), f.opts, &fakeUI{})
-	var step *StepError
-	if !errors.As(err, &step) || step.Step != "Check the dotfiles" || !strings.Contains(err.Error(), "Could not resolve") {
-		t.Fatalf("Run() = %v, want a failed check naming gh's error", err)
-	}
-	for _, call := range f.log(t) {
-		if strings.HasPrefix(call, "sudo") || strings.HasPrefix(call, "mise bootstrap") {
-			t.Errorf("setup ran %q after the check failed", call)
-		}
 	}
 }
 
@@ -798,6 +800,8 @@ func TestRunDeviceLogin(t *testing.T) {
 	want := []string{
 		"==> Log in to GitHub",
 		"code ABCD-1234 at https://github.com/login/device",
+		"==> Check mise's version",
+		"    mise 2026.12.4 is new enough",
 		"==> Choose the workstation role",
 		"==> Add SSH keys",
 		"GitHub has no SSH keys for octo. Add one there, then run setup again to use it here.",
@@ -856,13 +860,20 @@ func TestRunJoinsTailnet(t *testing.T) {
 
 			// After the SSH keys, and before the operator.
 			log := f.log(t)
-			if diff := cmp.Diff(tt.wantCalls, log[3:3+len(tt.wantCalls)]); diff != "" {
+			if diff := cmp.Diff(tt.wantCalls, log[len(startCalls):len(startCalls)+len(tt.wantCalls)]); diff != "" {
 				t.Errorf("calls (-want +got):\n%s", diff)
 			}
-			if diff := cmp.Diff(tt.wantShown, ui.shown[5:5+len(tt.wantShown)]); diff != "" {
+			i := slices.Index(ui.shown, "==> Join the tailnet")
+			if i < 0 || i+len(tt.wantShown) >= len(ui.shown) {
+				t.Fatalf("shown = %q", ui.shown)
+			}
+			if prev := ui.shown[i-1]; prev != "    ~/.ssh/authorized_keys has keys" {
+				t.Errorf("the step before = %q", prev)
+			}
+			if diff := cmp.Diff(tt.wantShown, ui.shown[i:i+len(tt.wantShown)]); diff != "" {
 				t.Errorf("shown (-want +got):\n%s", diff)
 			}
-			if next := ui.shown[5+len(tt.wantShown)]; next != "==> Make tester Tailscale's operator" {
+			if next := ui.shown[i+len(tt.wantShown)]; next != "==> Make tester Tailscale's operator" {
 				t.Errorf("next step = %q", next)
 			}
 		})
@@ -879,7 +890,7 @@ func TestRunWithoutSSHKeysOnGitHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"==> Add SSH keys", "GitHub has no SSH keys for octo. Add one there, then run setup again to use it here."}
-	if diff := cmp.Diff(want, ui.shown[3:5]); diff != "" {
+	if diff := cmp.Diff(want, ui.shown[5:7]); diff != "" {
 		t.Errorf("shown (-want +got):\n%s", diff)
 	}
 	if _, err := os.Stat(filepath.Join(f.home, ".ssh", "authorized_keys")); !errors.Is(err, os.ErrNotExist) {
@@ -889,9 +900,8 @@ func TestRunWithoutSSHKeysOnGitHub(t *testing.T) {
 
 // macFixture is a Mac's fixture, with no SSH keys to add, and no linger or
 // login shell to set. Atelier.app is installed, as the desktop module
-// installs it, with its atelier linked into Homebrew's bin, which is on
-// PATH, and so is install.sh's bootstrap copy of atelier. PATH holds none of
-// the machine's own atelier.
+// installs it, with its atelier linked into Homebrew's bin, and so is
+// install.sh's bootstrap copy of atelier.
 func macFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t)
@@ -905,7 +915,6 @@ func macFixture(t *testing.T) *fixture {
 	f.touch(t, filepath.Join(f.svc.AppPath, service.AppAgentPath), "<plist/>")
 	helper := filepath.Join(f.svc.AppPath, "Contents", "Helpers", "atelier")
 	f.touch(t, helper, "")
-	f.executable(t, helper)
 	brew := filepath.Join(f.dir, "homebrew", "bin")
 	if err := os.MkdirAll(brew, 0o755); err != nil {
 		t.Fatal(err)
@@ -913,7 +922,9 @@ func macFixture(t *testing.T) *fixture {
 	if err := os.Symlink(helper, filepath.Join(brew, "atelier")); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", strings.Join([]string{filepath.Join(f.dir, "bin"), brew, "/usr/bin", "/bin"}, ":"))
+	saved := homebrewBin
+	homebrewBin = brew
+	t.Cleanup(func() { homebrewBin = saved })
 	f.touch(t, filepath.Join(f.dir, "core-installed"), "")
 	poll := commandLineToolsPoll
 	commandLineToolsPoll = time.Millisecond
@@ -929,7 +940,8 @@ func (f *fixture) cltInstalled(t *testing.T) {
 }
 
 // TestRunOnMacOS sets up a desktop Mac: only Atelier.app's atelier is left,
-// and Tailscale Serve points at the server the app runs.
+// and Tailscale Serve points at the server the app runs. A Mac's Tailscale
+// app takes no operator.
 func TestRunOnMacOS(t *testing.T) {
 	f := macFixture(t)
 	f.touch(t, filepath.Join(f.dir, "gh-installed"), "")
@@ -955,17 +967,17 @@ func TestRunOnMacOS(t *testing.T) {
 		"xcode-select --print-path",
 		"gh auth status --hostname github.com",
 		"gh auth login --hostname github.com --with-token",
-		"tailscale status --json",
-		"tailscale debug prefs",
-		"sudo -n tailscale set --operator=tester",
-		"gh repo view jeremytondo/dotfiles --json nameWithOwner --jq .nameWithOwner",
+		"mise version",
 		"gh auth token --hostname github.com",
 		"mise bootstrap --adopt jeremytondo/dotfiles --take-remote-all --yes",
 		"mise ls --installed --json github:jeremytondo/atelier",
 		"mise uninstall --all github:jeremytondo/atelier",
+		"tailscale status --json",
 		"tailscale serve status --json",
 		// As the user, whom the Tailscale app lets change Serve.
 		"tailscale serve --bg --yes --https=8443 unix:" + f.svc.ServeSocket,
+		// No Rex service to remove, nor its :7297.
+		"tailscale serve status --json",
 	}
 	if diff := cmp.Diff(wantLog, f.log(t)); diff != "" {
 		t.Errorf("calls (-want +got):\n%s", diff)
@@ -979,12 +991,15 @@ func TestRunOnMacOS(t *testing.T) {
 		"Install the Command Line Tools from the dialog on this Mac's screen. Setup carries on once they're installed.\n" +
 			"If the dialog was closed, open it again with: xcode-select --install",
 		"==> Log in to GitHub",
+		"==> Check mise's version",
+		"    mise 2026.12.4 is new enough",
 		"==> Choose the desktop role",
-		"==> Make tester Tailscale's operator",
-		"==> Check the dotfiles",
 		"==> Adopt the dotfiles",
 		"==> Remove the bootstrap copy of atelier",
 		"==> Put Atelier.app's server on the tailnet",
+		"==> Remove a workstation's Rex service",
+		"    there's none; Rex.app is the server here",
+		"==> Check the services",
 		"==> Record that setup is done",
 	}
 	if diff := cmp.Diff(wantShown, ui.shown); diff != "" {
@@ -1020,25 +1035,25 @@ func TestRunOnMacOSAgainSkipsWhatsDone(t *testing.T) {
 		"    the Command Line Tools are installed",
 		"==> Log in to GitHub",
 		"    gh is logged in to github.com",
+		"==> Check mise's version",
+		"    mise 2026.12.4 is new enough",
 		"==> Choose the desktop role",
 		"    ~/.config/mise/miserc.local.toml chooses it",
-		"==> Make tester Tailscale's operator",
-		"    tester is Tailscale's operator",
-		"==> Check the dotfiles",
-		"    the dotfiles are adopted",
 		"==> Adopt the dotfiles",
 		"    the dotfiles are adopted; bootstrapping again",
 		"==> Remove the bootstrap copy of atelier",
 		"    only Atelier.app's atelier is installed",
 		"==> Put Atelier.app's server on the tailnet",
-		"    Tailscale Serve's :8443 points at " + f.svc.ServeSocket,
+		"==> Remove a workstation's Rex service",
+		"    there's none; Rex.app is the server here",
+		"==> Check the services",
 		"==> Record that setup is done",
 	}
 	if diff := cmp.Diff(wantShown, ui.shown); diff != "" {
 		t.Errorf("shown (-want +got):\n%s", diff)
 	}
 	for _, call := range f.log(t) {
-		if strings.HasPrefix(call, "xcode-select --install") || strings.HasPrefix(call, "sudo") || strings.HasPrefix(call, "mise uninstall") || strings.HasPrefix(call, "tailscale serve --bg") {
+		if strings.HasPrefix(call, "xcode-select --install") || strings.HasPrefix(call, "sudo") || strings.HasPrefix(call, "mise uninstall") || strings.HasPrefix(call, "tailscale serve --bg") || strings.HasPrefix(call, "mise self-update") {
 			t.Errorf("setup ran %q with nothing to do", call)
 		}
 	}
@@ -1085,69 +1100,108 @@ func TestRunOnMacOSWithoutTheApp(t *testing.T) {
 	}
 }
 
-// TestRunOnMacOSKeepsTheBootstrapCopy keeps it, and says why, when the
-// atelier on PATH outside mise isn't Atelier.app's, so the Mac is never
+// TestRunOnMacOSKeepsTheBootstrapCopy stops, keeping it, until brew-cask:
+// links Atelier.app's atelier into /opt/homebrew/bin, so the Mac is never
 // left without one.
 func TestRunOnMacOSKeepsTheBootstrapCopy(t *testing.T) {
-	for name, tt := range map[string]struct {
-		link string
-		want string
-	}{
-		"no link":         {want: "No atelier outside mise is on PATH, so the bootstrap copy stays"},
-		"another atelier": {link: "other", want: "not Atelier.app's, so the bootstrap copy stays"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := macFixture(t)
-			f.done(t)
-			f.cltInstalled(t)
-			link := filepath.Join(f.dir, "homebrew", "bin", "atelier")
-			if err := os.Remove(link); err != nil {
-				t.Fatal(err)
-			}
-			if tt.link != "" {
-				other := filepath.Join(f.dir, tt.link, "atelier")
-				f.touch(t, other, "")
-				f.executable(t, other)
-				if err := os.Symlink(other, link); err != nil {
-					t.Fatal(err)
-				}
-			}
-			ui := &fakeUI{}
-
-			if err := Run(context.Background(), f.opts, ui); err != nil {
-				t.Fatal(err)
-			}
-			i := slices.Index(ui.shown, "==> Remove the bootstrap copy of atelier")
-			if i < 0 || !strings.Contains(ui.shown[i+1], tt.want) || !strings.Contains(ui.shown[i+1], "atelier doctor") {
-				t.Errorf("shown = %q, want %q", ui.shown, tt.want)
-			}
-			if slices.Contains(f.log(t), "mise uninstall --all github:jeremytondo/atelier") {
-				t.Errorf("setup removed the bootstrap copy: %q", f.log(t))
-			}
-		})
-	}
-}
-
-// TestRunOnMacOSWhenTailscaleTakesNoOperator carries on: the Tailscale app
-// lets its user change Serve.
-func TestRunOnMacOSWhenTailscaleTakesNoOperator(t *testing.T) {
 	f := macFixture(t)
 	f.done(t)
 	f.cltInstalled(t)
-	f.touch(t, filepath.Join(f.dir, "tailnet"), "")
-	f.touch(t, filepath.Join(f.dir, "sudo-fails"), "")
+	if err := os.Remove(filepath.Join(homebrewBin, "atelier")); err != nil {
+		t.Fatal(err)
+	}
+
+	err := Run(context.Background(), f.opts, &fakeUI{})
+	var step *StepError
+	if !errors.As(err, &step) || step.Step != "Remove the bootstrap copy of atelier" || !strings.Contains(err.Error(), "isn't Atelier.app's atelier") {
+		t.Fatalf("Run() = %v, want the removal to stop", err)
+	}
+	if slices.Contains(f.log(t), "mise uninstall --all github:jeremytondo/atelier") {
+		t.Errorf("setup removed the bootstrap copy: %q", f.log(t))
+	}
+}
+
+// TestRunOnMacOSUpdatesMise updates a mise too old for the desktop module
+// before the role is written, and Linux stops for it.
+func TestRunOnMacOSUpdatesMise(t *testing.T) {
+	f := macFixture(t)
+	f.done(t)
+	f.cltInstalled(t)
+	f.touch(t, filepath.Join(f.dir, "mise-version"), "2026.11.16 macos-arm64 (2026-11-16)\n")
+	if err := Run(context.Background(), f.opts, &fakeUI{}); err != nil {
+		t.Fatal(err)
+	}
+	log := f.log(t)
+	if i := slices.Index(log, "mise self-update --yes"); i < 0 || i > slices.Index(log, "mise bootstrap --yes") {
+		t.Errorf("calls = %q, want mise updated before the bootstrap", log)
+	}
+
+	linux := newFixture(t)
+	linux.done(t)
+	linux.touch(t, filepath.Join(linux.dir, "mise-version"), "2026.11.16 linux-x64 (2026-11-16)\n")
+	err := Run(context.Background(), linux.opts, &fakeUI{})
+	var step *StepError
+	if !errors.As(err, &step) || step.Step != "Check mise's version" || !strings.Contains(err.Error(), "mise self-update") {
+		t.Fatalf("Run() on Linux = %v, want it to stop for mise", err)
+	}
+	if _, err := os.Stat(mise.ModulesFile(linux.home)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("setup wrote the role before mise was new enough: %v", err)
+	}
+}
+
+// TestRunOnMacOSRefusesAWorkstationWithTheApp: Atelier.app runs the server
+// itself, so setup would install none.
+func TestRunOnMacOSRefusesAWorkstationWithTheApp(t *testing.T) {
+	f := macFixture(t)
+	f.done(t)
+	f.cltInstalled(t)
+	f.touch(t, mise.ModulesFile(f.home), "env = [\"desktop\"]\n")
+	f.opts.Role = Workstation
+
+	err := Run(context.Background(), f.opts, &fakeUI{})
+	var step *StepError
+	if !errors.As(err, &step) || step.Step != "Choose the workstation role" || !strings.Contains(err.Error(), "mise bootstrap unapply desktop") {
+		t.Fatalf("Run() = %v, want the role refused", err)
+	}
+	if got := f.read(t, mise.ModulesFile(f.home)); got != "env = [\"desktop\"]\n" {
+		t.Errorf("miserc.local.toml = %q", got)
+	}
+}
+
+// TestRunOnMacOSRemovesTheWorkstationsRex removes the Rex service and :7297
+// a Mac set up as a workstation had, once it's a desktop.
+func TestRunOnMacOSRemovesTheWorkstationsRex(t *testing.T) {
+	f := headlessMac(t)
+	if err := Run(context.Background(), f.opts, &fakeUI{}); err != nil {
+		t.Fatal(err)
+	}
+	rexSocket := filepath.Join(f.home, ".local", "state", "atelier", "rex-serve.sock")
+	f.serving(t, map[string]string{"7297": rexSocket})
+	f.touch(t, filepath.Join(f.svc.AppPath, service.AppAgentPath), "<plist/>")
+	f.touch(t, filepath.Join(f.svc.AppPath, "Contents", "Helpers", "atelier"), "")
+	f.opts.Role = Desktop
 	ui := &fakeUI{}
 
 	if err := Run(context.Background(), f.opts, ui); err != nil {
 		t.Fatal(err)
 	}
-	i := slices.Index(ui.shown, "==> Make tester Tailscale's operator")
-	if i < 0 || !strings.HasPrefix(ui.shown[i+1], "Tailscale didn't take an operator (") {
+	plist := filepath.Join(f.home, "Library", "LaunchAgents", "dev.atelier.rex.plist")
+	if _, err := os.Stat(plist); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Rex's agent is still there: %v", err)
+	}
+	log := f.log(t)
+	for _, want := range []string{"launchctl bootout gui/1000/dev.atelier.rex", "tailscale serve --https=7297 off"} {
+		if !slices.Contains(log, want) {
+			t.Errorf("setup didn't run %q; it ran:\n%s", want, strings.Join(log, "\n"))
+		}
+	}
+	if !slices.Contains(ui.shown, "This machine was a workstation. What that role set up stays until `mise bootstrap unapply workstation` removes it.") {
 		t.Errorf("shown = %q", ui.shown)
 	}
 }
 
-// headlessMac is a Mac set up before as a workstation, without Atelier.app.
+// headlessMac is a Mac on the tailnet, set up before, without Atelier.app,
+// as a workstation.
 func headlessMac(t *testing.T) *fixture {
 	t.Helper()
 	f := macFixture(t)
@@ -1179,6 +1233,7 @@ func TestRunOnAHeadlessMac(t *testing.T) {
 		"launchctl print gui/1000/dev.atelier.server",
 		"launchctl enable gui/1000/dev.atelier.server",
 		"launchctl bootstrap gui/1000 " + plist,
+		"tailscale status --json",
 		"tailscale serve status --json",
 		"tailscale serve --bg --yes --https=8443 unix:" + f.svc.ServeSocket,
 		"launchctl print gui/1000/dev.atelier.rex",
@@ -1191,7 +1246,7 @@ func TestRunOnAHeadlessMac(t *testing.T) {
 	if diff := cmp.Diff(wantTail, log[len(log)-len(wantTail):]); diff != "" {
 		t.Errorf("calls (-want +got):\n%s", diff)
 	}
-	if got := f.read(t, plist); !strings.Contains(got, "<string>"+CoreBinary(f.home)+"</string>") {
+	if got := f.read(t, plist); !strings.Contains(got, "<string>"+coreBinary(f.home)+"</string>") {
 		t.Errorf("the plist doesn't run the workstation module's atelier:\n%s", got)
 	}
 	if got := f.read(t, rexPlist); !strings.Contains(got, "<string>"+service.RexBinary(f.home)+"</string>") || !strings.Contains(got, "<string>tailnet-serve://"+rexSocket+"</string>") {
@@ -1205,8 +1260,8 @@ func TestRunOnAHeadlessMac(t *testing.T) {
 	}
 }
 
-// TestRunOnAHeadlessMacAgain restarts neither server, and leaves Serve's
-// mappings as they are.
+// TestRunOnAHeadlessMacAgain restarts neither server, but makes sure
+// launchd runs both, and leaves Serve's mappings as they are.
 func TestRunOnAHeadlessMacAgain(t *testing.T) {
 	f := headlessMac(t)
 	if err := Run(context.Background(), f.opts, &fakeUI{}); err != nil {
@@ -1223,11 +1278,15 @@ func TestRunOnAHeadlessMacAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// kickstart without -k leaves a running server alone.
 	wantTail := []string{
 		"mise bootstrap --yes",
+		"launchctl enable gui/1000/dev.atelier.server",
 		"launchctl print gui/1000/dev.atelier.server",
+		"launchctl kickstart gui/1000/dev.atelier.server",
+		"tailscale status --json",
 		"tailscale serve status --json",
-		// kickstart without -k leaves a running Rex alone.
+		"launchctl enable gui/1000/dev.atelier.rex",
 		"launchctl print gui/1000/dev.atelier.rex",
 		"launchctl kickstart gui/1000/dev.atelier.rex",
 		"tailscale serve status --json",
@@ -1238,7 +1297,7 @@ func TestRunOnAHeadlessMacAgain(t *testing.T) {
 	}
 	want := []string{
 		"==> Install the Atelier server",
-		"    dev.atelier.server is installed and running",
+		"    dev.atelier.server is installed",
 		"    Tailscale Serve's :8443 points at " + f.svc.ServeSocket,
 		"==> Run Rex's server",
 		"    dev.atelier.rex is installed",
@@ -1246,25 +1305,6 @@ func TestRunOnAHeadlessMacAgain(t *testing.T) {
 	}
 	if i := slices.Index(ui.shown, want[0]); i < 0 || !slices.Equal(ui.shown[i:i+len(want)], want) {
 		t.Errorf("shown = %q, want %q", ui.shown, want)
-	}
-}
-
-// TestRunOnAHeadlessMacWhenServeRefusesRex carries on: a sandboxed Tailscale
-// app may not reach Rex's socket, which is reported, as doctor reports it.
-func TestRunOnAHeadlessMacWhenServeRefusesRex(t *testing.T) {
-	f := headlessMac(t)
-	f.touch(t, filepath.Join(f.dir, "serve-fails-7297"), "")
-	ui := &fakeUI{}
-
-	if err := Run(context.Background(), f.opts, ui); err != nil {
-		t.Fatal(err)
-	}
-	i := slices.Index(ui.shown, "==> Run Rex's server")
-	if i < 0 || !strings.HasPrefix(ui.shown[i+1], "Tailscale Serve's :7297 isn't pointed at Rex's socket") || !strings.Contains(ui.shown[i+1], "atelier doctor") {
-		t.Errorf("shown = %q", ui.shown)
-	}
-	if _, err := os.Stat(filepath.Join(StateDir(f.home), "setup-done")); err != nil {
-		t.Errorf("setup didn't record that it's done: %v", err)
 	}
 }
 
@@ -1323,5 +1363,34 @@ func TestRunLeavesMiseTheTokenInTheEnvironment(t *testing.T) {
 	}
 	if got := f.read(t, filepath.Join(f.dir, "mise-token")); got != "" {
 		t.Errorf("mise was given the token %q, want it to use GITHUB_TOKEN", got)
+	}
+}
+
+// TestCheckHealthWaitsForWhatSetupStarted checks the services only once a
+// server setup just started answers, rather than reporting it down.
+func TestCheckHealthWaitsForWhatSetupStarted(t *testing.T) {
+	answers := 0
+	var asked int
+	ui := &fakeUI{}
+	s := &setup{
+		ui:   ui,
+		role: Workstation,
+		opts: Options{Health: func(context.Context, string) []string {
+			asked = answers
+			return []string{"ok  atelier service"}
+		}},
+		ready: []func(context.Context) bool{func(context.Context) bool {
+			answers++
+			return answers == 3
+		}},
+	}
+	if err := s.checkHealth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if asked != 3 {
+		t.Errorf("Health ran after %d tries, want 3", asked)
+	}
+	if diff := cmp.Diff([]string{"ok  atelier service"}, ui.shown); diff != "" {
+		t.Errorf("shown (-want +got):\n%s", diff)
 	}
 }

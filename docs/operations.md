@@ -2,13 +2,51 @@
 
 Every machine runs `atelier server` as a service for its user, and exposes its `serve.sock` to the tailnet through Tailscale Serve on `:8443`. See [the architecture](architecture.md#transport--trust) for why there are two sockets.
 
+## Setting up a machine
+
+`atelier setup` sets up a machine for its owner and wires the whole stack, so nothing is left to do by hand. It needs one thing from the owner, a GitHub login. On Atelier OS, the image's `atelier-setup` bootstrap installs mise, gh and the core, then runs it at first login (see [Setting up a new machine](../os/README.md#setting-up-a-new-machine)); on a Mac, `install.sh` does the same (see [Setting up a Mac](../README.md#setting-up-a-mac)).
+
+### What Atelier and the dotfiles own
+
+| | Owns |
+| -- | -- |
+| Atelier (`atelier setup`) | The machine's role; the GitHub login; whatever needs root or the machine's identity: SSH keys, the tailnet, Tailscale's operator, linger and the login shell; and the services and their Tailscale Serve ports. A service and its port share a socket, so both halves live in one place, `internal/service`, and never drift apart. |
+| The owner's dotfiles, [jeremytondo/dotfiles](https://github.com/jeremytondo/dotfiles), a mise setup repository | The tools, configs and apps each role gets. They write no services and no Serve ports, and never need root. Their README has the [file-by-file split](https://github.com/jeremytondo/dotfiles#what-owns-what). |
+
+### Roles
+
+A machine's role says how its owner uses it. Each role is a [mise module](https://mise.jdx.dev/bootstrap/modules.html) of the dotfiles, `config.<role>.toml`, beside the shared `config.toml`.
+
+| Role | Machines | The module installs | Setup wires |
+| -- | -- | -- | -- |
+| `desktop` | A Mac used at its screen; a Mac's default | `Atelier.app` and `Rex.app` with mise's `brew-cask:`, without Homebrew. The app's `atelier` is linked into `/opt/homebrew/bin` | Removes setup's own copy of the core; points `:8443` at the server `Atelier.app` runs |
+| `workstation` | A headless machine: every Atelier OS machine, and a Mac set up with `--role workstation`, such as a Mac mini | The core (`github:jeremytondo/atelier`) and Rex (`http:rex`) with mise; T3 Code and its service | The Atelier service and `:8443`; Rex's service and `:7297` (see [Rex and T3 Code alongside Atelier](#rex-and-t3-code-alongside-atelier)) |
+
+Setup writes the role as the top-level `env = ["<role>"]` of `~/.config/mise/miserc.local.toml`, which stays on the machine, before anything else changes it, so a run that stops partway still leaves the machine with its role. It keeps the rest of the file, other modules in that list among them, and stops, changing nothing, if it can't read the list. A machine keeps its role when setup runs again; `--role` changes it. What the old role set up stays until `mise bootstrap unapply <role>` removes it, except Rex's service: a Mac that becomes a desktop loses `dev.atelier.rex`, and `:7297` if it points at that service's socket. A Mac with `Atelier.app` can't become a workstation, since the app runs the server itself; setup refuses until the app is gone.
+
+### What setup does
+
+1. On a Mac, it installs Apple's Command Line Tools, for git. macOS asks first, in a dialog on the Mac's screen, and setup waits until the install finishes. If the dialog is closed, `xcode-select --install` opens it again.
+2. It logs in to GitHub with a device code, or with the token `--token-stdin` reads. gh keeps the login, in the Keychain on a Mac, and git uses it over HTTPS.
+3. It checks that mise is at least 2026.12.4, which the dotfiles' modules need. A Mac's mise, which `install.sh` put in `~/.local/bin`, updates itself with `mise self-update`; on Linux setup stops and says to.
+4. It writes the role.
+5. On Linux, it adds the GitHub account's SSH keys when `~/.ssh/authorized_keys` has none, joins the tailnet on bare metal (`tailscale up --qr --operator=<user>`), makes the owner Tailscale's operator once the machine is on the tailnet, turns on linger, so the user's services run without a login session, and sets zsh as the login shell. A Mac is where SSH sessions start, not where they arrive; its Tailscale app joins the tailnet and lets its user change Serve, with no operator; and its LaunchAgents and zsh need nothing.
+6. It adopts the dotfiles with `mise bootstrap --adopt jeremytondo/dotfiles --take-remote-all`, which installs the shared tools and configs and the role's module, or runs `mise bootstrap` once they're adopted. `--dotfiles OWNER/REPO` adopts another repository, for testing.
+7. It wires what they installed. On a desktop, it removes the bootstrap copy of the core that ran setup, once `/opt/homebrew/bin/atelier` is `Atelier.app`'s (until then it stops and says why), so the app's is the only `atelier` and always the same build as the app and its server; points `:8443` at the app's server, as [`atelier server install` does beside the app](#on-a-mac-with-atelierapp); and removes a workstation's Rex service. Open Atelier once, so it starts the server at every login. On a workstation, it runs the core from mise's `latest` link as the Atelier service, so it follows `mise upgrade`, with `:8443`, and Rex's server as its service, with `:7297`; a machine without Rex leaves that for a later run.
+8. It checks the services, as `atelier doctor` does, giving a server it just started up to 3 seconds to answer, and shows what it found.
+9. It records that setup is done, in `~/.local/state/atelier/setup-done`, and starts a zsh login shell.
+
+Every step is skipped when its result is already there, so a run that failed or was interrupted can simply run again, and running setup on a machine that's set up puts back anything that drifted. It rewrites a service's definition, and restarts its server, only when the definition changed, since a restart cuts short what Atelier or Rex's sessions are doing; otherwise it only makes sure the service is enabled and running. After `mise upgrade`, `atelier service restart atelier` or `rex` starts the new build. Setup runs mise in the home directory, so a project's `mise.toml` never gets in the way.
+
+Setup points Serve's ports as root on Linux, since some versions of `tailscaled` let only root point Serve at a socket, and as the user on a Mac. It never takes a port that points somewhere else: it stops and says how to free it. Off the tailnet, as a VM may be, it leaves Tailscale for a later run.
+
 ## Installing the service
 
 ```sh
 atelier server install
 ```
 
-`atelier setup` does this, and everything in [Prerequisites](#prerequisites), on every machine it sets up: on a workstation it installs the service from the workstation module's `atelier`, and on a desktop Mac it points Serve at the server `Atelier.app` runs. Setup restarts the server only when its definition changed or it isn't running, so running setup again doesn't cut short what the server is doing; after `mise upgrade`, `atelier service restart atelier` starts the new build. Run `install` by hand only on a machine setup didn't set up, or to restart the server with its definition rewritten: `install` always restarts it.
+On a workstation, `atelier setup` does this, and everything in [Prerequisites](#prerequisites), restarting the server only when its definition changed; see [Setting up a machine](#setting-up-a-machine). Run `install` by hand on a machine setup didn't set up, or to restart the server with its definition rewritten: `install` always restarts it.
 
 `install` writes the service definition, starts the server now and at every login, and then points Tailscale Serve at `serve.sock`:
 
@@ -19,7 +57,7 @@ atelier server install
 | Logs | the user journal | `~/Library/Logs/Atelier/server.log` |
 | Restarts | `Restart=on-failure` | `KeepAlive` unless it exits cleanly |
 
-The service runs the `atelier` binary that ran `install` (the one on `PATH`, such as mise's `latest` link, when that's the same binary), with the socket paths spelled out, so the server always listens where Tailscale Serve points. On macOS it also gets the installing shell's `PATH`, since launchd's own can't find `tailscale`. Run `install` again after moving the binary or changing `ATELIER_SOCKET`; it replaces only a definition it wrote itself.
+The service runs the `atelier` binary that ran `install` (the one on `PATH`, such as mise's `latest` link, when that's the same binary), with the socket paths spelled out, so the server always listens where Tailscale Serve points. On macOS it gets a fixed `PATH` (`~/.local/bin`, mise's shims, `/opt/homebrew/bin`, `/usr/local/bin` and the system's), since launchd's own is too bare, and fixed so that installing again from another shell changes nothing. Run `install` again after moving the binary or changing `ATELIER_SOCKET`; it replaces only a definition it wrote itself.
 
 Tailscale Serve then proxies `https://<machine>.<tailnet>.ts.net:8443` to `serve.sock`, which is the same as running:
 
@@ -41,7 +79,7 @@ The app's agent and the one `install` writes have the same label, `dev.atelier.s
 
 ### Prerequisites
 
-- **Tailscale permission.** Changing Serve's config needs root, or the user being Tailscale's operator, and some `tailscaled` versions may only let root point Serve at a `unix:` socket even then. `atelier setup` makes the owner the operator, naming the user rather than `$USER`, and on Linux points Serve at the server's socket as root, so a machine it set up needs neither step below. If `install` exits 5 (`refused`), its error offers both ways out, with the real `serve.sock` path filled in:
+- **Tailscale permission.** Changing Serve's config needs root, or the user being Tailscale's operator, and some `tailscaled` versions may only let root point Serve at a `unix:` socket even then. On Linux, `atelier setup` makes the owner the operator, naming the user rather than `$USER`, and points Serve at its sockets as root, so a machine it set up needs neither step below. If `install` exits 5 (`refused`), its error offers both ways out, with the real `serve.sock` path filled in:
 
   1. Make this user the operator once, then run `install` again:
 
@@ -73,7 +111,7 @@ The app's agent and the one `install` writes have the same label, `dev.atelier.s
 | `atelier server start` / `stop` | Starts or stops the installed service. A stopped service starts again at the next login. On a Mac with Atelier.app they start and stop the server the app's agent runs. |
 | `atelier server logs [-n LINES] [-f]` | `journalctl --user -u atelier.service` on Linux; tails `server.log` on macOS, which the app's agent writes too. |
 | `atelier server uninstall [--no-serve]` | Turns off Serve's `:8443` if it points at this server's `serve.sock`, stops and disables the service, and removes the definition it installed. Logs are kept. `--no-serve` leaves Tailscale alone. When Tailscale isn't running or logged in, `:8443` isn't served, so uninstall notes that and carries on; check `tailscale serve status` once it's back. If Tailscale refuses, turn the mapping off as root: `sudo tailscale serve --https=8443 off`. On a Mac with Atelier.app it never touches the app's agent. |
-| `atelier doctor [--json]` | Checks the machine as a whole, and changes nothing: one `atelier` on `PATH` (on a desktop Mac, only `Atelier.app`'s, with no mise copy beside it), the service and `:8443`, and Rex and T3 Code; on a workstation also Rex's service and `:7297`, and on Linux Tailscale's operator. Exits 1 when something needs fixing; `atelier setup` fixes most of it. See [Rex and T3 Code alongside Atelier](#rex-and-t3-code-alongside-atelier). |
+| `atelier doctor [--json]` | Checks the machine as a whole, and changes nothing: that the first `atelier` on `PATH` is the role's (`Atelier.app`'s on a desktop, mise's on a workstation) and the only copy; the service, both sockets and `:8443`; Rex, on a workstation with its service and `:7297`; T3 Code on a workstation; and on Linux, Tailscale's operator. Off the tailnet, Tailscale's checks don't apply. Exits 1 when something needs fixing; `atelier setup` fixes most of it. See [Rex and T3 Code alongside Atelier](#rex-and-t3-code-alongside-atelier). |
 | `atelier server run [--log]` | Runs the server in the foreground, as the service does. `--log` appends everything it writes, a crash included, to `~/Library/Logs/Atelier/server.log`, or says why it can't and keeps to stderr. |
 
 These commands manage the machine they run on, so `-H` doesn't apply. `start`, `stop` and `logs` don't need the socket paths, so they work even without `$XDG_RUNTIME_DIR`. Errors follow the CLI's exit codes: `refused` (5) for a Tailscale permission problem or a definition atelier didn't write, `not_found` (3) when the service isn't installed, and `unavailable` (7) when systemd, launchd or Tailscale can't be reached.
@@ -134,7 +172,7 @@ atelier service logs t3 -n 50 -f     # cancels the op when interrupted
 
 Rex and T3 Code are released on their own schedules: Rex comes from mise (`http:rex` on a workstation) or `Rex.app` (on a desktop Mac), and T3 Code updates itself. The Atelier server never depends on either. Their capabilities are live only while they answer, and a Rex or T3 Code that's missing, stopped, or answers in a way Atelier doesn't read only takes `rex.*` or `t3.*` away. `atelier doctor` reports which, and so does `atelier setup` at its end: on a workstation, where both are expected, a missing or stopped one is a problem; on a desktop it's only noted; an incompatible one is a problem everywhere.
 
-On a workstation, `atelier setup` owns Rex's service and its tailnet address together, since they share a socket (`internal/service/rex.go` holds both):
+On a workstation, `atelier setup` runs Rex's server as a service and points Tailscale Serve's `:7297` at its socket, for the Rex apps on other machines, which try `:443` (T3 Code's) and then `:7297`:
 
 | | Linux | Headless Mac |
 | -- | -- | -- |
@@ -142,11 +180,9 @@ On a workstation, `atelier setup` owns Rex's service and its tailnet address tog
 | Definition | `~/.config/systemd/user/rex.service` | `~/Library/LaunchAgents/dev.atelier.rex.plist` |
 | Runs | `~/.local/share/mise/installs/http-rex/latest/rex server run --extra-listen tailnet-serve://<socket>` | the same |
 | Socket | `/run/user/<uid>/rex-serve.sock` (`%t`) | `~/.local/state/atelier/rex-serve.sock` |
-| `:7297` | `sudo tailscale serve --bg --yes --https=7297 unix:<socket>` | the same, as the user, whom the Tailscale app lets change Serve |
+| Logs | the user journal | `~/Library/Logs/Atelier/rex.log` |
 
-A Mac has no runtime directory, so its socket lives in setup's state directory: it stays put, unlike `$TMPDIR`, whose files macOS cleans away when they go unused for days; it's well inside a socket path's 104 bytes; and it has no space, which `~/Library/Application Support`, where Atelier's own sockets are, has and a `tailnet-serve://` URL can't hold. If the Tailscale app won't point `:7297` at it, as a sandboxed one may not, setup says so and carries on, and `atelier doctor` reports `:7297` until it's mapped.
-
-Running setup again replaces a definition that changed, and restarts Rex only then, since a restart starts the programs in its sessions over; otherwise it only makes sure Rex runs. `mise upgrade` installs a new Rex, but the server keeps the old one until `atelier service restart rex`.
+`mise upgrade` installs a new Rex, but the server keeps the old one until `atelier service restart rex`.
 
 ### Rex (`rex.*`)
 

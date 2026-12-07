@@ -34,6 +34,9 @@ type Streams struct {
 	Stderr io.Writer
 	// Env is added to the environment the program inherits.
 	Env []string
+	// Dir is the directory the program runs in; empty means this
+	// process's.
+	Dir string
 }
 
 // waitDelay is how long a program ctx killed has to close its output, so a
@@ -45,6 +48,7 @@ const waitDelay = time.Second
 func (s Streams) Run(ctx context.Context, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = s.Stdin, s.Stdout, s.Stderr
+	cmd.Dir = s.Dir
 	cmd.WaitDelay = waitDelay
 	if len(s.Env) > 0 {
 		cmd.Env = append(cmd.Environ(), s.Env...)
@@ -67,7 +71,14 @@ func (s Streams) WithStdin(stdin io.Reader) Streams {
 // Output runs a program with no input and returns what it prints, trimmed.
 // When ctx ends it first, its error wraps ctx's, as Run's does.
 func Output(ctx context.Context, name string, args ...string) (string, error) {
+	return OutputIn(ctx, "", name, args...)
+}
+
+// OutputIn is Output, run in dir, or in this process's directory when dir
+// is empty.
+func OutputIn(ctx context.Context, dir, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.WaitDelay = waitDelay
