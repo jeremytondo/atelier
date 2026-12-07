@@ -58,12 +58,17 @@ import Testing
   }
 
   @Test func nothingIsAskedBesideTheAgentAnEarlierInstallWrote() async {
-    let mac = installedMac(.enabled)
+    // Whatever launchd has under the label may be that agent's server.
+    let mac = installedMac(.notRegistered, loaded: true)
     mac.change { $0.hasInstalledServerAgent = true }
     let agent = ServerAgent(mac: mac, core: core)
     await agent.begin()
     #expect(await agent.connected(version: "v0.0.1") == false)
     #expect(mac.requests.isEmpty)
+    let status = agent.status()
+    #expect(status?.kind == .blockedByInstalledAgent)
+    #expect(status?.needsAttention == true)
+    #expect(status?.advice?.hasPrefix("Run atelier server install, which removes it") == true)
   }
 
   @Test func aBuildThatCarriesNoServerOrIsNotInstalledAsksNothing() async {

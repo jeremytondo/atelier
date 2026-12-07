@@ -282,6 +282,32 @@ import Testing
     #expect(unreadable.failure == "its answer could not be read")
   }
 
+  @Test func theAgentAnEarlierInstallWroteIsOneProblemWhateverTheAppSays() {
+    let (check, _) = checked(service: service(), status: status(Build.core))
+    let agent = "/Users/me/Library/LaunchAgents/dev.atelier.server.plist"
+    for (status, summary) in [
+      ("notRegistered", "Atelier does not run the Atelier server."),
+      ("blockedByInstalledAgent", "An agent from an earlier atelier server install holds it."),
+    ] {
+      var appReport = report()
+      appReport.server = AppReport.ServerAgent(
+        status: status, needsAttention: true, summary: summary,
+        advice: "Run atelier-mac restart, which asks macOS for it again.")
+      let diagnosis = Diagnosis(
+        commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching,
+        app: .running(appReport), server: check, installedAgent: agent)
+      #expect(diagnosis.problems.count == 1)
+      #expect(diagnosis.problems.first?.contains("Run atelier server install") == true)
+      #expect(diagnosis.problems.first?.contains("atelier-mac restart") == true)
+    }
+    // One install did not write is for moving aside by hand.
+    let foreign = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching, app: .running(report()),
+      server: check, installedAgent: agent, installedAgentIsForeign: true)
+    #expect(foreign.problems.count == 1)
+    #expect(foreign.problems.first?.contains("Move it aside yourself") == true)
+  }
+
   @Test func theAgentAnEarlierInstallWroteIsOneProblem() {
     let (check, _) = checked(service: service(), status: status(Build.core))
     var appReport = report()

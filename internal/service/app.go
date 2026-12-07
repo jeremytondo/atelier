@@ -32,7 +32,7 @@ func (m *Manager) AppRunsServer() bool {
 func (m *Manager) appAgent() string { return filepath.Join(m.AppPath, AppAgentPath) }
 
 func (m *Manager) launchd() Launchd {
-	return Launchd{Label: Label, Path: m.UnitPath(), LogPath: m.LogPath(), UID: m.UID, Runner: m.Runner}
+	return Launchd{Label: Label, Path: m.UnitPath(), LogPath: m.LogPath(), UID: m.UID, Runner: m.Runner, Shared: m.AppRunsServer()}
 }
 
 // installBesideApp is Install when Atelier.app runs the server. It writes

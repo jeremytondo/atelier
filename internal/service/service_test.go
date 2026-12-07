@@ -573,7 +573,7 @@ func TestUninstall(t *testing.T) {
 			runner.calls = nil
 			runner.reply("tailscale serve status --json", serveStatus("unix:"+m.ServeSocket), nil)
 			if platform == MacOS {
-				runner.reply(printCall, printFrom(m.UnitPath()), nil)
+				runner.reply("launchctl print gui/501/dev.atelier.server", "state = running", nil)
 			}
 			result, err := m.Uninstall(context.Background(), true)
 			if err != nil {

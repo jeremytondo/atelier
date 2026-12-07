@@ -273,9 +273,13 @@ struct Diagnosis: Equatable {
   var app: App
   /// Nil when there is no installed app, or it carries no server.
   var server: ServerCheck? = nil
-  /// The agent an earlier `atelier server install` wrote, when it is there.
-  /// It has the label of the app's, which the app then leaves unloaded.
+  /// The plist in ~/Library/LaunchAgents with the label of the app's agent,
+  /// as `atelier server install` writes on a Mac without the app, when it is
+  /// there. The app registers nothing while it is.
   var installedAgent: String? = nil
+  /// True when `installedAgent` is not one `atelier server install` wrote,
+  /// which install leaves alone.
+  var installedAgentIsForeign = false
 
   /// Where this command really is. Not its first argument, which is only the
   /// name it was run by when the shell found it on the PATH.
@@ -294,11 +298,15 @@ struct Diagnosis: Equatable {
   ) -> Diagnosis {
     let installed = InstalledApp.find(commandPath: commandPath)
     let agent = FileManager.default.homeDirectoryForCurrentUser
-      .appending(path: "Library/LaunchAgents/\(BundledServer.label).plist").path
+      .appending(path: "Library/LaunchAgents/\(BundledServer.label).plist")
+    // What `atelier server install` writes into each plist, to know it again.
+    let contents = try? String(contentsOf: agent, encoding: .utf8)
+    let foreign = contents.map { !$0.contains("Installed by `atelier server install`") } ?? false
     return Diagnosis(
       commandPath: commandPath, installed: installed, app: App.ask(send),
       server: installed.flatMap { ServerCheck.make(app: $0, run: run) },
-      installedAgent: FileManager.default.fileExists(atPath: agent) ? agent : nil)
+      installedAgent: FileManager.default.fileExists(atPath: agent.path) ? agent.path : nil,
+      installedAgentIsForeign: foreign)
   }
 
   /// What is wrong, each with what to do about it. Empty when all is well.
@@ -344,7 +352,10 @@ struct Diagnosis: Equatable {
         problems.append(
           [report.login.summary, report.login.advice].compactMap(\.self).joined(separator: " "))
       }
-      if let agent = report.server, agent.needsAttention {
+      // The installed plist, below, is the whole story when it is there.
+      if let agent = report.server, agent.needsAttention,
+        server == nil || installedAgent == nil
+      {
         problems.append([agent.summary, agent.advice].compactMap(\.self).joined(separator: " "))
       }
       problems += report.configurationProblems.map {
@@ -354,7 +365,9 @@ struct Diagnosis: Equatable {
     if let server {
       if let installedAgent {
         problems.append(
-          "\(installedAgent), from an earlier atelier server install, keeps Atelier from running the Atelier server. Run atelier server install, which removes it, then atelier-mac restart."
+          installedAgentIsForeign
+            ? "\(installedAgent) has the Atelier server's label, so Atelier does not run its own, and atelier server install did not write it, so it leaves it alone. Move it aside yourself, then run atelier-mac restart."
+            : "\(installedAgent), from an earlier atelier server install, keeps Atelier from running the Atelier server. Run atelier server install, which removes it, then atelier-mac restart."
         )
       }
       problems += server.problems()

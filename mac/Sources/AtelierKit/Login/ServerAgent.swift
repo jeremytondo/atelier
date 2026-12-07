@@ -81,6 +81,8 @@ public final class ServerAgent: Sendable {
   /// Neither sends word of changes, so ask when it matters.
   public func status() -> ServerAgentStatus? {
     guard let status = mac.serverAgentStatus else { return nil }
+    // Whatever launchd has under the label then may well be that agent.
+    if mac.hasInstalledServerAgent { return ServerAgentStatus(.blockedByInstalledAgent) }
     let loaded = status == .enabled && mac.isServerAgentLoaded
     // A failure is old news once launchd has the agent after all.
     if loaded || status == .requiresApproval { state.withLock { $0.failure = nil } }
@@ -93,6 +95,9 @@ public struct ServerAgentStatus: Equatable, Sendable {
     case enabled, requiresApproval, notRegistered, notFound
     /// Registered, and launchd has not loaded it, so the server is not running.
     case notLoaded
+    /// The agent an earlier `atelier server install` wrote holds the label,
+    /// so Atelier registers nothing.
+    case blockedByInstalledAgent
   }
 
   public let kind: Kind
@@ -110,6 +115,11 @@ public struct ServerAgentStatus: Equatable, Sendable {
     self.failure = failure
   }
 
+  init(_ kind: Kind) {
+    self.kind = kind
+    failure = nil
+  }
+
   /// True when something stands between Atelier and running the server.
   public var needsAttention: Bool { kind != .enabled }
 
@@ -120,6 +130,8 @@ public struct ServerAgentStatus: Equatable, Sendable {
     case .notRegistered: failure ?? "Atelier does not run the Atelier server."
     case .notFound: failure ?? "macOS cannot find the Atelier server in Atelier."
     case .notLoaded: failure ?? "launchd has not loaded the Atelier server, so it is not running."
+    case .blockedByInstalledAgent:
+      "An agent from an earlier atelier server install, in ~/Library/LaunchAgents, holds the Atelier server's label, so Atelier does not run its own."
     }
   }
 
@@ -130,6 +142,8 @@ public struct ServerAgentStatus: Equatable, Sendable {
     case .requiresApproval: "Allow Atelier under Login Items & Extensions in System Settings."
     case .notRegistered, .notLoaded: "Run atelier-mac restart, which asks macOS for it again."
     case .notFound: "Open Atelier from the Applications folder, then look again."
+    case .blockedByInstalledAgent:
+      "Run atelier server install, which removes it, then atelier-mac restart."
     }
   }
 }

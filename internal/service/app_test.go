@@ -165,6 +165,35 @@ func TestInstallBesideAppRefuses(t *testing.T) {
 	}
 }
 
+// Without the app, uninstall stops whatever launchd has loaded under the
+// label, whether or not its print names where from.
+func TestUninstallWithoutAppStopsTheLoadedService(t *testing.T) {
+	for name, out := range map[string]string{
+		"no path line":    "gui/501/dev.atelier.server = {\n\tstate = running\n\tpid = 4242\n}",
+		"another path":    printFrom("/elsewhere/dev.atelier.server.plist"),
+		"the plist's own": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, runner := testManager(t, MacOS)
+			installEarlier(t, m)
+			if out == "" {
+				out = printFrom(m.UnitPath())
+			}
+			runner.reply(printCall, out, nil)
+			if _, err := m.Uninstall(context.Background(), false); err != nil {
+				t.Fatal(err)
+			}
+			want := [][]string{{"launchctl", "print", "gui/501/dev.atelier.server"}, {"launchctl", "bootout", "gui/501/dev.atelier.server"}}
+			if diff := cmp.Diff(want, runner.calls); diff != "" {
+				t.Errorf("calls (-want +got):\n%s", diff)
+			}
+			if _, err := os.Stat(m.UnitPath()); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s remains: %v", m.UnitPath(), err)
+			}
+		})
+	}
+}
+
 // Uninstall leaves the app's agent, and its server, alone.
 func TestUninstallBesideApp(t *testing.T) {
 	m, runner, agent := besideApp(t)

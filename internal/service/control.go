@@ -232,6 +232,9 @@ type Launchd struct {
 	// UID is the user's ID, which names their gui domain.
 	UID    int
 	Runner Runner
+	// Shared means another plist may have the same label, as Atelier.app's
+	// agent does; then Uninstall stops only a service loaded from Path.
+	Shared bool
 }
 
 // launchd's bootout returns before the service is gone, and bootstrapping it
@@ -363,17 +366,23 @@ func (l Launchd) Install(ctx context.Context, definition []byte) error {
 	return l.launchctl(ctx, "bootstrap", l.domain(), l.Path)
 }
 
-// Uninstall stops the service only when launchd loaded it from Path itself:
-// another plist with the same label, such as Atelier.app's agent, isn't
-// this one's to stop.
+// Uninstall stops the service and removes Path. When the label is Shared,
+// it stops the service only when launchd loaded it from Path itself: another
+// plist with the label, such as Atelier.app's agent, isn't this one's to stop.
 func (l Launchd) Uninstall(ctx context.Context) error {
-	state, err := l.State(ctx)
-	if err != nil {
-		return err
-	}
-	if filepath.IsAbs(l.Path) && state.Definition == l.Path {
-		if err := l.launchctl(ctx, "bootout", l.service()); err != nil {
+	if !l.Shared {
+		if err := l.Stop(ctx); err != nil {
 			return err
+		}
+	} else {
+		state, err := l.State(ctx)
+		if err != nil {
+			return err
+		}
+		if filepath.IsAbs(l.Path) && state.Definition == l.Path {
+			if err := l.launchctl(ctx, "bootout", l.service()); err != nil {
+				return err
+			}
 		}
 	}
 	if err := os.Remove(l.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {

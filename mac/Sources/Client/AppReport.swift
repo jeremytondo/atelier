@@ -31,8 +31,8 @@ public struct AppReport: Codable, Equatable, Sendable {
 
   /// The Atelier server's LaunchAgent that the app carries, as macOS has it.
   public struct ServerAgent: Codable, Equatable, Sendable {
-    /// One of enabled, requiresApproval, notRegistered, notFound, or
-    /// notLoaded.
+    /// One of enabled, requiresApproval, notRegistered, notFound, notLoaded,
+    /// or blockedByInstalledAgent.
     public var status: String
     /// True when something stands between the app and running the server.
     public var needsAttention: Bool
