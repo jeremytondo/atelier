@@ -464,10 +464,10 @@ func TestRunWiresALinuxWorkstation(t *testing.T) {
 		"sudo usermod --shell /usr/bin/zsh tester",
 		"gh auth token --hostname github.com",
 		"mise bootstrap --adopt jeremytondo/dotfiles --take-remote-all --yes",
+		"tailscale serve status --json",
 		"systemctl --user daemon-reload",
 		"systemctl --user enable atelier.service",
 		"systemctl --user restart atelier.service",
-		"tailscale serve status --json",
 		"systemctl --user daemon-reload",
 		"systemctl --user enable rex.service",
 		"systemctl --user restart rex.service",
@@ -532,9 +532,9 @@ func TestRunAgainSkipsWhatsDone(t *testing.T) {
 		"getent passwd tester",
 		"gh auth token --hostname github.com",
 		"mise bootstrap --yes",
+		"tailscale serve status --json",
 		// A restart would cut short what the server is doing.
 		"systemctl --user enable --now atelier.service",
-		"tailscale serve status --json",
 		// A restart would start the programs in Rex's sessions over.
 		"systemctl --user enable --now rex.service",
 		"tailscale serve status --json",
@@ -560,8 +560,8 @@ func TestRunAgainSkipsWhatsDone(t *testing.T) {
 		"==> Adopt the dotfiles",
 		"    the dotfiles are adopted; bootstrapping again",
 		"==> Install the Atelier server",
-		"    atelier.service is installed",
 		"    Tailscale Serve leaves :8443 to the server's own tailnet listener",
+		"    atelier.service is installed",
 		"==> Run Rex's server",
 		"    rex.service is installed",
 		"    Tailscale Serve's :7297 points at /run/user/1000/rex-serve.sock",
@@ -613,8 +613,14 @@ func TestRunTurnsOffTheOldServe(t *testing.T) {
 	if err := Run(context.Background(), f.opts, ui); err != nil {
 		t.Fatal(err)
 	}
-	if log := f.log(t); !slices.Contains(log, "sudo -n tailscale serve --https=8443 off") {
+	log := f.log(t)
+	off := slices.Index(log, "sudo -n tailscale serve --https=8443 off")
+	if off < 0 {
 		t.Errorf("setup didn't turn off :8443; it ran:\n%s", strings.Join(log, "\n"))
+	}
+	// The server binds :8443 when it starts, so Serve lets go of it first.
+	if start := slices.IndexFunc(log, func(call string) bool { return strings.Contains(call, "atelier.service") }); start >= 0 && start < off {
+		t.Errorf("setup started the server before turning off :8443; it ran:\n%s", strings.Join(log, "\n"))
 	}
 	if !slices.Contains(ui.shown, "Turned off Tailscale Serve's :8443, which pointed at serve.sock: the server listens on the tailnet itself now.") {
 		t.Errorf("shown = %q", ui.shown)

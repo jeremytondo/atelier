@@ -626,8 +626,9 @@ func (s *setup) wireApp(ctx context.Context) error {
 
 // installServer runs the workstation module's atelier as this machine's
 // service, as `atelier server install` does, but restarts it only when the
-// service changed, and, on the tailnet, turns off a Tailscale Serve :8443
-// that still points at serve.sock.
+// service changed. First, on the tailnet, it turns off a Tailscale Serve
+// :8443 that still points at serve.sock, so a server it restarts binds the
+// tailnet listener at once rather than at its next look.
 func (s *setup) installServer(ctx context.Context) error {
 	m, err := s.service()
 	if err != nil {
@@ -635,6 +636,9 @@ func (s *setup) installServer(ctx context.Context) error {
 	}
 	if _, err := os.Stat(m.Binary); err != nil {
 		return fmt.Errorf("the dotfiles' workstation module installs atelier (%s), but it isn't at %s; check `mise ls %s`, then run setup again", CoreTool, m.Binary, CoreTool)
+	}
+	if err := s.freeServePort(ctx, m); err != nil {
+		return err
 	}
 	changed, err := m.Ensure(ctx)
 	if err != nil {
@@ -648,7 +652,7 @@ func (s *setup) installServer(ctx context.Context) error {
 	} else {
 		s.ui.Already(m.Unit() + " is installed")
 	}
-	return s.freeServePort(ctx, m)
+	return nil
 }
 
 // freeServePort turns off, on the tailnet, a Tailscale Serve :8443 that
