@@ -52,7 +52,7 @@ struct InstalledApp: Equatable, Codable {
 /// describes it from outside: `atelier server status --json`, and, when the
 /// server answers, `atelier status --json`. Both only look. This is what the
 /// running app cannot say of itself: whether the server answers, which
-/// build it is, and whether Tailscale Serve puts it on the tailnet.
+/// build it is, and whether it listens on the tailnet.
 struct ServerCheck: Equatable, Codable {
   /// What doctor reads of `atelier server status --json`.
   struct Service: Equatable, Codable {
@@ -62,17 +62,23 @@ struct ServerCheck: Equatable, Codable {
       var error: String?
     }
 
-    struct Serve: Equatable, Codable {
-      var httpsPort: String
-      /// What :8443 proxies to, if anything.
-      var target: String?
-      /// True when that is this server's serve.sock.
-      var configured: Bool
-      var error: String?
+    /// Where the server listens on the tailnet, as it says itself: plain
+    /// HTTP on :8443 at each of this Mac's tailnet addresses.
+    struct Tailnet: Equatable, Codable {
+      /// True when Tailscale is running and logged in here.
+      var onTailnet: Bool
+      var endpoint: String
+      /// True when the server listens at every tailnet address this Mac has.
+      var listening: Bool
+      /// Where it listens, as host:port.
+      var addresses: [String]?
+      /// Why it is not listening at every tailnet address, or why that
+      /// cannot be told.
+      var problem: String?
     }
 
     var serverSocket: Socket
-    var tailscaleServe: Serve
+    var tailnet: Tailnet
   }
 
   /// What doctor reads of `atelier status --json`, the server's own word.
@@ -188,18 +194,14 @@ struct ServerCheck: Equatable, Codable {
         "The running Atelier server is \(running.atelierVersion), and this build of Atelier carries \(core). Run atelier-mac restart, which reloads it; give it a few seconds before checking again."
       )
     }
-    // Without Tailscale there is no tailnet to be on, which is not a problem.
-    let serve = service.tailscaleServe
-    if serve.error == nil, !serve.configured {
-      if let target = serve.target {
-        problems.append(
-          "Tailscale Serve's :\(serve.httpsPort) points at \(target), not this Mac's serve.sock, so your other machines cannot reach this server. Turn it off with tailscale serve --https=\(serve.httpsPort) off, then run atelier server install."
-        )
-      } else {
-        problems.append(
-          "Tailscale Serve does not put this Mac's server on your tailnet yet, so your other machines cannot reach it. Run atelier server install once; with Atelier installed that is all it does, and Tailscale may ask you to allow it."
-        )
-      }
+    // Off the tailnet there is nothing to listen on, which is not a problem;
+    // and a server that does not answer has been reported already.
+    let tailnet = service.tailnet
+    if service.serverSocket.answering, tailnet.onTailnet, !tailnet.listening {
+      let why = tailnet.problem.map { " (\($0))" } ?? ""
+      problems.append(
+        "The Atelier server is not listening on your tailnet\(why), so your other machines cannot reach it. Run atelier-mac restart, which reloads it; it binds once Tailscale is up."
+      )
     }
     return problems
   }
@@ -213,12 +215,15 @@ struct ServerCheck: Equatable, Codable {
     return running.atelierVersion + other
   }
 
-  /// The Tailscale row of the report.
-  var serveText: String {
-    guard let serve = service?.tailscaleServe else { return "not checked" }
-    if let error = serve.error { return "unknown: \(error)" }
-    guard let target = serve.target else { return "not serving :\(serve.httpsPort)" }
-    return "https :\(serve.httpsPort) -> \(target)\(serve.configured ? "" : " (not this server)")"
+  /// The Tailnet row of the report.
+  var tailnetText: String {
+    guard let tailnet = service?.tailnet else { return "not checked" }
+    let addresses = (tailnet.addresses ?? []).joined(separator: ", ")
+    if tailnet.listening { return "listening at \(addresses)" }
+    if !tailnet.onTailnet { return "off the tailnet" }
+    let why = tailnet.problem.map { ": \($0)" } ?? ""
+    if !addresses.isEmpty { return "listening at \(addresses) only\(why)" }
+    return "not listening\(why)"
   }
 }
 
@@ -404,13 +409,13 @@ struct Diagnosis: Equatable {
     }
     switch (installed, server) {
     case (_?, let server?):
-      rows += [("Server", server.serverText()), ("Tailscale", server.serveText)]
+      rows += [("Server", server.serverText()), ("Tailnet", server.tailnetText)]
     case (nil, _):
-      rows += [("Server", "not checked; no installed app"), ("Tailscale", "not checked")]
+      rows += [("Server", "not checked; no installed app"), ("Tailnet", "not checked")]
     case (_?, nil):
       rows += [
         ("Server", "not checked; the installed app carries no server"),
-        ("Tailscale", "not checked"),
+        ("Tailnet", "not checked"),
       ]
     }
     let lines = rows.map { "\($0.0.padding(toLength: 15, withPad: " ", startingAt: 0))\($0.1)" }
@@ -460,7 +465,7 @@ struct Doctor: ParsableCommand {
       Atelier server's agent, and configuration problems. When the app is not running those \
       are reported as not checked. It also asks the installed app's own atelier about the \
       Atelier server: whether it answers, whether it is the build this app carries, and \
-      whether Tailscale Serve puts it on the tailnet. \
+      whether it listens on the tailnet. \
       Doctor only looks. It does not repair, launch, or change anything. It exits with 1 when \
       something is wrong.
       """)
