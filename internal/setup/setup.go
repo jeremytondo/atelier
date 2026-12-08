@@ -1,6 +1,6 @@
-// Package setup sets up a Linux machine or a Mac for its owner, as a desktop
-// or a workstation, and wires the whole stack, so nothing is left to do by
-// hand. It needs a GitHub login from the owner; everything else comes from
+// Package setup sets up a Linux machine or a Mac for its owner, a Mac as a
+// desktop and a Linux machine as a workstation, and wires the whole stack,
+// so nothing is left to do by hand. It needs a GitHub login from the owner; everything else comes from
 // the owner's dotfiles, a mise setup repository, and from this package. What
 // each side owns, and what each role gets, is in docs/operations.md, under
 // "Setting up a machine".
@@ -35,11 +35,12 @@ import (
 const (
 	// DefaultDotfiles is the owner's dotfiles repository.
 	DefaultDotfiles = "jeremytondo/dotfiles"
-	// Desktop is a Mac used at its screen, where Atelier.app runs the
-	// server.
+	// Desktop is a Mac, where Atelier.app runs the server and Rex.app
+	// Rex's.
 	Desktop = "desktop"
-	// Workstation is a headless machine, reached over SSH or through apps
-	// such as T3 Code: every Atelier OS machine, and a headless Mac.
+	// Workstation is a Linux machine, reached over SSH or through apps such
+	// as T3 Code: every Atelier OS machine. It runs the Atelier server, Rex's
+	// and T3 Code's as services.
 	Workstation = "workstation"
 	// CoreTool is the core, as mise installs it from this repository's
 	// releases.
@@ -84,9 +85,8 @@ type Options struct {
 	// bare metal does. VMs and Macs join some other way, or not at all, and
 	// setup wires Tailscale on any machine that's on it.
 	Tailnet bool
-	// Role is the machine's role, desktop or workstation. When it's empty,
-	// setup keeps the role chosen earlier, or takes the platform's: desktop
-	// on a Mac, and workstation on Linux, which is always headless.
+	// Role is the machine's role: desktop on a Mac, and workstation on
+	// Linux. When it's empty, setup takes the platform's.
 	Role string
 	// MacOS means the machine is a Mac. It needs Apple's Command Line Tools
 	// for git, isn't reached over SSH, has no linger, already logs in to
@@ -232,8 +232,7 @@ func Run(ctx context.Context, opts Options, ui UI) error {
 	if role == Desktop {
 		steps = append(steps,
 			step{"Remove the bootstrap copy of atelier", s.removeBootstrapCore},
-			step{"Put Atelier.app's server on the tailnet", s.serveApp},
-			step{"Remove a workstation's Rex service", s.removeRex},
+			step{"Wire Atelier.app's server", s.wireApp},
 		)
 	} else {
 		steps = append(steps,
@@ -257,26 +256,22 @@ func Run(ctx context.Context, opts Options, ui UI) error {
 	return nil
 }
 
-// chooseRole is the role Options asks for, or else the one chosen earlier,
-// or else the platform's.
+// chooseRole is the platform's role: desktop on a Mac, and workstation on
+// Linux. Options may name it, but not the other.
 func chooseRole(opts Options) (string, error) {
-	role := opts.Role
-	if role == "" {
-		role = RecordedRole(opts.Home)
-	}
-	if role == "" {
-		role = Workstation
-		if opts.MacOS {
-			role = Desktop
-		}
+	role := Workstation
+	if opts.MacOS {
+		role = Desktop
 	}
 	switch {
-	case !slices.Contains(Roles, role):
-		return "", fmt.Errorf("there's no %q role; a machine is a desktop or a workstation", role)
-	case role == Desktop && !opts.MacOS:
-		return "", errors.New("a desktop is a Mac; a Linux machine is a workstation")
+	case opts.Role == "" || opts.Role == role:
+		return role, nil
+	case !slices.Contains(Roles, opts.Role):
+		return "", fmt.Errorf("there's no %q role; a Mac is a desktop, and a Linux machine a workstation", opts.Role)
+	case opts.MacOS:
+		return "", errors.New("a Mac is a desktop; a workstation is a Linux machine")
 	}
-	return role, nil
+	return "", errors.New("a desktop is a Mac; a Linux machine is a workstation")
 }
 
 type setup struct {
@@ -525,19 +520,7 @@ func (s *setup) setShell(ctx context.Context) error {
 // arrive, so the first bootstrap already applies it. Other modules the
 // machine chose stay; another role is replaced, though what it set up stays
 // until `mise bootstrap unapply` removes it.
-//
-// A Mac with Atelier.app can't be a workstation: the app runs the server
-// itself, so setup would install none.
 func (s *setup) writeRole(context.Context) error {
-	if s.opts.MacOS && s.role == Workstation {
-		m, err := s.service()
-		if err != nil {
-			return err
-		}
-		if m.AppRunsServer() {
-			return fmt.Errorf("Atelier.app, in %s, runs the server on this Mac, so it can't be a workstation; remove the app first (`mise bootstrap unapply desktop`, if the desktop role installed it), then run setup again", m.AppPath)
-		}
-	}
 	modules, err := mise.Modules(s.opts.Home)
 	if err != nil {
 		return err
@@ -570,9 +553,9 @@ func (s *setup) adopt(ctx context.Context) error {
 	return m.Adopt(ctx, s.opts.Dotfiles)
 }
 
-// service returns this machine's Atelier service. On Linux, it points
-// Tailscale Serve at sockets as root, since some versions of tailscaled let
-// only root do that.
+// service returns this machine's Atelier service. On Linux, it changes
+// Tailscale Serve as root, since some versions of tailscaled let only root
+// point it at a socket.
 func (s *setup) service() (*service.Manager, error) {
 	if s.manager != nil {
 		return s.manager, nil
@@ -623,11 +606,12 @@ func (s *setup) removeBootstrapCore(ctx context.Context) error {
 	return s.mise.Uninstall(ctx, CoreTool)
 }
 
-// serveApp points Tailscale Serve's :8443 at the server Atelier.app runs.
-// The app runs the server itself, so `atelier server install` only removes a
-// LaunchAgent an earlier install wrote, which would keep the app's from
-// loading.
-func (s *setup) serveApp(ctx context.Context) error {
+// wireApp readies the Mac for the server Atelier.app runs, as `atelier
+// server install` does beside the app: it removes a LaunchAgent an earlier
+// install wrote, which would keep the app's from loading, and, on the
+// tailnet, turns off a Tailscale Serve :8443 that still points at
+// serve.sock, which would keep the tailnet from the server's own listener.
+func (s *setup) wireApp(ctx context.Context) error {
 	m, err := s.service()
 	if err != nil {
 		return err
@@ -642,27 +626,16 @@ func (s *setup) serveApp(ctx context.Context) error {
 	}
 	if !onTailnet {
 		s.ui.Already(s.offTailnet() + ", so Tailscale Serve's :" + service.ServePort + " is left for a later run of setup")
+		return nil
 	}
+	s.reportOldServe(result.ServeRemoved, strings.Join(result.Notes, "; "))
 	return nil
-}
-
-// removeRex removes the Rex service, and its :7297, that the Mac ran as a
-// workstation: on a desktop, Rex.app is the server.
-func (s *setup) removeRex(ctx context.Context) error {
-	m, err := s.service()
-	if err != nil {
-		return err
-	}
-	removed, err := m.RemoveRex(ctx, s.onTailnet(ctx))
-	if err == nil && !removed {
-		s.ui.Already("there's none; Rex.app is the server here")
-	}
-	return err
 }
 
 // installServer runs the workstation module's atelier as this machine's
 // service, as `atelier server install` does, but restarts it only when the
-// service changed, and points Tailscale Serve's :8443 at it.
+// service changed, and, on the tailnet, turns off a Tailscale Serve :8443
+// that still points at serve.sock.
 func (s *setup) installServer(ctx context.Context) error {
 	m, err := s.service()
 	if err != nil {
@@ -676,18 +649,41 @@ func (s *setup) installServer(ctx context.Context) error {
 		return err
 	}
 	if changed {
-		s.ready = append(s.ready, func(ctx context.Context) bool { return m.Ping(ctx, m.Socket) == nil })
+		s.ready = append(s.ready, func(ctx context.Context) bool {
+			_, err := m.ServerStatus(ctx, m.Socket)
+			return err == nil
+		})
 	} else {
 		s.ui.Already(m.Unit() + " is installed")
 	}
-	return s.mapPort(ctx, m, service.ServePort, m.ServeSocket)
+	if !s.onTailnet(ctx) {
+		s.ui.Already(s.offTailnet() + ", so Tailscale Serve's :" + service.ServePort + " is left for a later run of setup")
+		return nil
+	}
+	removed, note, err := m.RemoveOldServe(ctx)
+	if err != nil {
+		return err
+	}
+	s.reportOldServe(removed, note)
+	return nil
+}
+
+// reportOldServe says what became of an old Tailscale Serve :8443.
+func (s *setup) reportOldServe(removed bool, note string) {
+	switch {
+	case removed:
+		s.ui.Say("Turned off Tailscale Serve's :" + service.ServePort + ", which pointed at serve.sock: the server listens on the tailnet itself now.")
+	case note != "":
+		s.ui.Already(note)
+	default:
+		s.ui.Already("Tailscale Serve leaves :" + service.ServePort + " to the server's own tailnet listener")
+	}
 }
 
 // runRex runs Rex's server, which the workstation module installs, as
-// rex.service on Linux, or the dev.atelier.rex LaunchAgent on a Mac, and
-// points Tailscale Serve's :7297 at its socket, for the Rex apps on other
-// machines. Rex is released on its own schedule, so a machine without it
-// carries on without its server.
+// rex.service, and points Tailscale Serve's :7297 at its socket, for the
+// Rex apps on other machines. Rex is released on its own schedule, so a
+// machine without it carries on without its server.
 func (s *setup) runRex(ctx context.Context) error {
 	m, err := s.service()
 	if err != nil {
@@ -707,21 +703,15 @@ func (s *setup) runRex(ctx context.Context) error {
 			return err == nil
 		})
 	} else {
-		s.ui.Already(m.RexUnit() + " is installed")
+		s.ui.Already(service.RexUnitName + " is installed")
 	}
-	return s.mapPort(ctx, m, service.RexServePort, m.RexServeSocket())
-}
-
-// mapPort points Tailscale Serve's HTTPS port at socket, once the machine
-// is on the tailnet.
-func (s *setup) mapPort(ctx context.Context, m *service.Manager, port, socket string) error {
 	if !s.onTailnet(ctx) {
-		s.ui.Already(s.offTailnet() + ", so Tailscale Serve's :" + port + " is left for a later run of setup")
+		s.ui.Already(s.offTailnet() + ", so Tailscale Serve's :" + service.RexServePort + " is left for a later run of setup")
 		return nil
 	}
-	changed, err := m.EnsureServe(ctx, port, socket)
+	changed, err = m.EnsureServe(ctx, service.RexServePort, m.RexServeSocket())
 	if err == nil && !changed {
-		s.ui.Already("Tailscale Serve's :" + port + " points at " + socket)
+		s.ui.Already("Tailscale Serve's :" + service.RexServePort + " points at " + m.RexServeSocket())
 	}
 	return err
 }

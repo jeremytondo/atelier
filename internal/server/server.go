@@ -1,12 +1,16 @@
 // Package server is the Atelier daemon: one method registry served on two
-// Unix sockets that never share a trust boundary.
+// listeners that never share a trust boundary.
 //
-// server.sock is for local processes and admits only callers running as the
-// server's own user, by their peer credentials. serve.sock is for Tailscale
-// Serve and admits only requests it proxies from this machine's tailnet
-// owner, by the identity headers it sets. Each socket checks its own
-// admission, so a header can never grant access on server.sock, and a local
-// process can't skip the owner check by reaching serve.sock.
+// server.sock, a Unix socket, is for local processes and admits only callers
+// running as the server's own user, by their peer credentials. The tailnet
+// listener, plain HTTP on TCP port 8443 at each of the machine's tailnet
+// addresses, is for the owner's other machines: WireGuard encrypts the
+// traffic and authenticates the machines, and the listener admits only
+// connections `tailscale whois` says come from another machine of this
+// machine's tailnet owner. Each listener checks its own admission, and
+// neither trusts a request's headers, so nothing a caller sends can grant
+// access, and a local process can't skip peer credentials by dialing this
+// machine's own tailnet address.
 //
 // Both serve the same routes: POST /rpc, GET /ws, GET /api/help, GET
 // /llms.txt and GET /healthz.
@@ -22,6 +26,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -31,8 +36,10 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/host"
+	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/socket"
 )
 
 // The API revision this server speaks, and the oldest a client may assume.
@@ -54,15 +61,24 @@ const shutdownTimeout = 12 * time.Second
 
 // Config configures a server.
 type Config struct {
-	// SocketPath and ServeSocketPath are where server.sock and serve.sock
-	// listen. See socket.DefaultPath and socket.DefaultServePath.
-	SocketPath      string
-	ServeSocketPath string
+	// SocketPath is where server.sock listens; see socket.DefaultPath.
+	SocketPath string
+	// TailnetPort is the port the tailnet listener binds at each tailnet
+	// address: socket.TailnetPort when it's empty, and a free one for each
+	// address when it's "0".
+	TailnetPort string
 	// HostIDPath is where the host_id is kept; see host.DefaultIDPath.
 	HostIDPath string
 	// Probes read the machine for host.status, and Tailscale's state for
-	// serve.sock's owner check.
+	// the tailnet listener's owner check.
 	Probes host.Probes
+	// TailnetAddrs reads the machine's tailnet addresses, for the tailnet
+	// listener to bind. It fails with host.ErrOffTailnet when there are
+	// none. Nil reads them with Probes.Tailscale.
+	TailnetAddrs func(ctx context.Context) ([]netip.Addr, error)
+	// WhoIs says which machine and user have a tailnet address, for the
+	// tailnet listener's admission. Nil runs `tailscale whois`.
+	WhoIs func(ctx context.Context, ip netip.Addr) (tailscale.WhoIs, error)
 	// Logger defaults to discarding.
 	Logger *slog.Logger
 }
@@ -79,6 +95,10 @@ type Server struct {
 	listeners  []Listener
 	bus        *bus
 	ops        *op.Engine
+
+	tailnet      tailnetListener
+	tailnetAddrs func(ctx context.Context) ([]netip.Addr, error)
+	whois        func(ctx context.Context, ip netip.Addr) (tailscale.WhoIs, error)
 
 	capMu sync.RWMutex
 	caps  []capability
@@ -114,19 +134,16 @@ type Server struct {
 // New returns a server for cfg, reading or creating its host_id. It doesn't
 // listen until Start.
 func New(cfg Config) (*Server, error) {
-	if cfg.SocketPath == "" || cfg.ServeSocketPath == "" || cfg.HostIDPath == "" {
+	if cfg.SocketPath == "" || cfg.HostIDPath == "" {
 		return nil, errors.New("server: the socket and host ID paths are required")
 	}
-	socket, err := filepath.Abs(cfg.SocketPath)
+	path, err := filepath.Abs(cfg.SocketPath)
 	if err != nil {
 		return nil, err
 	}
-	serve, err := filepath.Abs(cfg.ServeSocketPath)
-	if err != nil {
-		return nil, err
-	}
-	if socket == serve {
-		return nil, errors.New("server: server.sock and serve.sock must be different sockets")
+	port := cfg.TailnetPort
+	if port == "" {
+		port = socket.TailnetPort
 	}
 	id, err := host.LoadOrCreateID(cfg.HostIDPath)
 	if err != nil {
@@ -140,18 +157,27 @@ func New(cfg Config) (*Server, error) {
 		pid:        os.Getpid(),
 		startedAt:  time.Now().UTC().Truncate(time.Second),
 		listeners: []Listener{
-			{Path: socket, Admission: PeerCredentials, Primary: true},
-			{Path: serve, Admission: TailscaleOwner},
+			{Path: path, Admission: PeerCredentials, Primary: true},
+			{Port: port, Admission: TailscaleOwner},
 		},
-		bus:        newBus(),
-		providers:  map[string]*provider{},
-		provLimits: providerLimits{inFlight: providerInFlight, queue: providerQueue, timeout: providerTimeout},
-		errc:       make(chan error, 2),
-		closing:    make(chan struct{}),
+		tailnet:      tailnetListener{bound: map[netip.Addr]net.Listener{}, problem: "not bound yet"},
+		tailnetAddrs: cfg.TailnetAddrs,
+		whois:        cfg.WhoIs,
+		bus:          newBus(),
+		providers:    map[string]*provider{},
+		provLimits:   providerLimits{inFlight: providerInFlight, queue: providerQueue, timeout: providerTimeout},
+		errc:         make(chan error, 2),
+		closing:      make(chan struct{}),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
+	}
+	if s.tailnetAddrs == nil {
+		s.tailnetAddrs = s.host.TailnetAddrs
+	}
+	if s.whois == nil {
+		s.whois = tailscale.ReadWhoIs
 	}
 	for _, name := range []string{"server", "help", "host", capEvents, op.Capability} {
 		s.AddCapability(name, func(context.Context) bool { return true })
@@ -282,44 +308,48 @@ wait:
 	return live
 }
 
-// Listeners are the sockets the server serves on, server.sock first.
+// Listeners are where the server listens, server.sock first.
 func (s *Server) Listeners() []Listener { return slices.Clone(s.listeners) }
 
-// Start listens on both sockets and serves them in the background. If either
-// can't listen, neither does.
+// Start listens on server.sock and serves it in the background, and binds
+// the tailnet listener at the machine's tailnet addresses, there and then
+// as Tailscale comes up and its addresses change. It fails only when
+// server.sock can't listen: a machine off the tailnet still serves its own
+// processes.
 func (s *Server) Start() error {
-	var lns []*net.UnixListener
+	var local Listener
 	for _, l := range s.listeners {
-		ln, err := listenUnix(l.Path)
-		if err != nil {
-			for _, ln := range lns {
-				ln.Close()
-			}
-			return err
+		if l.Admission == PeerCredentials {
+			local = l
 		}
-		lns = append(lns, ln)
+	}
+	ln, err := listenUnix(local.Path)
+	if err != nil {
+		return err
 	}
 	routes := s.routes()
-	for i, l := range s.listeners {
+	for _, l := range s.listeners {
 		hs := &http.Server{
 			BaseContext:       func(net.Listener) context.Context { return s.ctx },
 			ReadHeaderTimeout: 10 * time.Second,
 			ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
 		}
+		s.servers = append(s.servers, hs)
 		switch l.Admission {
 		case PeerCredentials:
 			hs.Handler = s.admitPeer(l, s.uid, routes)
 			hs.ConnContext = peerConnContext
+			s.serving.Go(func() {
+				if err := hs.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+					s.errc <- fmt.Errorf("serving %s: %w", l.Path, err)
+				}
+			})
+			s.log.Info("listening", "endpoint", l.Endpoint(), "admission", l.Admission)
 		case TailscaleOwner:
 			hs.Handler = s.admitOwner(l, routes)
+			hs.ConnContext = s.tailnetConnContext
+			s.serving.Go(func() { s.watchTailnet(s.ctx, l, hs) })
 		}
-		s.servers = append(s.servers, hs)
-		s.serving.Go(func() {
-			if err := hs.Serve(lns[i]); !errors.Is(err, http.ErrServerClosed) {
-				s.errc <- fmt.Errorf("serving %s: %w", l.Path, err)
-			}
-		})
-		s.log.Info("listening", "endpoint", l.Endpoint(), "admission", l.Admission)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -338,7 +368,8 @@ func (s *Server) Start() error {
 // Shutdown cancels the calls and ops in flight, stops serving, waits for
 // those calls, ops and background work (see Go) and closes WebSocket
 // connections, until ctx is done.
-// It returns once both sockets are closed and their files removed.
+// It returns once server.sock is closed and its file removed, and the
+// tailnet listener closed.
 func (s *Server) Shutdown(ctx context.Context) error {
 	// Cancel the lifetime first, so a call that closing stops already sees
 	// the server shutting down.

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"runtime"
@@ -197,8 +198,8 @@ const (
 	tailnetFailTTL = 5 * time.Second
 )
 
-// Tailnet is this machine's place on the tailnet, as serve.sock's admission
-// needs it.
+// Tailnet is this machine's place on the tailnet, as the tailnet listener's
+// admission needs it.
 type Tailnet struct {
 	// Owner is the login of the tailnet user who owns this machine.
 	Owner string
@@ -261,6 +262,39 @@ func (h *Host) readTailnet(ctx context.Context) (Tailnet, error) {
 		return Tailnet{}, errors.New("this machine has no owner on the tailnet")
 	}
 	return Tailnet{Owner: profile.LoginName, Self: *status.Self}, nil
+}
+
+// ErrOffTailnet means Tailscale isn't installed, running or logged in, so
+// the machine has no tailnet addresses.
+var ErrOffTailnet = errors.New("this machine isn't on the tailnet")
+
+// TailnetAddrs reads this machine's tailnet addresses now, uncached. It
+// fails with ErrOffTailnet when Tailscale isn't installed, or isn't running
+// and logged in.
+func (h *Host) TailnetAddrs(ctx context.Context) ([]netip.Addr, error) {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	status, err := h.probes.Tailscale(ctx)
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		return nil, fmt.Errorf("%w: tailscale isn't installed", ErrOffTailnet)
+	case err != nil:
+		return nil, err
+	case !status.Running():
+		return nil, fmt.Errorf("%w: Tailscale's state is %q", ErrOffTailnet, status.BackendState)
+	case status.Self == nil:
+		return nil, errors.New("tailscale status names no Self")
+	}
+	var addrs []netip.Addr
+	for _, s := range status.Self.TailscaleIPs {
+		if a, err := netip.ParseAddr(s); err == nil {
+			addrs = append(addrs, a.Unmap())
+		}
+	}
+	if len(addrs) == 0 {
+		return nil, errors.New("tailscale status gives this machine no tailnet addresses")
+	}
+	return addrs, nil
 }
 
 // snakeCase turns Tailscale's CamelCase states, such as NeedsLogin, into

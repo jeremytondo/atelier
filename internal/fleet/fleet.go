@@ -30,6 +30,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
+	"github.com/jeremytondo/atelier/internal/socket"
 )
 
 // capability is fleet.*'s capability, live once the Source has answered.
@@ -97,8 +98,8 @@ type Peer struct {
 	Host string
 	// DNSName is its MagicDNS name, if it has one.
 	DNSName string
-	// Target is how to reach it, as client.Resolve takes it: an https://
-	// URL, or unix:///path in tests.
+	// Target is how to reach it, as client.Resolve takes it: the http://
+	// URL of its tailnet listener, or unix:///path in tests.
 	Target string
 }
 
@@ -107,7 +108,7 @@ type Source func(ctx context.Context) ([]Peer, error)
 
 // tailscaleSource finds the peers on the tailnet that read reports: the
 // online Linux and macOS machines owned by the user who owns this one,
-// reached through Tailscale Serve on client.ServePort.
+// reached at their tailnet listeners, on socket.TailnetPort.
 func tailscaleSource(read func(context.Context) (tailscale.Status, error)) Source {
 	return func(ctx context.Context) ([]Peer, error) {
 		st, err := read(ctx)
@@ -135,7 +136,7 @@ func peersOf(st tailscale.Status) []Peer {
 		if name == "" {
 			continue
 		}
-		peers = append(peers, Peer{Host: name, DNSName: dns, Target: "https://" + dns + ":" + client.ServePort})
+		peers = append(peers, Peer{Host: name, DNSName: dns, Target: "http://" + dns + ":" + socket.TailnetPort})
 	}
 	return peers
 }

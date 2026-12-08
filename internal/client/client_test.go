@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -41,14 +42,14 @@ func TestResolve(t *testing.T) {
 		"":                                 "unix:///run/test/server.sock",
 		"local":                            "unix:///run/test/server.sock",
 		"unix:///tmp/a/server.sock":        "unix:///tmp/a/server.sock",
-		"ws1":                              "https://ws1.example.ts.net:8443",
-		"mac:9000":                         "https://mac.example.ts.net:9000",
-		"ws1.example.ts.net":               "https://ws1.example.ts.net:8443",
-		"ws1.other.ts.net:9000":            "https://ws1.other.ts.net:9000",
-		"100.64.0.7":                       "https://mac.example.ts.net:8443",
-		"100.64.0.1:9000":                  "https://ws1.example.ts.net:9000",
-		"fd7a:115c:a1e0::7":                "https://mac.example.ts.net:8443",
-		"[fd7a:115c:a1e0::7]:9000":         "https://mac.example.ts.net:9000",
+		"ws1":                              "http://ws1.example.ts.net:8443",
+		"mac:9000":                         "http://mac.example.ts.net:9000",
+		"ws1.example.ts.net":               "http://ws1.example.ts.net:8443",
+		"ws1.other.ts.net:9000":            "http://ws1.other.ts.net:9000",
+		"100.64.0.7":                       "http://100.64.0.7:8443",
+		"100.64.0.1:9000":                  "http://100.64.0.1:9000",
+		"fd7a:115c:a1e0::7":                "http://[fd7a:115c:a1e0::7]:8443",
+		"[fd7a:115c:a1e0::7]:9000":         "http://[fd7a:115c:a1e0::7]:9000",
 		"https://ws1.example.ts.net:8443/": "https://ws1.example.ts.net:8443",
 		"https://ws1:8443/atelier//":       "https://ws1:8443/atelier",
 		"http://127.0.0.1:8080":            "http://127.0.0.1:8080",
@@ -82,10 +83,7 @@ func TestResolve(t *testing.T) {
 		msg    string
 	}{
 		{"ws1", noTailscale, rpc.CodeUnavailable, "pass the full name, such as ws1.<tailnet>.ts.net"},
-		{"100.64.0.7", noTailscale, rpc.CodeUnavailable, "pass the full name"},
 		{"ws1", noMagicDNS, rpc.CodeUnavailable, "pass the full name, such as ws1.<tailnet>.ts.net"},
-		{"100.64.0.9", fakeStatus, rpc.CodeBadRequest, "MagicDNS names"},
-		{"[::1]", fakeStatus, rpc.CodeBadRequest, "MagicDNS names"},
 	} {
 		_, err := resolve(context.Background(), tt.host, tt.status)
 		var rpcErr *rpc.Error
@@ -228,8 +226,46 @@ func TestCallUnreachable(t *testing.T) {
 	}
 }
 
-// TestCallOverHTTP covers a URL target, as Tailscale Serve would front, and
-// an answer from something other than an Atelier server.
+// TestCallOverTailnet calls a peer's tailnet listener by its address, as
+// -H 100.64.0.2 does, and is admitted as the tailnet owner.
+func TestCallOverTailnet(t *testing.T) {
+	const owner = "me@example.com"
+	ts := testserver.StartWith(t, testserver.Options{
+		Tailscale: func(context.Context) (tailscale.Status, error) {
+			return tailscale.Status{
+				BackendState: "Running",
+				Self:         &tailscale.Node{ID: "nWS1", TailscaleIPs: []string{"100.64.0.1"}, UserID: 1},
+				User:         map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: owner}},
+			}, nil
+		},
+		WhoIs: func(context.Context, netip.Addr) (tailscale.WhoIs, error) {
+			return tailscale.WhoIs{
+				Node:        &tailscale.WhoIsNode{StableID: "nMAC", Name: "mac.example.ts.net.", User: 1},
+				UserProfile: &tailscale.UserProfile{ID: 1, LoginName: owner},
+			}, nil
+		},
+	})
+	target, err := Resolve(context.Background(), ts.Tailnet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.Endpoint != "http://"+ts.Tailnet {
+		t.Errorf("endpoint = %s, want http://%s", target.Endpoint, ts.Tailnet)
+	}
+	c := New(target)
+	defer c.Close()
+	result, err := c.Call(ctx(t), "server.whoami", nil)
+	var w server.Whoami
+	if err == nil {
+		err = json.Unmarshal(result, &w)
+	}
+	if want := (server.Caller{Transport: "tailnet", Admission: server.TailscaleOwner, Login: owner, Node: "mac.example.ts.net"}); err != nil || w.You != want {
+		t.Errorf("server.whoami = %s, %v; want you = %+v", result, err, want)
+	}
+}
+
+// TestCallOverHTTP covers a URL target, and an answer from something other
+// than an Atelier server.
 func TestCallOverHTTP(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/moved/rpc" {

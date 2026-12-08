@@ -114,14 +114,14 @@ func TestChattyOpOverWebSocket(t *testing.T) {
 
 func TestRequireLocal(t *testing.T) {
 	local := Listener{Path: "/s", Admission: PeerCredentials}
-	serve := Listener{Path: "/t", Admission: TailscaleOwner}
+	tailnet := Listener{Port: "8443", Admission: TailscaleOwner}
 	for name, tt := range map[string]struct {
 		ctx context.Context
 		ok  bool
 	}{
 		"no call":     {context.Background(), false},
 		"server.sock": {withCall(context.Background(), Call{Listener: local}), true},
-		"serve.sock":  {withCall(context.Background(), Call{Listener: serve}), false},
+		"tailnet":     {withCall(context.Background(), Call{Listener: tailnet}), false},
 	} {
 		err := RequireLocal(tt.ctx)
 		if tt.ok != (err == nil) || err != nil && rpc.AsError(err).Data.Code != rpc.CodeRefused {

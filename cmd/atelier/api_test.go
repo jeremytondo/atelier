@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/testutil"
@@ -28,6 +30,29 @@ func startServer(t *testing.T) *testserver.Server {
 	t.Setenv("ATELIER_HOST", "")
 	t.Setenv("ATELIER_SOCKET", "")
 	return testserver.Start(t)
+}
+
+// strangerServer runs a test server on the tailnet whose every tailnet
+// caller is another user's machine, so its tailnet listener refuses them.
+func strangerServer(t *testing.T) *testserver.Server {
+	t.Helper()
+	t.Setenv("ATELIER_HOST", "")
+	t.Setenv("ATELIER_SOCKET", "")
+	return testserver.StartWith(t, testserver.Options{
+		Tailscale: func(context.Context) (tailscale.Status, error) {
+			return tailscale.Status{
+				BackendState: "Running",
+				Self:         &tailscale.Node{ID: "nWS1", TailscaleIPs: []string{"100.64.0.1"}, UserID: 1},
+				User:         map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "me@example.com"}},
+			}, nil
+		},
+		WhoIs: func(context.Context, netip.Addr) (tailscale.WhoIs, error) {
+			return tailscale.WhoIs{
+				Node:        &tailscale.WhoIsNode{StableID: "nTHEM", Name: "them.example.ts.net.", User: 2},
+				UserProfile: &tailscale.UserProfile{ID: 2, LoginName: "them@example.com"},
+			}, nil
+		},
+	})
 }
 
 // cli runs atelier with args and stdin, returning its output and exit code.
@@ -232,6 +257,7 @@ func hangingSocket(t *testing.T) string {
 
 func TestErrorExitCodes(t *testing.T) {
 	ts := startServer(t)
+	stranger := strangerServer(t)
 	hang := "unix://" + hangingSocket(t)
 	dir := t.TempDir()
 	stale := filepath.Join(testutil.SocketDir(t), "stale.sock")
@@ -246,24 +272,24 @@ func TestErrorExitCodes(t *testing.T) {
 		code   int
 		stderr string
 	}{
-		"unknown method":        {[]string{"-H", "unix://" + ts.Socket, "api", "call", "no.such"}, 3, "atelier: not_found: unknown method \"no.such\""},
-		"unknown field":         {[]string{"-H", "unix://" + ts.Socket, "api", "call", "help.method", `{"name": "x"}`}, 2, "atelier: bad_request: unknown field \"name\""},
-		"describe unknown":      {[]string{"-H", "unix://" + ts.Socket, "api", "describe", "no.such"}, 3, "not_found"},
-		"needs a WebSocket":     {[]string{"-H", "unix://" + ts.Socket, "api", "call", "events.subscribe", `{"topics": ["*"]}`}, 4, "not_supported"},
-		"refused on serve.sock": {[]string{"-H", "unix://" + ts.Serve, "whoami"}, 5, "atelier: refused: "},
-		"call times out":        {[]string{"-H", hang, "--timeout", "200ms", "status"}, 6, "atelier: timeout: unix://"},
-		"no socket":             {[]string{"-H", "unix://" + filepath.Join(testutil.SocketDir(t), "none.sock"), "status"}, 7, "is it running?"},
-		"stale socket":          {[]string{"-H", "unix://" + stale, "whoami"}, 7, "connection refused"},
-		"invalid JSON params":   {[]string{"-H", "unix://" + ts.Socket, "api", "call", "server.ping", "{nope"}, 2, "the params isn't valid JSON"},
-		"params not an object":  {[]string{"-H", "unix://" + ts.Socket, "api", "call", "server.ping", "[1]"}, 2, "must be a JSON object"},
-		"missing params file":   {[]string{"-H", "unix://" + ts.Socket, "api", "call", "server.ping", "@" + filepath.Join(dir, "none.json")}, 2, "reading params"},
-		"bad host":              {[]string{"-H", "two words", "status"}, 2, "atelier: bad_request: host \"two words\""},
-		"relative unix path":    {[]string{"-H", "unix://server.sock", "status"}, 2, "absolute path"},
-		"extra argument":        {[]string{"status", "extra"}, 2, "atelier: bad_request: unknown command \"extra\""},
-		"unknown flag":          {[]string{"whoami", "--nope"}, 2, "atelier: bad_request: unknown flag: --nope"},
-		"unknown subcommand":    {[]string{"api", "nope"}, 2, "unknown command \"nope\" for \"atelier api\""},
-		"api call needs method": {[]string{"api", "call"}, 2, "bad_request"},
-		"negative timeout":      {[]string{"-H", "unix://" + ts.Socket, "--timeout", "-1s", "status"}, 2, "atelier: bad_request: --timeout -1s is negative"},
+		"unknown method":         {[]string{"-H", "unix://" + ts.Socket, "api", "call", "no.such"}, 3, "atelier: not_found: unknown method \"no.such\""},
+		"unknown field":          {[]string{"-H", "unix://" + ts.Socket, "api", "call", "help.method", `{"name": "x"}`}, 2, "atelier: bad_request: unknown field \"name\""},
+		"describe unknown":       {[]string{"-H", "unix://" + ts.Socket, "api", "describe", "no.such"}, 3, "not_found"},
+		"needs a WebSocket":      {[]string{"-H", "unix://" + ts.Socket, "api", "call", "events.subscribe", `{"topics": ["*"]}`}, 4, "not_supported"},
+		"refused on the tailnet": {[]string{"-H", stranger.Tailnet, "whoami"}, 5, "atelier: refused: "},
+		"call times out":         {[]string{"-H", hang, "--timeout", "200ms", "status"}, 6, "atelier: timeout: unix://"},
+		"no socket":              {[]string{"-H", "unix://" + filepath.Join(testutil.SocketDir(t), "none.sock"), "status"}, 7, "is it running?"},
+		"stale socket":           {[]string{"-H", "unix://" + stale, "whoami"}, 7, "connection refused"},
+		"invalid JSON params":    {[]string{"-H", "unix://" + ts.Socket, "api", "call", "server.ping", "{nope"}, 2, "the params isn't valid JSON"},
+		"params not an object":   {[]string{"-H", "unix://" + ts.Socket, "api", "call", "server.ping", "[1]"}, 2, "must be a JSON object"},
+		"missing params file":    {[]string{"-H", "unix://" + ts.Socket, "api", "call", "server.ping", "@" + filepath.Join(dir, "none.json")}, 2, "reading params"},
+		"bad host":               {[]string{"-H", "two words", "status"}, 2, "atelier: bad_request: host \"two words\""},
+		"relative unix path":     {[]string{"-H", "unix://server.sock", "status"}, 2, "absolute path"},
+		"extra argument":         {[]string{"status", "extra"}, 2, "atelier: bad_request: unknown command \"extra\""},
+		"unknown flag":           {[]string{"whoami", "--nope"}, 2, "atelier: bad_request: unknown flag: --nope"},
+		"unknown subcommand":     {[]string{"api", "nope"}, 2, "unknown command \"nope\" for \"atelier api\""},
+		"api call needs method":  {[]string{"api", "call"}, 2, "bad_request"},
+		"negative timeout":       {[]string{"-H", "unix://" + ts.Socket, "--timeout", "-1s", "status"}, 2, "atelier: bad_request: --timeout -1s is negative"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()
@@ -414,9 +440,9 @@ func TestEventsErrors(t *testing.T) {
 	if code != 2 || !strings.Contains(stderr, "bad_request") {
 		t.Errorf("a bad topic: exit %d: %s", code, stderr)
 	}
-	_, stderr, code = cli(t, "", "events", "-H", "unix://"+ts.Serve)
+	_, stderr, code = cli(t, "", "events", "-H", strangerServer(t).Tailnet)
 	if code != 5 {
-		t.Errorf("events on serve.sock without Tailscale: exit %d: %s", code, stderr)
+		t.Errorf("events from another user's machine: exit %d: %s", code, stderr)
 	}
 }
 

@@ -9,18 +9,16 @@
 //
 //	name     Linux (systemd user unit)   macOS (launchd label, gui/<uid> domain)
 //	atelier  atelier.service             dev.atelier.server
-//	rex      rex.service                 dev.atelier.rex
+//	rex      rex.service                 none: Rex.app runs its own server
 //	t3       t3code.service              com.t3tools.t3code.service
 //
 // Logs come from the journal, except where a service writes its own file:
 // t3 sends its output to $T3CODE_HOME/userdata/logs/boot-service.log
 // (~/.t3 unless $T3CODE_HOME is an absolute path) on both platforms, and
-// Atelier and Rex on macOS to ~/Library/Logs/Atelier/server.log and
-// rex.log. On Linux, a missing file falls back to the journal. The macOS
-// names are t3's and our own installers': rex sets up no launchd service of
-// its own, so atelier setup installs dev.atelier.rex on a headless Mac (see
-// service.RexLabel). A desktop Mac's Rex app runs its own server, which
-// isn't managed.
+// Atelier on macOS to ~/Library/Logs/Atelier/server.log. On Linux, a
+// missing file falls back to the journal. The macOS names are t3's and our
+// own installers'. A Mac is a desktop, whose Rex.app runs its own server,
+// which isn't managed.
 //
 // The methods need the platform's service manager: the systemd capability
 // on Linux, live while systemd's user manager answers, or the launchd
@@ -110,9 +108,11 @@ const (
 // managed is a managed service on this platform.
 type managed struct {
 	name Name
-	// unit is its systemd unit or launchd label.
-	unit string
-	ctl  service.Controller
+	// unit is its systemd unit or launchd label; empty when it has none on
+	// this platform, when unsupported says why.
+	unit        string
+	unsupported string
+	ctl         service.Controller
 	// plist is its launchd plist, which restarting it bootstraps when
 	// launchd hasn't loaded it.
 	plist string
@@ -135,7 +135,7 @@ func table(cfg Config, m *service.Manager) []managed {
 		t3Plist := filepath.Join(cfg.Home, "Library", "LaunchAgents", t3Label+".plist")
 		return []managed{
 			{name: Atelier, unit: m.Unit(), ctl: m.Controller(), plist: m.UnitPath(), logFile: m.LogPath()},
-			{name: Rex, unit: m.RexUnit(), ctl: m.RexController(), plist: m.RexUnitPath(), logFile: m.RexLogPath()},
+			{name: Rex, unsupported: "rex has no service on macOS: Rex.app runs its own server, which Atelier doesn't manage"},
 			{name: T3, unit: t3Label, plist: t3Plist, logFile: t3Logs, ctl: service.Launchd{Label: t3Label, Path: t3Plist, UID: *cfg.UID, Runner: r}},
 		}
 	}
@@ -152,13 +152,13 @@ func table(cfg Config, m *service.Manager) []managed {
 type Service struct {
 	Name    Name      `json:"name" doc:"atelier, rex or t3."`
 	Manager string    `json:"manager" doc:"systemd on Linux, launchd on macOS."`
-	Unit    string    `json:"unit,omitempty" doc:"The systemd user unit, such as rex.service, or the launchd label, such as dev.atelier.server."`
-	State   string    `json:"state" doc:"systemd's ActiveState (active, inactive, failed, ...) or LoadState when it isn't loaded (not-found, masked, ...); launchd's state (running, waiting, ...) or not_loaded; unknown when it can't be read."`
+	Unit    string    `json:"unit,omitempty" doc:"The systemd user unit, such as rex.service, or the launchd label, such as dev.atelier.server; absent when the service has none on this platform."`
+	State   string    `json:"state" doc:"systemd's ActiveState (active, inactive, failed, ...) or LoadState when it isn't loaded (not-found, masked, ...); launchd's state (running, waiting, ...) or not_loaded; unsupported when the service has no unit on this platform; unknown when it can't be read."`
 	Active  bool      `json:"active" doc:"Whether it runs: systemd's active, or launchd's running."`
 	Detail  string    `json:"detail,omitempty" doc:"systemd's SubState and whether the unit is enabled, or launchd's pid."`
 	PID     int       `json:"pid,omitempty" doc:"Its main process."`
 	Since   time.Time `json:"since,omitzero" doc:"When it last became active (systemd only)."`
-	Error   string    `json:"error,omitempty" doc:"Why its state couldn't be read."`
+	Error   string    `json:"error,omitempty" doc:"Why its state couldn't be read, or why it isn't managed on this platform."`
 }
 
 // List is service.list's result.
@@ -268,7 +268,7 @@ func (s *svc) register(reg *rpc.Registry) {
 		Name:    "service.list",
 		Summary: "List the user services Atelier manages (atelier, rex, t3) and their state in systemd or launchd.",
 		Description: "On Linux, they're systemd user units: atelier.service, rex.service and t3code.service. " +
-			"On macOS, they're launchd agents in the user's gui domain: dev.atelier.server, dev.atelier.rex (which atelier setup installs on a headless Mac) and com.t3tools.t3code.service.",
+			"On macOS, they're launchd agents in the user's gui domain: dev.atelier.server and com.t3tools.t3code.service; rex has none there, so it's listed as unsupported.",
 		Examples: []rpc.Example{
 			{Title: "On Linux", Params: struct{}{}, Result: List{Services: []Service{
 				{Name: Atelier, Manager: "systemd", Unit: "atelier.service", State: "active", Active: true, Detail: "running, enabled", PID: 2210, Since: since},
@@ -334,19 +334,27 @@ func (s *svc) register(reg *rpc.Registry) {
 	}, s.logs)
 }
 
-// lookup finds the managed service name, or fails not_found for a name
-// outside the table.
+// lookup finds the managed service name, or fails: not_found for a name
+// outside the table, not_supported for one this platform doesn't manage.
 func (s *svc) lookup(name Name) (managed, error) {
 	i := slices.IndexFunc(s.services, func(m managed) bool { return m.name == name })
 	if i < 0 {
 		return managed{}, rpc.Errorf(rpc.CodeNotFound, "%q isn't a service Atelier manages: use atelier, rex or t3", name).WithField("name")
 	}
-	return s.services[i], nil
+	m := s.services[i]
+	if m.unsupported != "" {
+		return managed{}, rpc.NewError(rpc.CodeNotSupported, m.unsupported)
+	}
+	return m, nil
 }
 
 // state reads m's state, saying why when it can't.
 func (s *svc) state(ctx context.Context, m managed) Service {
 	out := Service{Name: m.name, Manager: s.manager, Unit: m.unit}
+	if m.unsupported != "" {
+		out.State, out.Error = "unsupported", m.unsupported
+		return out
+	}
 	st, err := m.ctl.State(ctx)
 	if err != nil {
 		out.State, out.Error = "unknown", rpc.AsError(err).Message

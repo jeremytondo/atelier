@@ -74,28 +74,45 @@ func TestInstallBesideApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Only Tailscale: nothing written, loaded or started.
-	if diff := cmp.Diff([][]string{serveStatusCall, serveCall(m)}, runner.calls); diff != "" {
+	// Only Tailscale's :8443 is looked at: nothing written, loaded or
+	// started.
+	if diff := cmp.Diff([][]string{serveStatusCall}, runner.calls); diff != "" {
 		t.Errorf("calls (-want +got):\n%s", diff)
 	}
 	if _, err := os.Stat(m.UnitPath()); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("wrote %s: %v", m.UnitPath(), err)
 	}
 	want := InstallResult{
-		Platform: MacOS, Manager: "launchd", Unit: Label, UnitPath: agent, AppRunsServer: true,
-		Serve: &ServeMapping{HTTPSPort: "8443", Target: "unix:" + m.ServeSocket},
+		Platform: MacOS, Manager: "launchd", Unit: Label, UnitPath: agent, Listen: "tailnet://:8443", AppRunsServer: true,
 	}
 	if diff := cmp.Diff(want, result); diff != "" {
 		t.Errorf("result (-want +got):\n%s", diff)
 	}
 
 	runner.calls = nil
-	m.Socket, m.ServeSocket = "", ""
+	m.Socket = ""
 	if _, err := m.Install(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
 	if len(runner.calls) != 0 {
 		t.Errorf("--no-serve ran %q", runner.calls)
+	}
+}
+
+// TestInstallBesideAppRemovesOldServe turns off a Tailscale Serve :8443
+// that still points at the server's serve.sock.
+func TestInstallBesideAppRemovesOldServe(t *testing.T) {
+	m, runner, _ := besideApp(t)
+	runner.reply("tailscale serve status --json", serveStatus(oldServe(m)), nil)
+	result, err := m.Install(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([][]string{serveStatusCall, serveOffCall}, runner.calls); diff != "" {
+		t.Errorf("calls (-want +got):\n%s", diff)
+	}
+	if !result.ServeRemoved {
+		t.Errorf("result = %+v", result)
 	}
 }
 
@@ -124,7 +141,6 @@ func TestInstallBesideAppRemovesAnEarlierInstall(t *testing.T) {
 			if tc.bootout {
 				want = append(want, []string{"launchctl", "bootout", "gui/501/dev.atelier.server"})
 			}
-			want = append(want, serveCall(m))
 			if diff := cmp.Diff(want, runner.calls); diff != "" {
 				t.Errorf("calls (-want +got):\n%s", diff)
 			}
@@ -134,7 +150,7 @@ func TestInstallBesideAppRemovesAnEarlierInstall(t *testing.T) {
 			if _, err := os.Stat(agent); err != nil {
 				t.Errorf("the app's agent is gone: %v", err)
 			}
-			if result.Removed != m.UnitPath() || result.Serve == nil {
+			if result.Removed != m.UnitPath() || result.ServeRemoved {
 				t.Errorf("result = %+v", result)
 			}
 		})
@@ -151,7 +167,8 @@ func TestInstallBesideAppRefuses(t *testing.T) {
 		t.Errorf("ran %q after refusing", runner.calls)
 	}
 
-	// :8443 taken: refused before an earlier install is removed.
+	// :8443 taken by something else: refused before an earlier install is
+	// removed.
 	m, runner, _ = besideApp(t)
 	installEarlier(t, m)
 	runner.reply("tailscale serve status --json", serveStatus("http://127.0.0.1:9000"), nil)
@@ -217,12 +234,11 @@ func TestUninstallBesideApp(t *testing.T) {
 func TestStatusBesideApp(t *testing.T) {
 	m, runner, agent := besideApp(t)
 	runner.reply(printCall, printFrom(agent), nil)
-	runner.reply("tailscale serve status --json", serveStatus("unix:"+m.ServeSocket), nil)
 	s, err := m.Status(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !s.Installed || !s.AppRunsServer || s.UnitPath != agent || s.State != "running" || s.StateError != "" || !s.TailscaleServe.Configured {
+	if !s.Installed || !s.AppRunsServer || s.UnitPath != agent || s.State != "running" || s.StateError != "" {
 		t.Errorf("status = %+v", s)
 	}
 }

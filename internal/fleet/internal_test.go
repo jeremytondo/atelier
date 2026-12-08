@@ -159,8 +159,8 @@ func TestTailscaleSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Peer{
-		{Host: "mini", DNSName: "mini.example.ts.net", Target: "https://mini.example.ts.net:8443"},
-		{Host: "ws1", DNSName: "ws1.example.ts.net", Target: "https://ws1.example.ts.net:8443"},
+		{Host: "mini", DNSName: "mini.example.ts.net", Target: "http://mini.example.ts.net:8443"},
+		{Host: "ws1", DNSName: "ws1.example.ts.net", Target: "http://ws1.example.ts.net:8443"},
 	}
 	if !slices.Equal(peers, want) {
 		t.Errorf("peers = %+v, want %+v", peers, want)

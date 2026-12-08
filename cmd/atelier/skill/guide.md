@@ -17,8 +17,8 @@ Every command talks to one server, chosen by `-H`/`--host`, which works before o
 | Target | Means |
 | --- | --- |
 | `local` or nothing | This machine's server, over its local socket |
-| `ws1` | The tailnet machine `ws1`, at `https://ws1.<tailnet>.ts.net:8443` through Tailscale Serve. A short name, or a tailnet IP address, is expanded to the machine's MagicDNS name with this machine's `tailscale status`, as Serve's certificate only covers that name; if Tailscale's status can't be read, pass the full `ws1.<tailnet>.ts.net` |
-| `https://ws1.example.ts.net:8443` | That URL, as is |
+| `ws1` | The tailnet machine `ws1`, whose server listens on the tailnet at `http://ws1.<tailnet>.ts.net:8443` (plain HTTP, which WireGuard encrypts). A short name is expanded to the machine's MagicDNS name with this machine's `tailscale status`; if Tailscale's status can't be read, pass the full `ws1.<tailnet>.ts.net`. A name with dots, or a tailnet IP address, is used as is |
+| `http://ws1.example.ts.net:8443` | That URL, as is |
 | `unix:///path/to/server.sock` | The server listening on that socket |
 
 `$ATELIER_HOST` sets the target when `-H` isn't given.
@@ -107,7 +107,7 @@ A failed command exits non-zero and prints the error on standard error. With `--
 | --- | --- | --- |
 {{exit_codes}}
 
-Errors that come from the CLI itself, such as invalid JSON params or a malformed `-H`, use `bad_request`. When the server can't be reached at all, the error is `unavailable`, or `timeout` if it didn't answer within `--timeout`. On this machine, `atelier server status --json` shows whether the server's service is installed and running, whether its sockets answer, and its Tailscale Serve mapping; `atelier server logs -n 100` shows its log.
+Errors that come from the CLI itself, such as invalid JSON params or a malformed `-H`, use `bad_request`. When the server can't be reached at all, the error is `unavailable`, or `timeout` if it didn't answer within `--timeout`. On this machine, `atelier server status --json` shows whether the server's service is installed and running, whether server.sock answers, and where it listens on the tailnet; `atelier server logs -n 100` shows its log.
 
 ## Live events
 

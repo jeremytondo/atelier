@@ -18,7 +18,6 @@ func TestServerRunShutsDownCleanly(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("ATELIER_SOCKET", filepath.Join(sockets, "server.sock"))
-	t.Setenv("ATELIER_SERVE_SOCKET", "")
 
 	// A context that's already done starts the server, then shuts it down.
 	// The fleet would read the real Tailscale's status, so it's off.
@@ -28,14 +27,12 @@ func TestServerRunShutsDownCleanly(t *testing.T) {
 	if err := run(ctx, []string{"server", "run", "--fleet=false"}, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("server run: %v\n%s", err, stderr.String())
 	}
-	for _, want := range []string{"server.sock", "serve.sock", "shutting down"} {
+	for _, want := range []string{"server.sock", "shutting down"} {
 		if !strings.Contains(stderr.String(), want) {
 			t.Errorf("log doesn't mention %q:\n%s", want, stderr.String())
 		}
 	}
-	for _, name := range []string{"server.sock", "serve.sock"} {
-		if _, err := os.Lstat(filepath.Join(sockets, name)); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("%s remains after shutdown: %v", name, err)
-		}
+	if _, err := os.Lstat(filepath.Join(sockets, "server.sock")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("server.sock remains after shutdown: %v", err)
 	}
 }

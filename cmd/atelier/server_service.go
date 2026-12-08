@@ -46,9 +46,6 @@ func defaultServiceConfig(server bool) (service.Config, error) {
 	if cfg.Socket, err = socket.DefaultPath(); err != nil {
 		return service.Config{}, err
 	}
-	if cfg.ServeSocket, err = socket.DefaultServePath(cfg.Socket); err != nil {
-		return service.Config{}, err
-	}
 	return cfg, nil
 }
 
@@ -87,7 +84,7 @@ func newServerInstallCmd(g *globalFlags) *cobra.Command {
 	var noServe bool
 	cmd := &cobra.Command{
 		Use:   "install [--no-serve] [--json]",
-		Short: "Run the server as a service, now and at every login, and put it on the tailnet",
+		Short: "Run the server as a service, now and at every login",
 		Long: `Installs the server as this user's service, and starts it:
 
   Linux  a systemd user unit, ~/.config/systemd/user/atelier.service
@@ -95,13 +92,19 @@ func newServerInstallCmd(g *globalFlags) *cobra.Command {
   macOS  a launchd LaunchAgent, ~/Library/LaunchAgents/dev.atelier.server.plist;
          logs go to ~/Library/Logs/Atelier/server.log
 
-The service runs this atelier binary with today's socket paths. Then
-Tailscale Serve proxies HTTPS on :8443 to serve.sock, so the tailnet owner
-reaches it as atelier -H <this machine>. :443 and :7297 are left alone.
---no-serve skips Tailscale, for a machine that stays off the tailnet.
+The service runs this atelier binary with today's socket path. The server
+listens on the tailnet itself, at this machine's Tailscale addresses on
+:8443, so the tailnet owner reaches it as atelier -H <this machine>; see
+atelier server run --help.
+
+Earlier versions had Tailscale Serve proxy :8443 to a serve.sock, and that
+mapping would now hide the server's own listener, so install turns it off.
+It refuses to touch a :8443 mapping that points anywhere else; turn that
+off yourself with: tailscale serve --https=8443 off
+:443 and :7297 are left alone. --no-serve leaves Tailscale Serve alone.
 
 On a Mac with /Applications/Atelier.app, the app runs the server from its
-own LaunchAgent, so install starts nothing and only sets up Tailscale Serve.
+own LaunchAgent, so install starts nothing and only checks Tailscale Serve.
 It removes a plist an earlier install wrote, which would keep the app's
 agent from loading; run atelier-mac restart afterwards.
 
@@ -130,10 +133,6 @@ the service changed.`,
 			if g.json {
 				return printValue(cmd.OutOrStdout(), result)
 			}
-			serve := "skipped (--no-serve)"
-			if result.Serve != nil {
-				serve = fmt.Sprintf("https :%s -> %s", result.Serve.HTTPSPort, result.Serve.Target)
-			}
 			rows := [][2]string{
 				{"Installed", result.UnitPath},
 				{"Started", fmt.Sprintf("%s (%s)", result.Unit, result.Manager)},
@@ -145,12 +144,21 @@ the service changed.`,
 			if result.Removed != "" {
 				rows = append(rows, [2]string{"Removed", result.Removed + "; run atelier-mac restart so Atelier starts the server"})
 			}
-			rows = append(rows, [2]string{"Tailscale", serve})
+			rows = append(rows, [2]string{"Listens", result.Listen})
+			switch {
+			case result.ServeRemoved:
+				rows = append(rows, [2]string{"Tailscale", "turned off Serve's :" + service.ServePort + ", which pointed at serve.sock"})
+			case noServe:
+				rows = append(rows, [2]string{"Tailscale", "Serve left alone (--no-serve)"})
+			}
+			for _, note := range result.Notes {
+				rows = append(rows, [2]string{"Note", note})
+			}
 			_, err = fmt.Fprint(cmd.OutOrStdout(), columns(rows))
 			return err
 		},
 	}
-	cmd.Flags().BoolVar(&noServe, "no-serve", false, "don't configure Tailscale Serve")
+	cmd.Flags().BoolVar(&noServe, "no-serve", false, "leave Tailscale Serve alone")
 	return cmd
 }
 
@@ -158,15 +166,15 @@ func newServerUninstallCmd(g *globalFlags) *cobra.Command {
 	var noServe bool
 	cmd := &cobra.Command{
 		Use:   "uninstall [--no-serve] [--json]",
-		Short: "Stop the service, remove it, and take it off the tailnet",
-		Long: `Turns off Tailscale Serve's :8443 if it points at this server's serve.sock,
-stops and disables the service, and removes the unit file or plist. It only
+		Short: "Stop the service and remove it",
+		Long: `Turns off Tailscale Serve's :8443 if it still points at a serve.sock, as
+earlier versions set it up, stops and disables the service, and removes the unit file or plist. It only
 removes what install wrote, and keeps the logs. Running it again does
 nothing. --no-serve leaves Tailscale Serve alone. When Tailscale isn't
 running, :8443 isn't served, so uninstall notes that and carries on.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			m, err := manager(!noServe)
+			m, err := manager(false)
 			if err != nil {
 				return err
 			}
@@ -256,11 +264,11 @@ func (g *globalFlags) reportAction(cmd *cobra.Command, a serviceAction) error {
 func newServerStatusCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status [--json]",
-		Short: "Show the service's state, whether its sockets answer, and its Tailscale Serve mapping",
-		Long: `Shows whether the service is installed and running, whether server.sock and
-serve.sock answer server.ping (serve.sock refuses local callers, which still
-counts as answering), and what Tailscale Serve's :8443 points at. It exits 0
-whenever it can report; read the state from the output.`,
+		Short: "Show the service's state, whether server.sock answers, and where it listens on the tailnet",
+		Long: `Shows whether the service is installed and running, whether server.sock
+answers, and where the server listens on the tailnet, as its server.status
+says: the tailnet addresses it's bound at on :8443, or why it isn't. It
+exits 0 whenever it can report; read the state from the output.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			m, err := manager(true)
@@ -288,22 +296,12 @@ whenever it can report; read the state from the output.`,
 			if s.StateError != "" {
 				state += ": " + s.StateError
 			}
-			serve := "not serving :" + s.TailscaleServe.HTTPSPort
-			switch {
-			case s.TailscaleServe.Error != "":
-				serve = "unknown: " + s.TailscaleServe.Error
-			case s.TailscaleServe.Configured:
-				serve = fmt.Sprintf("https :%s -> %s", s.TailscaleServe.HTTPSPort, s.TailscaleServe.Target)
-			case s.TailscaleServe.Target != "":
-				serve = fmt.Sprintf("https :%s -> %s (not this server's serve.sock)", s.TailscaleServe.HTTPSPort, s.TailscaleServe.Target)
-			}
 			_, err = fmt.Fprint(cmd.OutOrStdout(), columns([][2]string{
 				{"Service", fmt.Sprintf("%s (%s)", s.Unit, s.Manager)},
 				{"Installed", installed},
 				{"State", state},
 				{"server.sock", describeSocket(s.ServerSocket)},
-				{"serve.sock", describeSocket(s.ServeSocket)},
-				{"Tailscale", serve},
+				{"Tailnet", describeTailnet(s.Tailnet)},
 			}))
 			return err
 		},
@@ -315,6 +313,22 @@ func describeSocket(s service.SocketStatus) string {
 		return "answering at " + s.Path
 	}
 	return fmt.Sprintf("not answering at %s: %s", s.Path, s.Error)
+}
+
+// describeTailnet says where the server listens on the tailnet, or why it
+// doesn't.
+func describeTailnet(t service.TailnetStatus) string {
+	switch {
+	case t.Listening:
+		return "listening at " + strings.Join(t.Addresses, ", ")
+	case !t.OnTailnet:
+		return "off the tailnet"
+	case len(t.Addresses) > 0:
+		return fmt.Sprintf("listening at %s only: %s", strings.Join(t.Addresses, ", "), t.Problem)
+	case t.Problem != "":
+		return "not listening: " + t.Problem
+	}
+	return "not listening"
 }
 
 func newServerLogsCmd(g *globalFlags) *cobra.Command {

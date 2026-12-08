@@ -19,6 +19,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/command"
 	"github.com/jeremytondo/atelier/internal/integrations/github"
 	"github.com/jeremytondo/atelier/internal/integrations/mise"
+	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/service"
 )
 
@@ -219,13 +220,14 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f := &fixture{dir: dir, home: home}
 	f.svc = service.Config{
-		Platform:    service.Linux,
-		Home:        home,
-		UID:         1000,
-		Socket:      filepath.Join(dir, "run", "server.sock"),
-		ServeSocket: filepath.Join(dir, "run", "serve.sock"),
-		Runner:      binRunner{bin},
-		Ping:        func(context.Context, string) error { return nil },
+		Platform: service.Linux,
+		Home:     home,
+		UID:      1000,
+		Socket:   filepath.Join(dir, "run", "server.sock"),
+		Runner:   binRunner{bin},
+		ServerStatus: func(context.Context, string) (server.Status, error) {
+			return server.Status{}, nil
+		},
 	}
 	f.opts = Options{
 		User:      "tester",
@@ -249,6 +251,12 @@ func (f *fixture) onTailnet(t *testing.T) {
 	t.Helper()
 	f.touch(t, filepath.Join(f.dir, "tailnet"), "")
 	f.touch(t, filepath.Join(f.dir, "operator"), "tester")
+}
+
+// oldServe is the serve.sock the server listened on beside server.sock,
+// before it listened on the tailnet itself.
+func (f *fixture) oldServe() string {
+	return filepath.Join(filepath.Dir(f.svc.Socket), "serve.sock")
 }
 
 // serving has Tailscale Serve proxy each port to a socket.
@@ -460,7 +468,6 @@ func TestRunWiresALinuxWorkstation(t *testing.T) {
 		"systemctl --user enable atelier.service",
 		"systemctl --user restart atelier.service",
 		"tailscale serve status --json",
-		"sudo tailscale serve --bg --yes --https=8443 unix:"+f.svc.ServeSocket,
 		"systemctl --user daemon-reload",
 		"systemctl --user enable rex.service",
 		"systemctl --user restart rex.service",
@@ -485,6 +492,7 @@ func TestRunWiresALinuxWorkstation(t *testing.T) {
 		"==> Set the login shell to zsh",
 		"==> Adopt the dotfiles",
 		"==> Install the Atelier server",
+		"    Tailscale Serve leaves :8443 to the server's own tailnet listener",
 		"==> Run Rex's server",
 		"==> Check the services",
 		"ok  atelier service  atelier.service active",
@@ -508,7 +516,7 @@ func TestRunAgainSkipsWhatsDone(t *testing.T) {
 	if err := Run(context.Background(), f.opts, &fakeUI{}); err != nil {
 		t.Fatal(err)
 	}
-	f.serving(t, map[string]string{"8443": f.svc.ServeSocket, "7297": "/run/user/1000/rex-serve.sock"})
+	f.serving(t, map[string]string{"7297": "/run/user/1000/rex-serve.sock"})
 	if err := os.Remove(filepath.Join(f.dir, "log")); err != nil {
 		t.Fatal(err)
 	}
@@ -553,7 +561,7 @@ func TestRunAgainSkipsWhatsDone(t *testing.T) {
 		"    the dotfiles are adopted; bootstrapping again",
 		"==> Install the Atelier server",
 		"    atelier.service is installed",
-		"    Tailscale Serve's :8443 points at " + f.svc.ServeSocket,
+		"    Tailscale Serve leaves :8443 to the server's own tailnet listener",
 		"==> Run Rex's server",
 		"    rex.service is installed",
 		"    Tailscale Serve's :7297 points at /run/user/1000/rex-serve.sock",
@@ -566,8 +574,8 @@ func TestRunAgainSkipsWhatsDone(t *testing.T) {
 }
 
 // TestRunPutsBackWhatDrifted runs setup again on a machine that joined the
-// tailnet some other way, as a VM does, or lost its operator or Serve
-// mappings: setup sets them.
+// tailnet some other way, as a VM does, or lost its operator or Rex's Serve
+// mapping: setup sets them.
 func TestRunPutsBackWhatDrifted(t *testing.T) {
 	f := newFixture(t)
 	f.done(t)
@@ -581,7 +589,6 @@ func TestRunPutsBackWhatDrifted(t *testing.T) {
 	log := f.log(t)
 	for _, want := range []string{
 		"sudo -n tailscale set --operator=tester",
-		"sudo -n tailscale serve --bg --yes --https=8443 unix:" + f.svc.ServeSocket,
 		"sudo -n tailscale serve --bg --yes --https=7297 unix:/run/user/1000/rex-serve.sock",
 	} {
 		if !slices.Contains(log, want) {
@@ -593,8 +600,30 @@ func TestRunPutsBackWhatDrifted(t *testing.T) {
 	}
 }
 
-// TestRunLeavesOthersServeMappings never takes a port Tailscale Serve
-// proxies somewhere else.
+// TestRunTurnsOffTheOldServe turns off a Tailscale Serve :8443 that still
+// points at serve.sock, as root, so the server's own listener gets the
+// tailnet's connections.
+func TestRunTurnsOffTheOldServe(t *testing.T) {
+	f := newFixture(t)
+	f.done(t)
+	f.onTailnet(t)
+	f.serving(t, map[string]string{"8443": f.oldServe(), "7297": "/run/user/1000/rex-serve.sock"})
+	ui := &fakeUI{}
+
+	if err := Run(context.Background(), f.opts, ui); err != nil {
+		t.Fatal(err)
+	}
+	if log := f.log(t); !slices.Contains(log, "sudo -n tailscale serve --https=8443 off") {
+		t.Errorf("setup didn't turn off :8443; it ran:\n%s", strings.Join(log, "\n"))
+	}
+	if !slices.Contains(ui.shown, "Turned off Tailscale Serve's :8443, which pointed at serve.sock: the server listens on the tailnet itself now.") {
+		t.Errorf("shown = %q", ui.shown)
+	}
+}
+
+// TestRunLeavesOthersServeMappings never turns off a :8443 Tailscale Serve
+// proxies somewhere other than serve.sock, though it keeps the tailnet from
+// the server.
 func TestRunLeavesOthersServeMappings(t *testing.T) {
 	f := newFixture(t)
 	f.done(t)
@@ -659,17 +688,17 @@ func TestRunChoosesTheRole(t *testing.T) {
 		wantSaid string
 	}{
 		{name: "Linux", want: "env = [\"workstation\"]\n"},
+		{name: "Linux, named", role: Workstation, want: "env = [\"workstation\"]\n"},
 		{name: "a Mac", macOS: true, want: "env = [\"desktop\"]\n"},
-		{name: "a headless Mac", macOS: true, role: Workstation, want: "env = [\"workstation\"]\n"},
-		{name: "a headless Mac again", macOS: true, recorded: "env = [\"workstation\"]\n", want: "env = [\"workstation\"]\n"},
+		{name: "a Mac, named", macOS: true, role: Desktop, want: "env = [\"desktop\"]\n"},
 		{
-			name: "another role", macOS: true, role: Workstation, recorded: "env = [\"desktop\", \"work\"]\n",
-			want:     "env = [\"workstation\", \"work\"]\n",
-			wantSaid: "This machine was a desktop. What that role set up stays until `mise bootstrap unapply desktop` removes it.",
+			name: "a Mac that was a workstation", macOS: true, recorded: "env = [\"workstation\", \"work\"]\n",
+			want:     "env = [\"desktop\", \"work\"]\n",
+			wantSaid: "This machine was a workstation. What that role set up stays until `mise bootstrap unapply workstation` removes it.",
 		},
 		{name: "other modules", recorded: "env = [\"work\"]\n", want: "env = [\"workstation\", \"work\"]\n"},
 		{
-			name: "both roles", macOS: true, recorded: "env = [\n  'desktop',\n  'workstation',\n]\n", role: Desktop,
+			name: "both roles", macOS: true, recorded: "env = [\n  'desktop',\n  'workstation',\n]\n",
 			want:     "env = [\"desktop\"]\n",
 			wantSaid: "This machine was a workstation. What that role set up stays until `mise bootstrap unapply workstation` removes it.",
 		},
@@ -682,12 +711,6 @@ func TestRunChoosesTheRole(t *testing.T) {
 			f := newFixture(t)
 			if tt.macOS {
 				f = macFixture(t)
-				if tt.role == Workstation || strings.Contains(tt.recorded, "workstation") && tt.role == "" {
-					// A Mac with Atelier.app can't be a workstation.
-					if err := os.RemoveAll(f.svc.AppPath); err != nil {
-						t.Fatal(err)
-					}
-				}
 			}
 			f.opts.Role = tt.role
 			if tt.recorded != "" {
@@ -715,15 +738,24 @@ func TestRunChoosesTheRole(t *testing.T) {
 }
 
 func TestRunRefusesARoleTheMachineCantTake(t *testing.T) {
-	for role, want := range map[string]string{
-		Desktop: "a desktop is a Mac",
-		"lab":   `there's no "lab" role`,
+	for _, tt := range []struct {
+		macOS bool
+		role  string
+		want  string
+	}{
+		{false, Desktop, "a desktop is a Mac"},
+		{true, Workstation, "a Mac is a desktop"},
+		{false, "lab", `there's no "lab" role`},
+		{true, "lab", `there's no "lab" role`},
 	} {
 		f := newFixture(t)
-		f.opts.Role = role
+		if tt.macOS {
+			f = macFixture(t)
+		}
+		f.opts.Role = tt.role
 		err := Run(context.Background(), f.opts, &fakeUI{})
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("Run() as %s = %v, want %q", role, err, want)
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("Run() as %s (macOS %v) = %v, want %q", tt.role, tt.macOS, err, tt.want)
 		}
 		if log := f.log(t); log != nil {
 			t.Errorf("setup ran %q before refusing", log)
@@ -910,7 +942,6 @@ func macFixture(t *testing.T) *fixture {
 	f.opts.LingerDir = ""
 	f.svc.Platform = service.MacOS
 	f.svc.Socket = filepath.Join(f.home, "Library", "Application Support", "Atelier", "server.sock")
-	f.svc.ServeSocket = filepath.Join(f.home, "Library", "Application Support", "Atelier", "serve.sock")
 	f.svc.AppPath = filepath.Join(f.dir, "Atelier.app")
 	f.touch(t, filepath.Join(f.svc.AppPath, service.AppAgentPath), "<plist/>")
 	helper := filepath.Join(f.svc.AppPath, "Contents", "Helpers", "atelier")
@@ -940,8 +971,8 @@ func (f *fixture) cltInstalled(t *testing.T) {
 }
 
 // TestRunOnMacOS sets up a desktop Mac: only Atelier.app's atelier is left,
-// and Tailscale Serve points at the server the app runs. A Mac's Tailscale
-// app takes no operator.
+// and Tailscale Serve leaves :8443 to the server the app runs. A Mac's
+// Tailscale app takes no operator.
 func TestRunOnMacOS(t *testing.T) {
 	f := macFixture(t)
 	f.touch(t, filepath.Join(f.dir, "gh-installed"), "")
@@ -974,10 +1005,6 @@ func TestRunOnMacOS(t *testing.T) {
 		"mise uninstall --all github:jeremytondo/atelier",
 		"tailscale status --json",
 		"tailscale serve status --json",
-		// As the user, whom the Tailscale app lets change Serve.
-		"tailscale serve --bg --yes --https=8443 unix:" + f.svc.ServeSocket,
-		// No Rex service to remove, nor its :7297.
-		"tailscale serve status --json",
 	}
 	if diff := cmp.Diff(wantLog, f.log(t)); diff != "" {
 		t.Errorf("calls (-want +got):\n%s", diff)
@@ -996,9 +1023,8 @@ func TestRunOnMacOS(t *testing.T) {
 		"==> Choose the desktop role",
 		"==> Adopt the dotfiles",
 		"==> Remove the bootstrap copy of atelier",
-		"==> Put Atelier.app's server on the tailnet",
-		"==> Remove a workstation's Rex service",
-		"    there's none; Rex.app is the server here",
+		"==> Wire Atelier.app's server",
+		"    Tailscale Serve leaves :8443 to the server's own tailnet listener",
 		"==> Check the services",
 		"==> Record that setup is done",
 	}
@@ -1019,7 +1045,6 @@ func TestRunOnMacOSAgainSkipsWhatsDone(t *testing.T) {
 	f.done(t)
 	f.cltInstalled(t)
 	f.onTailnet(t)
-	f.serving(t, map[string]string{"8443": f.svc.ServeSocket})
 	if err := os.Remove(filepath.Join(f.dir, "core-installed")); err != nil {
 		t.Fatal(err)
 	}
@@ -1043,9 +1068,8 @@ func TestRunOnMacOSAgainSkipsWhatsDone(t *testing.T) {
 		"    the dotfiles are adopted; bootstrapping again",
 		"==> Remove the bootstrap copy of atelier",
 		"    only Atelier.app's atelier is installed",
-		"==> Put Atelier.app's server on the tailnet",
-		"==> Remove a workstation's Rex service",
-		"    there's none; Rex.app is the server here",
+		"==> Wire Atelier.app's server",
+		"    Tailscale Serve leaves :8443 to the server's own tailnet listener",
 		"==> Check the services",
 		"==> Record that setup is done",
 	}
@@ -1053,7 +1077,7 @@ func TestRunOnMacOSAgainSkipsWhatsDone(t *testing.T) {
 		t.Errorf("shown (-want +got):\n%s", diff)
 	}
 	for _, call := range f.log(t) {
-		if strings.HasPrefix(call, "xcode-select --install") || strings.HasPrefix(call, "sudo") || strings.HasPrefix(call, "mise uninstall") || strings.HasPrefix(call, "tailscale serve --bg") || strings.HasPrefix(call, "mise self-update") {
+		if strings.HasPrefix(call, "xcode-select --install") || strings.HasPrefix(call, "sudo") || strings.HasPrefix(call, "mise uninstall") || strings.HasPrefix(call, "tailscale serve --") || strings.HasPrefix(call, "mise self-update") {
 			t.Errorf("setup ran %q with nothing to do", call)
 		}
 	}
@@ -1180,162 +1204,25 @@ func TestRunUpdatesMise(t *testing.T) {
 	}
 }
 
-// TestRunOnMacOSRefusesAWorkstationWithTheApp: Atelier.app runs the server
-// itself, so setup would install none.
-func TestRunOnMacOSRefusesAWorkstationWithTheApp(t *testing.T) {
-	f := macFixture(t)
-	f.done(t)
-	f.cltInstalled(t)
-	f.touch(t, mise.ModulesFile(f.home), "env = [\"desktop\"]\n")
-	f.opts.Role = Workstation
-
-	err := Run(context.Background(), f.opts, &fakeUI{})
-	var step *StepError
-	if !errors.As(err, &step) || step.Step != "Choose the workstation role" || !strings.Contains(err.Error(), "mise bootstrap unapply desktop") {
-		t.Fatalf("Run() = %v, want the role refused", err)
-	}
-	if got := f.read(t, mise.ModulesFile(f.home)); got != "env = [\"desktop\"]\n" {
-		t.Errorf("miserc.local.toml = %q", got)
-	}
-}
-
-// TestRunOnMacOSRemovesTheWorkstationsRex removes the Rex service and :7297
-// a Mac set up as a workstation had, once it's a desktop.
-func TestRunOnMacOSRemovesTheWorkstationsRex(t *testing.T) {
-	f := headlessMac(t)
-	if err := Run(context.Background(), f.opts, &fakeUI{}); err != nil {
-		t.Fatal(err)
-	}
-	rexSocket := filepath.Join(f.home, ".local", "state", "atelier", "rex-serve.sock")
-	f.serving(t, map[string]string{"7297": rexSocket})
-	f.touch(t, filepath.Join(f.svc.AppPath, service.AppAgentPath), "<plist/>")
-	f.touch(t, filepath.Join(f.svc.AppPath, "Contents", "Helpers", "atelier"), "")
-	f.opts.Role = Desktop
-	ui := &fakeUI{}
-
-	if err := Run(context.Background(), f.opts, ui); err != nil {
-		t.Fatal(err)
-	}
-	plist := filepath.Join(f.home, "Library", "LaunchAgents", "dev.atelier.rex.plist")
-	if _, err := os.Stat(plist); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("Rex's agent is still there: %v", err)
-	}
-	log := f.log(t)
-	for _, want := range []string{"launchctl bootout gui/1000/dev.atelier.rex", "tailscale serve --https=7297 off"} {
-		if !slices.Contains(log, want) {
-			t.Errorf("setup didn't run %q; it ran:\n%s", want, strings.Join(log, "\n"))
-		}
-	}
-	if !slices.Contains(ui.shown, "This machine was a workstation. What that role set up stays until `mise bootstrap unapply workstation` removes it.") {
-		t.Errorf("shown = %q", ui.shown)
-	}
-}
-
-// headlessMac is a Mac on the tailnet, set up before, without Atelier.app,
-// as a workstation.
-func headlessMac(t *testing.T) *fixture {
-	t.Helper()
+// TestRunOnMacOSTurnsOffTheOldServe turns off a Tailscale Serve :8443 that
+// still points at the app's serve.sock, as the user, whom the Tailscale app
+// lets change Serve.
+func TestRunOnMacOSTurnsOffTheOldServe(t *testing.T) {
 	f := macFixture(t)
 	f.done(t)
 	f.cltInstalled(t)
 	f.onTailnet(t)
-	if err := os.RemoveAll(f.svc.AppPath); err != nil {
-		t.Fatal(err)
-	}
-	f.opts.Role = Workstation
-	return f
-}
-
-// TestRunOnAHeadlessMac runs the workstation module's atelier and Rex from
-// launchd, each with its Serve mapping.
-func TestRunOnAHeadlessMac(t *testing.T) {
-	f := headlessMac(t)
+	f.serving(t, map[string]string{"8443": f.oldServe()})
 	ui := &fakeUI{}
 
 	if err := Run(context.Background(), f.opts, ui); err != nil {
 		t.Fatal(err)
 	}
-
-	plist := filepath.Join(f.home, "Library", "LaunchAgents", "dev.atelier.server.plist")
-	rexPlist := filepath.Join(f.home, "Library", "LaunchAgents", "dev.atelier.rex.plist")
-	rexSocket := filepath.Join(f.home, ".local", "state", "atelier", "rex-serve.sock")
-	wantTail := []string{
-		"mise bootstrap --yes",
-		"launchctl print gui/1000/dev.atelier.server",
-		"launchctl enable gui/1000/dev.atelier.server",
-		"launchctl bootstrap gui/1000 " + plist,
-		"tailscale status --json",
-		"tailscale serve status --json",
-		"tailscale serve --bg --yes --https=8443 unix:" + f.svc.ServeSocket,
-		"launchctl print gui/1000/dev.atelier.rex",
-		"launchctl enable gui/1000/dev.atelier.rex",
-		"launchctl bootstrap gui/1000 " + rexPlist,
-		"tailscale serve status --json",
-		"tailscale serve --bg --yes --https=7297 unix:" + rexSocket,
+	if log := f.log(t); !slices.Contains(log, "tailscale serve --https=8443 off") {
+		t.Errorf("setup didn't turn off :8443; it ran:\n%s", strings.Join(log, "\n"))
 	}
-	log := f.log(t)
-	if diff := cmp.Diff(wantTail, log[len(log)-len(wantTail):]); diff != "" {
-		t.Errorf("calls (-want +got):\n%s", diff)
-	}
-	if got := f.read(t, plist); !strings.Contains(got, "<string>"+coreBinary(f.home)+"</string>") {
-		t.Errorf("the plist doesn't run the workstation module's atelier:\n%s", got)
-	}
-	if got := f.read(t, rexPlist); !strings.Contains(got, "<string>"+service.RexBinary(f.home)+"</string>") || !strings.Contains(got, "<string>tailnet-serve://"+rexSocket+"</string>") {
-		t.Errorf("Rex's plist doesn't run mise's Rex on its Serve socket:\n%s", got)
-	}
-	if slices.Contains(ui.shown, "==> Remove the bootstrap copy of atelier") || !slices.Contains(ui.shown, "==> Run Rex's server") {
+	if !slices.Contains(ui.shown, "Turned off Tailscale Serve's :8443, which pointed at serve.sock: the server listens on the tailnet itself now.") {
 		t.Errorf("shown = %q", ui.shown)
-	}
-	if got := f.read(t, filepath.Join(f.home, ".config", "mise", "miserc.local.toml")); !strings.Contains(got, "env = [\"workstation\"]\n") {
-		t.Errorf("miserc.local.toml = %q", got)
-	}
-}
-
-// TestRunOnAHeadlessMacAgain restarts neither server, but makes sure
-// launchd runs both, and leaves Serve's mappings as they are.
-func TestRunOnAHeadlessMacAgain(t *testing.T) {
-	f := headlessMac(t)
-	if err := Run(context.Background(), f.opts, &fakeUI{}); err != nil {
-		t.Fatal(err)
-	}
-	rexSocket := filepath.Join(f.home, ".local", "state", "atelier", "rex-serve.sock")
-	f.serving(t, map[string]string{"8443": f.svc.ServeSocket, "7297": rexSocket})
-	if err := os.Remove(filepath.Join(f.dir, "log")); err != nil {
-		t.Fatal(err)
-	}
-	ui := &fakeUI{}
-
-	if err := Run(context.Background(), f.opts, ui); err != nil {
-		t.Fatal(err)
-	}
-
-	// kickstart without -k leaves a running server alone.
-	wantTail := []string{
-		"mise bootstrap --yes",
-		"launchctl enable gui/1000/dev.atelier.server",
-		"launchctl print gui/1000/dev.atelier.server",
-		"launchctl kickstart gui/1000/dev.atelier.server",
-		"tailscale status --json",
-		"tailscale serve status --json",
-		"launchctl enable gui/1000/dev.atelier.rex",
-		"launchctl print gui/1000/dev.atelier.rex",
-		"launchctl kickstart gui/1000/dev.atelier.rex",
-		"tailscale serve status --json",
-	}
-	log := f.log(t)
-	if diff := cmp.Diff(wantTail, log[len(log)-len(wantTail):]); diff != "" {
-		t.Errorf("calls (-want +got):\n%s", diff)
-	}
-	want := []string{
-		"==> Install the Atelier server",
-		"    dev.atelier.server is installed",
-		"    Tailscale Serve's :8443 points at " + f.svc.ServeSocket,
-		"==> Run Rex's server",
-		"    dev.atelier.rex is installed",
-		"    Tailscale Serve's :7297 points at " + rexSocket,
-	}
-	if i := slices.Index(ui.shown, want[0]); i < 0 || !slices.Equal(ui.shown[i:i+len(want)], want) {
-		t.Errorf("shown = %q, want %q", ui.shown, want)
 	}
 }
 

@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,7 +39,7 @@ func fakeProbes() host.Probes {
 		Tailscale: func(context.Context) (tailscale.Status, error) {
 			return tailscale.Status{
 				BackendState: "Running",
-				Self:         &tailscale.Node{DNSName: "ws1.example.ts.net.", TailscaleIPs: []string{"100.64.0.1", "fd7a:115c:a1e0::1"}, UserID: 1},
+				Self:         &tailscale.Node{ID: "nWS1", DNSName: "ws1.example.ts.net.", TailscaleIPs: []string{"100.64.0.1", "fd7a:115c:a1e0::1"}, UserID: 1},
 				User:         map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: owner}},
 			}, nil
 		},
@@ -45,23 +47,43 @@ func fakeProbes() host.Probes {
 	}
 }
 
+// peer is what `tailscale whois` says of a connection from another machine
+// of user, mac.
+func peer(user int64, login string) tailscale.WhoIs {
+	return tailscale.WhoIs{
+		Node:        &tailscale.WhoIsNode{StableID: "nMAC", Name: "mac.example.ts.net.", User: user, Addresses: []string{"100.64.0.2/32", "fd7a:115c:a1e0::2/128"}},
+		UserProfile: &tailscale.UserProfile{ID: user, LoginName: login, DisplayName: "Me"},
+	}
+}
+
 type testServer struct {
 	*Server
 	dir    string
 	socket *client // server.sock
-	serve  *client // serve.sock
+	serve  *client // the tailnet listener
+	// who is what `tailscale whois` says of each new tailnet connection:
+	// the owner's other machine, peer(1, owner), unless a test says
+	// otherwise.
+	who atomic.Pointer[tailscale.WhoIs]
 }
 
-// newTestServer configures a server on temporary sockets with fake probes,
-// letting configure adjust it before it starts.
+// newTestServer configures a server on a temporary socket, and the tailnet
+// listener on 127.0.0.1, as if it were the machine's tailnet address, with
+// fake probes, letting configure adjust it before it starts.
 func newTestServer(t *testing.T, configure func(*Config, *Server)) *testServer {
 	t.Helper()
 	dir := testutil.SocketDir(t)
+	ts := &testServer{dir: dir}
+	ts.who.Store(new(peer(1, owner)))
 	cfg := Config{
-		SocketPath:      filepath.Join(dir, "run", "server.sock"),
-		ServeSocketPath: filepath.Join(dir, "run", "serve.sock"),
-		HostIDPath:      filepath.Join(dir, "state", "host_id"),
-		Probes:          fakeProbes(),
+		SocketPath:   filepath.Join(dir, "run", "server.sock"),
+		TailnetPort:  "0",
+		HostIDPath:   filepath.Join(dir, "state", "host_id"),
+		Probes:       fakeProbes(),
+		TailnetAddrs: loopbackTailnet,
+		WhoIs: func(context.Context, netip.Addr) (tailscale.WhoIs, error) {
+			return *ts.who.Load(), nil
+		},
 	}
 	if configure != nil {
 		configure(&cfg, nil)
@@ -83,22 +105,60 @@ func newTestServer(t *testing.T, configure func(*Config, *Server)) *testServer {
 			t.Errorf("Shutdown: %v", err)
 		}
 	})
-	return &testServer{Server: s, dir: dir, socket: newClient(cfg.SocketPath), serve: newClient(cfg.ServeSocketPath)}
+	ts.Server, ts.socket = s, newClient("unix", cfg.SocketPath)
+	if addrs := waitTailnet(t, s, func(addrs []string, problem string) bool { return problem != "not bound yet" }); len(addrs) > 0 {
+		ts.serve = newClient("tcp", addrs[0])
+	}
+	return ts
 }
 
-// client talks HTTP over a Unix socket.
+// loopbackTailnet stands in for the machine's tailnet addresses.
+func loopbackTailnet(context.Context) ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+}
+
+// waitTailnet waits a few seconds for the tailnet listener's addresses, and
+// why it isn't bound at more, to be as done says, and returns its
+// addresses.
+func waitTailnet(t *testing.T, s *Server, done func(addrs []string, problem string) bool) []string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		addrs, problem := s.tailnetState()
+		if done(addrs, problem) || time.Now().After(deadline) {
+			return addrs
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// bound is how many addresses waitTailnet waits for.
+func bound(n int) func([]string, string) bool {
+	return func(addrs []string, _ string) bool { return len(addrs) == n }
+}
+
+// client talks HTTP to the server over a Unix socket, or TCP to the
+// tailnet listener. Over TCP it opens a connection for every request, so
+// each is identified anew.
 type client struct {
-	path string
+	addr string
 	http *http.Client
 }
 
-func newClient(path string) *client {
+func newClient(network, addr string) *client {
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return new(net.Dialer).DialContext(ctx, "unix", path)
+			return new(net.Dialer).DialContext(ctx, network, addr)
 		},
+		DisableKeepAlives: network == "tcp",
 	}
-	return &client{path: path, http: &http.Client{Transport: transport}}
+	return &client{addr: addr, http: &http.Client{Transport: transport}}
+}
+
+// spoofHeader is the identity headers Tailscale Serve set, which nothing
+// trusts any more.
+func spoofHeader(login string) http.Header {
+	return http.Header{"Tailscale-User-Login": {login}, "Tailscale-User-Name": {"Me"}}
 }
 
 func (c *client) do(t *testing.T, method, path string, body []byte, header http.Header) (*http.Response, []byte) {
@@ -145,10 +205,6 @@ func (c *client) call(t *testing.T, method string, params any, header http.Heade
 	return resp.StatusCode, r
 }
 
-func ownerHeader(login string) http.Header {
-	return http.Header{"Tailscale-User-Login": {login}, "Tailscale-User-Name": {"Me"}}
-}
-
 func result[T any](t *testing.T, r rpc.Response) T {
 	t.Helper()
 	if r.Error != nil {
@@ -168,7 +224,7 @@ func TestEndpoints(t *testing.T) {
 		header http.Header
 	}{
 		"server.sock": {ts.socket, nil},
-		"serve.sock":  {ts.serve, ownerHeader(owner)},
+		"tailnet":     {ts.serve, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			resp, body := tt.c.do(t, http.MethodGet, "/healthz", nil, tt.header)
@@ -253,7 +309,7 @@ func TestServerStatus(t *testing.T) {
 	}
 	wantListeners := []ListenerInfo{
 		{Endpoint: "unix://" + filepath.Join(ts.dir, "run", "server.sock"), Admission: PeerCredentials, Primary: true},
-		{Endpoint: "tailnet-serve://" + filepath.Join(ts.dir, "run", "serve.sock"), Admission: TailscaleOwner},
+		{Endpoint: "tailnet://:0", Admission: TailscaleOwner, Addresses: []string{ts.serve.addr}},
 	}
 	if diff := cmp.Diff(wantListeners, st.Listeners); diff != "" {
 		t.Errorf("listeners (-want +got):\n%s", diff)
@@ -273,7 +329,7 @@ func TestInstanceIDChangesHostIDStays(t *testing.T) {
 	idPath := filepath.Join(dir, "host_id")
 	var hostIDs, instanceIDs []string
 	for range 2 {
-		s, err := New(Config{SocketPath: filepath.Join(dir, "a.sock"), ServeSocketPath: filepath.Join(dir, "b.sock"), HostIDPath: idPath, Probes: fakeProbes()})
+		s, err := New(Config{SocketPath: filepath.Join(dir, "a.sock"), HostIDPath: idPath, Probes: fakeProbes()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -297,7 +353,7 @@ func TestInstanceIDChangesHostIDStays(t *testing.T) {
 
 func TestHostStatus(t *testing.T) {
 	ts := newTestServer(t, nil)
-	_, r := ts.serve.call(t, "host.status", nil, ownerHeader(owner))
+	_, r := ts.serve.call(t, "host.status", nil, nil)
 	st := result[host.Status](t, r)
 	if st.Hostname != "ws1" || st.AtelierVersion != "v0.4.0" || st.OSImageVersion != "v0.2.1" || st.HostID == "" {
 		t.Errorf("host.status = %+v", st)
@@ -318,27 +374,38 @@ func TestHostStatus(t *testing.T) {
 	}
 }
 
-func TestServeSockAdmission(t *testing.T) {
+func TestTailnetAdmission(t *testing.T) {
 	ts := newTestServer(t, nil)
-	for name, header := range map[string]http.Header{
-		"no headers":                  nil,
-		"another user":                ownerHeader("intruder@example.com"),
-		"only a name":                 {"Tailscale-User-Name": {"Me"}},
-		"empty login":                 {"Tailscale-User-Login": {""}},
-		"owner with suffix":           ownerHeader(owner + ".evil"),
-		"two logins":                  {"Tailscale-User-Login": {owner, owner}},
-		"owner then other":            {"Tailscale-User-Login": {owner, "intruder@example.com"}},
-		"encoded other":               {"Tailscale-User-Login": {"=?utf-8?q?intruder@example.com?="}},
-		"from this machine":           withHeader(ownerHeader(owner), "X-Forwarded-For", "100.64.0.1"),
-		"from this machine over IPv6": withHeader(ownerHeader(owner), "X-Forwarded-For", "fd7a:115c:a1e0::1"),
-		"through this machine":        withHeader(ownerHeader(owner), "X-Forwarded-For", "100.64.0.2, 100.64.0.1"),
+	tagged := peer(9, "tagged-devices")
+	tagged.Node.Tags = []string{"tag:ci"}
+	shared := peer(1, owner)
+	shared.Node.Sharer = 7
+	selfByID := peer(1, owner)
+	selfByID.Node.StableID = "nWS1"
+	selfByIPv4, selfByIPv6 := peer(1, owner), peer(1, owner)
+	selfByIPv4.Node.Addresses = []string{"100.64.0.1/32"}
+	selfByIPv6.Node.Addresses = []string{"fd7a:115c:a1e0::1/128"}
+	for name, tt := range map[string]struct {
+		who    tailscale.WhoIs
+		header http.Header
+	}{
+		"another user":                     {peer(2, "intruder@example.com"), nil},
+		"another user claiming the owner":  {peer(2, "intruder@example.com"), spoofHeader(owner)},
+		"the owner's login, another user":  {peer(2, owner), nil},
+		"another login, the owner's user":  {peer(1, owner+".evil"), nil},
+		"a tagged machine":                 {tagged, spoofHeader(owner)},
+		"a machine shared in":              {shared, nil},
+		"this machine":                     {selfByID, nil},
+		"this machine's address":           {selfByIPv4, nil},
+		"this machine's address over IPv6": {selfByIPv6, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			code, r := ts.serve.call(t, "server.status", nil, header)
+			ts.who.Store(&tt.who)
+			code, r := ts.serve.call(t, "server.status", nil, tt.header)
 			if code != http.StatusForbidden || r.Error == nil || r.Error.Data.Code != rpc.CodeRefused || r.Result != nil {
 				t.Errorf("call = %d %+v, want 403 refused", code, r)
 			}
-			resp, _ := ts.serve.do(t, http.MethodGet, "/healthz", nil, header)
+			resp, _ := ts.serve.do(t, http.MethodGet, "/healthz", nil, tt.header)
 			if resp.StatusCode != http.StatusForbidden {
 				t.Errorf("/healthz = %d, want 403", resp.StatusCode)
 			}
@@ -346,14 +413,14 @@ func TestServeSockAdmission(t *testing.T) {
 	}
 
 	for name, header := range map[string]http.Header{
-		"owner":                    ownerHeader(owner),
-		"owner from another peer":  withHeader(ownerHeader(owner), "X-Forwarded-For", "100.64.0.2"),
-		"owner with encoded login": {"Tailscale-User-Login": {"=?utf-8?q?me@example.com?="}, "Tailscale-User-Name": {"Me"}},
+		"the owner from another machine": nil,
+		"with headers naming another":    spoofHeader("intruder@example.com"),
 	} {
 		t.Run(name, func(t *testing.T) {
+			ts.who.Store(new(peer(1, owner)))
 			code, r := ts.serve.call(t, "server.status", nil, header)
 			st := result[Status](t, r)
-			want := Caller{Transport: "tailscale_serve", Admission: TailscaleOwner, Login: owner, Name: "Me"}
+			want := Caller{Transport: "tailnet", Admission: TailscaleOwner, Login: owner, Name: "Me", Node: "mac.example.ts.net"}
 			if code != http.StatusOK || !cmp.Equal(want, st.You) {
 				t.Errorf("call = %d, you = %+v; want 200, %+v", code, st.You, want)
 			}
@@ -361,9 +428,133 @@ func TestServeSockAdmission(t *testing.T) {
 	}
 }
 
-func withHeader(h http.Header, key, value string) http.Header {
-	h.Set(key, value)
-	return h
+// TestTailnetRefusesThisMachine refuses a connection from one of this
+// machine's own tailnet addresses, whoever Tailscale says has it: a local
+// process or sandboxed app dialing the machine's tailnet address.
+func TestTailnetRefusesThisMachine(t *testing.T) {
+	ts := newTestServer(t, func(cfg *Config, _ *Server) {
+		if cfg != nil {
+			cfg.Probes.Tailscale = func(context.Context) (tailscale.Status, error) {
+				return tailscale.Status{
+					BackendState: "Running",
+					Self:         &tailscale.Node{ID: "nWS1", TailscaleIPs: []string{"127.0.0.1"}, UserID: 1},
+					User:         map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: owner}},
+				}, nil
+			}
+		}
+	})
+	code, r := ts.serve.call(t, "server.ping", nil, nil)
+	if code != http.StatusForbidden || r.Error == nil || r.Error.Data.Code != rpc.CodeRefused || !strings.Contains(r.Error.Message, "server.sock") {
+		t.Errorf("call = %d %+v, want 403 refused, pointing at server.sock", code, r)
+	}
+}
+
+func TestTailnetWhoIsFails(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	ts := newTestServer(t, func(cfg *Config, _ *Server) {
+		if cfg != nil {
+			cfg.WhoIs = func(context.Context, netip.Addr) (tailscale.WhoIs, error) {
+				if fail.Load() {
+					return tailscale.WhoIs{}, errors.New("no match for IP")
+				}
+				return peer(1, owner), nil
+			}
+		}
+	})
+	// Keep the connection, to see the refusal close it.
+	c := newClient("tcp", ts.serve.addr)
+	c.http.Transport.(*http.Transport).DisableKeepAlives = false
+	resp, body := c.do(t, http.MethodGet, "/healthz", nil, nil)
+	if resp.StatusCode != http.StatusServiceUnavailable || !resp.Close || !strings.Contains(string(body), "no match for IP") {
+		t.Errorf("/healthz = %d (close %v) %s, want 503, closing the connection", resp.StatusCode, resp.Close, body)
+	}
+	fail.Store(false)
+	if resp, _ := c.do(t, http.MethodGet, "/healthz", nil, nil); resp.StatusCode != http.StatusOK {
+		t.Errorf("/healthz on a new connection = %d, want 200", resp.StatusCode)
+	}
+}
+
+// TestTailnetListenerFollowsTailscale binds the tailnet listener once
+// Tailscale comes up, and closes it when Tailscale goes away.
+func TestTailnetListenerFollowsTailscale(t *testing.T) {
+	defer func(d time.Duration) { tailnetWatch = d }(tailnetWatch)
+	tailnetWatch = 10 * time.Millisecond
+	var up atomic.Bool
+	ts := newTestServer(t, func(cfg *Config, _ *Server) {
+		if cfg != nil {
+			cfg.TailnetAddrs = func(ctx context.Context) ([]netip.Addr, error) {
+				if !up.Load() {
+					return nil, fmt.Errorf("%w: Tailscale's state is %q", host.ErrOffTailnet, "Stopped")
+				}
+				return loopbackTailnet(ctx)
+			}
+		}
+	})
+	status := func() ListenerInfo {
+		t.Helper()
+		_, r := ts.socket.call(t, "server.status", nil, nil)
+		return result[Status](t, r).Listeners[1]
+	}
+	if l := status(); len(l.Addresses) != 0 || !strings.Contains(l.Problem, "Stopped") {
+		t.Errorf("off the tailnet, the listener = %+v; want no addresses and why", l)
+	}
+
+	up.Store(true)
+	addrs := waitTailnet(t, ts.Server, bound(1))
+	if _, problem := ts.tailnetState(); len(addrs) != 1 || problem != "" {
+		t.Fatalf("once Tailscale is up, the listener is at %q (%s); want one address", addrs, problem)
+	}
+	if l := status(); !cmp.Equal(l.Addresses, addrs) || l.Problem != "" {
+		t.Errorf("server.status lists the listener as %+v, want it at %q", l, addrs)
+	}
+	if code, r := newClient("tcp", addrs[0]).call(t, "server.ping", nil, nil); code != http.StatusOK {
+		t.Errorf("server.ping = %d %+v", code, r.Error)
+	}
+
+	up.Store(false)
+	if addrs := waitTailnet(t, ts.Server, bound(0)); len(addrs) != 0 {
+		t.Errorf("once Tailscale stops, the listener is still at %q", addrs)
+	}
+	if conn, err := net.DialTimeout("tcp", addrs[0], time.Second); err == nil {
+		conn.Close()
+		t.Error("the tailnet listener still accepts connections off the tailnet")
+	}
+}
+
+// TestTailnetListenerKeepsGoing binds what it can, and keeps the listener
+// as it is when Tailscale can't be read.
+func TestTailnetListenerKeepsGoing(t *testing.T) {
+	defer func(d time.Duration) { tailnetWatch = d }(tailnetWatch)
+	tailnetWatch = 10 * time.Millisecond
+	var broken atomic.Bool
+	ts := newTestServer(t, func(cfg *Config, _ *Server) {
+		if cfg != nil {
+			cfg.TailnetAddrs = func(context.Context) ([]netip.Addr, error) {
+				if broken.Load() {
+					return nil, errors.New("tailscale hung")
+				}
+				// 192.0.2.1 is no address of this machine's.
+				return []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.0.2.1")}, nil
+			}
+		}
+	})
+	addrs, problem := ts.tailnetState()
+	if len(addrs) != 1 || !strings.Contains(problem, "192.0.2.1") {
+		t.Errorf("the listener is at %q (%s); want 127.0.0.1, and why not 192.0.2.1", addrs, problem)
+	}
+	broken.Store(true)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		addrs, problem = ts.tailnetState()
+		if strings.Contains(problem, "tailscale hung") || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(addrs) != 1 || !strings.Contains(problem, "tailscale hung") {
+		t.Errorf("with Tailscale unreadable, the listener is at %q (%s); want it left at 127.0.0.1", addrs, problem)
+	}
 }
 
 func TestRPCRefusesCrossSite(t *testing.T) {
@@ -385,11 +576,7 @@ func TestRPCRefusesCrossSite(t *testing.T) {
 		"typed in by a user": {http.Header{"Sec-Fetch-Site": {"none"}}, http.StatusOK, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			header := ownerHeader(owner)
-			for k, v := range tt.header {
-				header[k] = v
-			}
-			code, r := ts.serve.call(t, "server.ping", nil, header)
+			code, r := ts.serve.call(t, "server.ping", nil, tt.header)
 			switch {
 			case code != tt.status:
 				t.Errorf("status = %d, want %d: %+v", code, tt.status, r.Error)
@@ -479,7 +666,7 @@ func TestShutdownCancelsCalls(t *testing.T) {
 	}
 }
 
-func TestServeSockOwnerUnresolvable(t *testing.T) {
+func TestTailnetOwnerUnresolvable(t *testing.T) {
 	for name, status := range map[string]func(context.Context) (tailscale.Status, error){
 		"failing": func(context.Context) (tailscale.Status, error) {
 			return tailscale.Status{}, errors.New("tailscaled isn't running")
@@ -496,7 +683,7 @@ func TestServeSockOwnerUnresolvable(t *testing.T) {
 					cfg.Probes.Tailscale = status
 				}
 			})
-			code, r := ts.serve.call(t, "server.ping", nil, ownerHeader(owner))
+			code, r := ts.serve.call(t, "server.ping", nil, nil)
 			if code != http.StatusServiceUnavailable || r.Error == nil || r.Error.Data.Code != rpc.CodeUnavailable {
 				t.Errorf("call = %d %+v, want 503 unavailable", code, r)
 			}
@@ -506,7 +693,7 @@ func TestServeSockOwnerUnresolvable(t *testing.T) {
 
 func TestServerSockIgnoresTailscaleHeaders(t *testing.T) {
 	ts := newTestServer(t, nil)
-	_, r := ts.socket.call(t, "server.status", nil, ownerHeader(owner))
+	_, r := ts.socket.call(t, "server.status", nil, spoofHeader(owner))
 	you := result[Status](t, r).You
 	if you.Login != "" || you.Name != "" || you.Transport != "unix" || you.UID == nil || *you.UID != os.Getuid() {
 		t.Errorf("you = %+v, want the peer's uid and no tailnet identity", you)
@@ -519,7 +706,7 @@ func TestServerSockRejectsOtherUsers(t *testing.T) {
 			s.uid = os.Getuid() + 1 // as if the test ran as another user
 		}
 	})
-	code, r := ts.socket.call(t, "server.ping", nil, ownerHeader(owner))
+	code, r := ts.socket.call(t, "server.ping", nil, spoofHeader(owner))
 	if code != http.StatusForbidden || r.Error == nil || r.Error.Data.Code != rpc.CodeRefused {
 		t.Errorf("call = %d %+v, want 403 refused", code, r)
 	}
@@ -531,7 +718,7 @@ func TestSocketModes(t *testing.T) {
 	// A permissive umask mustn't leave the socket open, even briefly.
 	umask := syscall.Umask(0)
 	defer syscall.Umask(umask)
-	s, err := New(Config{SocketPath: filepath.Join(run, "server.sock"), ServeSocketPath: filepath.Join(run, "serve.sock"), HostIDPath: filepath.Join(dir, "host_id"), Probes: fakeProbes()})
+	s, err := New(Config{SocketPath: filepath.Join(run, "server.sock"), TailnetPort: "0", HostIDPath: filepath.Join(dir, "host_id"), Probes: fakeProbes(), TailnetAddrs: loopbackTailnet})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,16 +726,15 @@ func TestSocketModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Shutdown(context.Background())
-	for _, l := range s.Listeners() {
-		info, err := os.Lstat(l.Path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Type() != fs.ModeSocket || info.Mode().Perm() != 0o600 {
-			t.Errorf("%s mode = %v, want a 0600 socket", l.Path, info.Mode())
-		}
+	path := s.Listeners()[0].Path
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	info, err := os.Stat(run)
+	if info.Mode().Type() != fs.ModeSocket || info.Mode().Perm() != 0o600 {
+		t.Errorf("%s mode = %v, want a 0600 socket", path, info.Mode())
+	}
+	info, err = os.Stat(run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -608,8 +794,8 @@ func TestWebSocket(t *testing.T) {
 		header http.Header
 		want   Admission
 	}{
-		"server.sock": {ts.socket, ownerHeader("spoofed@example.com"), PeerCredentials},
-		"serve.sock":  {ts.serve, ownerHeader(owner), TailscaleOwner},
+		"server.sock": {ts.socket, spoofHeader("spoofed@example.com"), PeerCredentials},
+		"tailnet":     {ts.serve, nil, TailscaleOwner},
 	} {
 		t.Run(name, func(t *testing.T) {
 			conn, _, err := wsDial(t, tt.c, tt.header)
@@ -633,11 +819,13 @@ func TestWebSocket(t *testing.T) {
 		})
 	}
 
-	t.Run("serve.sock refuses strangers", func(t *testing.T) {
-		conn, resp, err := wsDial(t, ts.serve, nil)
+	t.Run("the tailnet listener refuses strangers", func(t *testing.T) {
+		ts.who.Store(new(peer(2, "intruder@example.com")))
+		defer ts.who.Store(new(peer(1, owner)))
+		conn, resp, err := wsDial(t, ts.serve, spoofHeader(owner))
 		if err == nil {
 			conn.CloseNow()
-			t.Fatal("dial succeeded without Tailscale headers")
+			t.Fatal("dial succeeded from another user")
 		}
 		if resp == nil || resp.StatusCode != http.StatusForbidden {
 			t.Errorf("dial response = %v, want 403", resp)
@@ -772,25 +960,25 @@ func TestStaleSocket(t *testing.T) {
 
 func TestStartFailsCleanly(t *testing.T) {
 	dir := testutil.SocketDir(t)
-	serve := filepath.Join(dir, "serve.sock")
-	if err := os.WriteFile(serve, nil, 0o600); err != nil {
+	socket := filepath.Join(dir, "server.sock")
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{SocketPath: filepath.Join(dir, "server.sock"), ServeSocketPath: serve, HostIDPath: filepath.Join(dir, "host_id"), Probes: fakeProbes()})
+	s, err := New(Config{SocketPath: socket, TailnetPort: "0", HostIDPath: filepath.Join(dir, "host_id"), Probes: fakeProbes(), TailnetAddrs: loopbackTailnet})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Start(); err == nil {
-		t.Fatal("Start succeeded with serve.sock blocked")
+		t.Fatal("Start succeeded with server.sock blocked")
 	}
-	if _, err := os.Lstat(filepath.Join(dir, "server.sock")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("server.sock remains after a failed start: %v", err)
+	if addrs, _ := s.tailnetState(); len(addrs) != 0 {
+		t.Errorf("the tailnet listener is at %q after a failed start", addrs)
 	}
 }
 
 func TestBackgroundWork(t *testing.T) {
 	dir := testutil.SocketDir(t)
-	s, err := New(Config{SocketPath: filepath.Join(dir, "server.sock"), ServeSocketPath: filepath.Join(dir, "serve.sock"), HostIDPath: filepath.Join(dir, "host_id"), Probes: fakeProbes()})
+	s, err := New(Config{SocketPath: filepath.Join(dir, "server.sock"), TailnetPort: "0", HostIDPath: filepath.Join(dir, "host_id"), Probes: fakeProbes(), TailnetAddrs: loopbackTailnet})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -839,18 +1027,18 @@ func TestBackgroundWork(t *testing.T) {
 
 func TestRunFailingToStart(t *testing.T) {
 	dir := testutil.SocketDir(t)
-	serve := filepath.Join(dir, "serve.sock")
-	if err := os.WriteFile(serve, nil, 0o600); err != nil {
+	socket := filepath.Join(dir, "server.sock")
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{SocketPath: filepath.Join(dir, "server.sock"), ServeSocketPath: serve, HostIDPath: filepath.Join(dir, "host_id"), Probes: fakeProbes()})
+	s, err := New(Config{SocketPath: socket, TailnetPort: "0", HostIDPath: filepath.Join(dir, "host_id"), Probes: fakeProbes(), TailnetAddrs: loopbackTailnet})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ran := make(chan struct{})
 	s.Go(func(context.Context) { close(ran) })
 	if err := s.Run(context.Background()); err == nil {
-		t.Fatal("Run succeeded with serve.sock blocked")
+		t.Fatal("Run succeeded with server.sock blocked")
 	}
 	if s.Context().Err() == nil {
 		t.Error("the server's lifetime outlived a failed Run")

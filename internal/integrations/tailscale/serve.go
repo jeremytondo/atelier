@@ -8,8 +8,9 @@ import (
 
 // The Serve commands are built here, the same on Linux and macOS, so every
 // caller exposes and removes a port the same way. They only ever name the
-// port they're given: Atelier uses :8443, and never touches :443 (T3 Code)
-// or :7297 (Rex).
+// port they're given: Atelier points :7297 at Rex's socket on Linux, and
+// turns off an old :8443 that pointed at its own serve.sock, from before it
+// listened on the tailnet itself; it never touches :443 (T3 Code).
 
 // UnixTarget is how Tailscale Serve names a Unix socket it proxies to.
 func UnixTarget(socketPath string) string {

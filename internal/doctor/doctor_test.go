@@ -13,6 +13,7 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/integrations/rex"
 	"github.com/jeremytondo/atelier/internal/integrations/t3"
+	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/service"
 	"github.com/jeremytondo/atelier/internal/setup"
 )
@@ -44,20 +45,29 @@ const (
 	showRex     = "systemctl --user show --timestamp=utc rex.service --property=LoadState,ActiveState,SubState,UnitFileState,MainPID,ActiveEnterTimestamp"
 )
 
+// listening is a server whose tailnet listener is bound at addrs, or
+// isn't, saying why in problem.
+func listening(problem string, addrs ...string) func(context.Context, string) (server.Status, error) {
+	return func(_ context.Context, path string) (server.Status, error) {
+		return server.Status{Listeners: []server.ListenerInfo{
+			{Endpoint: "unix://" + path, Admission: server.PeerCredentials, Primary: true},
+			{Endpoint: "tailnet://:8443", Admission: server.TailscaleOwner, Addresses: addrs, Problem: problem},
+		}}, nil
+	}
+}
+
 // newFixture is a Linux workstation where everything is as setup leaves it.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	home := t.TempDir()
 	f := &fixture{home: home, runner: fakeRunner{replies: map[string]string{}, fails: map[string]error{}}}
-	serveSock := filepath.Join(home, "run", "serve.sock")
 	m, err := service.New(service.Config{
-		Platform:    service.Linux,
-		Home:        home,
-		UID:         1000,
-		Socket:      filepath.Join(home, "run", "server.sock"),
-		ServeSocket: serveSock,
-		Runner:      f.runner,
-		Ping:        func(context.Context, string) error { return nil },
+		Platform:     service.Linux,
+		Home:         home,
+		UID:          1000,
+		Socket:       filepath.Join(home, "run", "server.sock"),
+		Runner:       f.runner,
+		ServerStatus: listening("", "100.64.0.1:8443"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +75,7 @@ func newFixture(t *testing.T) *fixture {
 	write(t, m.UnitPath(), "# Installed by `atelier server install`; `atelier server uninstall` removes it.\n")
 	f.runner.replies[showAtelier] = "LoadState=loaded\nActiveState=active"
 	f.runner.replies[showRex] = "LoadState=loaded\nActiveState=active"
-	f.serving(map[string]string{"8443": serveSock, "7297": "/run/user/1000/rex-serve.sock"})
+	f.serving(map[string]string{"7297": "/run/user/1000/rex-serve.sock"})
 
 	bin := filepath.Join(home, ".local", "share", "mise", "installs", "github-jeremytondo-atelier", "0.3.0")
 	executable(t, filepath.Join(bin, "atelier"))
@@ -130,7 +140,7 @@ func TestRunOnAHealthyWorkstation(t *testing.T) {
 	checks := Run(context.Background(), f.cfg)
 	want := []string{
 		"ok  atelier on PATH     " + filepath.Join(f.home, ".local", "share", "mise", "installs", "github-jeremytondo-atelier", "0.3.0", "atelier"),
-		"ok  atelier service     atelier.service active; Tailscale Serve :8443",
+		"ok  atelier service     atelier.service active; listening on the tailnet at 100.64.0.1:8443",
 		"ok  tailscale operator  tester",
 		"ok  rex                 Rex 0.1.0, API revision 27; rex.service active; Tailscale Serve :7297",
 		"ok  t3                  T3 Code 0.9.0",
@@ -240,12 +250,10 @@ func desktop(t *testing.T) (Config, string) {
 	runner := fakeRunner{replies: map[string]string{
 		"launchctl print gui/501/dev.atelier.server": "gui/501/dev.atelier.server = {\n\tstate = running\n\tpid = 42\n}",
 	}}
-	serveSock := filepath.Join(home, "serve.sock")
-	runner.replies["tailscale serve status --json"] = `{"TCP":{"8443":{"HTTPS":true}},"Web":{"mac.tailnet.ts.net:8443":{"Handlers":{"/":{"Proxy":"unix:` + serveSock + `"}}}}}`
 	m, err := service.New(service.Config{
 		Platform: service.MacOS, Home: home, UID: 501, AppPath: app,
-		Socket: filepath.Join(home, "server.sock"), ServeSocket: serveSock,
-		Runner: runner, Ping: func(context.Context, string) error { return nil },
+		Socket: filepath.Join(home, "server.sock"),
+		Runner: runner, ServerStatus: listening("", "100.64.0.2:8443", "[fd7a:115c:a1e0::2]:8443"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -271,7 +279,7 @@ func TestRunOnADesktop(t *testing.T) {
 	checks := Run(context.Background(), cfg)
 	want := []string{
 		"ok  atelier on PATH  " + filepath.Join(brew, "atelier"),
-		"ok  atelier service  run by Atelier.app, running; Tailscale Serve :8443",
+		"ok  atelier service  run by Atelier.app, running; listening on the tailnet at 100.64.0.2:8443, [fd7a:115c:a1e0::2]:8443",
 		"ok  rex              installed, but no Rex server is running",
 	}
 	if diff := cmp.Diff(want, Lines(checks)); diff != "" {
@@ -308,9 +316,10 @@ func TestRunOffTheTailnet(t *testing.T) {
 		return "", nil
 	}
 	delete(f.runner.replies, "tailscale serve status --json")
+	f.cfg.Service.ServerStatus = listening("this machine isn't on the tailnet: tailscale isn't installed")
 	checks := byName(Run(context.Background(), f.cfg))
 	for name, want := range map[string]string{
-		"atelier service":    "atelier.service active; off the tailnet, so :8443 doesn't apply",
+		"atelier service":    "atelier.service active; off the tailnet, so its tailnet listener doesn't apply",
 		"tailscale operator": "off the tailnet, so it doesn't apply",
 		"rex":                "Rex 0.1.0, API revision 27; rex.service active; off the tailnet, so :7297 doesn't apply",
 	} {
@@ -330,13 +339,12 @@ func TestRunOffTheTailnet(t *testing.T) {
 
 func TestRunFindsWhatSetupWouldFix(t *testing.T) {
 	f := newFixture(t)
-	f.serving(map[string]string{"8443": "/elsewhere.sock"})
+	f.serving(map[string]string{"7297": "/elsewhere.sock"})
 	f.cfg.Operator = func(context.Context) (string, error) { return "", nil }
 	checks := byName(Run(context.Background(), f.cfg))
 	for name, want := range map[string]string{
-		"atelier service":    "atelier.service active; Tailscale Serve's :8443 points at unix:/elsewhere.sock, not serve.sock",
 		"tailscale operator": "none; `atelier setup` makes tester the operator",
-		"rex":                "Rex 0.1.0, API revision 27; rex.service active; Tailscale Serve doesn't serve :7297; `atelier setup` sets it up",
+		"rex":                "Rex 0.1.0, API revision 27; rex.service active; Tailscale Serve's :7297 points at unix:/elsewhere.sock, not /run/user/1000/rex-serve.sock",
 	} {
 		if got := checks[name]; got.OK || got.Detail != want {
 			t.Errorf("%s = %+v, want a problem: %q", name, got, want)
@@ -344,64 +352,53 @@ func TestRunFindsWhatSetupWouldFix(t *testing.T) {
 	}
 }
 
-// TestRunNeedsTheServerRunning: an installed service that's stopped, or
-// whose serve.sock doesn't answer, is a problem.
+// TestRunNeedsTheServerRunning: an installed service that's stopped, whose
+// server.sock doesn't answer, or that doesn't listen on the tailnet while
+// the machine is on it, is a problem.
 func TestRunNeedsTheServerRunning(t *testing.T) {
-	f := newFixture(t)
-	f.runner.replies[showAtelier] = "LoadState=loaded\nActiveState=failed"
-	if got := byName(Run(context.Background(), f.cfg))["atelier service"]; got.OK || got.Detail != "atelier.service failed; Tailscale Serve :8443" {
-		t.Errorf("atelier service = %+v", got)
-	}
-
-	f = newFixture(t)
-	f.cfg.Service.Ping = func(_ context.Context, path string) error {
-		if path == f.cfg.Service.ServeSocket {
-			return errors.New("connection refused")
-		}
-		return nil
-	}
-	if got := byName(Run(context.Background(), f.cfg))["atelier service"]; got.OK || got.Detail != "atelier.service active; serve.sock doesn't answer; Tailscale Serve :8443" {
-		t.Errorf("atelier service = %+v", got)
+	for _, tt := range []struct {
+		name   string
+		state  string
+		status func(context.Context, string) (server.Status, error)
+		want   string
+	}{
+		{
+			name: "stopped", state: "failed",
+			status: listening("", "100.64.0.1:8443"),
+			want:   "atelier.service failed; listening on the tailnet at 100.64.0.1:8443",
+		},
+		{
+			name: "silent", state: "active",
+			status: func(context.Context, string) (server.Status, error) {
+				return server.Status{}, errors.New("connection refused")
+			},
+			want: "atelier.service active; server.sock doesn't answer; not listening on the tailnet: the server doesn't answer on server.sock, so it can't say",
+		},
+		{
+			name: "not on the tailnet", state: "active",
+			status: listening("listen tcp [fd7a:115c:a1e0::1]:8443: bind: address already in use", "100.64.0.1:8443"),
+			want:   "atelier.service active; not listening on the tailnet: listen tcp [fd7a:115c:a1e0::1]:8443: bind: address already in use",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.runner.replies[showAtelier] = "LoadState=loaded\nActiveState=" + tt.state
+			f.cfg.Service.ServerStatus = tt.status
+			if got := byName(Run(context.Background(), f.cfg))["atelier service"]; got.OK || got.Detail != tt.want {
+				t.Errorf("atelier service = %+v, want a problem: %q", got, tt.want)
+			}
+		})
 	}
 }
 
-// TestRunOnAHeadlessMac checks Rex's LaunchAgent and Serve's :7297.
-func TestRunOnAHeadlessMac(t *testing.T) {
-	home := t.TempDir()
-	runner := fakeRunner{replies: map[string]string{
-		"launchctl print gui/501/dev.atelier.server": "gui/501/dev.atelier.server = {\n\tstate = running\n\tpid = 42\n}",
-		"launchctl print gui/501/dev.atelier.rex":    "gui/501/dev.atelier.rex = {\n\tstate = running\n\tpid = 43\n}",
-	}}
-	serveSock := filepath.Join(home, "serve.sock")
-	runner.replies["tailscale serve status --json"] = `{"TCP":{"8443":{"HTTPS":true}},"Web":{"mac.tailnet.ts.net:8443":{"Handlers":{"/":{"Proxy":"unix:` + serveSock + `"}}}}}`
-	m, err := service.New(service.Config{
-		Platform: service.MacOS, Home: home, UID: 501, AppPath: filepath.Join(home, "Atelier.app"),
-		Socket: filepath.Join(home, "server.sock"), ServeSocket: serveSock,
-		Runner: runner, Ping: func(context.Context, string) error { return nil },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(t, m.UnitPath(), "<!-- Installed by `atelier server install`; `atelier server uninstall` removes it. -->\n")
-	cfg := Config{
-		Role: setup.Workstation, User: "tester", Home: home, Service: m,
-		Rex: func(context.Context) (rex.Version, error) {
-			return rex.Version{RexVersion: "0.1.0", APIRevision: 27}, nil
-		},
-		T3:      func(context.Context) (t3.Environment, error) { return t3.Environment{ServerVersion: "0.9.0"}, nil },
-		Tailnet: func(context.Context) (bool, error) { return true, nil },
-		Operator: func(context.Context) (string, error) {
-			t.Error("doctor asked a Mac for Tailscale's operator")
-			return "", nil
-		},
-	}
-
+// TestRunOnAMacRecordedAsAWorkstation: a Mac is a desktop, whatever role
+// mise records, so doctor asks it about no Rex service or operator.
+func TestRunOnAMacRecordedAsAWorkstation(t *testing.T) {
+	cfg, _ := desktop(t)
+	cfg.Role = setup.Workstation
+	cfg.T3 = func(context.Context) (t3.Environment, error) { return t3.Environment{}, t3.ErrNotInstalled }
 	checks := byName(Run(context.Background(), cfg))
-	want := "Rex 0.1.0, API revision 27; dev.atelier.rex running; Tailscale Serve doesn't serve :7297; `atelier setup` sets it up"
-	if got := checks["rex"]; got.OK || got.Detail != want {
-		t.Errorf("rex = %+v, want a problem: %q", got, want)
-	}
-	if got := checks["atelier service"]; !got.OK {
-		t.Errorf("atelier service = %+v", got)
+	if got := checks["rex"]; !got.OK || got.Detail != "installed, but no Rex server is running" {
+		t.Errorf("rex = %+v", got)
 	}
 }

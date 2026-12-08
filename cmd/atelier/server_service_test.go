@@ -13,14 +13,16 @@ import (
 	"testing"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/service"
 )
 
 // fakeRunner stands in for systemctl, launchctl, journalctl, tail and
-// tailscale: it records what it's asked to run, and fails the command lines
-// in fail.
+// tailscale: it records what it's asked to run, answers the command lines
+// in reply, and fails those in fail.
 type fakeRunner struct {
 	calls [][]string
+	reply map[string]string
 	fail  map[string]error
 }
 
@@ -30,7 +32,13 @@ func (f *fakeRunner) Output(_ context.Context, name string, args ...string) (str
 	if strings.Join(call, " ") == "launchctl print gui/501/dev.atelier.server" {
 		return "", errors.New("Could not find service")
 	}
-	return "", f.fail[strings.Join(call, " ")]
+	return f.reply[strings.Join(call, " ")], f.fail[strings.Join(call, " ")]
+}
+
+// oldServe is a Tailscale Serve config whose :8443 points at the serve.sock
+// next to cfg's server.sock, as earlier versions set it up.
+func oldServe(cfg service.Config) string {
+	return `{"TCP":{"8443":{"HTTPS":true}},"Web":{"host.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"unix:` + filepath.Join(filepath.Dir(cfg.Socket), "serve.sock") + `"}}}}}`
 }
 
 func (f *fakeRunner) Run(ctx context.Context, _, _ io.Writer, name string, args ...string) error {
@@ -42,17 +50,21 @@ func (f *fakeRunner) Run(ctx context.Context, _, _ io.Writer, name string, args 
 // home on platform.
 func fakeService(t *testing.T, platform service.Platform) (*fakeRunner, service.Config) {
 	t.Helper()
-	runner := &fakeRunner{fail: map[string]error{}}
+	runner := &fakeRunner{reply: map[string]string{}, fail: map[string]error{}}
 	home := t.TempDir()
 	cfg := service.Config{
-		Platform:    platform,
-		Home:        home,
-		UID:         501,
-		Binary:      "/usr/local/bin/atelier",
-		Socket:      filepath.Join(home, "sock", "server.sock"),
-		ServeSocket: filepath.Join(home, "sock", "serve.sock"),
-		Runner:      runner,
-		Ping:        func(context.Context, string) error { return nil },
+		Platform: platform,
+		Home:     home,
+		UID:      501,
+		Binary:   "/usr/local/bin/atelier",
+		Socket:   filepath.Join(home, "sock", "server.sock"),
+		Runner:   runner,
+		ServerStatus: func(_ context.Context, path string) (server.Status, error) {
+			return server.Status{Listeners: []server.ListenerInfo{
+				{Endpoint: "unix://" + path, Admission: server.PeerCredentials, Primary: true},
+				{Endpoint: "tailnet://:8443", Admission: server.TailscaleOwner, Addresses: []string{"100.64.0.1:8443"}},
+			}}, nil
+		},
 	}
 	saved := serviceConfig
 	t.Cleanup(func() { serviceConfig = saved })
@@ -64,18 +76,19 @@ func TestServerInstallJSON(t *testing.T) {
 	for _, platform := range []service.Platform{service.Linux, service.MacOS} {
 		t.Run(string(platform), func(t *testing.T) {
 			runner, cfg := fakeService(t, platform)
+			runner.reply["tailscale serve status --json"] = oldServe(cfg)
 			stdout, stderr, code := cli(t, "", "server", "install", "--json")
 			if code != 0 {
 				t.Fatalf("install exited %d\n%s", code, stderr)
 			}
 			var result service.InstallResult
 			oneLine(t, stdout, &result)
-			if result.Platform != platform || result.Serve == nil || result.Serve.Target != "unix:"+cfg.ServeSocket || result.Serve.HTTPSPort != "8443" {
+			if result.Platform != platform || result.Listen != "tailnet://:8443" || !result.ServeRemoved {
 				t.Errorf("result = %+v", result)
 			}
-			want := []string{"tailscale", "serve", "--bg", "--yes", "--https=8443", "unix:" + cfg.ServeSocket}
-			if last := runner.calls[len(runner.calls)-1]; !slices.Equal(last, want) {
-				t.Errorf("last call = %q, want %q", last, want)
+			want := []string{"tailscale", "serve", "--https=8443", "off"}
+			if !slices.ContainsFunc(runner.calls, func(call []string) bool { return slices.Equal(call, want) }) {
+				t.Errorf("calls = %q, want %q", runner.calls, want)
 			}
 		})
 	}
@@ -87,8 +100,8 @@ func TestServerInstallNoServe(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("install exited %d\n%s", code, stderr)
 	}
-	if !strings.Contains(stdout, "skipped (--no-serve)") {
-		t.Errorf("output doesn't say Tailscale was skipped:\n%s", stdout)
+	if !strings.Contains(stdout, "Serve left alone (--no-serve)") || !strings.Contains(stdout, "Listens    tailnet://:8443") {
+		t.Errorf("output doesn't say Tailscale was left alone:\n%s", stdout)
 	}
 	for _, call := range runner.calls {
 		if call[0] == "tailscale" {
@@ -99,7 +112,8 @@ func TestServerInstallNoServe(t *testing.T) {
 
 func TestServerInstallTailscaleOperator(t *testing.T) {
 	runner, cfg := fakeService(t, service.MacOS)
-	runner.fail["tailscale serve --bg --yes --https=8443 unix:"+cfg.ServeSocket] = errors.New("tailscale serve: Access denied: serve config denied")
+	runner.reply["tailscale serve status --json"] = oldServe(cfg)
+	runner.fail["tailscale serve --https=8443 off"] = errors.New("tailscale serve: Access denied: serve config denied")
 	_, stderr, code := cli(t, "", "server", "install", "--json")
 	if code != 5 {
 		t.Fatalf("exit %d, want 5\n%s", code, stderr)
@@ -140,7 +154,7 @@ func TestServerServiceCommandErrors(t *testing.T) {
 }
 
 func TestServerLifecycle(t *testing.T) {
-	runner, cfg := fakeService(t, service.Linux)
+	runner, _ := fakeService(t, service.Linux)
 	for _, args := range [][]string{
 		{"server", "install"},
 		{"server", "stop"},
@@ -161,7 +175,6 @@ func TestServerLifecycle(t *testing.T) {
 		"systemctl --user daemon-reload",
 		"systemctl --user enable atelier.service",
 		"systemctl --user restart atelier.service",
-		"tailscale serve --bg --yes --https=8443 unix:" + cfg.ServeSocket,
 		"systemctl --user stop atelier.service",
 		"systemctl --user start atelier.service",
 		"journalctl --user --unit atelier.service --no-pager --lines 5 --follow",
@@ -182,7 +195,7 @@ func TestServerStatus(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("status exited %d\n%s", code, stderr)
 			}
-			for _, want := range []string{"Service", "server.sock  answering", "serve.sock   answering", "Tailscale    not serving :8443"} {
+			for _, want := range []string{"Service", "server.sock  answering", "Tailnet      listening at 100.64.0.1:8443"} {
 				if !strings.Contains(stdout, want) {
 					t.Errorf("status lacks %q:\n%s", want, stdout)
 				}
@@ -192,7 +205,7 @@ func TestServerStatus(t *testing.T) {
 				t.Fatalf("status --json exited %d", code)
 			}
 			var s service.Status
-			if oneLine(t, stdout, &s); s.Platform != platform || !s.ServerSocket.Answering {
+			if oneLine(t, stdout, &s); s.Platform != platform || !s.ServerSocket.Answering || !slices.Equal(s.Tailnet.Addresses, []string{"100.64.0.1:8443"}) {
 				t.Errorf("status --json = %s", stdout)
 			}
 		})
@@ -237,7 +250,6 @@ func TestServerCommandsWithoutRuntimeDir(t *testing.T) {
 func TestServiceConfigWithoutRuntimeDir(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", "")
 	t.Setenv("ATELIER_SOCKET", "")
-	t.Setenv("ATELIER_SERVE_SOCKET", "")
 	cfg, err := defaultServiceConfig(false)
 	if err != nil {
 		t.Fatalf("defaultServiceConfig(false): %v", err)
@@ -255,8 +267,8 @@ func TestServiceConfigWithoutRuntimeDir(t *testing.T) {
 	}
 }
 
-// On a Mac whose Atelier.app carries the server's agent, install only puts
-// serve.sock on the tailnet, and says the app runs the server.
+// On a Mac whose Atelier.app carries the server's agent, install only turns
+// off an old Tailscale Serve :8443, and says the app runs the server.
 func TestServerInstallBesideApp(t *testing.T) {
 	runner, cfg := fakeService(t, service.MacOS)
 	cfg.AppPath = filepath.Join(t.TempDir(), "Atelier.app")
@@ -268,12 +280,13 @@ func TestServerInstallBesideApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	serviceConfig = func(bool) (service.Config, error) { return cfg, nil }
+	runner.reply["tailscale serve status --json"] = oldServe(cfg)
 
 	stdout, stderr, code := cli(t, "", "server", "install")
 	if code != 0 {
 		t.Fatalf("install exited %d\n%s", code, stderr)
 	}
-	for _, want := range []string{"Server     run by Atelier.app, " + agent, "Tailscale  https :8443 -> unix:" + cfg.ServeSocket} {
+	for _, want := range []string{"Server     run by Atelier.app, " + agent, "Listens    tailnet://:8443", "Tailscale  turned off Serve's :8443, which pointed at serve.sock"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("output lacks %q:\n%s", want, stdout)
 		}

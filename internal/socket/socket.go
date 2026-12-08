@@ -1,5 +1,7 @@
-// Package socket knows where the Atelier server's Unix sockets live. It
-// imports only rpc, so both the server and its clients can import it.
+// Package socket knows where the Atelier server listens: server.sock, its
+// Unix socket for local processes, and TailnetPort, the port it listens on
+// at the machine's tailnet addresses. It imports only rpc, so both the
+// server and its clients can import it.
 package socket
 
 import (
@@ -10,14 +12,13 @@ import (
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
-// Environment variables that move the sockets.
-const (
-	// Env overrides server.sock's path. serve.sock sits next to it unless
-	// ServeEnv says otherwise.
-	Env = "ATELIER_SOCKET"
-	// ServeEnv overrides serve.sock's path.
-	ServeEnv = "ATELIER_SERVE_SOCKET"
-)
+// Env overrides server.sock's path.
+const Env = "ATELIER_SOCKET"
+
+// TailnetPort is the port the server listens on at each of the machine's
+// tailnet addresses, in plain HTTP: WireGuard encrypts the tailnet's
+// traffic and authenticates its machines.
+const TailnetPort = "8443"
 
 // DefaultPath is server.sock's path: $ATELIER_SOCKET if set, otherwise
 // $XDG_RUNTIME_DIR/atelier/server.sock on Linux and
@@ -38,13 +39,4 @@ func DefaultPath() (string, error) {
 		return "", rpc.Errorf(rpc.CodeUnavailable, "XDG_RUNTIME_DIR isn't set, so the local server's socket can't be found; set XDG_RUNTIME_DIR, or %s to the socket's path", Env)
 	}
 	return filepath.Join(runtimeDir, "atelier", "server.sock"), nil
-}
-
-// DefaultServePath is serve.sock's path: $ATELIER_SERVE_SOCKET if set,
-// otherwise serve.sock next to server.sock at socketPath.
-func DefaultServePath(socketPath string) (string, error) {
-	if path := os.Getenv(ServeEnv); path != "" {
-		return filepath.Abs(path)
-	}
-	return filepath.Join(filepath.Dir(socketPath), "serve.sock"), nil
 }

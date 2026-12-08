@@ -18,8 +18,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/server"
 )
 
 // fakeRunner records the programs it's asked to run, and answers from
@@ -86,15 +86,14 @@ func testManager(t *testing.T, platform Platform) (*Manager, *fakeRunner) {
 		socketDir = filepath.Join(home, "run")
 	}
 	m, err := New(Config{
-		Platform:    platform,
-		Home:        home,
-		UID:         501,
-		Binary:      "/opt/atelier/bin/atelier",
-		Socket:      filepath.Join(socketDir, "server.sock"),
-		ServeSocket: filepath.Join(socketDir, "serve.sock"),
-		Runner:      runner,
-		Ping: func(context.Context, string) error {
-			return rpc.NewError(rpc.CodeUnavailable, "not running")
+		Platform: platform,
+		Home:     home,
+		UID:      501,
+		Binary:   "/opt/atelier/bin/atelier",
+		Socket:   filepath.Join(socketDir, "server.sock"),
+		Runner:   runner,
+		ServerStatus: func(context.Context, string) (server.Status, error) {
+			return server.Status{}, rpc.NewError(rpc.CodeUnavailable, "not running")
 		},
 	})
 	if err != nil {
@@ -106,17 +105,21 @@ func testManager(t *testing.T, platform Platform) (*Manager, *fakeRunner) {
 	return m, runner
 }
 
-var serveStatusCall = []string{"tailscale", "serve", "status", "--json"}
+var (
+	serveStatusCall = []string{"tailscale", "serve", "status", "--json"}
+	serveOffCall    = []string{"tailscale", "serve", "--https=8443", "off"}
+)
 
-func serveCall(m *Manager) []string {
-	return []string{"tailscale", "serve", "--bg", "--yes", "--https=8443", "unix:" + m.ServeSocket}
+// oldServe is the serve.sock an earlier server listened on beside m's
+// server.sock, as Tailscale Serve names it.
+func oldServe(m *Manager) string {
+	return "unix:" + filepath.Join(filepath.Dir(m.Socket), "serve.sock")
 }
 
 func TestRenderSystemdUnit(t *testing.T) {
 	m, _ := testManager(t, Linux)
 	m.Binary = "/usr/local/bin/atelier"
 	m.Socket = "/run/user/1000/atelier/server.sock"
-	m.ServeSocket = "/run/user/1000/atelier/serve.sock"
 	got, err := m.Render()
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +131,7 @@ func TestRenderSystemdUnit(t *testing.T) {
 		"\n" +
 		"[Service]\n" +
 		"Type=simple\n" +
-		"ExecStart=/usr/local/bin/atelier server run --socket /run/user/1000/atelier/server.sock --serve-socket /run/user/1000/atelier/serve.sock\n" +
+		"ExecStart=/usr/local/bin/atelier server run --socket /run/user/1000/atelier/server.sock\n" +
 		"Restart=on-failure\n" +
 		"RestartSec=2\n" +
 		"\n" +
@@ -143,12 +146,11 @@ func TestRenderSystemdUnitQuotesPaths(t *testing.T) {
 	m, _ := testManager(t, Linux)
 	m.Binary = `/home/me/My Tools/50%/$HOME/"at"\elier`
 	m.Socket = "/run/user/1000/a;b/server.sock"
-	m.ServeSocket = "/run/user/1000/plain/serve.sock"
 	got, err := m.Render()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `ExecStart="/home/me/My Tools/50%%/$$HOME/\"at\"\\elier" server run --socket "/run/user/1000/a;b/server.sock" --serve-socket /run/user/1000/plain/serve.sock`
+	want := `ExecStart="/home/me/My Tools/50%%/$$HOME/\"at\"\\elier" server run --socket "/run/user/1000/a;b/server.sock"`
 	if !strings.Contains(string(got), "\n"+want+"\n") {
 		t.Errorf("unit lacks\n%s\ngot:\n%s", want, got)
 	}
@@ -200,8 +202,7 @@ func TestRenderLaunchdPlist(t *testing.T) {
 	m, _ := testManager(t, MacOS)
 	m.Home = "/Users/A & B"
 	m.Binary = "/Users/A & B/bin/<atelier>"
-	m.Socket = "/Users/A & B/Library/Application Support/Atelier/server.sock"
-	m.ServeSocket = `/Users/A & B/Library/Application Support/Atelier/"serve".sock`
+	m.Socket = `/Users/A & B/Library/Application Support/Atelier/"server".sock`
 	got, err := m.Render()
 	if err != nil {
 		t.Fatal(err)
@@ -219,9 +220,7 @@ func TestRenderLaunchdPlist(t *testing.T) {
 		<string>server</string>
 		<string>run</string>
 		<string>--socket</string>
-		<string>/Users/A &amp; B/Library/Application Support/Atelier/server.sock</string>
-		<string>--serve-socket</string>
-		<string>/Users/A &amp; B/Library/Application Support/Atelier/&#34;serve&#34;.sock</string>
+		<string>/Users/A &amp; B/Library/Application Support/Atelier/&#34;server&#34;.sock</string>
 	</array>
 	<key>EnvironmentVariables</key>
 	<dict>
@@ -298,7 +297,7 @@ func TestUnitPath(t *testing.T) {
 }
 
 func TestNewRejectsUnsupportedPlatform(t *testing.T) {
-	_, err := New(Config{Platform: "windows", Home: "/h", Binary: "/b", Socket: "/s", ServeSocket: "/t", Runner: &fakeRunner{}})
+	_, err := New(Config{Platform: "windows", Home: "/h", Binary: "/b", Socket: "/s", Runner: &fakeRunner{}})
 	var rpcErr *rpc.Error
 	if !errors.As(err, &rpcErr) || rpcErr.Data.Code != rpc.CodeNotSupported {
 		t.Errorf("New(windows) = %v, want not_supported", err)
@@ -317,7 +316,6 @@ func TestInstall(t *testing.T) {
 				{"systemctl", "--user", "daemon-reload"},
 				{"systemctl", "--user", "enable", "atelier.service"},
 				{"systemctl", "--user", "restart", "atelier.service"},
-				serveCall(m),
 			}
 		}},
 		{MacOS, false, func(m *Manager) [][]string {
@@ -326,7 +324,6 @@ func TestInstall(t *testing.T) {
 				{"launchctl", "print", "gui/501/dev.atelier.server"},
 				{"launchctl", "enable", "gui/501/dev.atelier.server"},
 				{"launchctl", "bootstrap", "gui/501", m.UnitPath()},
-				serveCall(m),
 			}
 		}},
 		{MacOS, true, func(m *Manager) [][]string {
@@ -339,7 +336,6 @@ func TestInstall(t *testing.T) {
 				{"launchctl", "print", "gui/501/dev.atelier.server"},
 				{"launchctl", "enable", "gui/501/dev.atelier.server"},
 				{"launchctl", "bootstrap", "gui/501", m.UnitPath()},
-				serveCall(m),
 			}
 		}},
 	} {
@@ -365,8 +361,8 @@ func TestInstall(t *testing.T) {
 			if string(got) != string(want) {
 				t.Errorf("installed file differs from the rendered one:\n%s", got)
 			}
-			if result.Serve == nil || result.Serve.HTTPSPort != "8443" || result.Serve.Target != "unix:"+m.ServeSocket {
-				t.Errorf("result.Serve = %+v", result.Serve)
+			if result.Listen != "tailnet://:8443" || result.ServeRemoved {
+				t.Errorf("result = %+v, want it listening on tailnet://:8443 and nothing turned off", result)
 			}
 			if result.UnitPath != m.UnitPath() || result.Command[0] != m.Binary {
 				t.Errorf("result = %+v", result)
@@ -394,12 +390,55 @@ func TestInstallRefusesOtherServeMapping(t *testing.T) {
 	if _, err := os.Stat(m.UnitPath()); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("wrote the unit: %v", err)
 	}
+}
 
-	// Its own mapping is updated as usual.
-	runner.calls = nil
-	runner.reply(strings.Join(serveStatusCall, " "), serveStatus(tailscale.UnixTarget(m.ServeSocket)), nil)
-	if _, err := m.Install(context.Background(), true); err != nil {
-		t.Fatal(err)
+// TestInstallRemovesOldServe turns off a Tailscale Serve :8443 that still
+// points at serve.sock, before installing the service.
+func TestInstallRemovesOldServe(t *testing.T) {
+	for _, target := range []string{"", "unix:/elsewhere/atelier/serve.sock"} {
+		for _, platform := range []Platform{Linux, MacOS} {
+			t.Run(string(platform)+" "+target, func(t *testing.T) {
+				m, runner := testManager(t, platform)
+				if target == "" {
+					target = oldServe(m)
+				}
+				runner.reply(strings.Join(serveStatusCall, " "), serveStatus(target), nil)
+				result, err := m.Install(context.Background(), true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !result.ServeRemoved {
+					t.Errorf("result = %+v, want the old Serve mapping turned off", result)
+				}
+				if len(runner.calls) < 3 || !slices.Equal(runner.calls[0], serveStatusCall) || !slices.Equal(runner.calls[1], serveOffCall) {
+					t.Errorf("calls = %q, want Serve's :8443 turned off first", runner.calls)
+				}
+			})
+		}
+	}
+}
+
+// TestInstallOffTailscale notes when there's no Tailscale Serve to look at,
+// and installs all the same.
+func TestInstallOffTailscale(t *testing.T) {
+	for name, err := range map[string]error{
+		"not installed": fmt.Errorf("tailscale: %w", exec.ErrNotFound),
+		"not running":   errors.New("tailscale serve status --json: failed to connect to local tailscaled"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, runner := testManager(t, Linux)
+			runner.reply(strings.Join(serveStatusCall, " "), "", err)
+			result, err := m.Install(context.Background(), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.ServeRemoved || len(result.Notes) != 1 {
+				t.Errorf("result = %+v, want one note", result)
+			}
+			if _, err := os.Stat(m.UnitPath()); err != nil {
+				t.Errorf("the unit wasn't installed: %v", err)
+			}
+		})
 	}
 }
 
@@ -422,8 +461,8 @@ func TestInstallWithoutServe(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result.Serve != nil {
-				t.Errorf("result.Serve = %+v, want nil", result.Serve)
+			if result.ServeRemoved || len(result.Notes) != 0 {
+				t.Errorf("result = %+v, want Tailscale untouched", result)
 			}
 			for _, call := range runner.calls {
 				if call[0] == "tailscale" {
@@ -506,11 +545,6 @@ func TestInstallServeErrors(t *testing.T) {
 			code: rpc.CodeRefused,
 			want: "sudo tailscale set --operator=$USER",
 		},
-		"not installed": {
-			err:  fmt.Errorf("tailscale serve: %w", exec.ErrNotFound),
-			code: rpc.CodeUnavailable,
-			want: "--no-serve",
-		},
 		"not running": {
 			err:  errors.New("tailscale serve: failed to connect to local tailscaled"),
 			code: rpc.CodeUnavailable,
@@ -520,7 +554,8 @@ func TestInstallServeErrors(t *testing.T) {
 		for _, platform := range []Platform{Linux, MacOS} {
 			t.Run(name+" "+string(platform), func(t *testing.T) {
 				m, runner := testManager(t, platform)
-				runner.reply(strings.Join(serveCall(m), " "), "", tc.err)
+				runner.reply(strings.Join(serveStatusCall, " "), serveStatus(oldServe(m)), nil)
+				runner.reply(strings.Join(serveOffCall, " "), "", tc.err)
 				_, err := m.Install(context.Background(), true)
 				rpcErr := assertCode(t, err, tc.code)
 				if !strings.Contains(rpcErr.Message, tc.want) || !strings.Contains(rpcErr.Message, "atelier server install") {
@@ -528,8 +563,11 @@ func TestInstallServeErrors(t *testing.T) {
 				}
 				// A refusal offers both fixes: the operator, or the exact
 				// command to run as root.
-				if tc.code == rpc.CodeRefused && (!strings.Contains(rpcErr.Message, "sudo tailscale set --operator=$USER") || !strings.Contains(rpcErr.Message, "`sudo "+ShellJoin(serveCall(m))+"`")) {
+				if tc.code == rpc.CodeRefused && (!strings.Contains(rpcErr.Message, "sudo tailscale set --operator=$USER") || !strings.Contains(rpcErr.Message, "`sudo "+ShellJoin(serveOffCall)+"`")) {
 					t.Errorf("message %q doesn't offer both fixes", rpcErr.Message)
+				}
+				if _, err := os.Stat(m.UnitPath()); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("installed the service anyway: %v", err)
 				}
 			})
 		}
@@ -565,7 +603,7 @@ func TestUninstall(t *testing.T) {
 				t.Fatal(err)
 			}
 			runner.calls = nil
-			runner.reply("tailscale serve status --json", serveStatus("unix:"+m.ServeSocket), nil)
+			runner.reply("tailscale serve status --json", serveStatus(oldServe(m)), nil)
 			if platform == MacOS {
 				runner.reply("launchctl print gui/501/dev.atelier.server", "state = running", nil)
 			}
@@ -639,7 +677,7 @@ func TestUninstallRemovesServiceDespiteTailscaleFailure(t *testing.T) {
 	if _, err := m.Install(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
-	runner.reply("tailscale serve status --json", serveStatus("unix:"+m.ServeSocket), nil)
+	runner.reply("tailscale serve status --json", serveStatus(oldServe(m)), nil)
 	runner.reply("tailscale serve --https=8443 off", "", errors.New("tailscale serve --https=8443 off: Access denied: serve config denied"))
 	result, err := m.Uninstall(context.Background(), true)
 	rpcErr := assertCode(t, err, rpc.CodeRefused)
@@ -734,50 +772,100 @@ func TestStatusLinux(t *testing.T) {
 	}
 	runner.reply("systemctl --user show --timestamp=utc atelier.service --property=LoadState,ActiveState,SubState,UnitFileState,MainPID,ActiveEnterTimestamp",
 		"LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nMainPID=4242\nActiveEnterTimestamp=Sun 2026-11-29 06:55:24 UTC", nil)
-	runner.reply("tailscale serve status --json", serveStatus("unix:"+m.ServeSocket), nil)
-	m.Ping = func(_ context.Context, path string) error {
-		if path == m.ServeSocket {
-			return rpc.NewError(rpc.CodeRefused, "serve.sock only admits requests Tailscale Serve proxies from a tailnet user")
+	runner.reply("tailscale status --json", `{"BackendState": "Running"}`, nil)
+	runner.calls = nil
+	m.ServerStatus = func(_ context.Context, path string) (server.Status, error) {
+		if path != m.Socket {
+			t.Errorf("asked %s, not server.sock", path)
 		}
-		return nil
+		return server.Status{Listeners: []server.ListenerInfo{
+			{Endpoint: "unix://" + m.Socket, Admission: server.PeerCredentials, Primary: true},
+			{Endpoint: "tailnet://:8443", Admission: server.TailscaleOwner, Addresses: []string{"100.64.0.1:8443", "[fd7a:115c:a1e0::1]:8443"}},
+		}}, nil
 	}
 	got, err := m.Status(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := Status{
-		Platform:       Linux,
-		Manager:        "systemd",
-		Unit:           "atelier.service",
-		UnitPath:       m.UnitPath(),
-		Installed:      true,
-		State:          "active",
-		Detail:         "running, enabled",
-		ServerSocket:   SocketStatus{Path: m.Socket, Answering: true},
-		ServeSocket:    SocketStatus{Path: m.ServeSocket, Answering: true},
-		TailscaleServe: ServeStatus{HTTPSPort: "8443", Target: "unix:" + m.ServeSocket, Configured: true},
+		Platform:     Linux,
+		Manager:      "systemd",
+		Unit:         "atelier.service",
+		UnitPath:     m.UnitPath(),
+		Installed:    true,
+		State:        "active",
+		Detail:       "running, enabled",
+		ServerSocket: SocketStatus{Path: m.Socket, Answering: true},
+		Tailnet:      TailnetStatus{OnTailnet: true, Endpoint: "tailnet://:8443", Listening: true, Addresses: []string{"100.64.0.1:8443", "[fd7a:115c:a1e0::1]:8443"}},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("status (-want +got):\n%s", diff)
 	}
+	for _, call := range runner.calls {
+		if slices.Equal(call, serveStatusCall) {
+			t.Error("status read Tailscale Serve's config")
+		}
+	}
+}
+
+// TestStatusTailnet reports the tailnet listener as the server describes
+// it.
+func TestStatusTailnet(t *testing.T) {
+	for name, tc := range map[string]struct {
+		listener *server.ListenerInfo
+		want     TailnetStatus
+	}{
+		"listening": {
+			&server.ListenerInfo{Endpoint: "tailnet://:8443", Admission: server.TailscaleOwner, Addresses: []string{"100.64.0.1:8443"}},
+			TailnetStatus{Endpoint: "tailnet://:8443", Listening: true, Addresses: []string{"100.64.0.1:8443"}},
+		},
+		"partly": {
+			&server.ListenerInfo{Endpoint: "tailnet://:8443", Admission: server.TailscaleOwner, Addresses: []string{"100.64.0.1:8443"}, Problem: "listen tcp [fd7a:115c:a1e0::1]:8443: bind: address already in use"},
+			TailnetStatus{Endpoint: "tailnet://:8443", Addresses: []string{"100.64.0.1:8443"}, Problem: "listen tcp [fd7a:115c:a1e0::1]:8443: bind: address already in use"},
+		},
+		"off the tailnet": {
+			&server.ListenerInfo{Endpoint: "tailnet://:8443", Admission: server.TailscaleOwner, Problem: "this machine isn't on the tailnet: tailscale isn't installed"},
+			TailnetStatus{Endpoint: "tailnet://:8443", Problem: "this machine isn't on the tailnet: tailscale isn't installed"},
+		},
+		"an older server": {
+			nil,
+			TailnetStatus{Endpoint: "tailnet://:8443", Problem: "the server lists no tailnet listener; is it an older atelier?"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, _ := testManager(t, MacOS)
+			m.ServerStatus = func(context.Context, string) (server.Status, error) {
+				st := server.Status{Listeners: []server.ListenerInfo{{Endpoint: "unix://" + m.Socket, Admission: server.PeerCredentials, Primary: true}}}
+				if tc.listener != nil {
+					st.Listeners = append(st.Listeners, *tc.listener)
+				}
+				return st, nil
+			}
+			got, err := m.Status(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tc.want, got.Tailnet); diff != "" {
+				t.Errorf("tailnet (-want +got):\n%s", diff)
+			}
+		})
+	}
 }
 
 func TestStatusMacOSStopped(t *testing.T) {
-	m, runner := testManager(t, MacOS)
-	runner.reply("tailscale serve status --json", "{}", nil)
+	m, _ := testManager(t, MacOS)
 	got, err := m.Status(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := Status{
-		Platform:       MacOS,
-		Manager:        "launchd",
-		Unit:           "dev.atelier.server",
-		UnitPath:       m.UnitPath(),
-		State:          "not_loaded",
-		ServerSocket:   SocketStatus{Path: m.Socket, Error: "unavailable: not running"},
-		ServeSocket:    SocketStatus{Path: m.ServeSocket, Error: "unavailable: not running"},
-		TailscaleServe: ServeStatus{HTTPSPort: "8443"},
+		Platform:     MacOS,
+		Manager:      "launchd",
+		Unit:         "dev.atelier.server",
+		UnitPath:     m.UnitPath(),
+		State:        "not_loaded",
+		ServerSocket: SocketStatus{Path: m.Socket, Error: "unavailable: not running"},
+		Tailnet:      TailnetStatus{Endpoint: "tailnet://:8443", Problem: "the server doesn't answer on server.sock, so it can't say"},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("status (-want +got):\n%s", diff)
@@ -787,7 +875,7 @@ func TestStatusMacOSStopped(t *testing.T) {
 func TestStatusMacOSRunning(t *testing.T) {
 	m, runner := testManager(t, MacOS)
 	runner.reply(printCall, launchctlPrint, nil)
-	runner.reply("tailscale serve status --json", "", errors.New("tailscale serve status --json: failed to connect to local tailscaled"))
+	runner.reply("tailscale status --json", "", errors.New("tailscale status --json: failed to connect to local tailscaled"))
 	got, err := m.Status(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -795,8 +883,8 @@ func TestStatusMacOSRunning(t *testing.T) {
 	if got.State != "running" || got.Detail != "pid 4242" {
 		t.Errorf("state = %q (%q), want running (pid 4242)", got.State, got.Detail)
 	}
-	if got.TailscaleServe.Error == "" || got.TailscaleServe.Configured {
-		t.Errorf("tailscale_serve = %+v, want an error", got.TailscaleServe)
+	if got.Tailnet.OnTailnet {
+		t.Errorf("tailnet = %+v, want it off the tailnet", got.Tailnet)
 	}
 }
 
@@ -906,7 +994,7 @@ func TestInstallLaunchdNeverUnloads(t *testing.T) {
 		t.Errorf("message = %q", rpcErr.Message)
 	}
 	for _, call := range runner.calls {
-		if call[1] == "bootstrap" || slices.Equal(call, serveCall(m)) {
+		if call[1] == "bootstrap" {
 			t.Errorf("ran %q though the old service never unloaded", call)
 		}
 	}
@@ -960,7 +1048,7 @@ func TestUninstallJoinsErrors(t *testing.T) {
 	if _, err := m.Install(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
-	runner.reply("tailscale serve status --json", serveStatus("unix:"+m.ServeSocket), nil)
+	runner.reply("tailscale serve status --json", serveStatus(oldServe(m)), nil)
 	runner.reply("tailscale serve --https=8443 off", "", errors.New("tailscale serve --https=8443 off: Access denied: serve config denied"))
 	runner.reply("systemctl --user disable --now atelier.service", "", errors.New("systemctl --user disable --now atelier.service: Failed to connect to bus"))
 	result, err := m.Uninstall(context.Background(), true)
@@ -988,7 +1076,7 @@ func TestUninstallNoServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner.calls = nil
-	m.Socket, m.ServeSocket = "", ""
+	m.Socket = ""
 	result, err := m.Uninstall(context.Background(), false)
 	if err != nil {
 		t.Fatal(err)
@@ -1009,7 +1097,7 @@ func TestUninstallTailscaleDown(t *testing.T) {
 			r.reply("tailscale serve status --json", "", errors.New("tailscale serve status --json: failed to connect to local tailscaled; it doesn't appear to be running (sudo systemctl start tailscaled ?)"))
 		},
 		"logged out": func(m *Manager, r *fakeRunner) {
-			r.reply("tailscale serve status --json", serveStatus("unix:"+m.ServeSocket), nil)
+			r.reply("tailscale serve status --json", serveStatus(oldServe(m)), nil)
 			r.reply("tailscale serve --https=8443 off", "", errors.New("tailscale serve --https=8443 off: Logged out."))
 		},
 	} {
@@ -1030,19 +1118,17 @@ func TestUninstallTailscaleDown(t *testing.T) {
 	}
 }
 
-func TestStatusRefusalAnswersOnlyOnServeSock(t *testing.T) {
-	m, runner := testManager(t, Linux)
-	runner.reply("tailscale serve status --json", "{}", nil)
-	m.Ping = func(context.Context, string) error { return rpc.NewError(rpc.CodeRefused, "no") }
+func TestStatusRefusedOnServerSock(t *testing.T) {
+	m, _ := testManager(t, Linux)
+	m.ServerStatus = func(context.Context, string) (server.Status, error) {
+		return server.Status{}, rpc.NewError(rpc.CodeRefused, "no")
+	}
 	s, err := m.Status(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if s.ServerSocket.Answering || s.ServerSocket.Error != "refused: no" {
 		t.Errorf("server.sock = %+v, want not answering", s.ServerSocket)
-	}
-	if !s.ServeSocket.Answering {
-		t.Errorf("serve.sock = %+v, want answering", s.ServeSocket)
 	}
 }
 
@@ -1265,69 +1351,15 @@ func TestInstallRex(t *testing.T) {
 	}
 }
 
-// TestInstallRexOnMacOS writes Rex's LaunchAgent on a headless Mac, and
-// loads it; again, it only makes sure launchd runs it.
+// TestInstallRexOnMacOS refuses: a Mac's Rex.app runs its own server.
 func TestInstallRexOnMacOS(t *testing.T) {
 	m, runner := testManager(t, MacOS)
-	const print = "launchctl print gui/501/dev.atelier.rex"
-	runner.reply(print, "", errors.New(`Could not find service "dev.atelier.rex" in domain for user gui: 501`))
-	plist := filepath.Join(m.Home, "Library", "LaunchAgents", "dev.atelier.rex.plist")
-	if m.RexUnitPath() != plist || m.RexUnit() != "dev.atelier.rex" {
-		t.Fatalf("RexUnitPath() = %q, RexUnit() = %q", m.RexUnitPath(), m.RexUnit())
-	}
-	socket := filepath.Join(m.Home, ".local", "state", "atelier", "rex-serve.sock")
-	if got := m.RexServeSocket(); got != socket {
-		t.Errorf("RexServeSocket() = %q, want %q", got, socket)
-	}
-
-	changed, err := m.InstallRex(context.Background())
-	if err != nil || !changed {
-		t.Fatalf("InstallRex() = %v, %v, want a change", changed, err)
-	}
-	data, err := os.ReadFile(plist)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		"<!-- Installed by `atelier setup`",
-		"<string>dev.atelier.rex</string>",
-		"<string>" + filepath.Join(m.Home, ".local", "share", "mise", "installs", "http-rex", "latest", "rex") + "</string>\n\t\t<string>server</string>\n\t\t<string>run</string>\n\t\t<string>--extra-listen</string>\n\t\t<string>tailnet-serve://" + socket + "</string>\n\t</array>",
-		"<string>" + filepath.Join(m.Home, "Library", "Logs", "Atelier", "rex.log") + "</string>",
-	} {
-		if !strings.Contains(string(data), want) {
-			t.Errorf("the plist doesn't hold %q:\n%s", want, data)
-		}
-	}
-	if !strings.Contains(string(data), "<string>"+launchdPath(m.Home)+"</string>") {
-		t.Errorf("the plist doesn't set the fixed PATH:\n%s", data)
-	}
-	// Rex makes its socket, in a directory that's there.
-	if info, err := os.Stat(filepath.Dir(socket)); err != nil || !info.IsDir() {
-		t.Errorf("the socket's directory: %v", err)
-	}
-	want := [][]string{
-		{"launchctl", "print", "gui/501/dev.atelier.rex"},
-		{"launchctl", "enable", "gui/501/dev.atelier.rex"},
-		{"launchctl", "bootstrap", "gui/501", plist},
-	}
-	if diff := cmp.Diff(want, runner.calls); diff != "" {
-		t.Errorf("calls (-want +got):\n%s", diff)
-	}
-
-	// Again, with the agent loaded: enabled, in case it was disabled, and
-	// kickstarted without -k, which starts it only if it isn't running.
 	runner.calls = nil
-	runner.reply(print, "gui/501/dev.atelier.rex = {\n\tstate = running\n}", nil)
-	if changed, err := m.InstallRex(context.Background()); err != nil || changed {
-		t.Fatalf("InstallRex() again = %v, %v, want no change", changed, err)
+	if _, err := m.InstallRex(context.Background()); rpc.AsError(err).Data.Code != rpc.CodeNotSupported {
+		t.Errorf("InstallRex() = %v, want not_supported", err)
 	}
-	want = [][]string{
-		{"launchctl", "enable", "gui/501/dev.atelier.rex"},
-		{"launchctl", "print", "gui/501/dev.atelier.rex"},
-		{"launchctl", "kickstart", "gui/501/dev.atelier.rex"},
-	}
-	if diff := cmp.Diff(want, runner.calls); diff != "" {
-		t.Errorf("calls again (-want +got):\n%s", diff)
+	if len(runner.calls) != 0 {
+		t.Errorf("ran %q", runner.calls)
 	}
 }
 
@@ -1389,7 +1421,7 @@ func TestServeStatus(t *testing.T) {
 	if s := m.ServeStatus(context.Background(), "7297", "/elsewhere.sock"); s.Configured || s.Target == "" {
 		t.Errorf("ServeStatus(7297) of another socket = %+v", s)
 	}
-	if s := m.ServeStatus(context.Background(), "8443", m.ServeSocket); s.Configured || s.Target != "" || s.HTTPSPort != "8443" {
+	if s := m.ServeStatus(context.Background(), "8443", "/s/serve.sock"); s.Configured || s.Target != "" || s.HTTPSPort != "8443" {
 		t.Errorf("ServeStatus(8443) = %+v, want nothing", s)
 	}
 }
@@ -1418,5 +1450,50 @@ func TestEnsureServe(t *testing.T) {
 	}
 	if len(sudo) != 1 {
 		t.Errorf("ran as root %q", sudo)
+	}
+}
+
+// TestRemoveOldServe turns off Tailscale Serve's :8443 only when it points
+// at a serve.sock, as root with SudoServe.
+func TestRemoveOldServe(t *testing.T) {
+	for name, tc := range map[string]struct {
+		target  string
+		removed bool
+		code    rpc.ErrorCode
+	}{
+		"nothing served":  {"", false, ""},
+		"the old socket":  {"unix:/run/user/501/atelier/serve.sock", true, ""},
+		"a moved socket":  {"unix:/tmp/elsewhere/serve.sock", true, ""},
+		"another socket":  {"unix:/run/user/501/other.sock", false, rpc.CodeRefused},
+		"another backend": {"http://127.0.0.1:9000", false, rpc.CodeRefused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, runner := testManager(t, Linux)
+			var sudo [][]string
+			m.SudoServe = func(_ context.Context, args ...string) error {
+				sudo = append(sudo, args)
+				return nil
+			}
+			if tc.target != "" {
+				runner.reply(strings.Join(serveStatusCall, " "), serveStatus(tc.target), nil)
+			}
+			removed, note, err := m.RemoveOldServe(context.Background())
+			if removed != tc.removed || note != "" {
+				t.Errorf("RemoveOldServe() = %v, %q, %v; want %v", removed, note, err, tc.removed)
+			}
+			if tc.code == "" && err != nil || tc.code != "" && rpc.AsError(err).Data.Code != tc.code {
+				t.Errorf("err = %v, want %q", err, tc.code)
+			}
+			if tc.code != "" && !strings.Contains(err.Error(), "atelier setup") {
+				t.Errorf("err = %v, doesn't say to run setup again", err)
+			}
+			var want [][]string
+			if tc.removed {
+				want = [][]string{{"tailscale", "serve", "--https=8443", "off"}}
+			}
+			if diff := cmp.Diff(want, sudo); diff != "" {
+				t.Errorf("as root (-want +got):\n%s", diff)
+			}
+		})
 	}
 }

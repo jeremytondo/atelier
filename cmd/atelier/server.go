@@ -54,16 +54,25 @@ func newServerRunCmd() *cobra.Command {
 	var socketPath, serveSocket string
 	var followFleet, toLog bool
 	cmd := &cobra.Command{
-		Use:   "run [--socket PATH] [--serve-socket PATH] [--fleet=false] [--log]",
+		Use:   "run [--socket PATH] [--fleet=false] [--log]",
 		Short: "Run the server in the foreground until interrupted",
-		Long: `Serves the API on two Unix sockets that never share a trust boundary:
+		Long: `Serves the API on two listeners that never share a trust boundary:
 
-  server.sock  for local processes running as this user
-  serve.sock   for Tailscale Serve, admitting only this machine's tailnet owner
+  server.sock     a Unix socket for local processes running as this user
+  tailnet://:8443 plain HTTP at this machine's tailnet addresses, admitting
+                  only the tailnet owner's other machines
 
 server.sock defaults to $XDG_RUNTIME_DIR/atelier/server.sock on Linux and
 ~/Library/Application Support/Atelier/server.sock on macOS, or $ATELIER_SOCKET.
-serve.sock sits next to it, unless $ATELIER_SERVE_SOCKET says otherwise.
+
+The tailnet listener binds :8443 at each of this machine's Tailscale
+addresses, never at a wildcard, and follows them: it binds once Tailscale
+comes up, and moves when the addresses change. WireGuard encrypts the
+traffic, so it's plain HTTP. Each connection's caller is found with
+tailscale whois, and admitted only when it's another machine of the
+tailnet's owner: this machine itself, tagged machines, machines shared in,
+and other users' machines are refused. No request header is trusted. It
+needs no Tailscale Serve, and a Serve mapping of :8443 hides it.
 
 It also follows the tailnet's other Atelier servers for fleet.*: the online
 Linux and macOS machines this machine's tailnet owner owns, found with
@@ -74,7 +83,7 @@ tailscale status every 30 seconds. --fleet=false turns that off.
 LaunchAgent runs it so, since a plist inside an app can't name the home
 directory. When the log can't be opened, it says so and keeps to stderr.
 
-SIGINT or SIGTERM shuts the server down and removes its sockets.`,
+SIGINT or SIGTERM shuts the server down and removes server.sock.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var err error
@@ -86,22 +95,16 @@ SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 					return err
 				}
 			}
-			if serveSocket == "" {
-				if serveSocket, err = socket.DefaultServePath(socketPath); err != nil {
-					return err
-				}
-			}
 			hostID, err := host.DefaultIDPath()
 			if err != nil {
 				return err
 			}
 			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
 			srv, err := server.New(server.Config{
-				SocketPath:      socketPath,
-				ServeSocketPath: serveSocket,
-				HostIDPath:      hostID,
-				Probes:          host.DefaultProbes(),
-				Logger:          logger,
+				SocketPath: socketPath,
+				HostIDPath: hostID,
+				Probes:     host.DefaultProbes(),
+				Logger:     logger,
 			})
 			if err != nil {
 				return err
@@ -120,7 +123,10 @@ SIGINT or SIGTERM shuts the server down and removes its sockets.`,
 		},
 	}
 	cmd.Flags().StringVar(&socketPath, "socket", "", "server.sock's `path`")
-	cmd.Flags().StringVar(&serveSocket, "serve-socket", "", "serve.sock's `path`")
+	// Services installed before the tailnet listener pass --serve-socket;
+	// it's ignored, so they still start until setup rewrites them.
+	cmd.Flags().StringVar(&serveSocket, "serve-socket", "", "ignored: the server listens on the tailnet itself")
+	_ = cmd.Flags().MarkHidden("serve-socket")
 	cmd.Flags().BoolVar(&followFleet, "fleet", true, "follow the tailnet's other Atelier servers for fleet.*")
 	cmd.Flags().BoolVar(&toLog, "log", false, "append the server's output to the service's log rather than stderr")
 	return cmd

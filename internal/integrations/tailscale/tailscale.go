@@ -35,6 +35,9 @@ type Status struct {
 
 // Node is a machine on the tailnet.
 type Node struct {
+	// ID is the node's stable ID, which `tailscale whois --json` calls
+	// StableID.
+	ID       string
 	HostName string
 	// DNSName is the node's MagicDNS name, with a trailing dot.
 	DNSName string
