@@ -191,7 +191,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			if connCtx.Err() != nil {
 				return
 			}
-			s.log.Warn("dropped a WebSocket client that fell behind on events", "listener", call.Listener.Path)
+			s.log.Warn("dropped a WebSocket client that fell behind on events", "listener", call.Listener.Endpoint())
 			cancelCalls()
 			closeWithin(conn, hj.conn, websocket.StatusPolicyViolation, slowConsumerReason)
 			cancelConn()

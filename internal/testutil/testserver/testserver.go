@@ -82,8 +82,10 @@ func StartWith(t testing.TB, opts Options) *Server {
 		TailnetAddrs: func(context.Context) ([]netip.Addr, error) {
 			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 		},
-		WhoIs:      whois,
-		HostIDPath: filepath.Join(dir, "host_id"),
+		// Its callers come from 127.0.0.1 too, as if from other machines.
+		LoopbackPeers: true,
+		WhoIs:         whois,
+		HostIDPath:    filepath.Join(dir, "host_id"),
 		Probes: host.Probes{
 			Hostname:  func() (string, error) { return hostname, nil },
 			VM:        func(context.Context) bool { return false },
@@ -100,34 +102,28 @@ func StartWith(t testing.TB, opts Options) *Server {
 	}
 	ts.Server = s
 	t.Cleanup(func() { ts.Stop(t) })
-	ts.Tailnet = waitTailnet(t, s)
+	ts.Tailnet = tailnetAddr(t, s)
 	return ts
 }
 
-// waitTailnet waits for the tailnet listener to be bound, and returns its
-// address.
-func waitTailnet(t testing.TB, s *server.Server) string {
+// tailnetAddr is where Start bound the tailnet listener.
+func tailnetAddr(t testing.TB, s *server.Server) string {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		raw, err := s.Registry().Call(context.Background(), "server.status", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var st server.Status
-		if err := json.Unmarshal(raw, &st); err != nil {
-			t.Fatal(err)
-		}
-		for _, l := range st.Listeners {
-			if l.Admission == server.TailscaleOwner && len(l.Addresses) > 0 {
-				return l.Addresses[0]
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the tailnet listener wasn't bound")
-		}
-		time.Sleep(5 * time.Millisecond)
+	raw, err := s.Registry().Call(context.Background(), "server.status", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
+	var st server.Status
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range st.Listeners {
+		if l.Admission == server.TailscaleOwner && len(l.Addresses) > 0 {
+			return l.Addresses[0]
+		}
+	}
+	t.Fatal("the tailnet listener isn't bound")
+	return ""
 }
 
 // Stop shuts the server down. Stopping it again does nothing.

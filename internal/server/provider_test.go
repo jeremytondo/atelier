@@ -159,7 +159,7 @@ func asyncCall(c *client, method, params string, header http.Header) <-chan rpc.
 			out <- rpc.Response{Error: rpc.NewError(rpc.CodeInternal, "test client: "+err.Error())}
 		}
 		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, method, params)
-		req, err := http.NewRequest(http.MethodPost, "http://atelier/rpc", strings.NewReader(body))
+		req, err := http.NewRequest(http.MethodPost, "http://"+c.host()+"/rpc", strings.NewReader(body))
 		if err != nil {
 			fail(err)
 			return

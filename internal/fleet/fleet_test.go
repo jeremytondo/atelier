@@ -44,7 +44,7 @@ func tailnet(context.Context) (tailscale.Status, error) {
 // from owner's other machine, ws1.
 func fromWS1(context.Context, netip.Addr) (tailscale.WhoIs, error) {
 	return tailscale.WhoIs{
-		Node:        &tailscale.WhoIsNode{StableID: "nWS1", Name: "ws1.example.ts.net.", User: 1, Addresses: []string{"100.64.0.2/32"}},
+		Node:        &tailscale.WhoIsNode{StableID: "nWS1", Name: "ws1.example.ts.net.", User: 1},
 		UserProfile: &tailscale.UserProfile{ID: 1, LoginName: owner},
 	}, nil
 }

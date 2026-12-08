@@ -51,7 +51,7 @@ func fakeProbes() host.Probes {
 // of user, mac.
 func peer(user int64, login string) tailscale.WhoIs {
 	return tailscale.WhoIs{
-		Node:        &tailscale.WhoIsNode{StableID: "nMAC", Name: "mac.example.ts.net.", User: user, Addresses: []string{"100.64.0.2/32", "fd7a:115c:a1e0::2/128"}},
+		Node:        &tailscale.WhoIsNode{StableID: "nMAC", Name: "mac.example.ts.net.", User: user},
 		UserProfile: &tailscale.UserProfile{ID: user, LoginName: login, DisplayName: "Me"},
 	}
 }
@@ -69,18 +69,21 @@ type testServer struct {
 
 // newTestServer configures a server on a temporary socket, and the tailnet
 // listener on 127.0.0.1, as if it were the machine's tailnet address, with
-// fake probes, letting configure adjust it before it starts.
+// fake probes, letting configure adjust it before it starts. Its tailnet
+// callers come from 127.0.0.1 too, which LoopbackPeers lets pass for
+// another machine.
 func newTestServer(t *testing.T, configure func(*Config, *Server)) *testServer {
 	t.Helper()
 	dir := testutil.SocketDir(t)
 	ts := &testServer{dir: dir}
 	ts.who.Store(new(peer(1, owner)))
 	cfg := Config{
-		SocketPath:   filepath.Join(dir, "run", "server.sock"),
-		TailnetPort:  "0",
-		HostIDPath:   filepath.Join(dir, "state", "host_id"),
-		Probes:       fakeProbes(),
-		TailnetAddrs: loopbackTailnet,
+		SocketPath:    filepath.Join(dir, "run", "server.sock"),
+		TailnetPort:   "0",
+		HostIDPath:    filepath.Join(dir, "state", "host_id"),
+		Probes:        fakeProbes(),
+		TailnetAddrs:  loopbackTailnet,
+		LoopbackPeers: true,
 		WhoIs: func(context.Context, netip.Addr) (tailscale.WhoIs, error) {
 			return *ts.who.Load(), nil
 		},
@@ -106,7 +109,7 @@ func newTestServer(t *testing.T, configure func(*Config, *Server)) *testServer {
 		}
 	})
 	ts.Server, ts.socket = s, newClient("unix", cfg.SocketPath)
-	if addrs := waitTailnet(t, s, func(addrs []string, problem string) bool { return problem != "not bound yet" }); len(addrs) > 0 {
+	if addrs, _, _ := s.tailnetState(); len(addrs) > 0 {
 		ts.serve = newClient("tcp", addrs[0])
 	}
 	return ts
@@ -118,14 +121,14 @@ func loopbackTailnet(context.Context) ([]netip.Addr, error) {
 }
 
 // waitTailnet waits a few seconds for the tailnet listener's addresses, and
-// why it isn't bound at more, to be as done says, and returns its
-// addresses.
-func waitTailnet(t *testing.T, s *Server, done func(addrs []string, problem string) bool) []string {
+// why it isn't bound at more or can't tell, to be as done says, and returns
+// its addresses.
+func waitTailnet(t *testing.T, s *Server, done func(addrs []string, problem, warning string) bool) []string {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		addrs, problem := s.tailnetState()
-		if done(addrs, problem) || time.Now().After(deadline) {
+		addrs, problem, warning := s.tailnetState()
+		if done(addrs, problem, warning) || time.Now().After(deadline) {
 			return addrs
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -133,8 +136,8 @@ func waitTailnet(t *testing.T, s *Server, done func(addrs []string, problem stri
 }
 
 // bound is how many addresses waitTailnet waits for.
-func bound(n int) func([]string, string) bool {
-	return func(addrs []string, _ string) bool { return len(addrs) == n }
+func bound(n int) func([]string, string, string) bool {
+	return func(addrs []string, _, _ string) bool { return len(addrs) == n }
 }
 
 // client talks HTTP to the server over a Unix socket, or TCP to the
@@ -142,7 +145,17 @@ func bound(n int) func([]string, string) bool {
 // each is identified anew.
 type client struct {
 	addr string
+	tcp  bool
 	http *http.Client
+}
+
+// host is what the client's requests name as their Host: the tailnet
+// listener's address, or anything over server.sock.
+func (c *client) host() string {
+	if c.tcp {
+		return c.addr
+	}
+	return "atelier"
 }
 
 func newClient(network, addr string) *client {
@@ -152,7 +165,7 @@ func newClient(network, addr string) *client {
 		},
 		DisableKeepAlives: network == "tcp",
 	}
-	return &client{addr: addr, http: &http.Client{Transport: transport}}
+	return &client{addr: addr, tcp: network == "tcp", http: &http.Client{Transport: transport}}
 }
 
 // spoofHeader is the identity headers Tailscale Serve set, which nothing
@@ -163,7 +176,7 @@ func spoofHeader(login string) http.Header {
 
 func (c *client) do(t *testing.T, method, path string, body []byte, header http.Header) (*http.Response, []byte) {
 	t.Helper()
-	req, err := http.NewRequest(method, "http://atelier"+path, bytes.NewReader(body))
+	req, err := http.NewRequest(method, "http://"+c.host()+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,22 +395,17 @@ func TestTailnetAdmission(t *testing.T) {
 	shared.Node.Sharer = 7
 	selfByID := peer(1, owner)
 	selfByID.Node.StableID = "nWS1"
-	selfByIPv4, selfByIPv6 := peer(1, owner), peer(1, owner)
-	selfByIPv4.Node.Addresses = []string{"100.64.0.1/32"}
-	selfByIPv6.Node.Addresses = []string{"fd7a:115c:a1e0::1/128"}
 	for name, tt := range map[string]struct {
 		who    tailscale.WhoIs
 		header http.Header
 	}{
-		"another user":                     {peer(2, "intruder@example.com"), nil},
-		"another user claiming the owner":  {peer(2, "intruder@example.com"), spoofHeader(owner)},
-		"the owner's login, another user":  {peer(2, owner), nil},
-		"another login, the owner's user":  {peer(1, owner+".evil"), nil},
-		"a tagged machine":                 {tagged, spoofHeader(owner)},
-		"a machine shared in":              {shared, nil},
-		"this machine":                     {selfByID, nil},
-		"this machine's address":           {selfByIPv4, nil},
-		"this machine's address over IPv6": {selfByIPv6, nil},
+		"another user":                    {peer(2, "intruder@example.com"), nil},
+		"another user claiming the owner": {peer(2, "intruder@example.com"), spoofHeader(owner)},
+		"the owner's login, another user": {peer(2, owner), nil},
+		"another login, the owner's user": {peer(1, owner+".evil"), nil},
+		"a tagged machine":                {tagged, spoofHeader(owner)},
+		"a machine shared in":             {shared, nil},
+		"this machine":                    {selfByID, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ts.who.Store(&tt.who)
@@ -428,24 +436,134 @@ func TestTailnetAdmission(t *testing.T) {
 	}
 }
 
-// TestTailnetRefusesThisMachine refuses a connection from one of this
-// machine's own tailnet addresses, whoever Tailscale says has it: a local
-// process or sandboxed app dialing the machine's tailnet address.
+// TestTailnetRefusesThisMachine refuses a connection from an address the
+// tailnet listener is bound at, without asking Tailscale, whoever it would
+// say has it: a local process or sandboxed app dialing the machine's
+// tailnet address.
 func TestTailnetRefusesThisMachine(t *testing.T) {
+	var asked atomic.Bool
 	ts := newTestServer(t, func(cfg *Config, _ *Server) {
 		if cfg != nil {
-			cfg.Probes.Tailscale = func(context.Context) (tailscale.Status, error) {
-				return tailscale.Status{
-					BackendState: "Running",
-					Self:         &tailscale.Node{ID: "nWS1", TailscaleIPs: []string{"127.0.0.1"}, UserID: 1},
-					User:         map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: owner}},
-				}, nil
+			cfg.LoopbackPeers = false
+			cfg.WhoIs = func(context.Context, netip.Addr) (tailscale.WhoIs, error) {
+				asked.Store(true)
+				return peer(1, owner), nil
 			}
 		}
 	})
 	code, r := ts.serve.call(t, "server.ping", nil, nil)
 	if code != http.StatusForbidden || r.Error == nil || r.Error.Data.Code != rpc.CodeRefused || !strings.Contains(r.Error.Message, "server.sock") {
 		t.Errorf("call = %d %+v, want 403 refused, pointing at server.sock", code, r)
+	}
+	if asked.Load() {
+		t.Error("asked Tailscale who this machine is")
+	}
+}
+
+// TestTailnetChecksHost refuses a request whose Host isn't this machine's,
+// as from a web page that rebound its own name to this machine's address,
+// and one a browser sent, whatever its Host.
+func TestTailnetChecksHost(t *testing.T) {
+	ts := newTestServer(t, nil)
+	_, port, _ := net.SplitHostPort(ts.serve.addr)
+	for host, want := range map[string]int{
+		"127.0.0.1:" + port:           http.StatusOK,
+		"127.0.0.1":                   http.StatusOK,
+		"ws1.example.ts.net:" + port:  http.StatusOK,
+		"WS1.example.ts.net.:" + port: http.StatusOK,
+		"ws1:" + port:                 http.StatusOK,
+		"ws1.example.ts.net":          http.StatusOK,
+		"evil.example:" + port:        http.StatusMisdirectedRequest,
+		"evil.example":                http.StatusMisdirectedRequest,
+		"ws2.example.ts.net:" + port:  http.StatusMisdirectedRequest,
+		"ws1.example.ts.net:1":        http.StatusMisdirectedRequest,
+		"100.64.0.9:" + port:          http.StatusMisdirectedRequest,
+		"[::1]:" + port:               http.StatusMisdirectedRequest,
+	} {
+		t.Run(host, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, "http://"+ts.serve.addr+"/rpc", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"server.ping"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Host = host
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := ts.serve.http.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != want {
+				t.Errorf("POST /rpc with Host %q = %d, want %d", host, resp.StatusCode, want)
+			}
+		})
+	}
+
+	// A rebinding page posts, and opens /ws, same-origin with its own name.
+	evil := http.Header{"Origin": {"http://evil.example:" + port}}
+	for name, tt := range map[string]struct {
+		host   string
+		header http.Header
+		want   int
+	}{
+		"rebound name":                      {"evil.example:" + port, evil, http.StatusForbidden},
+		"rebound name, no Origin":           {"evil.example:" + port, nil, http.StatusMisdirectedRequest},
+		"this machine's name, from a page":  {"ws1.example.ts.net:" + port, http.Header{"Origin": {"http://ws1.example.ts.net:" + port}}, http.StatusForbidden},
+		"this machine's name, a page fetch": {"ws1.example.ts.net:" + port, http.Header{"Sec-Fetch-Site": {"same-origin"}}, http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, "http://"+ts.serve.addr+"/rpc", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"server.ping"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Host = tt.host
+			req.Header = tt.header.Clone()
+			if req.Header == nil {
+				req.Header = http.Header{}
+			}
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := ts.serve.http.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != tt.want {
+				t.Errorf("POST /rpc = %d, want %d", resp.StatusCode, tt.want)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			header := tt.header.Clone()
+			if header == nil {
+				header = http.Header{}
+			}
+			conn, resp, err := websocket.Dial(ctx, "ws://"+ts.serve.addr+"/ws", &websocket.DialOptions{HTTPClient: ts.serve.http, HTTPHeader: header, Host: tt.host})
+			if err == nil {
+				conn.CloseNow()
+				t.Fatal("GET /ws succeeded")
+			}
+			if resp == nil || resp.StatusCode != tt.want {
+				t.Errorf("GET /ws = %v, %v; want %d", resp, err, tt.want)
+			}
+		})
+	}
+}
+
+// TestTailnetBusy turns a caller away to try again while as many others
+// are being identified as the server allows.
+func TestTailnetBusy(t *testing.T) {
+	ts := newTestServer(t, nil)
+	for range maxIdentifying {
+		ts.identifying <- struct{}{}
+	}
+	resp, body := ts.serve.do(t, http.MethodGet, "/healthz", nil, nil)
+	if resp.StatusCode != http.StatusServiceUnavailable || !resp.Close || !strings.Contains(string(body), "busy") {
+		t.Errorf("/healthz = %d (close %v) %s, want 503, closing the connection", resp.StatusCode, resp.Close, body)
+	}
+	for range maxIdentifying {
+		<-ts.identifying
+	}
+	if resp, _ := ts.serve.do(t, http.MethodGet, "/healthz", nil, nil); resp.StatusCode != http.StatusOK {
+		t.Errorf("/healthz once the others are done = %d, want 200", resp.StatusCode)
 	}
 }
 
@@ -502,7 +620,7 @@ func TestTailnetListenerFollowsTailscale(t *testing.T) {
 
 	up.Store(true)
 	addrs := waitTailnet(t, ts.Server, bound(1))
-	if _, problem := ts.tailnetState(); len(addrs) != 1 || problem != "" {
+	if _, problem, _ := ts.tailnetState(); len(addrs) != 1 || problem != "" {
 		t.Fatalf("once Tailscale is up, the listener is at %q (%s); want one address", addrs, problem)
 	}
 	if l := status(); !cmp.Equal(l.Addresses, addrs) || l.Problem != "" {
@@ -523,7 +641,8 @@ func TestTailnetListenerFollowsTailscale(t *testing.T) {
 }
 
 // TestTailnetListenerKeepsGoing binds what it can, and keeps the listener
-// as it is when Tailscale can't be read.
+// as it is when Tailscale can't be read, warning, rather than counting it
+// as a problem.
 func TestTailnetListenerKeepsGoing(t *testing.T) {
 	defer func(d time.Duration) { tailnetWatch = d }(tailnetWatch)
 	tailnetWatch = 10 * time.Millisecond
@@ -539,24 +658,54 @@ func TestTailnetListenerKeepsGoing(t *testing.T) {
 			}
 		}
 	})
-	addrs, problem := ts.tailnetState()
+	addrs, problem, _ := ts.tailnetState()
 	if len(addrs) != 1 || !strings.Contains(problem, "192.0.2.1") {
 		t.Errorf("the listener is at %q (%s); want 127.0.0.1, and why not 192.0.2.1", addrs, problem)
 	}
 	broken.Store(true)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		addrs, problem = ts.tailnetState()
-		if strings.Contains(problem, "tailscale hung") || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	addrs = waitTailnet(t, ts.Server, func(_ []string, _, warning string) bool { return warning != "" })
+	_, problem, warning := ts.tailnetState()
+	if len(addrs) != 1 || !strings.Contains(warning, "tailscale hung") || !strings.Contains(problem, "192.0.2.1") || strings.Contains(problem, "hung") {
+		t.Errorf("with Tailscale unreadable, the listener is at %q (problem %q, warning %q); want it left at 127.0.0.1, warning why", addrs, problem, warning)
 	}
-	if len(addrs) != 1 || !strings.Contains(problem, "tailscale hung") {
-		t.Errorf("with Tailscale unreadable, the listener is at %q (%s); want it left at 127.0.0.1", addrs, problem)
+	broken.Store(false)
+	waitTailnet(t, ts.Server, func(_ []string, _, warning string) bool { return warning == "" })
+	if _, _, warning := ts.tailnetState(); warning != "" {
+		t.Errorf("once Tailscale answers, the warning stays: %s", warning)
 	}
 }
 
+// TestTailnetListenerRebinds binds an address again when serving it stops
+// on its own.
+func TestTailnetListenerRebinds(t *testing.T) {
+	defer func(d time.Duration) { tailnetWatch = d }(tailnetWatch)
+	tailnetWatch = 10 * time.Millisecond
+	ts := newTestServer(t, nil)
+	ts.tailnet.mu.Lock()
+	old := ts.tailnet.bound[netip.MustParseAddr("127.0.0.1")]
+	ts.tailnet.mu.Unlock()
+	old.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ts.tailnet.mu.Lock()
+		ln := ts.tailnet.bound[netip.MustParseAddr("127.0.0.1")]
+		ts.tailnet.mu.Unlock()
+		if ln != nil && ln != old {
+			if code, r := newClient("tcp", ln.Addr().String()).call(t, "server.ping", nil, nil); code != http.StatusOK {
+				t.Errorf("server.ping once bound again = %d %+v", code, r.Error)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the tailnet listener wasn't bound again")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestRPCRefusesCrossSite refuses on server.sock what a browser could send
+// on a web page's behalf; the tailnet listener refuses anything a browser
+// sends (see TestTailnetChecksHost).
 func TestRPCRefusesCrossSite(t *testing.T) {
 	ts := newTestServer(t, nil)
 	for name, tt := range map[string]struct {
@@ -576,7 +725,7 @@ func TestRPCRefusesCrossSite(t *testing.T) {
 		"typed in by a user": {http.Header{"Sec-Fetch-Site": {"none"}}, http.StatusOK, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			code, r := ts.serve.call(t, "server.ping", nil, tt.header)
+			code, r := ts.socket.call(t, "server.ping", nil, tt.header)
 			switch {
 			case code != tt.status:
 				t.Errorf("status = %d, want %d: %+v", code, tt.status, r.Error)
@@ -766,7 +915,7 @@ func wsDial(t *testing.T, c *client, header http.Header) (*websocket.Conn, *http
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return websocket.Dial(ctx, "ws://atelier/ws", &websocket.DialOptions{HTTPClient: c.http, HTTPHeader: header})
+	return websocket.Dial(ctx, "ws://"+c.host()+"/ws", &websocket.DialOptions{HTTPClient: c.http, HTTPHeader: header})
 }
 
 func wsCall(t *testing.T, conn *websocket.Conn, req string) rpc.Response {
@@ -853,10 +1002,38 @@ func TestWebSocketClosedOnShutdown(t *testing.T) {
 	if status := websocket.CloseStatus(<-readErr); status != websocket.StatusGoingAway {
 		t.Errorf("close status = %v, want going away", status)
 	}
-	for _, l := range ts.Listeners() {
-		if _, err := os.Lstat(l.Path); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("%s remains after shutdown: %v", l.Path, err)
+	if path := ts.Listeners()[0].Path; path == "" {
+		t.Error("the first listener isn't server.sock")
+	} else if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("%s remains after shutdown: %v", path, err)
+	}
+	if conn, err := net.DialTimeout("tcp", ts.serve.addr, time.Second); err == nil {
+		conn.Close()
+		t.Error("the tailnet listener still accepts connections after shutdown")
+	}
+}
+
+// TestStartRemovesOldServeSocket removes the serve.sock an older server left
+// beside server.sock.
+func TestStartRemovesOldServeSocket(t *testing.T) {
+	dir := testutil.SocketDir(t)
+	old := filepath.Join(dir, "run", "serve.sock")
+	if err := os.MkdirAll(filepath.Dir(old), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	ln.Close()
+	newTestServer(t, func(cfg *Config, _ *Server) {
+		if cfg != nil {
+			cfg.SocketPath = filepath.Join(dir, "run", "server.sock")
 		}
+	})
+	if _, err := os.Lstat(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("serve.sock remains: %v", err)
 	}
 }
 
@@ -971,7 +1148,7 @@ func TestStartFailsCleanly(t *testing.T) {
 	if err := s.Start(); err == nil {
 		t.Fatal("Start succeeded with server.sock blocked")
 	}
-	if addrs, _ := s.tailnetState(); len(addrs) != 0 {
+	if addrs, _, _ := s.tailnetState(); len(addrs) != 0 {
 		t.Errorf("the tailnet listener is at %q after a failed start", addrs)
 	}
 }

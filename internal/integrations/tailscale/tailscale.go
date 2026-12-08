@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/netip"
 	"os"
 	"os/exec"
 	"runtime"
@@ -150,30 +149,6 @@ func ParseOperator(data []byte) (string, error) {
 		return "", fmt.Errorf("reading tailscale debug prefs: %w", err)
 	}
 	return prefs.OperatorUser, nil
-}
-
-// NodeByIP returns this machine or the peer with the tailnet address ip.
-func (s Status) NodeByIP(ip netip.Addr) (*Node, bool) {
-	nodes := []*Node{s.Self}
-	for _, peer := range s.Peer {
-		nodes = append(nodes, peer)
-	}
-	for _, n := range nodes {
-		if n != nil && n.HasIP(ip) {
-			return n, true
-		}
-	}
-	return nil, false
-}
-
-// HasIP reports whether ip is one of the node's tailnet addresses.
-func (n *Node) HasIP(ip netip.Addr) bool {
-	for _, s := range n.TailscaleIPs {
-		if a, err := netip.ParseAddr(s); err == nil && a == ip.Unmap() {
-			return true
-		}
-	}
-	return false
 }
 
 // OwnedPeers returns the online peers the user who owns this node also

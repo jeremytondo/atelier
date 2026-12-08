@@ -1,9 +1,6 @@
 package tailscale
 
-import (
-	"net/netip"
-	"testing"
-)
+import "testing"
 
 func TestParseWhoIs(t *testing.T) {
 	w, err := ParseWhoIs([]byte(`{
@@ -19,17 +16,6 @@ func TestParseWhoIs(t *testing.T) {
 	}
 	if w.UserProfile.LoginName != "me@example.com" || w.UserProfile.DisplayName != "Me" {
 		t.Errorf("UserProfile = %+v", w.UserProfile)
-	}
-	for ip, want := range map[string]bool{
-		"100.64.0.2":        true,
-		"::ffff:100.64.0.2": true,
-		"fd7a:115c:a1e0::2": true,
-		"100.64.0.1":        false,
-		"fd7a:115c:a1e0::1": false,
-	} {
-		if got := w.Node.HasIP(netip.MustParseAddr(ip)); got != want {
-			t.Errorf("HasIP(%s) = %v, want %v", ip, got, want)
-		}
 	}
 }
 

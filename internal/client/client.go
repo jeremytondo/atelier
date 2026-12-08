@@ -161,8 +161,11 @@ func magicDNSName(ctx context.Context, name string, status func(context.Context)
 	if err != nil {
 		return "", rpc.Errorf(rpc.CodeUnavailable, "can't read Tailscale's status to find %s's MagicDNS name (%v); pass the full name, such as %s.<tailnet>.ts.net, or its tailnet address", name, err, name)
 	}
+	if !st.Running() {
+		return "", rpc.Errorf(rpc.CodeUnavailable, "Tailscale isn't running here (its state is %q), so %q can't be expanded to its MagicDNS name; pass the full name, such as %s.<tailnet>.ts.net, or its tailnet address", st.BackendState, name, name)
+	}
 	if st.MagicDNSSuffix == "" {
-		return "", rpc.Errorf(rpc.CodeUnavailable, "Tailscale doesn't report a MagicDNS suffix (is MagicDNS on, and Tailscale logged in?), so %q can't be expanded; pass the full name, such as %s.<tailnet>.ts.net, or its tailnet address", name, name)
+		return "", rpc.Errorf(rpc.CodeUnavailable, "Tailscale doesn't report a MagicDNS suffix (is MagicDNS on?), so %q can't be expanded; pass the full name, such as %s.<tailnet>.ts.net, or its tailnet address", name, name)
 	}
 	return name + "." + st.MagicDNSSuffix, nil
 }
@@ -191,10 +194,13 @@ func New(target Target) *Client {
 		}
 	} else {
 		// Only ctx bounds connecting: drop the default transport's own dial
-		// and TLS handshake timeouts, which would override --timeout.
+		// and TLS handshake timeouts, which would override --timeout. A peer
+		// is reached over the tailnet, never through $HTTP_PROXY, which
+		// would see plain-HTTP calls, and a peer would refuse them anyway.
 		transport = http.DefaultTransport.(*http.Transport).Clone()
 		transport.DialContext = new(net.Dialer).DialContext
 		transport.TLSHandshakeTimeout = 0
+		transport.Proxy = nil
 	}
 	return &Client{target: target, limit: maxResponse, http: &http.Client{
 		Transport: transport,

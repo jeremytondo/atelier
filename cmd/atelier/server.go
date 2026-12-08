@@ -71,8 +71,8 @@ comes up, and moves when the addresses change. WireGuard encrypts the
 traffic, so it's plain HTTP. Each connection's caller is found with
 tailscale whois, and admitted only when it's another machine of the
 tailnet's owner: this machine itself, tagged machines, machines shared in,
-and other users' machines are refused. No request header is trusted. It
-needs no Tailscale Serve, and a Serve mapping of :8443 hides it.
+and other users' machines are refused, as are requests from web pages or
+naming another host. A Tailscale Serve rule on :8443 would hide it.
 
 It also follows the tailnet's other Atelier servers for fleet.*: the online
 Linux and macOS machines this machine's tailnet owner owns, found with

@@ -76,6 +76,11 @@ func TestResolve(t *testing.T) {
 		st.MagicDNSSuffix = ""
 		return st, err
 	}
+	stopped := func(ctx context.Context) (tailscale.Status, error) {
+		st, err := fakeStatus(ctx)
+		st.BackendState = "Stopped"
+		return st, err
+	}
 	for _, tt := range []struct {
 		host   string
 		status func(context.Context) (tailscale.Status, error)
@@ -84,6 +89,7 @@ func TestResolve(t *testing.T) {
 	}{
 		{"ws1", noTailscale, rpc.CodeUnavailable, "pass the full name, such as ws1.<tailnet>.ts.net"},
 		{"ws1", noMagicDNS, rpc.CodeUnavailable, "pass the full name, such as ws1.<tailnet>.ts.net"},
+		{"ws1", stopped, rpc.CodeUnavailable, "Tailscale isn't running here"},
 	} {
 		_, err := resolve(context.Background(), tt.host, tt.status)
 		var rpcErr *rpc.Error
@@ -98,6 +104,15 @@ func TestResolve(t *testing.T) {
 		if !errors.As(err, &rpcErr) || rpcErr.Data.Code != rpc.CodeBadRequest {
 			t.Errorf("Resolve(%q) = %v, want bad_request", host, err)
 		}
+	}
+}
+
+// TestNewIgnoresProxy reaches a tailnet peer directly, never through
+// $HTTP_PROXY, which would see its plain-HTTP calls.
+func TestNewIgnoresProxy(t *testing.T) {
+	c := New(Target{Endpoint: "http://ws1.example.ts.net:8443", base: "http://ws1.example.ts.net:8443"})
+	if proxy := c.http.Transport.(*http.Transport).Proxy; proxy != nil {
+		t.Error("the client's transport uses a proxy")
 	}
 }
 

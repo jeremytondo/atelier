@@ -29,6 +29,7 @@ type ListenerInfo struct {
 	// Addresses and Problem describe the tailnet listener only.
 	Addresses []string `json:"addresses,omitempty" doc:"The tailnet listener's addresses, as host:port: one for each of this machine's tailnet addresses it's bound at now."`
 	Problem   string   `json:"problem,omitempty" doc:"Why the tailnet listener isn't bound at every one of this machine's tailnet addresses, such as Tailscale not running; absent when it is."`
+	Warning   string   `json:"warning,omitempty" doc:"Why the tailnet listener can't follow this machine's tailnet addresses now, while it stays bound where it is."`
 }
 
 // Whoami is server.whoami's result.
@@ -66,7 +67,7 @@ func (s *Server) register() {
 		for _, l := range s.listeners {
 			info := ListenerInfo{Endpoint: l.Endpoint(), Admission: l.Admission, Primary: l.Primary}
 			if l.Admission == TailscaleOwner {
-				info.Addresses, info.Problem = s.tailnetState()
+				info.Addresses, info.Problem, info.Warning = s.tailnetState()
 			}
 			listeners = append(listeners, info)
 		}

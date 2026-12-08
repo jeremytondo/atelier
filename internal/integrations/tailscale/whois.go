@@ -34,22 +34,6 @@ type WhoIsNode struct {
 	Sharer int64
 	// Tags are the node's ACL tags. A tagged node belongs to no user.
 	Tags []string
-	// Addresses are the node's tailnet addresses, as prefixes such as
-	// 100.64.0.2/32.
-	Addresses []string
-}
-
-// HasIP reports whether ip is one of the node's tailnet addresses.
-func (n *WhoIsNode) HasIP(ip netip.Addr) bool {
-	for _, s := range n.Addresses {
-		if p, err := netip.ParsePrefix(s); err == nil && p.Addr() == ip.Unmap() {
-			return true
-		}
-		if a, err := netip.ParseAddr(s); err == nil && a == ip.Unmap() {
-			return true
-		}
-	}
-	return false
 }
 
 // ReadWhoIs runs `tailscale whois --json ip`, which says which machine and

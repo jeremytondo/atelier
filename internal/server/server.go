@@ -79,6 +79,11 @@ type Config struct {
 	// WhoIs says which machine and user have a tailnet address, for the
 	// tailnet listener's admission. Nil runs `tailscale whois`.
 	WhoIs func(ctx context.Context, ip netip.Addr) (tailscale.WhoIs, error)
+	// LoopbackPeers is for tests, whose tailnet listener and callers share
+	// 127.0.0.1: a caller on a loopback address isn't refused as this
+	// machine for sharing an address with the listener. The listener never
+	// binds a loopback address on a real tailnet.
+	LoopbackPeers bool
 	// Logger defaults to discarding.
 	Logger *slog.Logger
 }
@@ -99,6 +104,9 @@ type Server struct {
 	tailnet      tailnetListener
 	tailnetAddrs func(ctx context.Context) ([]netip.Addr, error)
 	whois        func(ctx context.Context, ip netip.Addr) (tailscale.WhoIs, error)
+	// identifying holds a slot for each tailnet connection being identified.
+	identifying   chan struct{}
+	loopbackPeers bool
 
 	capMu sync.RWMutex
 	caps  []capability
@@ -160,14 +168,16 @@ func New(cfg Config) (*Server, error) {
 			{Path: path, Admission: PeerCredentials, Primary: true},
 			{Port: port, Admission: TailscaleOwner},
 		},
-		tailnet:      tailnetListener{bound: map[netip.Addr]net.Listener{}, problem: "not bound yet"},
-		tailnetAddrs: cfg.TailnetAddrs,
-		whois:        cfg.WhoIs,
-		bus:          newBus(),
-		providers:    map[string]*provider{},
-		provLimits:   providerLimits{inFlight: providerInFlight, queue: providerQueue, timeout: providerTimeout},
-		errc:         make(chan error, 2),
-		closing:      make(chan struct{}),
+		tailnet:       tailnetListener{bound: map[netip.Addr]net.Listener{}},
+		identifying:   make(chan struct{}, maxIdentifying),
+		loopbackPeers: cfg.LoopbackPeers,
+		tailnetAddrs:  cfg.TailnetAddrs,
+		whois:         cfg.WhoIs,
+		bus:           newBus(),
+		providers:     map[string]*provider{},
+		provLimits:    providerLimits{inFlight: providerInFlight, queue: providerQueue, timeout: providerTimeout},
+		errc:          make(chan error, 2),
+		closing:       make(chan struct{}),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if s.log == nil {
@@ -312,10 +322,10 @@ wait:
 func (s *Server) Listeners() []Listener { return slices.Clone(s.listeners) }
 
 // Start listens on server.sock and serves it in the background, and binds
-// the tailnet listener at the machine's tailnet addresses, there and then
-// as Tailscale comes up and its addresses change. It fails only when
-// server.sock can't listen: a machine off the tailnet still serves its own
-// processes.
+// the tailnet listener at the machine's tailnet addresses, before it
+// returns and then as Tailscale comes up and its addresses change. It fails
+// only when server.sock can't listen: a machine off the tailnet still
+// serves its own processes.
 func (s *Server) Start() error {
 	var local Listener
 	for _, l := range s.listeners {
@@ -327,6 +337,7 @@ func (s *Server) Start() error {
 	if err != nil {
 		return err
 	}
+	removeOldServeSocket(filepath.Dir(local.Path), s.log)
 	routes := s.routes()
 	for _, l := range s.listeners {
 		hs := &http.Server{
@@ -347,8 +358,8 @@ func (s *Server) Start() error {
 			s.log.Info("listening", "endpoint", l.Endpoint(), "admission", l.Admission)
 		case TailscaleOwner:
 			hs.Handler = s.admitOwner(l, routes)
-			hs.ConnContext = s.tailnetConnContext
-			s.serving.Go(func() { s.watchTailnet(s.ctx, l, hs) })
+			hs.ConnContext = tailnetConnContext
+			s.startTailnet(l, hs)
 		}
 	}
 	s.mu.Lock()
@@ -363,6 +374,20 @@ func (s *Server) Start() error {
 	}
 	s.pending = nil
 	return nil
+}
+
+// removeOldServeSocket removes the serve.sock an older server left in dir,
+// beside server.sock, from when Tailscale Serve proxied to it.
+func removeOldServeSocket(dir string, log *slog.Logger) {
+	path := filepath.Join(dir, "serve.sock")
+	if info, err := os.Lstat(path); err != nil || info.Mode().Type() != os.ModeSocket {
+		return
+	}
+	if err := os.Remove(path); err != nil {
+		log.Warn("removing an older server's serve.sock", "path", path, "err", err)
+		return
+	}
+	log.Info("removed an older server's serve.sock", "path", path)
 }
 
 // Shutdown cancels the calls and ops in flight, stops serving, waits for

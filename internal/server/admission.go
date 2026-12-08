@@ -5,11 +5,11 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -129,10 +129,26 @@ func (s *Server) admitPeer(l Listener, uid int, next http.Handler) http.Handler 
 	})
 }
 
-// whoisTimeout bounds asking Tailscale who a connection's peer is.
-const whoisTimeout = 5 * time.Second
+// identifyTimeout bounds identifying a tailnet connection's caller:
+// reading this machine's tailnet owner, then asking Tailscale who's at the
+// connection's address.
+const identifyTimeout = 5 * time.Second
+
+// maxIdentifying is how many tailnet connections are identified at once,
+// each with a `tailscale whois`; a connection beyond them is turned away
+// to try again.
+const maxIdentifying = 8
 
 type connWhoKey struct{}
+
+// connWho is who a tailnet connection's caller is, found on its first
+// request and kept for the connection's life: a TCP connection's peer never
+// changes.
+type connWho struct {
+	local, remote net.Addr
+	once          sync.Once
+	verdict       verdict
+}
 
 // verdict is whether the tailnet listener admits a connection: its caller,
 // or the status and error that refuse it.
@@ -142,28 +158,32 @@ type verdict struct {
 	err    *rpc.Error
 }
 
-// tailnetConnContext gives each tailnet connection the question of who its
-// peer is, which is asked once, on its first request, and its answer kept
-// for the connection's life: a TCP connection's peer never changes. Asking
-// on the first request rather than here keeps a slow `tailscale whois` from
-// holding up the accepting of other connections.
-func (s *Server) tailnetConnContext(ctx context.Context, c net.Conn) context.Context {
-	who := sync.OnceValue(func() verdict { return s.identify(ctx, c.RemoteAddr()) })
-	return context.WithValue(ctx, connWhoKey{}, who)
+// tailnetConnContext gives each tailnet connection its connWho. Identifying
+// the caller on its first request rather than here keeps a slow `tailscale
+// whois` from holding up the accepting of other connections.
+func tailnetConnContext(ctx context.Context, c net.Conn) context.Context {
+	return context.WithValue(ctx, connWhoKey{}, &connWho{local: c.LocalAddr(), remote: c.RemoteAddr()})
 }
 
 // admitOwner admits a request on the tailnet listener if its connection
-// comes from another machine of the tailnet user who owns this one. It
-// reads who that is from Tailscale, by the connection's address, and never
-// from the request's headers.
+// comes from another machine of the tailnet user who owns this one, and it
+// names this machine as its Host. It reads who the caller is from
+// Tailscale, by the connection's address, and never from the request's
+// headers.
 func (s *Server) admitOwner(l Listener, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		who, ok := r.Context().Value(connWhoKey{}).(func() verdict)
+		who, ok := r.Context().Value(connWhoKey{}).(*connWho)
 		if !ok {
 			writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "the caller's tailnet identity can't be read"))
 			return
 		}
-		v := who()
+		if status, e := s.checkTailnetRequest(r, who.local); e != nil {
+			writeError(w, status, e)
+			return
+		}
+		// The request's context ends if the caller goes away meanwhile.
+		who.once.Do(func() { who.verdict = s.identify(r.Context(), who.local, who.remote) })
+		v := who.verdict
 		if v.err != nil {
 			if v.status != http.StatusForbidden {
 				// The refusal may pass: let the next request try again on a
@@ -177,38 +197,101 @@ func (s *Server) admitOwner(l Listener, next http.Handler) http.Handler {
 	})
 }
 
-// identify asks Tailscale who is at addr, a tailnet connection's remote
-// address, and admits only another machine of this machine's owner: never
-// this machine itself, which any local process or sandboxed app can reach
-// at its own tailnet address (local callers use server.sock, whose peer
+// checkTailnetRequest refuses a request no Atelier client sends: one a
+// browser sent, with an Origin or Sec-Fetch-Site header, or one whose Host
+// isn't this machine's MagicDNS name, its short name, or a tailnet address
+// the listener is bound at. A web page that rebinds its own name to this
+// machine's address, in the owner's browser on another of their machines,
+// would otherwise pass as the owner.
+func (s *Server) checkTailnetRequest(r *http.Request, local net.Addr) (int, *rpc.Error) {
+	if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+		return http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "the tailnet listener refuses requests from web pages")
+	}
+	misdirected := func() (int, *rpc.Error) {
+		return http.StatusMisdirectedRequest, rpc.Errorf(rpc.CodeRefused, "the tailnet listener answers only to this machine's MagicDNS name or tailnet address, not %q", r.Host)
+	}
+	name, port := r.Host, ""
+	if h, p, err := net.SplitHostPort(r.Host); err == nil {
+		name, port = h, p
+	} else {
+		name = strings.TrimSuffix(strings.TrimPrefix(name, "["), "]")
+	}
+	localAP, err := netip.ParseAddrPort(local.String())
+	if err != nil || (port != "" && port != strconv.Itoa(int(localAP.Port()))) {
+		return misdirected()
+	}
+	if ip, err := netip.ParseAddr(name); err == nil {
+		if ip.Unmap() == localAP.Addr().Unmap() || s.tailnetBound(ip) {
+			return 0, nil
+		}
+		return misdirected()
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), identifyTimeout)
+	defer cancel()
+	tailnet, err := s.host.Tailnet(ctx)
+	if err != nil {
+		return http.StatusServiceUnavailable, rpc.Errorf(rpc.CodeUnavailable, "this machine's MagicDNS name can't be read to check Host %q: %v; use its tailnet address", r.Host, err)
+	}
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	dns := strings.ToLower(strings.TrimSuffix(tailnet.Self.DNSName, "."))
+	short, _, _ := strings.Cut(dns, ".")
+	if dns == "" || (name != dns && name != short) {
+		return misdirected()
+	}
+	return 0, nil
+}
+
+// identify asks Tailscale who is at remote, a tailnet connection's address,
+// and admits only another machine of this machine's owner: never this
+// machine itself, which any local process or sandboxed app can reach at its
+// own tailnet address (local callers use server.sock, whose peer
 // credentials tell users apart), a tagged machine, which no user owns, or
 // one shared in from another tailnet.
-func (s *Server) identify(ctx context.Context, addr net.Addr) verdict {
+func (s *Server) identify(ctx context.Context, local, remote net.Addr) verdict {
 	refuse := func(msg string, args ...any) verdict {
 		return verdict{status: http.StatusForbidden, err: rpc.Errorf(rpc.CodeRefused, msg, args...)}
 	}
-	ap, err := netip.ParseAddrPort(addr.String())
-	if err != nil {
-		return refuse("the caller's address, %s, can't be read", addr)
+	unavailable := func(msg string, args ...any) verdict {
+		return verdict{status: http.StatusServiceUnavailable, err: rpc.Errorf(rpc.CodeUnavailable, msg, args...)}
 	}
-	ip := ap.Addr().Unmap()
-	ctx, cancel := context.WithTimeout(ctx, whoisTimeout)
+	selfRefusal := "the tailnet listener refuses calls from this machine itself; use the local server.sock (atelier -H local)"
+	remoteAP, err := netip.ParseAddrPort(remote.String())
+	if err != nil {
+		return refuse("the caller's address, %s, can't be read", remote)
+	}
+	ip := remoteAP.Addr().Unmap()
+	// This machine dials its own tailnet listener from an address it's
+	// bound at, whatever Tailscale has cached.
+	localAP, err := netip.ParseAddrPort(local.String())
+	sameAddr := (err == nil && ip == localAP.Addr().Unmap()) || s.tailnetBound(ip)
+	if sameAddr && !(s.loopbackPeers && ip.IsLoopback()) {
+		s.log.Warn("refused a tailnet caller on this machine itself", "addr", ip)
+		return refuse("%s", selfRefusal)
+	}
+	select {
+	case s.identifying <- struct{}{}:
+		defer func() { <-s.identifying }()
+	default:
+		s.log.Warn("turned away a tailnet caller while others are being identified", "addr", ip)
+		return unavailable("the server is busy identifying other tailnet callers; try again")
+	}
+	ctx, cancel := context.WithTimeout(ctx, identifyTimeout)
 	defer cancel()
 	tailnet, err := s.host.Tailnet(ctx)
 	if err != nil {
 		s.log.Warn("can't resolve this machine's tailnet owner", "err", err)
-		return verdict{status: http.StatusServiceUnavailable, err: rpc.Errorf(rpc.CodeUnavailable, "this machine's tailnet owner can't be resolved: %v", err)}
+		return unavailable("this machine's tailnet owner can't be resolved: %v", err)
 	}
 	who, err := s.whois(ctx, ip)
 	if err != nil {
 		s.log.Warn("refused a tailnet caller Tailscale can't identify", "addr", ip, "err", err)
-		return verdict{status: http.StatusServiceUnavailable, err: rpc.Errorf(rpc.CodeUnavailable, "Tailscale can't say who %s is: %v", ip, err)}
+		return unavailable("Tailscale can't say who %s is: %v", ip, err)
 	}
 	node, login := who.Node, who.UserProfile.LoginName
 	switch {
-	case isSelf(tailnet.Self, ip, node):
+	case tailnet.Self.ID != "" && node.StableID == tailnet.Self.ID:
 		s.log.Warn("refused a tailnet caller on this machine itself", "addr", ip)
-		return refuse("the tailnet listener refuses calls from this machine itself; use the local server.sock (atelier -H local)")
+		return refuse("%s", selfRefusal)
 	case len(node.Tags) > 0:
 		s.log.Warn("refused a tagged machine", "addr", ip, "node", node.Name, "tags", node.Tags)
 		return refuse("%s is a tagged machine, which no tailnet user owns; only this machine's owner may call it", node.Name)
@@ -226,18 +309,4 @@ func (s *Server) identify(ctx context.Context, addr net.Addr) verdict {
 		Name:      who.UserProfile.DisplayName,
 		Node:      strings.TrimSuffix(node.Name, "."),
 	}}
-}
-
-// isSelf reports whether a connection from ip, which Tailscale says node
-// has, comes from this machine, self.
-func isSelf(self tailscale.Node, ip netip.Addr, node *tailscale.WhoIsNode) bool {
-	if self.HasIP(ip) || (self.ID != "" && node.StableID == self.ID) {
-		return true
-	}
-	for _, s := range self.TailscaleIPs {
-		if a, err := netip.ParseAddr(s); err == nil && node.HasIP(a) {
-			return true
-		}
-	}
-	return false
 }
