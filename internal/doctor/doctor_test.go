@@ -420,15 +420,3 @@ func TestRunToleratesAnUnreadableTailnet(t *testing.T) {
 		t.Errorf("atelier service = %+v, want ok, %q", got, want)
 	}
 }
-
-// TestRunOnAMacRecordedAsAWorkstation: a Mac is a desktop, whatever role
-// mise records, so doctor asks it about no Rex service or operator.
-func TestRunOnAMacRecordedAsAWorkstation(t *testing.T) {
-	cfg, _ := desktop(t)
-	cfg.Role = setup.Workstation
-	cfg.T3 = func(context.Context) (t3.Environment, error) { return t3.Environment{}, t3.ErrNotInstalled }
-	checks := byName(Run(context.Background(), cfg))
-	if got := checks["rex"]; !got.OK || got.Detail != "installed, but no Rex server is running" {
-		t.Errorf("rex = %+v", got)
-	}
-}

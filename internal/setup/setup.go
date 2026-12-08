@@ -233,7 +233,6 @@ func Run(ctx context.Context, opts Options, ui UI) error {
 		steps = append(steps,
 			step{"Remove the bootstrap copy of atelier", s.removeBootstrapCore},
 			step{"Wire Atelier.app's server", s.wireApp},
-			step{"Remove a workstation's Rex service", s.removeOldRex},
 		)
 	} else {
 		steps = append(steps,
@@ -530,9 +529,6 @@ func (s *setup) writeRole(context.Context) error {
 	for _, module := range modules {
 		if !slices.Contains(Roles, module) {
 			want = append(want, module)
-		} else if module == Workstation && s.role == Desktop {
-			// A Mac an earlier setup made a workstation.
-			s.ui.Say("This machine was a workstation. Setup removes the Rex service it ran for that role; what the workstation module installed stays until `mise bootstrap unapply workstation` removes it.")
 		} else if module != s.role {
 			s.ui.Say(fmt.Sprintf("This machine was a %s. What that role's module installed stays until `mise bootstrap unapply %s` removes it.", module, module))
 		}
@@ -608,26 +604,6 @@ func (s *setup) removeBootstrapCore(ctx context.Context) error {
 		return fmt.Errorf("%s isn't Atelier.app's atelier, so setup keeps its bootstrap copy rather than leave the Mac without one; the desktop module's brew-cask: links it there. Check `mise bootstrap packages status`, then run setup again", link)
 	}
 	return s.mise.Uninstall(ctx, CoreTool)
-}
-
-// removeOldRex removes the Rex service, and its :7297, that an earlier setup
-// ran on a Mac it made a workstation: a Mac is a desktop now, whose Rex.app
-// is the server.
-func (s *setup) removeOldRex(ctx context.Context) error {
-	m, err := s.service()
-	if err != nil {
-		return err
-	}
-	removed, note, err := m.RemoveOldRex(ctx, s.onTailnet(ctx))
-	switch {
-	case err != nil:
-		return err
-	case note != "":
-		s.ui.Already(note)
-	case !removed:
-		s.ui.Already("there's none; Rex.app is the server here")
-	}
-	return nil
 }
 
 // wireApp readies the Mac for the server Atelier.app runs, as `atelier

@@ -70,9 +70,7 @@ const checkTimeout = 5 * time.Second
 func Run(ctx context.Context, cfg Config) []Check {
 	tn := tailnet(ctx, cfg)
 	checks := []Check{copies(ctx, cfg), atelierService(ctx, cfg, tn)}
-	// A workstation is a Linux machine; setup gives a Mac no other role
-	// than desktop.
-	if cfg.Role == setup.Workstation && cfg.Service != nil && cfg.Service.Platform == service.Linux {
+	if cfg.Role == setup.Workstation && cfg.Service != nil {
 		checks = append(checks, operator(ctx, cfg, tn), rexWorkstation(ctx, cfg, tn))
 	} else {
 		checks = append(checks, rexCheck(ctx, cfg))
