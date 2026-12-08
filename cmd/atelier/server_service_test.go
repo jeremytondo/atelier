@@ -83,7 +83,7 @@ func TestServerInstallJSON(t *testing.T) {
 			}
 			var result service.InstallResult
 			oneLine(t, stdout, &result)
-			if result.Platform != platform || result.Listen != "tailnet://:8443" || !result.ServeRemoved {
+			if result.Platform != platform || !result.ServeRemoved {
 				t.Errorf("result = %+v", result)
 			}
 			want := []string{"tailscale", "serve", "--https=8443", "off"}
@@ -100,7 +100,7 @@ func TestServerInstallNoServe(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("install exited %d\n%s", code, stderr)
 	}
-	if !strings.Contains(stdout, "Serve left alone (--no-serve)") || !strings.Contains(stdout, "Listens    tailnet://:8443") {
+	if !strings.Contains(stdout, "Serve left alone (--no-serve)") {
 		t.Errorf("output doesn't say Tailscale was left alone:\n%s", stdout)
 	}
 	for _, call := range runner.calls {
@@ -286,7 +286,7 @@ func TestServerInstallBesideApp(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("install exited %d\n%s", code, stderr)
 	}
-	for _, want := range []string{"Server     run by Atelier.app, " + agent, "Listens    tailnet://:8443", "Tailscale  turned off Serve's :8443, which pointed at serve.sock"} {
+	for _, want := range []string{"Server     run by Atelier.app, " + agent, "Tailscale  turned off Serve's :8443, which pointed at serve.sock"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("output lacks %q:\n%s", want, stdout)
 		}

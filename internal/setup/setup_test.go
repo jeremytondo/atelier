@@ -632,7 +632,7 @@ func TestRunLeavesOthersServeMappings(t *testing.T) {
 
 	err := Run(context.Background(), f.opts, &fakeUI{})
 	var step *StepError
-	if !errors.As(err, &step) || step.Step != "Install the Atelier server" || !strings.Contains(err.Error(), "points at unix:/elsewhere.sock") {
+	if !errors.As(err, &step) || step.Step != "Install the Atelier server" || !strings.Contains(err.Error(), "serves / -> unix:/elsewhere.sock") {
 		t.Fatalf("Run() = %v, want the server's step to refuse the taken port", err)
 	}
 	for _, call := range f.log(t) {

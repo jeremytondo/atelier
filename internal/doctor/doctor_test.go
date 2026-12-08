@@ -140,7 +140,7 @@ func TestRunOnAHealthyWorkstation(t *testing.T) {
 	checks := Run(context.Background(), f.cfg)
 	want := []string{
 		"ok  atelier on PATH     " + filepath.Join(f.home, ".local", "share", "mise", "installs", "github-jeremytondo-atelier", "0.3.0", "atelier"),
-		"ok  atelier service     atelier.service active; listening on the tailnet at 100.64.0.1:8443",
+		"ok  atelier service     atelier.service active; tailnet listening at 100.64.0.1:8443",
 		"ok  tailscale operator  tester",
 		"ok  rex                 Rex 0.1.0, API revision 27; rex.service active; Tailscale Serve :7297",
 		"ok  t3                  T3 Code 0.9.0",
@@ -279,7 +279,7 @@ func TestRunOnADesktop(t *testing.T) {
 	checks := Run(context.Background(), cfg)
 	want := []string{
 		"ok  atelier on PATH  " + filepath.Join(brew, "atelier"),
-		"ok  atelier service  run by Atelier.app, running; listening on the tailnet at 100.64.0.2:8443, [fd7a:115c:a1e0::2]:8443",
+		"ok  atelier service  run by Atelier.app, running; tailnet listening at 100.64.0.2:8443, [fd7a:115c:a1e0::2]:8443",
 		"ok  rex              installed, but no Rex server is running",
 	}
 	if diff := cmp.Diff(want, Lines(checks)); diff != "" {
@@ -365,19 +365,19 @@ func TestRunNeedsTheServerRunning(t *testing.T) {
 		{
 			name: "stopped", state: "failed",
 			status: listening("", "100.64.0.1:8443"),
-			want:   "atelier.service failed; listening on the tailnet at 100.64.0.1:8443",
+			want:   "atelier.service failed; tailnet listening at 100.64.0.1:8443",
 		},
 		{
 			name: "silent", state: "active",
 			status: func(context.Context, string) (server.Status, error) {
 				return server.Status{}, errors.New("connection refused")
 			},
-			want: "atelier.service active; server.sock doesn't answer; not listening on the tailnet: the server doesn't answer on server.sock, so it can't say",
+			want: "atelier.service active; server.sock doesn't answer; tailnet not listening: the server doesn't answer on server.sock, so it can't say",
 		},
 		{
 			name: "not on the tailnet", state: "active",
 			status: listening("listen tcp [fd7a:115c:a1e0::1]:8443: bind: address already in use", "100.64.0.1:8443"),
-			want:   "atelier.service active; not listening on the tailnet: listen tcp [fd7a:115c:a1e0::1]:8443: bind: address already in use",
+			want:   "atelier.service active; tailnet listening at 100.64.0.1:8443 only: listen tcp [fd7a:115c:a1e0::1]:8443: bind: address already in use",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -388,6 +388,36 @@ func TestRunNeedsTheServerRunning(t *testing.T) {
 				t.Errorf("atelier service = %+v, want a problem: %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestRunFindsOldServe: a Tailscale Serve rule an older Atelier left on
+// :8443 takes peers' connections before the listener sees them, so it's a
+// problem setup fixes, even while the server listens.
+func TestRunFindsOldServe(t *testing.T) {
+	f := newFixture(t)
+	f.serving(map[string]string{"7297": "/run/user/1000/rex-serve.sock", "8443": "/run/user/1000/atelier/serve.sock"})
+	got := byName(Run(context.Background(), f.cfg))["atelier service"]
+	want := "atelier.service active; tailnet listening at 100.64.0.1:8443; Tailscale Serve still takes :8443 (/ -> unix:/run/user/1000/atelier/serve.sock), so peers reach Serve, not the server; `atelier setup` turns it off"
+	if got.OK || got.Detail != want {
+		t.Errorf("atelier service = %+v, want a problem: %q", got, want)
+	}
+}
+
+// TestRunToleratesAnUnreadableTailnet: a server still bound while it can't
+// read its tailnet addresses is fine, and says why it can't.
+func TestRunToleratesAnUnreadableTailnet(t *testing.T) {
+	f := newFixture(t)
+	f.cfg.Service.ServerStatus = func(_ context.Context, path string) (server.Status, error) {
+		return server.Status{Listeners: []server.ListenerInfo{
+			{Endpoint: "unix://" + path, Admission: server.PeerCredentials, Primary: true},
+			{Endpoint: "tailnet://:8443", Admission: server.TailscaleOwner, Addresses: []string{"100.64.0.1:8443"}, Warning: "can't read this machine's tailnet addresses: timeout"},
+		}}, nil
+	}
+	got := byName(Run(context.Background(), f.cfg))["atelier service"]
+	want := "atelier.service active; tailnet listening at 100.64.0.1:8443 (can't read this machine's tailnet addresses: timeout)"
+	if !got.OK || got.Detail != want {
+		t.Errorf("atelier service = %+v, want ok, %q", got, want)
 	}
 }
 

@@ -218,8 +218,6 @@ type InstallResult struct {
 	Unit     string   `json:"unit"`
 	UnitPath string   `json:"unit_path"`
 	Command  []string `json:"command,omitempty" doc:"The server's command line; absent when Atelier.app runs the server."`
-	// Listen is where the server listens on the tailnet: tailnet://:8443.
-	Listen string `json:"listen"`
 	// ServeRemoved means Tailscale Serve's :8443 pointed at serve.sock, from
 	// before the server listened on the tailnet itself, and install turned
 	// it off.
@@ -234,10 +232,6 @@ type InstallResult struct {
 	Removed string `json:"removed,omitempty"`
 }
 
-// listen is where the server listens on the tailnet, as server.status
-// names it.
-const listen = "tailnet://:" + ServePort
-
 // Install writes the service's definition and (re)starts the service, so
 // it runs now and at every login. Before that, if serve is set, it turns
 // off a Tailscale Serve :8443 that still points at serve.sock (see
@@ -249,7 +243,7 @@ func (m *Manager) Install(ctx context.Context, serve bool) (InstallResult, error
 	if m.AppRunsServer() {
 		return m.installBesideApp(ctx, serve)
 	}
-	result := InstallResult{Platform: m.Platform, Manager: m.ServiceManager(), Unit: m.Unit(), UnitPath: m.UnitPath(), Command: m.args(), Listen: listen}
+	result := InstallResult{Platform: m.Platform, Manager: m.ServiceManager(), Unit: m.Unit(), UnitPath: m.UnitPath(), Command: m.args()}
 	if err := needPaths(map[string]string{"binary": m.Binary, "server.sock": m.Socket}); err != nil {
 		return result, err
 	}
@@ -261,17 +255,17 @@ func (m *Manager) Install(ctx context.Context, serve bool) (InstallResult, error
 		return result, err
 	}
 	if serve {
-		if err := m.freeServePort(ctx, &result, "atelier server install"); err != nil {
+		if err := result.removeOldServe(ctx, m); err != nil {
 			return result, err
 		}
 	}
 	return result, m.Controller().Install(ctx, content)
 }
 
-// freeServePort turns off Tailscale Serve's :8443 when it points at an old
-// serve.sock, and refuses when it points elsewhere, saying so in result.
-func (m *Manager) freeServePort(ctx context.Context, result *InstallResult, retry string) error {
-	removed, note, err := m.removeOldServe(ctx, retry)
+// removeOldServe has install turn off an old Tailscale Serve :8443, saying
+// what it did in result.
+func (result *InstallResult) removeOldServe(ctx context.Context, m *Manager) error {
+	removed, note, err := m.RemoveOldServe(ctx, "atelier server install")
 	result.ServeRemoved = removed
 	if note != "" {
 		result.Notes = append(result.Notes, note)
@@ -327,18 +321,28 @@ func (m *Manager) ServeStatus(ctx context.Context, port, socket string) ServeSta
 
 func (m *Manager) serveStatus(ctx context.Context, port, socket string) (ServeStatus, error) {
 	s := ServeStatus{HTTPSPort: port}
-	out, err := m.Runner.Output(ctx, "tailscale", tailscale.ServeStatusArgs()...)
+	config, err := m.serveConfig(ctx)
 	if err != nil {
 		return s, err
 	}
-	config, err := tailscale.ParseServeConfig([]byte(out))
-	if err != nil {
-		return s, err
+	use := config.Use(port)
+	s.Served = use.Served
+	if use.Served {
+		s.Use = use.String()
 	}
 	if proxy, ok := config.Proxy(port); ok {
 		s.Target, s.Configured = proxy, proxy == tailscale.UnixTarget(socket)
 	}
 	return s, nil
+}
+
+// serveConfig reads Tailscale Serve's config.
+func (m *Manager) serveConfig(ctx context.Context) (tailscale.ServeConfig, error) {
+	out, err := m.Runner.Output(ctx, "tailscale", tailscale.ServeStatusArgs()...)
+	if err != nil {
+		return tailscale.ServeConfig{}, err
+	}
+	return tailscale.ParseServeConfig([]byte(out))
 }
 
 // EnsureServe points Tailscale Serve's HTTPS port at socket, for atelier
@@ -373,43 +377,64 @@ func (m *Manager) tailscaleServe(ctx context.Context, retry string, args []strin
 	return nil
 }
 
-// oldServeSocket reports whether a Tailscale Serve backend is the
-// serve.sock an Atelier server listened on for Serve, before it listened on
-// the tailnet itself.
-func oldServeSocket(target string) bool {
+// socketNamed reports whether a Tailscale Serve backend is a Unix socket
+// named name, wherever it is.
+func socketNamed(target, name string) bool {
 	path, ok := strings.CutPrefix(target, "unix:")
-	return ok && filepath.Base(path) == "serve.sock"
+	return ok && filepath.Base(path) == name
 }
 
-// RemoveOldServe turns off Tailscale Serve's :8443 when it still points at
-// serve.sock, from before the server listened on the tailnet itself: Serve
-// takes the port before the server's own listener sees a connection, and
-// answers HTTP 502. It reports whether it turned it off. A :8443 pointing
-// elsewhere is refused, since it keeps the tailnet from the server too.
-// When Tailscale isn't installed or running, there's nothing to turn off,
-// which note says.
-func (m *Manager) RemoveOldServe(ctx context.Context) (removed bool, note string, err error) {
-	return m.removeOldServe(ctx, "atelier setup")
+// oldServeRule reports whether Serve's use of a port is the rule an Atelier
+// server had it serve before it listened on the tailnet itself: HTTPS, with
+// / proxied to a serve.sock, and nothing else.
+func oldServeRule(use tailscale.PortUse) bool {
+	return use.HTTPSOnly && len(use.Handlers) == 1 && socketNamed(use.Handlers["/"], "serve.sock")
 }
 
-func (m *Manager) removeOldServe(ctx context.Context, retry string) (bool, string, error) {
-	s, err := m.serveStatus(ctx, ServePort, "")
+// RemoveOldServe turns off Tailscale Serve's :8443 when it's still the
+// rule an older server set up, HTTPS to its serve.sock: Serve takes the
+// port before the server's own listener sees a connection. It reports
+// whether it turned it off. Anything else Serve does with :8443 is
+// refused, and left alone, since it keeps the tailnet from the server too.
+// When Tailscale isn't installed or running, there's nothing to turn off
+// now, which note says. retry is the command to run again.
+func (m *Manager) RemoveOldServe(ctx context.Context, retry string) (removed bool, note string, err error) {
+	removed, note, taken, err := m.removeOldServe(ctx, retry)
+	if taken != "" {
+		return false, "", rpc.Errorf(rpc.CodeRefused, "Tailscale Serve's :%s serves %s, which keeps the tailnet from the Atelier server listening there, so it's left alone; turn it off with `tailscale serve --https=%s off` (and any other rule on :%s), then run `%s` again", ServePort, taken, ServePort, ServePort, retry)
+	}
+	return removed, note, err
+}
+
+// removeOldServe is RemoveOldServe, saying what else takes :8443 in taken
+// rather than refusing it.
+func (m *Manager) removeOldServe(ctx context.Context, retry string) (removed bool, note, taken string, err error) {
+	down := func(err error) string {
+		return fmt.Sprintf("Tailscale isn't running or logged in (%v), so Tailscale Serve's :%s can't be checked now; once it is, run `%s` again, or `tailscale serve --https=%s off` if it still points at serve.sock", err, ServePort, retry, ServePort)
+	}
+	config, err := m.serveConfig(ctx)
 	switch {
 	case errors.Is(err, exec.ErrNotFound):
-		return false, "tailscale isn't installed, so there's no Tailscale Serve config to change", nil
+		return false, "tailscale isn't installed, so there's no Tailscale Serve config to change", "", nil
 	case err != nil && tailscaleDown(err):
-		return false, fmt.Sprintf("Tailscale isn't running or logged in (%v); once it is, run `%s` again, so an old Tailscale Serve :%s doesn't keep the tailnet from the server", err, retry, ServePort), nil
+		return false, down(err), "", nil
 	case err != nil:
-		return false, "", serveError(err, retry, tailscale.ServeStatusArgs())
-	case s.Target == "":
-		return false, "", nil
-	case !oldServeSocket(s.Target):
-		return false, "", rpc.Errorf(rpc.CodeRefused, "Tailscale Serve's :%s points at %s, which keeps the tailnet from the Atelier server listening there, so it's left alone; turn it off with `tailscale serve --https=%s off`, then run `%s` again", ServePort, s.Target, ServePort, retry)
+		return false, "", "", serveError(err, retry, tailscale.ServeStatusArgs())
+	}
+	use := config.Use(ServePort)
+	switch {
+	case !use.Served:
+		return false, "", "", nil
+	case !oldServeRule(use):
+		return false, "", use.String(), nil
 	}
 	if err := m.tailscaleServe(ctx, retry, tailscale.ServeOffArgs(ServePort)); err != nil {
-		return false, "", err
+		if tailscaleDown(err) {
+			return false, down(err), "", nil
+		}
+		return false, "", "", err
 	}
-	return true, "", nil
+	return true, "", "", nil
 }
 
 // UninstallResult is what Uninstall did.
@@ -440,7 +465,14 @@ func (m *Manager) Uninstall(ctx context.Context, serve bool) (UninstallResult, e
 	// Tailscale first: once the server is gone, nothing should route to it.
 	var serveErr error
 	if serve {
-		serveErr = m.serveOff(ctx, &result)
+		var note, taken string
+		result.ServeRemoved, note, taken, serveErr = m.removeOldServe(ctx, "atelier server uninstall")
+		switch {
+		case note != "":
+			result.Notes = append(result.Notes, note)
+		case taken != "":
+			result.Notes = append(result.Notes, fmt.Sprintf("Tailscale Serve's :%s serves %s, not an older Atelier server's serve.sock, so it's left alone", ServePort, taken))
+		}
 	} else {
 		result.Notes = append(result.Notes, "Tailscale Serve was left as is (--no-serve)")
 	}
@@ -475,34 +507,6 @@ func joinErrors(errs ...error) error {
 		return nil
 	}
 	return first
-}
-
-// serveOff turns off :8443 if it points at an old serve.sock, and leaves
-// anything else as it is.
-func (m *Manager) serveOff(ctx context.Context, result *UninstallResult) error {
-	s, err := m.serveStatus(ctx, ServePort, "")
-	if err == nil {
-		switch {
-		case s.Target == "":
-			result.Notes = append(result.Notes, "Tailscale Serve doesn't serve :"+ServePort)
-			return nil
-		case !oldServeSocket(s.Target):
-			result.Notes = append(result.Notes, fmt.Sprintf("Tailscale Serve's :%s points at %s, not an Atelier server's serve.sock, so it's left alone", ServePort, s.Target))
-			return nil
-		}
-		_, err = m.Runner.Output(ctx, "tailscale", tailscale.ServeOffArgs(ServePort)...)
-	}
-	switch {
-	case err == nil:
-		result.ServeRemoved = true
-	case errors.Is(err, exec.ErrNotFound):
-		result.Notes = append(result.Notes, "tailscale isn't installed, so there's no Tailscale Serve config to remove")
-	case tailscaleDown(err):
-		result.Notes = append(result.Notes, fmt.Sprintf("Tailscale isn't running or logged in (%v), so :%s isn't served now; once it is, check `tailscale serve status` and turn :%s off with `tailscale serve --https=%s off` if it still points at serve.sock", err, ServePort, ServePort, ServePort))
-	default:
-		return serveError(err, "atelier server uninstall", tailscale.ServeOffArgs(ServePort))
-	}
-	return nil
 }
 
 // tailscaleDown reports whether a tailscale command failed because
@@ -562,8 +566,11 @@ type ServeStatus struct {
 	// Target is the backend the port proxies to, if any.
 	Target string `json:"target,omitempty"`
 	// Configured means Target is the socket asked about.
-	Configured bool   `json:"configured"`
-	Error      string `json:"error,omitempty"`
+	Configured bool `json:"configured"`
+	// Served means Serve takes the port at all, and Use says how.
+	Served bool   `json:"served"`
+	Use    string `json:"use,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 // TailnetStatus is the server's tailnet listener, as its server.status
@@ -576,6 +583,30 @@ type TailnetStatus struct {
 	// Addresses are where it listens, as host:port.
 	Addresses []string `json:"addresses,omitempty"`
 	Problem   string   `json:"problem,omitempty" doc:"Why it isn't listening at every tailnet address, or why that can't be told."`
+	Warning   string   `json:"warning,omitempty" doc:"Why the server can't follow this machine's tailnet addresses now, while it stays bound where it is."`
+}
+
+// Describe says where the server listens on the tailnet, or why it
+// doesn't.
+func (t TailnetStatus) Describe() string {
+	addrs := strings.Join(t.Addresses, ", ")
+	var d string
+	switch {
+	case t.Listening:
+		d = "listening at " + addrs
+	case !t.OnTailnet:
+		d = "off the tailnet"
+	case addrs != "":
+		d = "listening at " + addrs + " only: " + t.Problem
+	case t.Problem != "":
+		d = "not listening: " + t.Problem
+	default:
+		d = "not listening"
+	}
+	if t.Warning != "" {
+		d += " (" + t.Warning + ")"
+	}
+	return d
 }
 
 // Status describes the service.
@@ -628,7 +659,7 @@ func (m *Manager) Status(ctx context.Context) (Status, error) {
 	}
 
 	s.ServerSocket = SocketStatus{Path: m.Socket}
-	s.Tailnet = TailnetStatus{Endpoint: listen, OnTailnet: m.onTailnet(ctx)}
+	s.Tailnet = TailnetStatus{Endpoint: "tailnet://:" + ServePort, OnTailnet: m.onTailnet(ctx)}
 	pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
 	st, err := m.ServerStatus(pingCtx, m.Socket)
@@ -638,10 +669,12 @@ func (m *Manager) Status(ctx context.Context) (Status, error) {
 		return s, nil
 	}
 	s.ServerSocket.Answering = true
-	s.Tailnet.Problem = "the server lists no tailnet listener; is it an older atelier?"
+	// An older server listens through Tailscale Serve's serve.sock, also
+	// for the owner, but at tailnet-serve://.
+	s.Tailnet.Problem = "the running server is an older atelier, with no tailnet:// listener; restart it, with `atelier server install` or, beside Atelier.app, `atelier-mac restart`"
 	for _, l := range st.Listeners {
-		if l.Admission == server.TailscaleOwner {
-			s.Tailnet.Endpoint, s.Tailnet.Addresses, s.Tailnet.Problem = l.Endpoint, l.Addresses, l.Problem
+		if strings.HasPrefix(l.Endpoint, "tailnet://") {
+			s.Tailnet.Endpoint, s.Tailnet.Addresses, s.Tailnet.Problem, s.Tailnet.Warning = l.Endpoint, l.Addresses, l.Problem, l.Warning
 			s.Tailnet.Listening = len(l.Addresses) > 0 && l.Problem == ""
 		}
 	}

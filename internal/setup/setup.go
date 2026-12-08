@@ -1,9 +1,9 @@
 // Package setup sets up a Linux machine or a Mac for its owner, a Mac as a
 // desktop and a Linux machine as a workstation, and wires the whole stack,
-// so nothing is left to do by hand. It needs a GitHub login from the owner; everything else comes from
-// the owner's dotfiles, a mise setup repository, and from this package. What
-// each side owns, and what each role gets, is in docs/operations.md, under
-// "Setting up a machine".
+// so nothing is left to do by hand. It needs a GitHub login from the owner;
+// everything else comes from the owner's dotfiles, a mise setup repository,
+// and from this package. What each side owns, and what each role gets, is
+// in docs/operations.md, under "Setting up a machine".
 //
 // Each step is skipped when its result is already there, so a run that
 // failed or was interrupted can simply run again, and running it again on a
@@ -618,37 +618,34 @@ func (s *setup) removeOldRex(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	removed, err := m.RemoveOldRex(ctx, s.onTailnet(ctx))
-	if err == nil && !removed {
+	removed, note, err := m.RemoveOldRex(ctx, s.onTailnet(ctx))
+	switch {
+	case err != nil:
+		return err
+	case note != "":
+		s.ui.Already(note)
+	case !removed:
 		s.ui.Already("there's none; Rex.app is the server here")
 	}
-	return err
+	return nil
 }
 
 // wireApp readies the Mac for the server Atelier.app runs, as `atelier
 // server install` does beside the app: it removes a LaunchAgent an earlier
-// install wrote, which would keep the app's from loading, and, on the
-// tailnet, turns off a Tailscale Serve :8443 that still points at
-// serve.sock, which would keep the tailnet from the server's own listener.
+// install wrote, which would keep the app's from loading, and frees :8443.
 func (s *setup) wireApp(ctx context.Context) error {
 	m, err := s.service()
 	if err != nil {
 		return err
 	}
-	onTailnet := s.onTailnet(ctx)
-	result, err := m.Install(ctx, onTailnet)
+	result, err := m.Install(ctx, false)
 	if err != nil {
 		return err
 	}
 	if result.Removed != "" {
 		s.ui.Say("Removed " + result.Removed + ", which an earlier `atelier server install` wrote. Run `atelier-mac restart`, so Atelier.app runs the server.")
 	}
-	if !onTailnet {
-		s.ui.Already(s.offTailnet() + ", so Tailscale Serve's :" + service.ServePort + " is left for a later run of setup")
-		return nil
-	}
-	s.reportOldServe(result.ServeRemoved, strings.Join(result.Notes, "; "))
-	return nil
+	return s.freeServePort(ctx, m)
 }
 
 // installServer runs the workstation module's atelier as this machine's
@@ -675,20 +672,21 @@ func (s *setup) installServer(ctx context.Context) error {
 	} else {
 		s.ui.Already(m.Unit() + " is installed")
 	}
+	return s.freeServePort(ctx, m)
+}
+
+// freeServePort turns off, on the tailnet, a Tailscale Serve :8443 that
+// still points at serve.sock, which would keep the tailnet from the
+// server's own listener, and says what became of it.
+func (s *setup) freeServePort(ctx context.Context, m *service.Manager) error {
 	if !s.onTailnet(ctx) {
 		s.ui.Already(s.offTailnet() + ", so Tailscale Serve's :" + service.ServePort + " is left for a later run of setup")
 		return nil
 	}
-	removed, note, err := m.RemoveOldServe(ctx)
+	removed, note, err := m.RemoveOldServe(ctx, "atelier setup")
 	if err != nil {
 		return err
 	}
-	s.reportOldServe(removed, note)
-	return nil
-}
-
-// reportOldServe says what became of an old Tailscale Serve :8443.
-func (s *setup) reportOldServe(removed bool, note string) {
 	switch {
 	case removed:
 		s.ui.Say("Turned off Tailscale Serve's :" + service.ServePort + ", which pointed at serve.sock: the server listens on the tailnet itself now.")
@@ -697,6 +695,7 @@ func (s *setup) reportOldServe(removed bool, note string) {
 	default:
 		s.ui.Already("Tailscale Serve leaves :" + service.ServePort + " to the server's own tailnet listener")
 	}
+	return nil
 }
 
 // runRex runs Rex's server, which the workstation module installs, as

@@ -361,7 +361,7 @@ func TestInstall(t *testing.T) {
 			if string(got) != string(want) {
 				t.Errorf("installed file differs from the rendered one:\n%s", got)
 			}
-			if result.Listen != "tailnet://:8443" || result.ServeRemoved {
+			if result.ServeRemoved {
 				t.Errorf("result = %+v, want it listening on tailnet://:8443 and nothing turned off", result)
 			}
 			if result.UnitPath != m.UnitPath() || result.Command[0] != m.Binary {
@@ -545,8 +545,8 @@ func TestInstallServeErrors(t *testing.T) {
 			code: rpc.CodeRefused,
 			want: "sudo tailscale set --operator=$USER",
 		},
-		"not running": {
-			err:  errors.New("tailscale serve: failed to connect to local tailscaled"),
+		"other": {
+			err:  errors.New("tailscale serve: something broke"),
 			code: rpc.CodeUnavailable,
 			want: "tailscale status",
 		},
@@ -827,9 +827,17 @@ func TestStatusTailnet(t *testing.T) {
 			&server.ListenerInfo{Endpoint: "tailnet://:8443", Admission: server.TailscaleOwner, Problem: "this machine isn't on the tailnet: tailscale isn't installed"},
 			TailnetStatus{Endpoint: "tailnet://:8443", Problem: "this machine isn't on the tailnet: tailscale isn't installed"},
 		},
+		"listening, Tailscale unreadable": {
+			&server.ListenerInfo{Endpoint: "tailnet://:8443", Admission: server.TailscaleOwner, Addresses: []string{"100.64.0.1:8443"}, Warning: "can't read this machine's tailnet addresses: timeout"},
+			TailnetStatus{Endpoint: "tailnet://:8443", Listening: true, Addresses: []string{"100.64.0.1:8443"}, Warning: "can't read this machine's tailnet addresses: timeout"},
+		},
+		"an older server, through Serve": {
+			&server.ListenerInfo{Endpoint: "tailnet-serve:///run/user/501/atelier/serve.sock", Admission: server.TailscaleOwner},
+			TailnetStatus{Endpoint: "tailnet://:8443", Problem: "the running server is an older atelier, with no tailnet:// listener; restart it, with `atelier server install` or, beside Atelier.app, `atelier-mac restart`"},
+		},
 		"an older server": {
 			nil,
-			TailnetStatus{Endpoint: "tailnet://:8443", Problem: "the server lists no tailnet listener; is it an older atelier?"},
+			TailnetStatus{Endpoint: "tailnet://:8443", Problem: "the running server is an older atelier, with no tailnet:// listener; restart it, with `atelier server install` or, beside Atelier.app, `atelier-mac restart`"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1115,6 +1123,21 @@ func TestUninstallTailscaleDown(t *testing.T) {
 				t.Errorf("result = %+v", result)
 			}
 		})
+	}
+}
+
+func TestTailnetStatusDescribe(t *testing.T) {
+	for want, tn := range map[string]TailnetStatus{
+		"listening at 100.64.0.1:8443":                                  {OnTailnet: true, Listening: true, Addresses: []string{"100.64.0.1:8443"}},
+		"listening at 100.64.0.1:8443 (can't read)":                     {OnTailnet: true, Listening: true, Addresses: []string{"100.64.0.1:8443"}, Warning: "can't read"},
+		"off the tailnet":                                               {Problem: "Stopped"},
+		"listening at 100.64.0.1:8443 only: listen tcp: address in use": {OnTailnet: true, Addresses: []string{"100.64.0.1:8443"}, Problem: "listen tcp: address in use"},
+		"not listening: the server doesn't answer":                      {OnTailnet: true, Problem: "the server doesn't answer"},
+		"not listening":                                                 {OnTailnet: true},
+	} {
+		if got := tn.Describe(); got != want {
+			t.Errorf("%+v.Describe() = %q, want %q", tn, got, want)
+		}
 	}
 }
 
@@ -1466,6 +1489,11 @@ func TestRemoveOldServe(t *testing.T) {
 		"a moved socket":  {"unix:/tmp/elsewhere/serve.sock", true, ""},
 		"another socket":  {"unix:/run/user/501/other.sock", false, rpc.CodeRefused},
 		"another backend": {"http://127.0.0.1:9000", false, rpc.CodeRefused},
+		// More than the old rule, or not HTTPS: someone else's, left alone.
+		"another path too":  {`{"TCP":{"8443":{"HTTPS":true}},"Web":{"ws1.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"unix:/run/user/501/atelier/serve.sock"},"/mine":{"Proxy":"http://127.0.0.1:9000"}}}}}`, false, rpc.CodeRefused},
+		"another path only": {`{"TCP":{"8443":{"HTTPS":true}},"Web":{"ws1.example.ts.net:8443":{"Handlers":{"/mine":{"Proxy":"unix:/run/user/501/atelier/serve.sock"}}}}}`, false, rpc.CodeRefused},
+		"a TCP forward":     {`{"TCP":{"8443":{"TCPForward":"127.0.0.1:9000"}}}`, false, rpc.CodeRefused},
+		"plain HTTP":        {`{"TCP":{"8443":{"HTTP":true}},"Web":{"ws1.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"unix:/run/user/501/atelier/serve.sock"}}}}}`, false, rpc.CodeRefused},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, runner := testManager(t, Linux)
@@ -1474,10 +1502,13 @@ func TestRemoveOldServe(t *testing.T) {
 				sudo = append(sudo, args)
 				return nil
 			}
-			if tc.target != "" {
+			switch {
+			case strings.HasPrefix(tc.target, "{"):
+				runner.reply(strings.Join(serveStatusCall, " "), tc.target, nil)
+			case tc.target != "":
 				runner.reply(strings.Join(serveStatusCall, " "), serveStatus(tc.target), nil)
 			}
-			removed, note, err := m.RemoveOldServe(context.Background())
+			removed, note, err := m.RemoveOldServe(context.Background(), "atelier setup")
 			if removed != tc.removed || note != "" {
 				t.Errorf("RemoveOldServe() = %v, %q, %v; want %v", removed, note, err, tc.removed)
 			}

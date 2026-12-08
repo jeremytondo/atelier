@@ -83,7 +83,7 @@ func TestInstallBesideApp(t *testing.T) {
 		t.Errorf("wrote %s: %v", m.UnitPath(), err)
 	}
 	want := InstallResult{
-		Platform: MacOS, Manager: "launchd", Unit: Label, UnitPath: agent, Listen: "tailnet://:8443", AppRunsServer: true,
+		Platform: MacOS, Manager: "launchd", Unit: Label, UnitPath: agent, AppRunsServer: true,
 	}
 	if diff := cmp.Diff(want, result); diff != "" {
 		t.Errorf("result (-want +got):\n%s", diff)

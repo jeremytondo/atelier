@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -90,40 +92,40 @@ func (m *Manager) oldRexPlist() string {
 	return filepath.Join(m.Home, "Library", "LaunchAgents", oldRexLabel+".plist")
 }
 
-// oldRexSocket reports whether a Tailscale Serve backend is a socket a Rex
-// service listened on for Serve.
-func oldRexSocket(target string) bool {
-	path, ok := strings.CutPrefix(target, "unix:")
-	return ok && filepath.Base(path) == rexServeSocket
-}
-
 // RemoveOldRex takes away the Rex service an earlier setup ran on a Mac it
 // made a workstation, now that a Mac is a desktop, whose Rex.app is the
 // server: it boots out and deletes ~/Library/LaunchAgents/dev.atelier.rex.plist,
 // and, if serve is set, turns off Tailscale Serve's :7297 when it points at
 // a Rex socket, which a sandboxed Tailscale.app can't reach. It reports
-// whether it removed anything. Off a Mac it does nothing.
-func (m *Manager) RemoveOldRex(ctx context.Context, serve bool) (bool, error) {
+// whether it removed anything, and in note why it couldn't look at :7297.
+// Off a Mac it does nothing.
+func (m *Manager) RemoveOldRex(ctx context.Context, serve bool) (removed bool, note string, err error) {
 	if m.Platform != MacOS {
-		return false, nil
+		return false, "", nil
 	}
-	removed := false
 	if _, err := os.Stat(m.oldRexPlist()); err == nil {
 		agent := Launchd{Label: oldRexLabel, Path: m.oldRexPlist(), UID: m.UID, Runner: m.Runner}
 		if err := agent.Uninstall(ctx); err != nil {
-			return false, err
+			return false, "", err
 		}
 		removed = true
 	}
 	if !serve {
-		return removed, nil
+		return removed, "", nil
 	}
 	s, err := m.serveStatus(ctx, RexServePort, "")
-	if err != nil || !oldRexSocket(s.Target) {
-		return removed, err
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		return removed, "", nil
+	case err != nil && tailscaleDown(err):
+		return removed, fmt.Sprintf("Tailscale isn't running or logged in (%v), so Tailscale Serve's :%s can't be checked; once it is, run `atelier setup` again to turn off one that points at rex-serve.sock", err, RexServePort), nil
+	case err != nil:
+		return removed, "", serveError(err, "atelier setup", tailscale.ServeStatusArgs())
+	case !socketNamed(s.Target, rexServeSocket):
+		return removed, "", nil
 	}
 	if err := m.tailscaleServe(ctx, "atelier setup", tailscale.ServeOffArgs(RexServePort)); err != nil {
-		return removed, err
+		return removed, "", err
 	}
-	return true, nil
+	return true, "", nil
 }

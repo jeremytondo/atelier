@@ -41,13 +41,13 @@ func (m *Manager) launchd() Launchd {
 // :8443 that still points at serve.sock, as Install does. Like Install, it
 // refuses someone else's plist before changing anything.
 func (m *Manager) installBesideApp(ctx context.Context, serve bool) (InstallResult, error) {
-	result := InstallResult{Platform: m.Platform, Manager: m.ServiceManager(), Unit: m.Unit(), UnitPath: m.appAgent(), Listen: listen, AppRunsServer: true}
+	result := InstallResult{Platform: m.Platform, Manager: m.ServiceManager(), Unit: m.Unit(), UnitPath: m.appAgent(), AppRunsServer: true}
 	file, err := m.requireFile(true)
 	if err != nil {
 		return result, err
 	}
 	if serve {
-		if err := m.freeServePort(ctx, &result, "atelier server install"); err != nil {
+		if err := result.removeOldServe(ctx, m); err != nil {
 			return result, err
 		}
 	}

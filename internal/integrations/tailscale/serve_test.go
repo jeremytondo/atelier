@@ -84,3 +84,28 @@ func TestParseServeConfigEmpty(t *testing.T) {
 		t.Error("ParseServeConfig(not json) succeeded")
 	}
 }
+
+func TestServeConfigUse(t *testing.T) {
+	config, err := ParseServeConfig([]byte(`{
+		"TCP": {"8443": {"HTTPS": true}, "7297": {"HTTPS": true}, "22": {"TCPForward": "127.0.0.1:22"}},
+		"Web": {
+			"ws1.example.ts.net:8443": {"Handlers": {"/": {"Proxy": "unix:/run/user/1000/atelier/serve.sock"}}},
+			"ws1.example.ts.net:7297": {"Handlers": {"/": {"Proxy": "unix:/run/user/1000/rex-serve.sock"}, "/docs": {"Text": "hi"}}}
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for port, want := range map[string]string{
+		"8443": "/ -> unix:/run/user/1000/atelier/serve.sock",
+		"7297": "/ -> unix:/run/user/1000/rex-serve.sock, /docs -> a handler that isn't a proxy",
+		"22":   "a TCP or plain HTTP rule",
+	} {
+		if use := config.Use(port); !use.Served || use.String() != want {
+			t.Errorf("Use(%s) = %+v, %q; want %q", port, use, use, want)
+		}
+	}
+	if use := config.Use("443"); use.Served {
+		t.Errorf("Use(443) = %+v, want unserved", use)
+	}
+}

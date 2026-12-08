@@ -105,12 +105,21 @@ func (tn tailnetState) listening(s service.TailnetStatus) (string, bool) {
 		return "Tailscale didn't answer (" + tn.err.Error() + "), so the tailnet listener can't be checked", false
 	case !tn.joined:
 		return "off the tailnet, so its tailnet listener doesn't apply", true
-	case s.Listening:
-		return "listening on the tailnet at " + strings.Join(s.Addresses, ", "), true
-	case s.Problem != "":
-		return "not listening on the tailnet: " + s.Problem, false
 	}
-	return "not listening on the tailnet", false
+	s.OnTailnet = true // as cfg.Tailnet says, which the checks share
+	return "tailnet " + s.Describe(), s.Listening
+}
+
+// serveTakes reports a Tailscale Serve rule left on the server's port,
+// which an older Atelier set up: Tailscale takes the port's connections
+// before the server's listener sees them, so peers get Serve's 502. It
+// doesn't apply off the tailnet, and Serve that can't be read is left to
+// the listener's own check.
+func (tn tailnetState) serveTakes(status service.ServeStatus) (string, bool) {
+	if tn.err != nil || !tn.joined || !status.Served {
+		return "", false
+	}
+	return fmt.Sprintf("Tailscale Serve still takes :%s (%s), so peers reach Serve, not the server; `atelier setup` turns it off", status.HTTPSPort, status.Use), true
 }
 
 // serve describes Tailscale Serve's port as status found it, which should
@@ -224,7 +233,7 @@ func copies(ctx context.Context, cfg Config) Check {
 
 // atelierService checks that the server's service runs, that server.sock
 // answers, and that the server listens on the tailnet when the machine is
-// on it.
+// on it, with no Tailscale Serve rule in its way.
 func atelierService(ctx context.Context, cfg Config, tn tailnetState) Check {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
@@ -252,7 +261,11 @@ func atelierService(ctx context.Context, cfg Config, tn tailnetState) Check {
 	}
 	listening, listeningOK := tn.listening(s.Tailnet)
 	parts = append(parts, listening)
-	c.OK = s.Installed && service.UnitState{State: s.State}.Running() && s.ServerSocket.Answering && listeningOK
+	served, taken := tn.serveTakes(cfg.Service.ServeStatus(ctx, service.ServePort, ""))
+	if taken {
+		parts = append(parts, served)
+	}
+	c.OK = s.Installed && service.UnitState{State: s.State}.Running() && s.ServerSocket.Answering && listeningOK && !taken
 	c.Detail = strings.Join(parts, "; ")
 	return c
 }

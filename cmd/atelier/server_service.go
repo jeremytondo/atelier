@@ -93,15 +93,9 @@ func newServerInstallCmd(g *globalFlags) *cobra.Command {
          logs go to ~/Library/Logs/Atelier/server.log
 
 The service runs this atelier binary with today's socket path. The server
-listens on the tailnet itself, at this machine's Tailscale addresses on
-:8443, so the tailnet owner reaches it as atelier -H <this machine>; see
-atelier server run --help.
-
-Earlier versions had Tailscale Serve proxy :8443 to a serve.sock, and that
-mapping would now hide the server's own listener, so install turns it off.
-It refuses to touch a :8443 mapping that points anywhere else; turn that
-off yourself with: tailscale serve --https=8443 off
-:443 and :7297 are left alone. --no-serve leaves Tailscale Serve alone.
+listens on the tailnet itself, on :8443; see atelier server run --help.
+Install also turns off the Tailscale Serve :8443 rule earlier versions set
+up, and refuses when :8443 serves anything else. --no-serve skips that.
 
 On a Mac with /Applications/Atelier.app, the app runs the server from its
 own LaunchAgent, so install starts nothing and only checks Tailscale Serve.
@@ -109,13 +103,11 @@ It removes a plist an earlier install wrote, which would keep the app's
 agent from loading; run atelier-mac restart afterwards.
 
 atelier setup runs this, makes the owner Tailscale's operator, and on Linux
-turns on linger, so a machine it set up needs nothing more. Elsewhere:
-changing Tailscale Serve needs root or the Tailscale operator; allow this
-user once with: sudo tailscale set --operator=$USER
-If Tailscale still refuses, install with --no-serve and run the
-tailscale serve command the error prints with sudo. A headless Linux host
-also needs linger, so the server runs without a login session:
-loginctl enable-linger $USER
+turns on linger, so a machine it set up needs nothing more. Elsewhere,
+changing Tailscale Serve needs root or the operator
+(sudo tailscale set --operator=$USER), and a headless Linux host needs
+linger to run the server without a login session
+(loginctl enable-linger $USER).
 
 Running install again updates the service, for example after moving the
 binary, and always restarts the server; atelier setup restarts it only when
@@ -144,7 +136,6 @@ the service changed.`,
 			if result.Removed != "" {
 				rows = append(rows, [2]string{"Removed", result.Removed + "; run atelier-mac restart so Atelier starts the server"})
 			}
-			rows = append(rows, [2]string{"Listens", result.Listen})
 			switch {
 			case result.ServeRemoved:
 				rows = append(rows, [2]string{"Tailscale", "turned off Serve's :" + service.ServePort + ", which pointed at serve.sock"})
@@ -167,11 +158,10 @@ func newServerUninstallCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "uninstall [--no-serve] [--json]",
 		Short: "Stop the service and remove it",
-		Long: `Turns off Tailscale Serve's :8443 if it still points at a serve.sock, as
-earlier versions set it up, stops and disables the service, and removes the unit file or plist. It only
-removes what install wrote, and keeps the logs. Running it again does
-nothing. --no-serve leaves Tailscale Serve alone. When Tailscale isn't
-running, :8443 isn't served, so uninstall notes that and carries on.`,
+		Long: `Stops and disables the service and removes the unit file or plist. It
+only removes what install wrote, and keeps the logs; running it again does
+nothing. It also turns off the Tailscale Serve :8443 rule earlier versions
+set up, if it's still there; --no-serve skips that.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			m, err := manager(false)
@@ -301,7 +291,7 @@ exits 0 whenever it can report; read the state from the output.`,
 				{"Installed", installed},
 				{"State", state},
 				{"server.sock", describeSocket(s.ServerSocket)},
-				{"Tailnet", describeTailnet(s.Tailnet)},
+				{"Tailnet", s.Tailnet.Describe()},
 			}))
 			return err
 		},
@@ -313,22 +303,6 @@ func describeSocket(s service.SocketStatus) string {
 		return "answering at " + s.Path
 	}
 	return fmt.Sprintf("not answering at %s: %s", s.Path, s.Error)
-}
-
-// describeTailnet says where the server listens on the tailnet, or why it
-// doesn't.
-func describeTailnet(t service.TailnetStatus) string {
-	switch {
-	case t.Listening:
-		return "listening at " + strings.Join(t.Addresses, ", ")
-	case !t.OnTailnet:
-		return "off the tailnet"
-	case len(t.Addresses) > 0:
-		return fmt.Sprintf("listening at %s only: %s", strings.Join(t.Addresses, ", "), t.Problem)
-	case t.Problem != "":
-		return "not listening: " + t.Problem
-	}
-	return "not listening"
 }
 
 func newServerLogsCmd(g *globalFlags) *cobra.Command {
