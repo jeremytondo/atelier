@@ -5,9 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -31,12 +31,21 @@ import (
 
 const owner = "me@example.com"
 
-// tailnet is a Tailscale status that admits owner on serve.sock.
+// tailnet is a Tailscale status that has owner own this machine, mac.
 func tailnet(context.Context) (tailscale.Status, error) {
 	return tailscale.Status{
 		BackendState: "Running",
-		Self:         &tailscale.Node{DNSName: "mac.example.ts.net.", TailscaleIPs: []string{"100.64.0.1"}, UserID: 1},
+		Self:         &tailscale.Node{ID: "nMAC", DNSName: "mac.example.ts.net.", TailscaleIPs: []string{"100.64.0.1"}, UserID: 1},
 		User:         map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: owner}},
+	}, nil
+}
+
+// fromWS1 is what `tailscale whois` says of every tailnet connection: it's
+// from owner's other machine, ws1.
+func fromWS1(context.Context, netip.Addr) (tailscale.WhoIs, error) {
+	return tailscale.WhoIs{
+		Node:        &tailscale.WhoIsNode{StableID: "nWS1", Name: "ws1.example.ts.net.", User: 1},
+		UserProfile: &tailscale.UserProfile{ID: 1, LoginName: owner},
 	}, nil
 }
 
@@ -91,7 +100,7 @@ func newHarnessWith(t *testing.T, tm fleet.Timings, peers ...fleet.Peer) *harnes
 	fleet.SetTimings(t, tm)
 	h := &harness{t: t, src: &source{}}
 	h.src.set(nil, peers...)
-	h.mac = testserver.StartWith(t, testserver.Options{Hostname: "mac", Tailscale: tailnet})
+	h.mac = testserver.StartWith(t, testserver.Options{Hostname: "mac", Tailscale: tailnet, WhoIs: fromWS1})
 	target, err := client.Resolve(context.Background(), "unix://"+h.mac.Socket)
 	if err != nil {
 		t.Fatal(err)
@@ -579,40 +588,25 @@ func TestCall(t *testing.T) {
 
 }
 
-// TestCallRefusedOverServe checks fleet.call can't be relayed through
-// serve.sock, though the read-only methods can be read there.
-func TestCallRefusedOverServe(t *testing.T) {
+// TestCallRefusedOverTailnet checks fleet.call can't be relayed through the
+// tailnet listener, though the read-only methods can be read there.
+func TestCallRefusedOverTailnet(t *testing.T) {
 	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
 	h := newHarness(t, peerOf("ws1", ws1))
 	h.waitPeer("ws1", online)
 
-	serve := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return new(net.Dialer).DialContext(ctx, "unix", h.mac.Serve)
-	}}}
-	defer serve.CloseIdleConnections()
-	post := func(method string, params any) rpc.Response {
-		t.Helper()
-		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-		req, _ := http.NewRequest(http.MethodPost, "http://atelier/rpc", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Tailscale-User-Login", owner)
-		resp, err := serve.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		data, _ := io.ReadAll(resp.Body)
-		var r rpc.Response
-		if err := json.Unmarshal(data, &r); err != nil {
-			t.Fatalf("%s over serve.sock: %s", method, data)
-		}
-		return r
+	target, err := client.Resolve(context.Background(), h.mac.Tailnet)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if r := post("fleet.call", fleet.CallParams{Host: "ws1", Method: "server.ping"}); r.Error == nil || r.Error.Data.Code != rpc.CodeRefused {
-		t.Errorf("fleet.call over serve.sock = %+v, want refused", r)
+	c := client.New(target)
+	defer c.Close()
+	_, err = c.Call(context.Background(), "fleet.call", json.RawMessage(`{"host":"ws1","method":"server.ping"}`))
+	if code := codeOf(t, err); code != rpc.CodeRefused {
+		t.Errorf("fleet.call over the tailnet listener = %v, want refused", err)
 	}
-	if r := post("fleet.status", struct{}{}); r.Error != nil || !bytes.Contains(r.Result, []byte(`"host":"ws1"`)) {
-		t.Errorf("fleet.status over serve.sock = %s, %+v", r.Result, r.Error)
+	if result, err := c.Call(context.Background(), "fleet.status", nil); err != nil || !bytes.Contains(result, []byte(`"host":"ws1"`)) {
+		t.Errorf("fleet.status over the tailnet listener = %s, %v", result, err)
 	}
 }
 

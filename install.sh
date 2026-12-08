@@ -8,14 +8,11 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/jeremytondo/atelier/main/install.sh | sh
 #
-# Arguments go to atelier setup, after `sh -s --`, such as a headless Mac's
-# role:
+# Arguments go to atelier setup, after `sh -s --`. A Mac is always a
+# desktop. With --token-stdin, the token takes standard input, so the script
+# can't:
 #
-#   curl -fsSL .../install.sh | sh -s -- --role workstation
-#
-# With --token-stdin, the token takes standard input, so the script can't:
-#
-#   gh auth token | ssh <host> 'sh -c "$(curl -fsSL .../install.sh)" - --token-stdin --role workstation'
+#   gh auth token | ssh <host> 'sh -c "$(curl -fsSL .../install.sh)" - --token-stdin'
 #
 # Running it again picks up where it stopped.
 

@@ -119,11 +119,11 @@ func renderPlist(note, label, path, log string, args []string) ([]byte, error) {
 	return buf.Bytes(), err
 }
 
-// args is the server's command line. It names both sockets, so the server
-// listens exactly where Tailscale Serve was pointed, whatever environment
-// the service manager gives it.
+// args is the server's command line. It names server.sock, so the server
+// listens exactly where clients look for it, whatever environment the
+// service manager gives it.
 func (m *Manager) args() []string {
-	return []string{m.Binary, "server", "run", "--socket", m.Socket, "--serve-socket", m.ServeSocket}
+	return []string{m.Binary, "server", "run", "--socket", m.Socket}
 }
 
 // systemdQuote quotes one ExecStart argument as systemd.service(5) reads it:

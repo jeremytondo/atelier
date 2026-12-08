@@ -1,5 +1,5 @@
 // Package client talks to an Atelier server: the one on this machine over
-// server.sock, or a tailnet peer's through Tailscale Serve.
+// server.sock, or a tailnet peer's over its tailnet listener.
 //
 // Every error a Client returns for a call that didn't succeed is an
 // *rpc.Error, whether the server sent it or the client couldn't reach the
@@ -33,9 +33,6 @@ import (
 // HostEnv names the target when -H/--host isn't given.
 const HostEnv = "ATELIER_HOST"
 
-// ServePort is the port Tailscale Serve exposes serve.sock on.
-const ServePort = "8443"
-
 // maxResponse bounds a response body or WebSocket message the client reads,
 // unless SetReadLimit says otherwise.
 const maxResponse = 64 << 20
@@ -43,7 +40,7 @@ const maxResponse = 64 << 20
 // Target is a server to talk to.
 type Target struct {
 	// Endpoint names the server in messages: unix:///path for a socket, or
-	// the base URL, such as https://ws1.tailnet.ts.net:8443.
+	// the base URL, such as http://ws1.tailnet.ts.net:8443.
 	Endpoint string
 	// Socket is the Unix socket's path, for a socket target.
 	Socket string
@@ -65,13 +62,13 @@ const statusTimeout = 3 * time.Second
 //   - "" or "local": this machine's server.sock, at socket.DefaultPath
 //     (which honors ATELIER_SOCKET)
 //   - unix:///path: the socket at path
-//   - a tailnet host name, optionally with a port: the peer's serve.sock
-//     through Tailscale Serve, at https://<name>:8443. Serve's certificate
-//     only covers the peer's MagicDNS name, so a short name such as ws1 is
+//   - a tailnet host name or IP address (IPv6 bare or in brackets),
+//     optionally with a port: the peer's tailnet listener, in plain HTTP
+//     over the tailnet, at http://<name>:8443. A short name such as ws1 is
 //     expanded to ws1.<tailnet>.ts.net with this machine's MagicDNS suffix,
-//     and a tailnet IP address (IPv6 bare or in brackets) to the name of
-//     the machine that has it; both read `tailscale status --json`. A name
-//     with dots is used as is.
+//     from `tailscale status --json`, so it resolves whatever the system's
+//     DNS search domains are. A name with dots, or an address, is used as
+//     is.
 //   - an https:// or http:// URL: that URL, as is
 //
 // Its errors are *rpc.Error: bad_request for a malformed host, and
@@ -115,22 +112,22 @@ func resolve(ctx context.Context, host string, status func(context.Context) (tai
 		if err != nil {
 			return Target{}, err
 		}
-		base := "https://" + net.JoinHostPort(name, port)
+		base := "http://" + net.JoinHostPort(name, port)
 		return Target{Endpoint: base, base: base}, nil
 	}
 }
 
 func badHost(host string) error {
-	return rpc.Errorf(rpc.CodeBadRequest, "host %q: use local, unix:///path, a tailnet host name such as ws1, or an https:// URL", host)
+	return rpc.Errorf(rpc.CodeBadRequest, "host %q: use local, unix:///path, a tailnet host name such as ws1, or an http:// URL", host)
 }
 
 // splitPeer checks a host name or IP address, with an optional port, and
-// splits it, defaulting the port to ServePort.
+// splits it, defaulting the port to socket.TailnetPort.
 func splitPeer(host string) (name, port string, ok bool) {
 	name, port, err := net.SplitHostPort(host)
 	if err != nil {
 		// No port: ws1, 100.64.0.1, fd7a:115c:a1e0::1 or [fd7a:115c:a1e0::1].
-		name, port = host, ServePort
+		name, port = host, socket.TailnetPort
 		if strings.HasPrefix(host, "[") {
 			if !strings.HasSuffix(host, "]") {
 				return "", "", false
@@ -151,29 +148,24 @@ func splitPeer(host string) (name, port string, ok bool) {
 	return name, port, true
 }
 
-// magicDNSName is the name Tailscale Serve's certificate covers for a peer
-// named name: name itself if it has dots, a short name with this machine's
-// MagicDNS suffix, or the MagicDNS name of the machine with a tailnet IP
-// address.
+// magicDNSName is the name to dial a peer named name at: name itself if
+// it's an IP address or has dots, or else name with this machine's MagicDNS
+// suffix.
 func magicDNSName(ctx context.Context, name string, status func(context.Context) (tailscale.Status, error)) (string, error) {
-	ip, ipErr := netip.ParseAddr(name)
-	if ipErr != nil && strings.Contains(name, ".") {
+	if _, err := netip.ParseAddr(name); err == nil || strings.Contains(name, ".") {
 		return name, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 	defer cancel()
 	st, err := status(ctx)
 	if err != nil {
-		return "", rpc.Errorf(rpc.CodeUnavailable, "can't read Tailscale's status to find %s's MagicDNS name, which Tailscale Serve's certificate needs (%v); pass the full name, such as ws1.<tailnet>.ts.net", name, err)
+		return "", rpc.Errorf(rpc.CodeUnavailable, "can't read Tailscale's status to find %s's MagicDNS name (%v); pass the full name, such as %s.<tailnet>.ts.net, or its tailnet address", name, err, name)
 	}
-	if ipErr == nil {
-		if n, ok := st.NodeByIP(ip); ok && n.DNSName != "" {
-			return strings.TrimSuffix(n.DNSName, "."), nil
-		}
-		return "", rpc.Errorf(rpc.CodeBadRequest, "host %q: no machine on the tailnet has that address, and Tailscale Serve's certificate only covers MagicDNS names; pass one, such as ws1 or ws1.<tailnet>.ts.net", name)
+	if !st.Running() {
+		return "", rpc.Errorf(rpc.CodeUnavailable, "Tailscale isn't running here (its state is %q), so %q can't be expanded to its MagicDNS name; pass the full name, such as %s.<tailnet>.ts.net, or its tailnet address", st.BackendState, name, name)
 	}
 	if st.MagicDNSSuffix == "" {
-		return "", rpc.Errorf(rpc.CodeUnavailable, "Tailscale doesn't report a MagicDNS suffix (is MagicDNS on, and Tailscale logged in?), so %q can't be expanded; pass the full name, such as %s.<tailnet>.ts.net", name, name)
+		return "", rpc.Errorf(rpc.CodeUnavailable, "Tailscale doesn't report a MagicDNS suffix (is MagicDNS on?), so %q can't be expanded; pass the full name, such as %s.<tailnet>.ts.net, or its tailnet address", name, name)
 	}
 	return name + "." + st.MagicDNSSuffix, nil
 }
@@ -202,10 +194,13 @@ func New(target Target) *Client {
 		}
 	} else {
 		// Only ctx bounds connecting: drop the default transport's own dial
-		// and TLS handshake timeouts, which would override --timeout.
+		// and TLS handshake timeouts, which would override --timeout. A peer
+		// is reached over the tailnet, never through $HTTP_PROXY, which
+		// would see plain-HTTP calls, and a peer would refuse them anyway.
 		transport = http.DefaultTransport.(*http.Transport).Clone()
 		transport.DialContext = new(net.Dialer).DialContext
 		transport.TLSHandshakeTimeout = 0
+		transport.Proxy = nil
 	}
 	return &Client{target: target, limit: maxResponse, http: &http.Client{
 		Transport: transport,
@@ -277,7 +272,7 @@ func decodeResponse(data []byte) (rpc.Response, bool) {
 }
 
 // notRPC is the error for an answer that isn't a JSON-RPC response, such as
-// Tailscale Serve's when nothing listens on the peer's serve.sock.
+// one from something other than an Atelier server on the port.
 func (c *Client) notRPC(status int, data []byte) error {
 	snippet := strings.Join(strings.Fields(string(data)), " ")
 	if len(snippet) > 200 {

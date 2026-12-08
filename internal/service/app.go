@@ -37,23 +37,17 @@ func (m *Manager) launchd() Launchd {
 
 // installBesideApp is Install when Atelier.app runs the server. It writes
 // no agent, and removes one an earlier install wrote, which would hold the
-// app's label; then, if serve is set, it points Tailscale Serve's :8443 at
-// serve.sock, which the app leaves to the operator. Like Install, it
-// refuses someone else's plist, and a :8443 taken, before changing anything.
+// app's label; before that, if serve is set, it turns off a Tailscale Serve
+// :8443 that still points at serve.sock, as Install does. Like Install, it
+// refuses someone else's plist before changing anything.
 func (m *Manager) installBesideApp(ctx context.Context, serve bool) (InstallResult, error) {
 	result := InstallResult{Platform: m.Platform, Manager: m.ServiceManager(), Unit: m.Unit(), UnitPath: m.appAgent(), AppRunsServer: true}
-	if serve {
-		if err := needPaths(map[string]string{"serve.sock": m.ServeSocket}); err != nil {
-			return result, err
-		}
-	}
 	file, err := m.requireFile(true)
 	if err != nil {
 		return result, err
 	}
-	var served ServeStatus
 	if serve {
-		if served, err = m.checkServe(ctx, ServePort, m.ServeSocket, "atelier server install"); err != nil {
+		if err := result.removeOldServe(ctx, m); err != nil {
 			return result, err
 		}
 	}
@@ -64,11 +58,7 @@ func (m *Manager) installBesideApp(ctx context.Context, serve bool) (InstallResu
 		}
 		result.Removed = m.UnitPath()
 	}
-	if !serve {
-		return result, nil
-	}
-	err = m.serve(ctx, served, &result)
-	return result, err
+	return result, nil
 }
 
 // startBesideApp starts the server Atelier.app's agent runs. Only the app

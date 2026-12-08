@@ -32,7 +32,7 @@ type globalFlags struct {
 
 func (g *globalFlags) register(root *cobra.Command) {
 	flags := root.PersistentFlags()
-	flags.StringVarP(&g.host, "host", "H", "", "the server to talk to: local, unix:///path, a tailnet host such as ws1, or an https:// URL (default $"+client.HostEnv+", else local)")
+	flags.StringVarP(&g.host, "host", "H", "", "the server to talk to: local, unix:///path, a tailnet host such as ws1, or an http:// URL (default $"+client.HostEnv+", else local)")
 	flags.DurationVar(&g.timeout, "timeout", 10*time.Second, "how long connecting and each call may take; 0 waits forever")
 	flags.BoolVar(&g.json, "json", false, "print JSON, and errors as a JSON object on standard error")
 }

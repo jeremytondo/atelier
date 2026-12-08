@@ -76,7 +76,7 @@ shortcut = "ctrl+option+p"
 
 When it starts, the one running `Atelier.app` connects to the [Atelier server](../docs/operations.md) on the same Mac, at `server.sock`'s `GET /ws`, and registers the `mac` namespace with `provider.register`. The socket is `~/Library/Application Support/Atelier/server.sock`, or `$ATELIER_SOCKET` when the app is started with it set. The server then lists the `mac` capability and the methods below, and forwards each call to one, from this Mac or a tailnet peer, to the app, which runs it and answers.
 
-**Who can call them.** Any device the tailnet's owner admits, over `serve.sock` too; see [the trust model](../docs/architecture.md#wire-examples).
+**Who can call them.** Local processes running as you, over `server.sock`, and the tailnet owner's other machines, over the server's tailnet listener on `:8443`; this Mac's own tailnet address, tagged machines, machines shared in and other users' machines are refused. See [the trust model](../docs/architecture.md#transport--trust).
 
 | Method | Safety | What it does |
 | -- | -- | -- |

@@ -179,14 +179,15 @@ import Testing
   /// `atelier server status --json` for the server the app's agent runs.
   private func service(
     answering: Bool = true,
-    serve: String = #"{"https_port": "8443", "target": "unix:/s/serve.sock", "configured": true}"#
+    tailnet: String =
+      #"{"on_tailnet": true, "endpoint": "tailnet://:8443", "listening": true, "addresses": ["100.64.0.2:8443"]}"#
   ) -> String {
     let socket =
       answering
       ? #"{"path": "/s/server.sock", "answering": true}"#
       : #"{"path": "/s/server.sock", "answering": false, "error": "connection refused"}"#
     let fields = #""installed": true, "app_runs_server": true, "state": "running""#
-    return #"{\#(fields), "server_socket": \#(socket), "tailscale_serve": \#(serve)}"#
+    return #"{\#(fields), "server_socket": \#(socket), "tailnet": \#(tailnet)}"#
   }
 
   private func status(_ version: String = "v0.3.0-dev.42") -> String {
@@ -216,7 +217,7 @@ import Testing
       ])
     #expect(check.problems(core: core).isEmpty)
     #expect(check.serverText(core: core) == "v0.3.0-dev.42")
-    #expect(check.serveText == "https :8443 -> unix:/s/serve.sock")
+    #expect(check.tailnetText == "listening at 100.64.0.2:8443")
     // A build that does not know what it carries does not compare.
     #expect(checked(service: service(), status: status("v0.2.1")).0.problems(core: "").isEmpty)
   }
@@ -254,23 +255,40 @@ import Testing
     }
   }
 
-  @Test func aServerOffTheTailnetIsAProblemOnlyWithTailscale() {
+  @Test func aServerNotListeningOnTheTailnetIsAProblemOnlyOnIt() {
     let (missing, _) = checked(
-      service: service(serve: #"{"https_port": "8443", "configured": false}"#), status: status())
+      service: service(
+        tailnet:
+          #"{"on_tailnet": true, "endpoint": "tailnet://:8443", "listening": false, "problem": "the server doesn't answer"}"#
+      ), status: status())
     #expect(missing.problems(core: core).count == 1)
-    #expect(missing.problems(core: core).first?.contains("Run atelier server install once") == true)
-    #expect(missing.serveText == "not serving :8443")
-    let (taken, _) = checked(
+    #expect(
+      missing.problems(core: core).first?.hasPrefix(
+        "The Atelier server is not listening on your tailnet (the server doesn't answer)") == true)
+    #expect(missing.tailnetText == "not listening: the server doesn't answer")
+    let (partly, _) = checked(
       service: service(
-        serve: #"{"https_port": "8443", "target": "http://127.0.0.1:9", "configured": false}"#),
-      status: status())
-    #expect(taken.problems(core: core).first?.contains("points at http://127.0.0.1:9") == true)
-    let (none, _) = checked(
+        tailnet:
+          #"{"on_tailnet": true, "endpoint": "tailnet://:8443", "listening": false, "addresses": ["100.64.0.2:8443"], "problem": "address already in use"}"#
+      ), status: status())
+    #expect(partly.problems(core: core).count == 1)
+    #expect(partly.tailnetText == "listening at 100.64.0.2:8443 only: address already in use")
+    let (off, _) = checked(
       service: service(
-        serve: #"{"https_port": "8443", "configured": false, "error": "tailscale: not found"}"#),
-      status: status())
-    #expect(none.problems(core: core).isEmpty)
-    #expect(none.serveText == "unknown: tailscale: not found")
+        tailnet:
+          #"{"on_tailnet": false, "endpoint": "tailnet://:8443", "listening": false, "problem": "this machine isn't on the tailnet"}"#
+      ), status: status())
+    #expect(off.problems(core: core).isEmpty)
+    #expect(off.tailnetText == "off the tailnet")
+    let (unread, _) = checked(
+      service: service(
+        tailnet:
+          #"{"on_tailnet": true, "endpoint": "tailnet://:8443", "listening": true, "addresses": ["100.64.0.2:8443"], "warning": "can't read this machine's tailnet addresses: timeout"}"#
+      ), status: status())
+    #expect(unread.problems(core: core).isEmpty)
+    #expect(
+      unread.tailnetText
+        == "listening at 100.64.0.2:8443 (can't read this machine's tailnet addresses: timeout)")
   }
 
   @Test func anAtelierThatCannotDescribeTheServerIsAProblem() {

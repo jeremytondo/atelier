@@ -53,12 +53,12 @@ Nothing here can be tested off a Mac, so check a release that changes how Atelie
 
 1. **Dry runs.** `brew install --cask --dry-run jeremytondo/tap/atelier@dev` and `mise bootstrap packages apply --dry-run` name the new version and change nothing.
 2. **Install.** Install with Homebrew and open Atelier. `codesign --verify --deep --strict` and `spctl -a -vv` pass on `/Applications/Atelier.app`. Login Items lists Atelier, `launchctl print gui/$UID/dev.atelier.server` is running with its `path` inside the app, and `~/Library/Logs/Atelier/server.log` grows.
-3. **Serve.** `atelier server install` writes nothing to `~/Library/LaunchAgents` and serves `:8443`, a peer reaches the Mac with `atelier -H <mac> status`, and `atelier-mac doctor` passes.
+3. **Tailnet.** `atelier server install` writes nothing to `~/Library/LaunchAgents` and leaves `tailscale serve status` without `:8443` (turning off one that pointed at `serve.sock`). `atelier server status` lists the Mac's tailnet addresses on `:8443`, a peer reaches the Mac with `atelier -H <mac> whoami --json` (admission `tailscale_owner`) and `atelier -H <mac> api call mac.notify '{"title":"hi"}'`, the Mac's own `atelier -H <mac> whoami` is refused, and `atelier-mac doctor` passes.
 4. **An earlier install.** With a plist from `atelier server install` on a Mac without the app, install the app: it registers nothing, and doctor names the plist. `atelier server install` then `atelier-mac restart` leave the server running from the app.
 5. **Upgrade with Homebrew while running.** `brew upgrade --cask atelier@dev`: it asks for no password, Atelier reopens, and the server is the new build. The Accessibility permission held.
 6. **Upgrade with mise while running.** `mise bootstrap packages apply`, then `atelier-mac restart`. A few seconds later doctor passes, and the Accessibility permission held.
 7. **Login Items.** Switching Atelier off there stops the server, and Setup and doctor say so.
-8. **Uninstall.** `atelier server uninstall`, then `brew uninstall --cask atelier@dev`: launchd has no `dev.atelier.server`, `tailscale serve status` has no `:8443`, and Login Items no longer lists Atelier.
+8. **Uninstall.** `atelier server uninstall`, then `brew uninstall --cask atelier@dev`: launchd has no `dev.atelier.server`, nothing listens on `:8443`, and Login Items no longer lists Atelier.
 
 ## Releasing
 

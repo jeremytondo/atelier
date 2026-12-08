@@ -3,13 +3,16 @@ package tailscale
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
 // The Serve commands are built here, the same on Linux and macOS, so every
 // caller exposes and removes a port the same way. They only ever name the
-// port they're given: Atelier uses :8443, and never touches :443 (T3 Code)
-// or :7297 (Rex).
+// port they're given: Atelier points :7297 at Rex's socket on Linux, and
+// turns off an old :8443 that pointed at its own serve.sock, from before it
+// listened on the tailnet itself; it never touches :443 (T3 Code).
 
 // UnixTarget is how Tailscale Serve names a Unix socket it proxies to.
 func UnixTarget(socketPath string) string {
@@ -41,9 +44,12 @@ type ServeConfig struct {
 	Web map[string]WebServer
 }
 
-// TCPPort is a port Serve listens on.
+// TCPPort is a port Serve listens on: for HTTPS or HTTP, with the Web
+// handlers, or forwarding raw TCP.
 type TCPPort struct {
-	HTTPS bool
+	HTTPS      bool
+	HTTP       bool
+	TCPForward string
 }
 
 // WebServer is the HTTP handlers on one host:port.
@@ -87,4 +93,48 @@ func (c ServeConfig) Proxy(port string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// PortUse is everything Serve does with one port.
+type PortUse struct {
+	// Served is whether Serve takes the port at all.
+	Served bool
+	// HTTPSOnly is whether it serves only HTTPS there, by path.
+	HTTPSOnly bool
+	// Handlers maps the paths served there, on any host, to their backend,
+	// which is empty for a handler that isn't a proxy.
+	Handlers map[string]string
+}
+
+// Use is what Serve does with port.
+func (c ServeConfig) Use(port string) PortUse {
+	tcp, ok := c.TCP[port]
+	use := PortUse{Served: ok, HTTPSOnly: ok && tcp.HTTPS && !tcp.HTTP && tcp.TCPForward == "", Handlers: map[string]string{}}
+	for hostPort, web := range c.Web {
+		if !strings.HasSuffix(hostPort, ":"+port) {
+			continue
+		}
+		use.Served = true
+		for path, handler := range web.Handlers {
+			use.Handlers[path] = handler.Proxy
+		}
+	}
+	return use
+}
+
+// String describes the port's use, as for an error: its handlers by path,
+// or how it's served otherwise.
+func (u PortUse) String() string {
+	var parts []string
+	for _, path := range slices.Sorted(maps.Keys(u.Handlers)) {
+		target := u.Handlers[path]
+		if target == "" {
+			target = "a handler that isn't a proxy"
+		}
+		parts = append(parts, path+" -> "+target)
+	}
+	if !u.HTTPSOnly {
+		parts = append(parts, "a TCP or plain HTTP rule")
+	}
+	return strings.Join(parts, ", ")
 }

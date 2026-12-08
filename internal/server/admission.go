@@ -2,13 +2,14 @@ package server
 
 import (
 	"context"
-	"mime"
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
-	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -19,53 +20,48 @@ const (
 	// PeerCredentials admits local processes running as the server's own
 	// user, as the kernel reports the peer of server.sock.
 	PeerCredentials Admission = "peer_credentials"
-	// TailscaleOwner admits requests Tailscale Serve proxies to serve.sock
-	// from the tailnet user who owns this machine.
+	// TailscaleOwner admits connections to the tailnet listener from
+	// another machine of the tailnet user who owns this one, as `tailscale
+	// whois` reports the connection's peer.
 	TailscaleOwner Admission = "tailscale_owner"
 )
 
 // Transports, as Caller.Transport reports them.
 const (
-	TransportUnix           = "unix"
-	TransportTailscaleServe = "tailscale_serve"
+	TransportUnix    = "unix"
+	TransportTailnet = "tailnet"
 )
 
-// The headers Tailscale Serve sets on proxied requests from a tailnet user.
-// It strips any the client sent, so they can be trusted on serve.sock, which
-// only Tailscale Serve reaches. Nothing else reads them.
-const (
-	headerTailscaleLogin = "Tailscale-User-Login"
-	headerTailscaleName  = "Tailscale-User-Name"
-	// headerForwardedFor is the client's tailnet address, as Serve's proxy
-	// sets it.
-	headerForwardedFor = "X-Forwarded-For"
-)
-
-// Listener is one socket the server serves on.
+// Listener is one place the server listens.
 type Listener struct {
-	// Path is the socket's path.
-	Path      string
+	// Path is server.sock's path.
+	Path string
+	// Port is the tailnet listener's port, which it binds at each of the
+	// machine's tailnet addresses.
+	Port      string
 	Admission Admission
 	// Primary marks the listener local clients should use.
 	Primary bool
 }
 
-// Endpoint is how server.status names the listener.
+// Endpoint is how server.status names the listener: unix://<path>, or
+// tailnet://:<port>.
 func (l Listener) Endpoint() string {
 	if l.Admission == TailscaleOwner {
-		return "tailnet-serve://" + l.Path
+		return "tailnet://:" + l.Port
 	}
 	return "unix://" + l.Path
 }
 
 // Caller is who made a call, as the listener's admission established it.
 type Caller struct {
-	Transport string    `json:"transport" doc:"unix for server.sock, tailscale_serve for serve.sock."`
+	Transport string    `json:"transport" doc:"unix for server.sock, tailnet for the tailnet listener."`
 	Admission Admission `json:"admission" doc:"How the caller was admitted: peer_credentials or tailscale_owner."`
 	UID       *int      `json:"uid,omitempty" doc:"The local caller's user ID."`
 	PID       int       `json:"pid,omitempty" doc:"The local caller's process ID when it connected."`
 	Login     string    `json:"login,omitempty" doc:"The tailnet caller's login."`
 	Name      string    `json:"name,omitempty" doc:"The tailnet caller's display name."`
+	Node      string    `json:"node,omitempty" doc:"The MagicDNS name of the machine the tailnet caller called from."`
 }
 
 // Call is what the server knows about a call. Handlers read it back with
@@ -133,63 +129,184 @@ func (s *Server) admitPeer(l Listener, uid int, next http.Handler) http.Handler 
 	})
 }
 
-// admitOwner admits a request on serve.sock if Tailscale Serve says it comes
-// from the tailnet user who owns this machine, from another machine.
-//
-// A request this machine sends to its own tailnet address carries the
-// owner's login whichever local user sent it, so one Serve says comes from
-// one of this machine's own tailnet addresses is refused: local callers use
-// server.sock, whose peer credentials tell users apart. That relies on Serve
-// setting X-Forwarded-For; a request without it is admitted on the login
-// alone.
+// identifyTimeout bounds identifying a tailnet connection's caller:
+// reading this machine's tailnet owner, then asking Tailscale who's at the
+// connection's address.
+const identifyTimeout = 5 * time.Second
+
+// maxIdentifying is how many tailnet connections are identified at once,
+// each with a `tailscale whois`; a connection beyond them is turned away
+// to try again.
+const maxIdentifying = 8
+
+type connWhoKey struct{}
+
+// connWho is who a tailnet connection's caller is, found on its first
+// request and kept for the connection's life: a TCP connection's peer never
+// changes.
+type connWho struct {
+	local, remote net.Addr
+	once          sync.Once
+	verdict       verdict
+}
+
+// verdict is whether the tailnet listener admits a connection: its caller,
+// or the status and error that refuse it.
+type verdict struct {
+	caller Caller
+	status int
+	err    *rpc.Error
+}
+
+// tailnetConnContext gives each tailnet connection its connWho. Identifying
+// the caller on its first request rather than here keeps a slow `tailscale
+// whois` from holding up the accepting of other connections.
+func tailnetConnContext(ctx context.Context, c net.Conn) context.Context {
+	return context.WithValue(ctx, connWhoKey{}, &connWho{local: c.LocalAddr(), remote: c.RemoteAddr()})
+}
+
+// admitOwner admits a request on the tailnet listener if its connection
+// comes from another machine of the tailnet user who owns this one, and it
+// names this machine as its Host. It reads who the caller is from
+// Tailscale, by the connection's address, and never from the request's
+// headers.
 func (s *Server) admitOwner(l Listener, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		logins := r.Header.Values(headerTailscaleLogin)
-		if len(logins) != 1 || logins[0] == "" {
-			writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "serve.sock only admits requests Tailscale Serve proxies from a tailnet user"))
+		who, ok := r.Context().Value(connWhoKey{}).(*connWho)
+		if !ok {
+			writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "the caller's tailnet identity can't be read"))
 			return
 		}
-		login := decodeHeaderWord(logins[0])
-		tailnet, err := s.host.Tailnet(r.Context())
-		if err != nil {
-			s.log.Warn("can't resolve this machine's tailnet owner", "err", err)
-			writeError(w, http.StatusServiceUnavailable, rpc.Errorf(rpc.CodeUnavailable, "this machine's tailnet owner can't be resolved: %v", err))
+		if status, e := s.checkTailnetRequest(r, who.local); e != nil {
+			writeError(w, status, e)
 			return
 		}
-		if fromSelf(r, tailnet.Self) {
-			s.log.Warn("refused a tailnet request from this machine itself", "login", login)
-			writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "serve.sock refuses requests from this machine itself; use the local server.sock (atelier -H local)"))
+		// The request's context ends if the caller goes away meanwhile.
+		who.once.Do(func() { who.verdict = s.identify(r.Context(), who.local, who.remote) })
+		v := who.verdict
+		if v.err != nil {
+			if v.status != http.StatusForbidden {
+				// The refusal may pass: let the next request try again on a
+				// new connection.
+				w.Header().Set("Connection", "close")
+			}
+			writeError(w, v.status, v.err)
 			return
 		}
-		if login != tailnet.Owner {
-			s.log.Warn("refused a tailnet user who doesn't own this machine", "login", login)
-			writeError(w, http.StatusForbidden, rpc.Errorf(rpc.CodeRefused, "only this machine's owner on the tailnet may call it, not %s", login))
-			return
-		}
-		caller := Caller{Transport: TransportTailscaleServe, Admission: TailscaleOwner, Login: login, Name: decodeHeaderWord(r.Header.Get(headerTailscaleName))}
-		next.ServeHTTP(w, r.WithContext(withCall(r.Context(), Call{Listener: l, Caller: caller})))
+		next.ServeHTTP(w, r.WithContext(withCall(r.Context(), Call{Listener: l, Caller: v.caller})))
 	})
 }
 
-// fromSelf reports whether X-Forwarded-For names one of self's tailnet
-// addresses.
-func fromSelf(r *http.Request, self tailscale.Node) bool {
-	for _, v := range r.Header.Values(headerForwardedFor) {
-		for _, addr := range strings.Split(v, ",") {
-			if ip, err := netip.ParseAddr(strings.TrimSpace(addr)); err == nil && self.HasIP(ip) {
-				return true
-			}
-		}
+// checkTailnetRequest refuses a request no Atelier client sends: one a
+// browser sent, with an Origin or Sec-Fetch-Site header, or one whose Host
+// isn't this machine's MagicDNS name, its short name, or a tailnet address
+// the listener is bound at. A web page that rebinds its own name to this
+// machine's address, in the owner's browser on another of their machines,
+// would otherwise pass as the owner.
+func (s *Server) checkTailnetRequest(r *http.Request, local net.Addr) (int, *rpc.Error) {
+	if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+		return http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "the tailnet listener refuses requests from web pages")
 	}
-	return false
+	misdirected := func() (int, *rpc.Error) {
+		return http.StatusMisdirectedRequest, rpc.Errorf(rpc.CodeRefused, "the tailnet listener answers only to this machine's MagicDNS name or tailnet address, not %q", r.Host)
+	}
+	name, port := r.Host, ""
+	if h, p, err := net.SplitHostPort(r.Host); err == nil {
+		name, port = h, p
+	} else {
+		name = strings.TrimSuffix(strings.TrimPrefix(name, "["), "]")
+	}
+	localAP, err := netip.ParseAddrPort(local.String())
+	if err != nil || (port != "" && port != strconv.Itoa(int(localAP.Port()))) {
+		return misdirected()
+	}
+	if ip, err := netip.ParseAddr(name); err == nil {
+		if ip.Unmap() == localAP.Addr().Unmap() || s.tailnetBound(ip) {
+			return 0, nil
+		}
+		return misdirected()
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), identifyTimeout)
+	defer cancel()
+	tailnet, err := s.host.Tailnet(ctx)
+	if err != nil {
+		return http.StatusServiceUnavailable, rpc.Errorf(rpc.CodeUnavailable, "this machine's MagicDNS name can't be read to check Host %q: %v; use its tailnet address", r.Host, err)
+	}
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	dns := strings.ToLower(strings.TrimSuffix(tailnet.Self.DNSName, "."))
+	short, _, _ := strings.Cut(dns, ".")
+	if dns == "" || (name != dns && name != short) {
+		return misdirected()
+	}
+	return 0, nil
 }
 
-// decodeHeaderWord decodes a header value Tailscale may have encoded as an
-// RFC 2047 word, as it does names that aren't ASCII.
-func decodeHeaderWord(v string) string {
-	decoded, err := new(mime.WordDecoder).DecodeHeader(v)
-	if err != nil {
-		return v
+// identify asks Tailscale who is at remote, a tailnet connection's address,
+// and admits only another machine of this machine's owner: never this
+// machine itself, which any local process or sandboxed app can reach at its
+// own tailnet address (local callers use server.sock, whose peer
+// credentials tell users apart), a tagged machine, which no user owns, or
+// one shared in from another tailnet.
+func (s *Server) identify(ctx context.Context, local, remote net.Addr) verdict {
+	refuse := func(msg string, args ...any) verdict {
+		return verdict{status: http.StatusForbidden, err: rpc.Errorf(rpc.CodeRefused, msg, args...)}
 	}
-	return decoded
+	unavailable := func(msg string, args ...any) verdict {
+		return verdict{status: http.StatusServiceUnavailable, err: rpc.Errorf(rpc.CodeUnavailable, msg, args...)}
+	}
+	selfRefusal := "the tailnet listener refuses calls from this machine itself; use the local server.sock (atelier -H local)"
+	remoteAP, err := netip.ParseAddrPort(remote.String())
+	if err != nil {
+		return refuse("the caller's address, %s, can't be read", remote)
+	}
+	ip := remoteAP.Addr().Unmap()
+	// This machine dials its own tailnet listener from an address it's
+	// bound at, whatever Tailscale has cached.
+	localAP, err := netip.ParseAddrPort(local.String())
+	sameAddr := (err == nil && ip == localAP.Addr().Unmap()) || s.tailnetBound(ip)
+	if sameAddr && !(s.loopbackPeers && ip.IsLoopback()) {
+		s.log.Warn("refused a tailnet caller on this machine itself", "addr", ip)
+		return refuse("%s", selfRefusal)
+	}
+	select {
+	case s.identifying <- struct{}{}:
+		defer func() { <-s.identifying }()
+	default:
+		s.log.Warn("turned away a tailnet caller while others are being identified", "addr", ip)
+		return unavailable("the server is busy identifying other tailnet callers; try again")
+	}
+	ctx, cancel := context.WithTimeout(ctx, identifyTimeout)
+	defer cancel()
+	tailnet, err := s.host.Tailnet(ctx)
+	if err != nil {
+		s.log.Warn("can't resolve this machine's tailnet owner", "err", err)
+		return unavailable("this machine's tailnet owner can't be resolved: %v", err)
+	}
+	who, err := s.whois(ctx, ip)
+	if err != nil {
+		s.log.Warn("refused a tailnet caller Tailscale can't identify", "addr", ip, "err", err)
+		return unavailable("Tailscale can't say who %s is: %v", ip, err)
+	}
+	node, login := who.Node, who.UserProfile.LoginName
+	switch {
+	case tailnet.Self.ID != "" && node.StableID == tailnet.Self.ID:
+		s.log.Warn("refused a tailnet caller on this machine itself", "addr", ip)
+		return refuse("%s", selfRefusal)
+	case len(node.Tags) > 0:
+		s.log.Warn("refused a tagged machine", "addr", ip, "node", node.Name, "tags", node.Tags)
+		return refuse("%s is a tagged machine, which no tailnet user owns; only this machine's owner may call it", node.Name)
+	case node.Sharer != 0:
+		s.log.Warn("refused a machine shared in from another tailnet", "addr", ip, "node", node.Name)
+		return refuse("%s is shared in from another tailnet; only this machine's owner may call it", node.Name)
+	case login != tailnet.Owner || node.User != tailnet.Self.UserID:
+		s.log.Warn("refused a tailnet user who doesn't own this machine", "addr", ip, "node", node.Name, "login", login)
+		return refuse("only this machine's owner on the tailnet may call it, not %s", login)
+	}
+	return verdict{caller: Caller{
+		Transport: TransportTailnet,
+		Admission: TailscaleOwner,
+		Login:     login,
+		Name:      who.UserProfile.DisplayName,
+		Node:      strings.TrimSuffix(node.Name, "."),
+	}}
 }

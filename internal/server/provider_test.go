@@ -159,7 +159,7 @@ func asyncCall(c *client, method, params string, header http.Header) <-chan rpc.
 			out <- rpc.Response{Error: rpc.NewError(rpc.CodeInternal, "test client: "+err.Error())}
 		}
 		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, method, params)
-		req, err := http.NewRequest(http.MethodPost, "http://atelier/rpc", strings.NewReader(body))
+		req, err := http.NewRequest(http.MethodPost, "http://"+c.host()+"/rpc", strings.NewReader(body))
 		if err != nil {
 			fail(err)
 			return
@@ -220,7 +220,7 @@ func (s *Server) waiting(ns string) int {
 
 func catalogNames(t *testing.T, ts *testServer) []string {
 	t.Helper()
-	_, r := ts.serve.call(t, "help.all", struct{}{}, ownerHeader(owner))
+	_, r := ts.serve.call(t, "help.all", struct{}{}, nil)
 	var names []string
 	for _, m := range result[rpc.Catalog](t, r).Methods {
 		names = append(names, m.Name)
@@ -239,14 +239,14 @@ func TestProviderForwarding(t *testing.T) {
 	}
 
 	// The methods and capability are advertised everywhere.
-	_, r := ts.serve.call(t, "server.status", struct{}{}, ownerHeader(owner))
+	_, r := ts.serve.call(t, "server.status", struct{}{}, nil)
 	if caps := result[Status](t, r).Capabilities; !slices.Contains(caps, "mac") {
 		t.Errorf("capabilities = %v, want mac", caps)
 	}
 	if names := catalogNames(t, ts); !slices.Contains(names, "mac.notify") {
 		t.Errorf("help.all = %v, want mac.notify", names)
 	}
-	_, r = ts.serve.call(t, "help.method", map[string]string{"method": "mac.notify"}, ownerHeader(owner))
+	_, r = ts.serve.call(t, "help.method", map[string]string{"method": "mac.notify"}, nil)
 	doc := result[rpc.MethodDoc](t, r)
 	if doc.Capability != "mac" || !doc.Available || doc.Safety != rpc.Mutating || doc.Params.AdditionalProperties != false || len(doc.Examples) != 1 {
 		t.Errorf("help.method mac.notify = %+v", doc)
@@ -254,14 +254,14 @@ func TestProviderForwarding(t *testing.T) {
 	if opts := doc.Params.Properties["opts"]; opts == nil || opts.AdditionalProperties != false {
 		t.Errorf("nested params object = %+v, want it closed", opts)
 	}
-	_, r = ts.serve.call(t, "help.method", map[string]string{"method": "mac.space.focus"}, ownerHeader(owner))
+	_, r = ts.serve.call(t, "help.method", map[string]string{"method": "mac.space.focus"}, nil)
 	if doc := result[rpc.MethodDoc](t, r); doc.Summary == "" || doc.Params.Type != "object" || doc.Params.AdditionalProperties != false {
 		t.Errorf("help.method mac.space.focus = %+v", doc)
 	}
 	for _, c := range []*client{ts.socket, ts.serve} {
-		_, body := c.do(t, http.MethodGet, "/llms.txt", nil, ownerHeader(owner))
+		_, body := c.do(t, http.MethodGet, "/llms.txt", nil, nil)
 		if !bytes.Contains(body, []byte("### mac.notify")) {
-			t.Errorf("/llms.txt on %s lacks mac.notify", c.path)
+			t.Errorf("/llms.txt on %s lacks mac.notify", c.addr)
 		}
 	}
 
@@ -270,7 +270,7 @@ func TestProviderForwarding(t *testing.T) {
 		c      *client
 		header http.Header
 	}{
-		"serve.sock":  {ts.serve, ownerHeader(owner)},
+		"tailnet":     {ts.serve, nil},
 		"server.sock": {ts.socket, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -301,7 +301,7 @@ func TestProviderForwarding(t *testing.T) {
 
 	// Bad params never reach the provider.
 	for _, params := range []string{`{"title":"x","extra":1}`, `{"body":"x"}`, `{"title":"x","opts":{"loud":true}}`} {
-		_, r := ts.serve.call(t, "mac.notify", json.RawMessage(params), ownerHeader(owner))
+		_, r := ts.serve.call(t, "mac.notify", json.RawMessage(params), nil)
 		wantCode(t, "mac.notify "+params, r, rpc.CodeBadRequest)
 	}
 
@@ -342,7 +342,7 @@ func TestProviderTimeout(t *testing.T) {
 	p := registerMac(t, ts)
 
 	start := time.Now()
-	call := asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))
+	call := asyncCall(ts.serve, "mac.space.focus", `{}`, nil)
 	req := p.next()
 	r := wait(t, call)
 	wantCode(t, "unanswered call", r, rpc.CodeTimeout)
@@ -358,7 +358,7 @@ func TestProviderTimeout(t *testing.T) {
 
 	// The late answer is dropped, and the next call works.
 	p.answer(req, "result", `{}`)
-	call = asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))
+	call = asyncCall(ts.serve, "mac.space.focus", `{}`, nil)
 	p.answer(p.next(), "result", `{"focused":true}`)
 	if r := wait(t, call); r.Error != nil || string(r.Result) != `{"focused":true}` {
 		t.Errorf("mac.space.focus = %s %+v", r.Result, r.Error)
@@ -385,11 +385,11 @@ func TestProviderQueueFull(t *testing.T) {
 	})
 	p := registerMac(t, ts)
 
-	first := asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))
+	first := asyncCall(ts.serve, "mac.space.focus", `{}`, nil)
 	req := p.next()
-	second := asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))
+	second := asyncCall(ts.serve, "mac.space.focus", `{}`, nil)
 	testutil.WaitFor(t, 5*time.Second, func() bool { return ts.waiting("mac") == 2 })
-	wantCode(t, "a call past the queue", wait(t, asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))), rpc.CodeUnavailable)
+	wantCode(t, "a call past the queue", wait(t, asyncCall(ts.serve, "mac.space.focus", `{}`, nil)), rpc.CodeUnavailable)
 
 	// The queued call goes once the first is answered.
 	select {
@@ -417,9 +417,9 @@ func TestProviderDisconnect(t *testing.T) {
 	events.subscribe("provider.unregistered")
 	p := registerMac(t, ts)
 
-	inFlight := asyncCall(ts.serve, "mac.notify", `{"title":"x"}`, ownerHeader(owner))
+	inFlight := asyncCall(ts.serve, "mac.notify", `{"title":"x"}`, nil)
 	p.next()
-	queued := asyncCall(ts.serve, "mac.space.focus", `{}`, ownerHeader(owner))
+	queued := asyncCall(ts.serve, "mac.space.focus", `{}`, nil)
 	testutil.WaitFor(t, 5*time.Second, func() bool { return ts.waiting("mac") == 2 })
 	p.close()
 
@@ -431,11 +431,11 @@ func TestProviderDisconnect(t *testing.T) {
 	if names := catalogNames(t, ts); slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, "mac.") }) {
 		t.Errorf("help.all still lists %v", names)
 	}
-	_, r := ts.serve.call(t, "server.status", struct{}{}, ownerHeader(owner))
+	_, r := ts.serve.call(t, "server.status", struct{}{}, nil)
 	if caps := result[Status](t, r).Capabilities; slices.Contains(caps, "mac") {
 		t.Errorf("capabilities = %v after disconnecting", caps)
 	}
-	_, r = ts.serve.call(t, "mac.notify", map[string]string{"title": "x"}, ownerHeader(owner))
+	_, r = ts.serve.call(t, "mac.notify", map[string]string{"title": "x"}, nil)
 	wantCode(t, "mac.notify after disconnecting", r, rpc.CodeNotFound)
 
 	// Another connection may take the namespace now.
@@ -472,12 +472,12 @@ func TestProviderUnregister(t *testing.T) {
 func TestProviderRegisterRefusedOutsideLocalWS(t *testing.T) {
 	ts := newTestServer(t, nil)
 
-	p := dialProvider(t, ts.serve, ownerHeader(owner))
-	wantCode(t, "provider.register over serve.sock /ws", p.register(macParams), rpc.CodeRefused)
-	wantCode(t, "provider.unregister over serve.sock /ws", p.call("provider.unregister", UnregisterParams{Namespace: "mac"}), rpc.CodeRefused)
+	p := dialProvider(t, ts.serve, nil)
+	wantCode(t, "provider.register over the tailnet listener /ws", p.register(macParams), rpc.CodeRefused)
+	wantCode(t, "provider.unregister over the tailnet listener /ws", p.call("provider.unregister", UnregisterParams{Namespace: "mac"}), rpc.CodeRefused)
 
-	_, r := ts.serve.call(t, "provider.register", json.RawMessage(macParams), ownerHeader(owner))
-	wantCode(t, "provider.register over serve.sock POST /rpc", r, rpc.CodeRefused)
+	_, r := ts.serve.call(t, "provider.register", json.RawMessage(macParams), nil)
+	wantCode(t, "provider.register over the tailnet listener POST /rpc", r, rpc.CodeRefused)
 	_, r = ts.socket.call(t, "provider.register", json.RawMessage(macParams), nil)
 	wantCode(t, "provider.register over server.sock POST /rpc", r, rpc.CodeNotSupported)
 
@@ -591,19 +591,15 @@ func TestProviderConcurrentCalls(t *testing.T) {
 	}()
 	// Clients without keep-alives, so no connection the transport dials
 	// ahead of need is left idle for Shutdown to wait on.
-	noKeepAlive := func(path string) *client {
-		c := newClient(path)
-		c.http.Transport.(*http.Transport).DisableKeepAlives = true
-		return c
-	}
-	socket, serve := noKeepAlive(ts.socket.path), noKeepAlive(ts.serve.path)
+	socket, serve := newClient("unix", ts.socket.addr), ts.serve
+	socket.http.Transport.(*http.Transport).DisableKeepAlives = true
 	var wg sync.WaitGroup
 	for i := range 40 {
 		wg.Go(func() {
 			c := socket
 			var header http.Header
 			if i%2 == 0 {
-				c, header = serve, ownerHeader(owner)
+				c, header = serve, nil
 			}
 			title := fmt.Sprint("n", i)
 			var r rpc.Response
@@ -687,7 +683,7 @@ func TestProviderDisconnectDuringRegister(t *testing.T) {
 	if names := catalogNames(t, ts); slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, "mac.") }) {
 		t.Errorf("help.all lists %v after the provider disconnected", names)
 	}
-	_, r := ts.serve.call(t, "server.status", struct{}{}, ownerHeader(owner))
+	_, r := ts.serve.call(t, "server.status", struct{}{}, nil)
 	if caps := result[Status](t, r).Capabilities; slices.Contains(caps, "mac") {
 		t.Errorf("capabilities = %v after the provider disconnected", caps)
 	}

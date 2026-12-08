@@ -23,9 +23,13 @@ type Status struct {
 
 // ListenerInfo describes a listener in server.status.
 type ListenerInfo struct {
-	Endpoint  string    `json:"endpoint" doc:"unix://<path> for server.sock, tailnet-serve://<path> for serve.sock."`
+	Endpoint  string    `json:"endpoint" doc:"unix://<path> for server.sock, tailnet://:<port> for the tailnet listener."`
 	Admission Admission `json:"admission" doc:"peer_credentials or tailscale_owner."`
 	Primary   bool      `json:"primary,omitempty" doc:"Whether local clients should use this listener."`
+	// Addresses and Problem describe the tailnet listener only.
+	Addresses []string `json:"addresses,omitempty" doc:"The tailnet listener's addresses, as host:port: one for each of this machine's tailnet addresses it's bound at now."`
+	Problem   string   `json:"problem,omitempty" doc:"Why the tailnet listener isn't bound at every one of this machine's tailnet addresses, such as Tailscale not running; absent when it is."`
+	Warning   string   `json:"warning,omitempty" doc:"Why the tailnet listener can't follow this machine's tailnet addresses now, while it stays bound where it is."`
 }
 
 // Whoami is server.whoami's result.
@@ -61,7 +65,11 @@ func (s *Server) register() {
 	}, func(ctx context.Context, _ struct{}) (Status, error) {
 		listeners := make([]ListenerInfo, 0, len(s.listeners))
 		for _, l := range s.listeners {
-			listeners = append(listeners, ListenerInfo{Endpoint: l.Endpoint(), Admission: l.Admission, Primary: l.Primary})
+			info := ListenerInfo{Endpoint: l.Endpoint(), Admission: l.Admission, Primary: l.Primary}
+			if l.Admission == TailscaleOwner {
+				info.Addresses, info.Problem, info.Warning = s.tailnetState()
+			}
+			listeners = append(listeners, info)
 		}
 		return Status{
 			AtelierVersion: s.host.Version(),

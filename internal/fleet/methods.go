@@ -47,7 +47,7 @@ type CallParams struct {
 func (f *manager) register(r *rpc.Registry) {
 	exampleTime := time.Date(2026, 12, 2, 20, 0, 0, 0, time.UTC)
 	entry := ListEntry{
-		Host: "ws1", DNSName: "ws1.tailnet.ts.net", Endpoint: "https://ws1.tailnet.ts.net:8443", Status: Online,
+		Host: "ws1", DNSName: "ws1.tailnet.ts.net", Endpoint: "http://ws1.tailnet.ts.net:8443", Status: Online,
 		InstanceID: "daabe9a9-6f1c-4c3e-9a51-2f0d7f1e8b42", LastSeen: &exampleTime,
 	}
 	example := Snapshot{
@@ -103,9 +103,9 @@ func (f *manager) register(r *rpc.Registry) {
 	rpc.Register(r, rpc.Spec{
 		Name:        "fleet.call",
 		Summary:     "Call any method on a peer, through this server's connection to it.",
-		Description: "Forwards the call to the peer's serve.sock through Tailscale Serve, which admits this server as the tailnet owner, and returns the peer's result, or its error unchanged.",
+		Description: "Forwards the call to the peer's tailnet listener, which admits this server as the tailnet owner's, and returns the peer's result, or its error unchanged.",
 		Notes: []string{
-			"Only local callers on server.sock may use it: over serve.sock it's refused, so a peer can't relay calls through this server to the rest of the fleet. Forwarding fleet.call itself is refused too.",
+			"Only local callers on server.sock may use it: over the tailnet listener it's refused, so a peer can't relay calls through this server to the rest of the fleet. Forwarding fleet.call itself is refused too.",
 			"It fails with not_found for a host that isn't in the fleet, and unavailable for one that isn't online; see fleet.list.",
 			"The peer checks its own capabilities, so a method it lacks fails there with not_supported.",
 			"Only the caller's own timeout bounds the call, so a forwarded op.wait can wait as long as it asks to. events.subscribe doesn't forward: use atelier -H <peer> events, or this server's fleet.peer.updated events.",

@@ -120,7 +120,7 @@ var self = os.Getpid()
 func machine(platform service.Platform) *fakeRunner {
 	f := &fakeRunner{}
 	if platform == service.MacOS {
-		for label, pid := range map[string]int{"dev.atelier.server": self, "dev.atelier.rex": 13257, "com.t3tools.t3code.service": 2300} {
+		for label, pid := range map[string]int{"dev.atelier.server": self, "com.t3tools.t3code.service": 2300} {
 			f.reply(printCall(label), fmt.Sprintf("gui/%d/%s = {\n\tstate = running\n\tpid = %d\n}", uid, label, pid), nil)
 		}
 		return f
@@ -202,8 +202,7 @@ func TestList(t *testing.T) {
 		},
 		service.MacOS: {
 			{Name: "atelier", Manager: "launchd", Unit: "dev.atelier.server", State: "running", Active: true, Detail: fmt.Sprintf("pid %d", self), PID: self},
-			// A desktop Mac's Rex app runs its own server, not setup's agent.
-			{Name: "rex", Manager: "launchd", Unit: "dev.atelier.rex", State: "not_loaded"},
+			{Name: "rex", Manager: "launchd", State: "unsupported", Error: "rex has no service on macOS: Rex.app runs its own server, which Atelier doesn't manage"},
 			{Name: "t3", Manager: "launchd", Unit: "com.t3tools.t3code.service", State: "unknown", Error: "launchctl print: Bad request"},
 		},
 	}
@@ -214,7 +213,6 @@ func TestList(t *testing.T) {
 				runner.reply(showCall("rex.service"), "LoadState=loaded\nActiveState=failed\nSubState=failed\nUnitFileState=enabled\nMainPID=0\nActiveEnterTimestamp=", nil)
 				runner.reply(showCall("t3code.service"), "LoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=\nMainPID=0\nActiveEnterTimestamp=", nil)
 			} else {
-				runner.reply(printCall("dev.atelier.rex"), "", errors.New(`Could not find service "dev.atelier.rex" in domain for user gui: 501`))
 				runner.reply(printCall("com.t3tools.t3code.service"), "", errors.New("launchctl print: Bad request"))
 			}
 			e := start(t, platform, runner, 0)
@@ -231,13 +229,13 @@ func TestList(t *testing.T) {
 	}
 }
 
-// TestRestartSafety refuses any name outside the table without running
-// anything for it.
+// TestRestartSafety refuses any name outside the table, and rex on macOS,
+// without running anything for them.
 func TestRestartSafety(t *testing.T) {
 	for _, platform := range platforms {
 		t.Run(string(platform), func(t *testing.T) {
 			e := start(t, platform, machine(platform), 0)
-			for _, name := range []string{"nginx", "rex.service", "t3code", "dev.atelier.server", "dev.atelier.rex", "ATELIER", "", "../rex", "rex --now", "atelier.service"} {
+			for _, name := range []string{"nginx", "rex.service", "t3code", "dev.atelier.server", "ATELIER", "", "../rex", "rex --now", "atelier.service"} {
 				params, _ := json.Marshal(map[string]string{"name": name})
 				for _, method := range []string{"service.restart", "service.logs"} {
 					_, err := testclient.Call(t, e.c, method, string(params))
@@ -249,6 +247,12 @@ func TestRestartSafety(t *testing.T) {
 			}
 			_, err := testclient.Call(t, e.c, "service.restart", `{"name":"rex","now":true}`)
 			wantCode(t, err, rpc.CodeBadRequest)
+			if platform == service.MacOS {
+				_, err := testclient.Call(t, e.c, "service.restart", `{"name":"rex"}`)
+				wantCode(t, err, rpc.CodeNotSupported)
+				_, err = testclient.Call(t, e.c, "service.logs", `{"name":"rex"}`)
+				wantCode(t, err, rpc.CodeNotSupported)
+			}
 			// Nothing ran but the capability check.
 			for _, c := range e.runner.Calls() {
 				if c != probeCall(platform) {
@@ -407,21 +411,6 @@ func TestRestartSelf(t *testing.T) {
 	}
 }
 
-// TestRestartRexOnADesktopMac refuses: Rex's agent is setup's, on a
-// headless Mac, and a desktop Mac's Rex app runs its own server.
-func TestRestartRexOnADesktopMac(t *testing.T) {
-	runner := machine(service.MacOS)
-	runner.reply(printCall("dev.atelier.rex"), "", errors.New(`Could not find service "dev.atelier.rex" in domain for user gui: 501`))
-	e := start(t, service.MacOS, runner, 0)
-	_, err := testclient.Call(t, e.c, "service.restart", `{"name":"rex"}`)
-	wantCode(t, err, rpc.CodeNotFound)
-	for _, c := range runner.Calls() {
-		if strings.Contains(c, "kickstart") || strings.Contains(c, "bootstrap") {
-			t.Errorf("ran %q", c)
-		}
-	}
-}
-
 // TestRestartUnloadedLaunchAgent bootstraps a LaunchAgent launchd hasn't
 // loaded, when its plist is there.
 func TestRestartUnloadedLaunchAgent(t *testing.T) {
@@ -460,7 +449,6 @@ func TestLogs(t *testing.T) {
 		},
 		service.MacOS: {
 			{name: "atelier", params: `{"name":"atelier","lines":2000}`, file: "Library/Logs/Atelier/server.log", want: "tail -n 2000 -- {file}"},
-			{name: "rex", params: `{"name":"rex","lines":20}`, file: "Library/Logs/Atelier/rex.log", want: "tail -n 20 -- {file}"},
 			{name: "t3", params: `{"name":"t3"}`, file: ".t3/userdata/logs/boot-service.log", want: "tail -n 200 -- {file}"},
 		},
 	}
@@ -507,6 +495,11 @@ func TestLogsErrors(t *testing.T) {
 	e := start(t, service.MacOS, machine(service.MacOS), 0)
 	for _, params := range []string{`{"name":"rex","lines":-1}`, `{"name":"t3","lines":2001}`, `{"name":"t3","lines":"10"}`, `{"name":"t3","follow":"yes"}`} {
 		_, err := testclient.Call(t, e.c, "service.logs", params)
+		if params == `{"name":"rex","lines":-1}` {
+			// rex isn't managed on macOS, whatever else is asked.
+			wantCode(t, err, rpc.CodeNotSupported)
+			continue
+		}
 		wantCode(t, err, rpc.CodeBadRequest)
 	}
 	// On macOS, there's no journal to fall back on.

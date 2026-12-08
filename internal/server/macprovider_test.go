@@ -49,13 +49,13 @@ func TestMacAppProvider(t *testing.T) {
 		t.Fatalf("provider.register = %+v, want %v", got, want)
 	}
 
-	_, r := ts.serve.call(t, "server.status", struct{}{}, ownerHeader(owner))
+	_, r := ts.serve.call(t, "server.status", struct{}{}, nil)
 	if caps := result[Status](t, r).Capabilities; !slices.Contains(caps, "mac") {
 		t.Errorf("capabilities = %v, want mac", caps)
 	}
 	// Every method's schemas and examples made it into the catalog as sent.
 	for _, name := range want {
-		_, r := ts.serve.call(t, "help.method", map[string]string{"method": name}, ownerHeader(owner))
+		_, r := ts.serve.call(t, "help.method", map[string]string{"method": name}, nil)
 		doc := result[rpc.MethodDoc](t, r)
 		if doc.Capability != "mac" || doc.Summary == "" || doc.Params.AdditionalProperties != false {
 			t.Errorf("help.method %s = %+v", name, doc)
@@ -80,7 +80,7 @@ func TestMacAppProvider(t *testing.T) {
 	for _, m := range reg.Methods {
 		for _, ex := range m.Examples {
 			examples++
-			call := asyncCall(ts.serve, m.Name, string(ex.Params), ownerHeader(owner))
+			call := asyncCall(ts.serve, m.Name, string(ex.Params), nil)
 			fwd := p.next()
 			if fwd.Method != m.Name || !bytes.Equal(fwd.Params, ex.Params) {
 				t.Errorf("forwarded %s %s, want %s %s", fwd.Method, fwd.Params, m.Name, ex.Params)
@@ -104,14 +104,14 @@ func TestMacAppProvider(t *testing.T) {
 		"mac.window.focus": `{}`,
 		"mac.window.list":  `{"all":true}`,
 	} {
-		_, r := ts.serve.call(t, method, json.RawMessage(params), ownerHeader(owner))
+		_, r := ts.serve.call(t, method, json.RawMessage(params), nil)
 		wantCode(t, fmt.Sprintf("%s %s", method, params), r, rpc.CodeBadRequest)
 	}
 
 	// Quitting the app drops mac.* and its capability.
 	p.close()
 	testutil.WaitFor(t, 5*time.Second, func() bool { return ts.waiting("mac") == -1 })
-	_, r = ts.serve.call(t, "server.status", struct{}{}, ownerHeader(owner))
+	_, r = ts.serve.call(t, "server.status", struct{}{}, nil)
 	if caps := result[Status](t, r).Capabilities; slices.Contains(caps, "mac") {
 		t.Errorf("capabilities = %v after the app quit, want no mac", caps)
 	}

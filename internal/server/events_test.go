@@ -220,7 +220,7 @@ func TestEventsFilteredDelivery(t *testing.T) {
 		want    []string // topics, in order
 	}{
 		{"exact", ts.socket, nil, []string{"host.changed"}, []string{"host.changed", "host.changed"}},
-		{"prefix", ts.serve, ownerHeader(owner), []string{"host.*"}, []string{"host.changed", "host.disk.full", "host.changed"}},
+		{"prefix", ts.serve, nil, []string{"host.*"}, []string{"host.changed", "host.disk.full", "host.changed"}},
 		{"several", ts.socket, nil, []string{"op.*", "fleet.peer.updated"}, []string{"op.event", "fleet.peer.updated", "op.event"}},
 		{"all", ts.socket, nil, []string{"*"}, []string{"host.changed", "op.event", "host.disk.full", "fleet.peer.updated", "fleet.peer.removed", "host", "hostname.changed", "op.event", "host.changed"}},
 	}
@@ -419,7 +419,7 @@ func TestEventsDisconnectCleansUp(t *testing.T) {
 	// Warm up both sockets, so the HTTP machinery's goroutines count in the
 	// baseline.
 	dialEvents(t, ts.socket, nil).close()
-	dialEvents(t, ts.serve, ownerHeader(owner)).close()
+	dialEvents(t, ts.serve, nil).close()
 	waitWS(t, ts.Server)
 	baseline := runtime.NumGoroutine()
 
@@ -430,7 +430,7 @@ func TestEventsDisconnectCleansUp(t *testing.T) {
 		ec.subscribe("*")
 		clients = append(clients, ec)
 	}
-	ws := dialEvents(t, ts.serve, ownerHeader(owner))
+	ws := dialEvents(t, ts.serve, nil)
 	ws.subscribe("op.*")
 	clients = append(clients, ws)
 	for _, n := range ts.busConns() {
@@ -572,7 +572,7 @@ func TestEventsNeedWebSocket(t *testing.T) {
 			name   string
 			c      *client
 			header http.Header
-		}{{"server.sock", ts.socket, nil}, {"serve.sock", ts.serve, ownerHeader(owner)}} {
+		}{{"server.sock", ts.socket, nil}, {"tailnet", ts.serve, nil}} {
 			_, r := c.c.call(t, tt.method, tt.params, c.header)
 			if r.Error == nil || r.Error.Data.Code != rpc.CodeNotSupported || !strings.Contains(r.Error.Message, "only works over GET /ws") {
 				t.Errorf("%s over POST /rpc on %s = %+v, want not_supported", tt.method, c.name, r)

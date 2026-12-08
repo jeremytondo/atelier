@@ -158,7 +158,7 @@ func (s *Server) registerProviders() {
 		Description: "Only for local callers on server.sock, over GET /ws. The methods join the catalog, gated by a capability named after the namespace, " +
 			`and each call to one, from either listener, reaches this connection as a JSON-RPC request with an id such as "fwd_42", which it answers with a response carrying the same id.`,
 		Notes: []string{
-			"Over serve.sock it's refused; over POST /rpc it fails with not_supported.",
+			"Over the tailnet listener it's refused; over POST /rpc it fails with not_supported.",
 			"The namespace must be one snake_case segment that no built-in namespace (server, help, host, events, op, os, fleet, mise, service, rex, t3, provider, ...) or other provider uses; otherwise it's refused. A connection provides one namespace at a time.",
 			"Params schemas are closed objects: unknown params are rejected before a call is forwarded. Schemas may use only type, format (date-time), description, properties, required, additionalProperties, items and nullable.",
 			fmt.Sprintf("The provider's own calls over its connection are limited to %d in flight; past that they fail with unavailable rather than wait, so its answers keep being read.", wsMaxCalls),

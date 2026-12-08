@@ -66,10 +66,12 @@ func newDoctorCmd(g *globalFlags) *cobra.Command {
 		Use:   "doctor [--json]",
 		Short: "Check how this machine's parts of Atelier fit together",
 		Long: `Checks this machine, as the role atelier setup chose for it, and changes
-nothing: which atelier comes first on PATH, the Atelier service and Tailscale
-Serve's :8443, and Rex and T3 Code, with Rex's service and :7297 on a
-workstation. It exits 1 when something needs fixing; atelier setup fixes
-most of it. --json prints {"role", "checks": [{"name", "ok", "detail"}]}.`,
+nothing: which atelier comes first on PATH, the Atelier service and its
+tailnet listener on :8443, and Rex and T3 Code, with Rex's service and
+Tailscale Serve's :7297 on a Linux workstation. It exits 1 when something
+needs fixing; atelier setup fixes most of it.
+
+--json prints {"role", "checks": [{"name", "ok", "detail"}]}.`,
 		Args: cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			if g.host != "" {

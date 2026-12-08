@@ -1,6 +1,6 @@
 // Package doctor checks how this machine's parts of Atelier fit together:
-// which atelier is on PATH, Atelier's own service and its Tailscale Serve
-// mapping, and Rex and T3 Code, which are released on their own schedules.
+// which atelier is on PATH, Atelier's own service and its tailnet listener,
+// and Rex and T3 Code, which are released on their own schedules.
 //
 // Rex and T3 Code are reported, never required: the Atelier server runs
 // without them, and only reads them when they answer. A workstation is
@@ -70,12 +70,8 @@ const checkTimeout = 5 * time.Second
 func Run(ctx context.Context, cfg Config) []Check {
 	tn := tailnet(ctx, cfg)
 	checks := []Check{copies(ctx, cfg), atelierService(ctx, cfg, tn)}
-	workstation := cfg.Role == setup.Workstation && cfg.Service != nil
-	if workstation && cfg.Service.Platform == service.Linux {
-		checks = append(checks, operator(ctx, cfg, tn))
-	}
-	if workstation {
-		checks = append(checks, rexWorkstation(ctx, cfg, tn))
+	if cfg.Role == setup.Workstation && cfg.Service != nil {
+		checks = append(checks, operator(ctx, cfg, tn), rexWorkstation(ctx, cfg, tn))
 	} else {
 		checks = append(checks, rexCheck(ctx, cfg))
 	}
@@ -97,6 +93,31 @@ func tailnet(ctx context.Context, cfg Config) tailnetState {
 	defer cancel()
 	joined, err := cfg.Tailnet(ctx)
 	return tailnetState{joined, err}
+}
+
+// listening describes the server's tailnet listener as the server reports
+// it. Off the tailnet, it doesn't apply.
+func (tn tailnetState) listening(s service.TailnetStatus) (string, bool) {
+	switch {
+	case tn.err != nil:
+		return "Tailscale didn't answer (" + tn.err.Error() + "), so the tailnet listener can't be checked", false
+	case !tn.joined:
+		return "off the tailnet, so its tailnet listener doesn't apply", true
+	}
+	s.OnTailnet = true // as cfg.Tailnet says, which the checks share
+	return "tailnet " + s.Describe(), s.Listening
+}
+
+// serveTakes reports a Tailscale Serve rule left on the server's port,
+// which an older Atelier set up: Tailscale takes the port's connections
+// before the server's listener sees them, so peers get Serve's 502. It
+// doesn't apply off the tailnet, and Serve that can't be read is left to
+// the listener's own check.
+func (tn tailnetState) serveTakes(status service.ServeStatus) (string, bool) {
+	if tn.err != nil || !tn.joined || !status.Served {
+		return "", false
+	}
+	return fmt.Sprintf("Tailscale Serve still takes :%s (%s), so peers reach Serve, not the server; `atelier setup` turns it off", status.HTTPSPort, status.Use), true
 }
 
 // serve describes Tailscale Serve's port as status found it, which should
@@ -208,8 +229,9 @@ func copies(ctx context.Context, cfg Config) Check {
 	return c
 }
 
-// atelierService checks that the server's service runs, that both its
-// sockets answer, and Serve's :8443.
+// atelierService checks that the server's service runs, that server.sock
+// answers, and that the server listens on the tailnet when the machine is
+// on it, with no Tailscale Serve rule in its way.
 func atelierService(ctx context.Context, cfg Config, tn tailnetState) Check {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
@@ -232,14 +254,16 @@ func atelierService(ctx context.Context, cfg Config, tn tailnetState) Check {
 	default:
 		parts = append(parts, s.Unit+" "+s.State)
 	}
-	for _, socket := range []service.SocketStatus{s.ServerSocket, s.ServeSocket} {
-		if !socket.Answering {
-			parts = append(parts, filepath.Base(socket.Path)+" doesn't answer")
-		}
+	if !s.ServerSocket.Answering {
+		parts = append(parts, filepath.Base(s.ServerSocket.Path)+" doesn't answer")
 	}
-	serve, serveOK := tn.serve(s.TailscaleServe, "serve.sock")
-	parts = append(parts, serve)
-	c.OK = s.Installed && service.UnitState{State: s.State}.Running() && s.ServerSocket.Answering && s.ServeSocket.Answering && serveOK
+	listening, listeningOK := tn.listening(s.Tailnet)
+	parts = append(parts, listening)
+	served, taken := tn.serveTakes(cfg.Service.ServeStatus(ctx, service.ServePort, ""))
+	if taken {
+		parts = append(parts, served)
+	}
+	c.OK = s.Installed && service.UnitState{State: s.State}.Running() && s.ServerSocket.Answering && listeningOK && !taken
 	c.Detail = strings.Join(parts, "; ")
 	return c
 }
@@ -309,7 +333,7 @@ func rexWorkstation(ctx context.Context, cfg Config, tn tailnetState) Check {
 	if err != nil {
 		parts = append(parts, err.Error())
 	} else {
-		parts = append(parts, m.RexUnit()+" "+state.State)
+		parts = append(parts, service.RexUnitName+" "+state.State)
 	}
 	serve, serveOK := tn.serve(m.ServeStatus(ctx, service.RexServePort, m.RexServeSocket()), m.RexServeSocket())
 	parts = append(parts, serve)

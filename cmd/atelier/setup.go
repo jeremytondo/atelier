@@ -56,13 +56,12 @@ func newSetupCmd() *cobra.Command {
 		Long: `Sets up this machine for its owner as one of two roles, adopts the owner's
 dotfiles, and wires the whole stack, so nothing is left to do by hand:
 
-  desktop      a Mac used at its screen, where Atelier.app runs the server;
-               a Mac's default.
-  workstation  a headless machine: every Atelier OS machine, and a Mac set up
-               with --role workstation. Setup runs the Atelier server and
-               Rex's as services.
+  desktop      a Mac, where Atelier.app runs the server and Rex.app Rex's.
+  workstation  a Linux machine, such as every Atelier OS machine. Setup runs
+               the Atelier server and Rex's as services.
 
-A machine keeps its role unless --role names another. Running setup again
+The platform decides the role; --role only confirms it, and a role the
+machine can't take is refused. Running setup again
 skips what's done and puts back what drifted. With --token-stdin, setup logs
 in with the token and asks nothing:
 
@@ -74,7 +73,7 @@ docs/operations.md, under "Setting up a machine", has each step.`,
 			return runSetup(cmd, flags)
 		},
 	}
-	cmd.Flags().StringVar(&flags.role, "role", "", "the machine's `role`: desktop (a Mac's default) or workstation (Linux's, and a headless Mac's)")
+	cmd.Flags().StringVar(&flags.role, "role", "", "the machine's `role`: desktop (a Mac) or workstation (Linux)")
 	cmd.Flags().StringVar(&flags.dotfiles, "dotfiles", setup.DefaultDotfiles, "the GitHub `OWNER/REPO` to adopt the dotfiles from, for testing")
 	cmd.Flags().BoolVar(&flags.tokenStdin, "token-stdin", false, "log in with a gh token read from standard input, rather than by scanning a QR code")
 	cmd.Flags().BoolVar(&flags.login, "login", false, "started by the login hook, in place of the login shell")
