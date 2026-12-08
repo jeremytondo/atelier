@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
 	"slices"
 	"strconv"
@@ -67,18 +66,22 @@ type UserProfile struct {
 const MacAppCommand = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
 // beCLI is the variable that has Tailscale's Mac app binary act as its
-// command line. Without it, and without a TERM, as under Atelier.app's
-// launchd agent, the binary starts its GUI instead and prints "The
-// Tailscale GUI failed to start" where its JSON should be.
+// command line, as Tailscale's CLI docs give it for scripts. The binary is
+// both the app and its CLI, and otherwise guesses which to be from the
+// terminal and its parent process; under Atelier.app's launchd agent, with
+// no TERM, it starts its GUI and prints "The Tailscale GUI failed to start"
+// where its JSON should be.
 const beCLI = "TAILSCALE_BE_CLI"
 
-// Command is the tailscale command to run: tailscale, when it's on PATH, or
-// on macOS the one in Tailscale's app, which is there whether or not its
-// command-line link is, as under Atelier.app's agent, whose PATH is fixed.
-// When it's the app's, it sets TAILSCALE_BE_CLI in this process's
-// environment, so every tailscale command run from here inherits it.
+// Command is the tailscale command to run. On macOS with Tailscale's app
+// installed it's the app's own binary, whatever PATH holds, so every Mac
+// runs the same one: its /usr/local/bin/tailscale launcher is optional, and
+// a tailscale from elsewhere may not talk to the app's daemon. It then sets
+// TAILSCALE_BE_CLI in this process's environment, so every tailscale
+// command run from here inherits it. Anywhere else it's tailscale, from
+// PATH.
 func Command() string {
-	name := pickCommand(runtime.GOOS, exec.LookPath, func(path string) bool {
+	name := pickCommand(runtime.GOOS, func(path string) bool {
 		_, err := os.Stat(path)
 		return err == nil
 	})
@@ -88,11 +91,9 @@ func Command() string {
 	return name
 }
 
-func pickCommand(goos string, lookPath func(string) (string, error), exists func(string) bool) string {
-	if goos == "darwin" {
-		if _, err := lookPath("tailscale"); err != nil && exists(MacAppCommand) {
-			return MacAppCommand
-		}
+func pickCommand(goos string, exists func(string) bool) string {
+	if goos == "darwin" && exists(MacAppCommand) {
+		return MacAppCommand
 	}
 	return "tailscale"
 }

@@ -1324,8 +1324,7 @@ func TestProgram(t *testing.T) {
 		"journalctl": {"/usr/bin/journalctl", "/bin/journalctl"},
 		"tail":       {"/usr/bin/tail", "/bin/tail"},
 		"launchctl":  {"/bin/launchctl"},
-		// On a Mac with Tailscale.app, the app's own command stands in for
-		// one missing from PATH.
+		// On a Mac with Tailscale.app, it's the app's own command.
 		"tailscale": {"tailscale", tailscale.MacAppCommand},
 	} {
 		if got := Program(name); !slices.Contains(want, got) {
