@@ -2,6 +2,8 @@ package tailscale
 
 import (
 	"errors"
+	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -115,5 +117,25 @@ func TestParseOperator(t *testing.T) {
 	}
 	if _, err := ParseOperator([]byte("not json")); err == nil {
 		t.Error("ParseOperator(not json) succeeded")
+	}
+}
+
+// TestCommandAppIsCLI checks that running Tailscale's Mac app binary has it
+// act as its command line: under Atelier.app's agent there's no TERM, and
+// without TAILSCALE_BE_CLI the binary starts its GUI instead.
+func TestCommandAppIsCLI(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Tailscale's app is only on macOS")
+	}
+	if _, err := os.Stat(MacAppCommand); err != nil {
+		t.Skip("Tailscale.app isn't installed")
+	}
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv(beCLI, "")
+	if got := Command(); got != MacAppCommand {
+		t.Fatalf("Command() = %q, want %q", got, MacAppCommand)
+	}
+	if got := os.Getenv(beCLI); got != "1" {
+		t.Errorf("%s = %q after Command() picked the app, want 1", beCLI, got)
 	}
 }

@@ -66,14 +66,26 @@ type UserProfile struct {
 // MacAppCommand is the tailscale command inside Tailscale's Mac app.
 const MacAppCommand = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
+// beCLI is the variable that has Tailscale's Mac app binary act as its
+// command line. Without it, and without a TERM, as under Atelier.app's
+// launchd agent, the binary starts its GUI instead and prints "The
+// Tailscale GUI failed to start" where its JSON should be.
+const beCLI = "TAILSCALE_BE_CLI"
+
 // Command is the tailscale command to run: tailscale, when it's on PATH, or
 // on macOS the one in Tailscale's app, which is there whether or not its
 // command-line link is, as under Atelier.app's agent, whose PATH is fixed.
+// When it's the app's, it sets TAILSCALE_BE_CLI in this process's
+// environment, so every tailscale command run from here inherits it.
 func Command() string {
-	return pickCommand(runtime.GOOS, exec.LookPath, func(path string) bool {
+	name := pickCommand(runtime.GOOS, exec.LookPath, func(path string) bool {
 		_, err := os.Stat(path)
 		return err == nil
 	})
+	if name == MacAppCommand {
+		os.Setenv(beCLI, "1")
+	}
+	return name
 }
 
 func pickCommand(goos string, lookPath func(string) (string, error), exists func(string) bool) string {
