@@ -540,7 +540,7 @@ func TestInstallServeErrors(t *testing.T) {
 			// tailscaled, to its operator, while Serve serves a Unix socket.
 			err:  errors.New("tailscale serve --https=8443 off: sending serve config: 401 Unauthorized: must be root to serve a path or Unix socket"),
 			code: rpc.CodeRefused,
-			want: "Run `atelier setup`, which changes Serve as root, or `sudo tailscale serve --https=8443 off` yourself",
+			want: "Run `sudo tailscale serve --https=8443 off` yourself, or `atelier setup`, which changes Serve as root,",
 		},
 		"unauthorized": {
 			err:  errors.New("tailscale serve: 403 Unauthorized"),
