@@ -102,12 +102,12 @@ own LaunchAgent, so install starts nothing and only checks Tailscale Serve.
 It removes a plist an earlier install wrote, which would keep the app's
 agent from loading; run atelier-mac restart afterwards.
 
-atelier setup runs this, makes the owner Tailscale's operator, and on Linux
-turns on linger, so a machine it set up needs nothing more. Elsewhere,
-changing Tailscale Serve needs root or the operator
-(sudo tailscale set --operator=$USER), and a headless Linux host needs
-linger to run the server without a login session
-(loginctl enable-linger $USER).
+atelier setup runs this, turning off the old :8443 as root, and on Linux
+turns on linger, so a machine it set up needs nothing more. Elsewhere, on
+Linux, tailscaled lets only root remove that rule, since it serves a Unix
+socket: run atelier setup, or sudo tailscale serve --https=8443 off, and
+install again. A headless Linux host also needs linger to run the server
+without a login session (loginctl enable-linger $USER).
 
 Running install again updates the service, for example after moving the
 binary, and always restarts the server; atelier setup restarts it only when

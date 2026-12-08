@@ -727,9 +727,16 @@ func serveError(err error, retry string, args []string) error {
 	}
 	msg := err.Error()
 	lower := strings.ToLower(msg)
+	command := ShellJoin(append([]string{"tailscale"}, args...))
+	if strings.Contains(lower, "must be root") {
+		// tailscaled lets only root write Serve's config while it serves a
+		// path or Unix socket, as the old :8443 rule and Rex's :7297 do, so
+		// being its operator doesn't help.
+		return rpc.Errorf(rpc.CodeRefused, "Tailscale lets only root change its Serve config while it serves a Unix socket (%s), so making this user its operator won't help. Run `atelier setup`, which changes Serve as root, or `sudo %s` yourself, then run `%s` again", msg, command, retry)
+	}
 	for _, s := range []string{"access denied", "must be root", "unauthorized", "permission denied", "not permitted", "operator"} {
 		if strings.Contains(lower, s) {
-			return rpc.Errorf(rpc.CodeRefused, "Tailscale won't let this user change its Serve config (%s). Either allow this user once, as `atelier setup` does, with `sudo tailscale set --operator=$USER` and run `%s` again, or run it as root yourself: `sudo %s`", msg, retry, ShellJoin(append([]string{"tailscale"}, args...)))
+			return rpc.Errorf(rpc.CodeRefused, "Tailscale won't let this user change its Serve config (%s). Either allow this user once, as `atelier setup` does, with `sudo tailscale set --operator=$USER` and run `%s` again, or run it as root yourself: `sudo %s`", msg, retry, command)
 		}
 	}
 	return rpc.Errorf(rpc.CodeUnavailable, "configuring Tailscale Serve failed (%s); check that Tailscale is running and logged in with `tailscale status`, then run `%s` again", msg, retry)

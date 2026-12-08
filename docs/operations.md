@@ -82,21 +82,13 @@ The app's agent and the one `install` writes have the same label, `dev.atelier.s
 
 ### Prerequisites
 
-- **Tailscale permission, to turn off an old `:8443`.** Changing Serve's config needs root, or the user being Tailscale's operator. On Linux, `atelier setup` makes the owner the operator, naming the user rather than `$USER`, and changes Serve as root, so a machine it set up needs neither step below. If `install` exits 5 (`refused`), its error offers both ways out:
+- **Root, to turn off an old `:8443` on Linux.** `tailscaled` lets only root change Serve's config while it serves a Unix socket, as the old rule does, so Tailscale's operator can't remove it. `atelier setup` changes Serve as root. A non-root `install` exits 5 (`refused`) and says to run `atelier setup`, or to turn the rule off yourself and run `install` again:
 
-  1. Make this user the operator once, then run `install` again:
+  ```sh
+  sudo tailscale serve --https=8443 off
+  ```
 
-     ```sh
-     sudo tailscale set --operator=$USER
-     ```
-
-  2. Or turn the mapping off as root yourself, then run `install` again:
-
-     ```sh
-     sudo tailscale serve --https=8443 off
-     ```
-
-  Installing with `--no-serve` after running that `sudo` command by hand is supported too.
+  On a Mac, `Tailscale.app` lets its user change Serve.
 
 - **Linger, on a headless Linux host.** systemd stops a user's services when their last session ends, unless linger is on. `install` doesn't turn it on; on a machine nobody logs in to, run once:
 

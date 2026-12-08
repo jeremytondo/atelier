@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 )
@@ -535,10 +536,11 @@ func TestInstallServeErrors(t *testing.T) {
 			code: rpc.CodeRefused,
 			want: "sudo tailscale set --operator=$USER",
 		},
-		"root fallback": {
-			err:  errors.New("tailscale serve: unix socket proxy: must be root"),
+		"root only": {
+			// tailscaled, to its operator, while Serve serves a Unix socket.
+			err:  errors.New("tailscale serve --https=8443 off: sending serve config: 401 Unauthorized: must be root to serve a path or Unix socket"),
 			code: rpc.CodeRefused,
-			want: "must be root",
+			want: "Run `atelier setup`, which changes Serve as root, or `sudo tailscale serve --https=8443 off` yourself",
 		},
 		"unauthorized": {
 			err:  errors.New("tailscale serve: 403 Unauthorized"),
@@ -561,10 +563,13 @@ func TestInstallServeErrors(t *testing.T) {
 				if !strings.Contains(rpcErr.Message, tc.want) || !strings.Contains(rpcErr.Message, "atelier server install") {
 					t.Errorf("message %q doesn't suggest %q and a retry", rpcErr.Message, tc.want)
 				}
-				// A refusal offers both fixes: the operator, or the exact
-				// command to run as root.
-				if tc.code == rpc.CodeRefused && (!strings.Contains(rpcErr.Message, "sudo tailscale set --operator=$USER") || !strings.Contains(rpcErr.Message, "`sudo "+ShellJoin(serveOffCall)+"`")) {
-					t.Errorf("message %q doesn't offer both fixes", rpcErr.Message)
+				// A refusal offers the exact command to run as root, and
+				// the operator only when that would help.
+				if tc.code == rpc.CodeRefused && !strings.Contains(rpcErr.Message, "`sudo "+ShellJoin(serveOffCall)+"`") {
+					t.Errorf("message %q doesn't offer the command as root", rpcErr.Message)
+				}
+				if operator := strings.Contains(rpcErr.Message, "--operator"); tc.code == rpc.CodeRefused && operator == strings.Contains(tc.err.Error(), "must be root") {
+					t.Errorf("message %q offers the operator wrongly", rpcErr.Message)
 				}
 				if _, err := os.Stat(m.UnitPath()); !errors.Is(err, fs.ErrNotExist) {
 					t.Errorf("installed the service anyway: %v", err)
@@ -1319,7 +1324,9 @@ func TestProgram(t *testing.T) {
 		"journalctl": {"/usr/bin/journalctl", "/bin/journalctl"},
 		"tail":       {"/usr/bin/tail", "/bin/tail"},
 		"launchctl":  {"/bin/launchctl"},
-		"tailscale":  {"tailscale"},
+		// On a Mac with Tailscale.app, the app's own command stands in for
+		// one missing from PATH.
+		"tailscale": {"tailscale", tailscale.MacAppCommand},
 	} {
 		if got := Program(name); !slices.Contains(want, got) {
 			t.Errorf("Program(%q) = %q, want one of %q", name, got, want)
