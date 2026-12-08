@@ -1,7 +1,9 @@
 package tailscale
 
 import (
-	"errors"
+	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -83,22 +85,19 @@ func TestOwnedPeers(t *testing.T) {
 }
 
 func TestPickCommand(t *testing.T) {
-	onPath := func(string) (string, error) { return "/opt/homebrew/bin/tailscale", nil }
-	missing := func(string) (string, error) { return "", errors.New("not found") }
 	app := func(path string) bool { return path == MacAppCommand }
 	none := func(string) bool { return false }
 	for _, tc := range []struct {
-		goos     string
-		lookPath func(string) (string, error)
-		exists   func(string) bool
-		want     string
+		goos   string
+		exists func(string) bool
+		want   string
 	}{
-		{"darwin", onPath, app, "tailscale"},
-		{"darwin", missing, app, MacAppCommand},
-		{"darwin", missing, none, "tailscale"},
-		{"linux", missing, app, "tailscale"},
+		// The app's binary, even with a tailscale on PATH.
+		{"darwin", app, MacAppCommand},
+		{"darwin", none, "tailscale"},
+		{"linux", app, "tailscale"},
 	} {
-		if got := pickCommand(tc.goos, tc.lookPath, tc.exists); got != tc.want {
+		if got := pickCommand(tc.goos, tc.exists); got != tc.want {
 			t.Errorf("pickCommand(%s, ...) = %q, want %q", tc.goos, got, tc.want)
 		}
 	}
@@ -115,5 +114,28 @@ func TestParseOperator(t *testing.T) {
 	}
 	if _, err := ParseOperator([]byte("not json")); err == nil {
 		t.Error("ParseOperator(not json) succeeded")
+	}
+}
+
+// TestCommandAppIsCLI checks that running Tailscale's Mac app binary has it
+// act as its command line: under Atelier.app's agent there's no TERM, and
+// without TAILSCALE_BE_CLI the binary starts its GUI instead.
+func TestCommandAppIsCLI(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Tailscale's app is only on macOS")
+	}
+	if _, err := os.Stat(MacAppCommand); err != nil {
+		t.Skip("Tailscale.app isn't installed")
+	}
+	t.Setenv(beCLI, "")
+	t.Setenv("TERM", "") // as under Atelier.app's agent
+	name := Command()
+	if name != MacAppCommand {
+		t.Fatalf("Command() = %q, want %q", name, MacAppCommand)
+	}
+	// It runs `version`, which needs no login and changes nothing.
+	out, err := exec.Command(name, "version").CombinedOutput()
+	if err != nil || strings.Contains(string(out), "GUI") || strings.Contains(string(out), "Warning") {
+		t.Errorf("%s version = %q, %v; want the CLI's version", name, out, err)
 	}
 }

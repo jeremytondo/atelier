@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1319,14 +1320,18 @@ func TestProgram(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin)
+	// On a Mac with Tailscale.app it's the app's own command, whatever PATH
+	// holds.
+	ts := "tailscale"
+	if _, err := os.Stat(tailscale.MacAppCommand); err == nil && runtime.GOOS == "darwin" {
+		ts = tailscale.MacAppCommand
+	}
 	for name, want := range map[string][]string{
 		"systemctl":  {"/usr/bin/systemctl", "/bin/systemctl"},
 		"journalctl": {"/usr/bin/journalctl", "/bin/journalctl"},
 		"tail":       {"/usr/bin/tail", "/bin/tail"},
 		"launchctl":  {"/bin/launchctl"},
-		// On a Mac with Tailscale.app, the app's own command stands in for
-		// one missing from PATH.
-		"tailscale": {"tailscale", tailscale.MacAppCommand},
+		"tailscale":  {ts},
 	} {
 		if got := Program(name); !slices.Contains(want, got) {
 			t.Errorf("Program(%q) = %q, want one of %q", name, got, want)

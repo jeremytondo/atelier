@@ -19,6 +19,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/command"
 	"github.com/jeremytondo/atelier/internal/integrations/github"
 	"github.com/jeremytondo/atelier/internal/integrations/mise"
+	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/service"
 )
@@ -237,7 +238,24 @@ func newFixture(t *testing.T) *fixture {
 		MisePath:  filepath.Join(bin, "mise"),
 		Service:   func() (service.Config, error) { return f.svc, nil },
 		Health:    func(context.Context, string) []string { return nil },
-		Streams:   command.Streams{Stdout: os.Stderr, Stderr: os.Stderr},
+		// The fake tailscale, never the machine's: on a Mac with
+		// Tailscale.app, tailscale.Joined runs the app's whatever PATH holds.
+		Joined: func(ctx context.Context) (bool, error) {
+			out, err := command.Output(ctx, filepath.Join(bin, "tailscale"), "status", "--json")
+			if err != nil {
+				return false, err
+			}
+			status, err := tailscale.ParseStatus([]byte(out))
+			return status.Running(), err
+		},
+		Operator: func(ctx context.Context) (string, error) {
+			out, err := command.Output(ctx, filepath.Join(bin, "tailscale"), "debug", "prefs")
+			if err != nil {
+				return "", err
+			}
+			return tailscale.ParseOperator([]byte(out))
+		},
+		Streams: command.Streams{Stdout: os.Stderr, Stderr: os.Stderr},
 	}
 	wait := serviceStartWait
 	serviceStartWait = 10 * time.Millisecond
