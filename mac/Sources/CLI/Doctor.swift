@@ -75,6 +75,9 @@ struct ServerCheck: Equatable, Codable {
       /// Why it is not listening at every tailnet address, or why that
       /// cannot be told.
       var problem: String?
+      /// Why the server cannot read this Mac's tailnet addresses now, while
+      /// it stays listening where it was. It is not a problem.
+      var warning: String?
     }
 
     var serverSocket: Socket
@@ -218,6 +221,11 @@ struct ServerCheck: Equatable, Codable {
   /// The Tailnet row of the report.
   var tailnetText: String {
     guard let tailnet = service?.tailnet else { return "not checked" }
+    let warning = tailnet.warning.map { " (\($0))" } ?? ""
+    return tailnetState(tailnet) + warning
+  }
+
+  private func tailnetState(_ tailnet: Service.Tailnet) -> String {
     let addresses = (tailnet.addresses ?? []).joined(separator: ", ")
     if tailnet.listening { return "listening at \(addresses)" }
     if !tailnet.onTailnet { return "off the tailnet" }

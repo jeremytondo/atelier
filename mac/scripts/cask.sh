@@ -78,10 +78,8 @@ cask "$token" do
     This cask installs Atelier.app along with the \`atelier\` and \`atelier-mac\` commands.
     Open Atelier once before using \`atelier-mac\`; until macOS confirms the
     app's first launch, the command waits.
-    Atelier runs the Atelier server from inside the app, now and at every
-    login. It listens on your tailnet itself, on :8443, so your other machines
-    reach it. If an earlier Atelier pointed Tailscale Serve's :8443 at it, run
-    \`atelier server install\` once, which turns that off.
+    Atelier runs the Atelier server from inside the app, now and at every login.
+    Upgrading from a build that used Tailscale Serve? Run \`atelier setup\` once.
     Your configuration and the window lists are kept through upgrades, channel
     changes, and uninstalling; \`atelier-mac config open\` opens the configuration.
     Run \`atelier-mac doctor\` after an upgrade. If Homebrew could not quit Atelier,

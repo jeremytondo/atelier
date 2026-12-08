@@ -259,13 +259,13 @@ import Testing
     let (missing, _) = checked(
       service: service(
         tailnet:
-          #"{"on_tailnet": true, "endpoint": "tailnet://:8443", "listening": false, "problem": "not bound yet"}"#
+          #"{"on_tailnet": true, "endpoint": "tailnet://:8443", "listening": false, "problem": "the server doesn't answer"}"#
       ), status: status())
     #expect(missing.problems(core: core).count == 1)
     #expect(
       missing.problems(core: core).first?.hasPrefix(
-        "The Atelier server is not listening on your tailnet (not bound yet)") == true)
-    #expect(missing.tailnetText == "not listening: not bound yet")
+        "The Atelier server is not listening on your tailnet (the server doesn't answer)") == true)
+    #expect(missing.tailnetText == "not listening: the server doesn't answer")
     let (partly, _) = checked(
       service: service(
         tailnet:
@@ -280,6 +280,15 @@ import Testing
       ), status: status())
     #expect(off.problems(core: core).isEmpty)
     #expect(off.tailnetText == "off the tailnet")
+    let (unread, _) = checked(
+      service: service(
+        tailnet:
+          #"{"on_tailnet": true, "endpoint": "tailnet://:8443", "listening": true, "addresses": ["100.64.0.2:8443"], "warning": "can't read this machine's tailnet addresses: timeout"}"#
+      ), status: status())
+    #expect(unread.problems(core: core).isEmpty)
+    #expect(
+      unread.tailnetText
+        == "listening at 100.64.0.2:8443 (can't read this machine's tailnet addresses: timeout)")
   }
 
   @Test func anAtelierThatCannotDescribeTheServerIsAProblem() {
