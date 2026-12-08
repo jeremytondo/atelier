@@ -27,7 +27,6 @@ import (
 	"github.com/jeremytondo/atelier/internal/integrations/gh"
 	"github.com/jeremytondo/atelier/internal/integrations/github"
 	"github.com/jeremytondo/atelier/internal/integrations/mise"
-	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/integrations/xcode"
 	"github.com/jeremytondo/atelier/internal/service"
 )
@@ -110,6 +109,11 @@ type Options struct {
 	// Health checks the services setup wired, one line each, and is shown
 	// last.
 	Health func(ctx context.Context, role string) []string
+	// Joined reports whether the machine is on the tailnet, and Operator
+	// who Tailscale's operator is: tailscale.Joined and tailscale.Operator,
+	// which tests replace.
+	Joined   func(ctx context.Context) (bool, error)
+	Operator func(ctx context.Context) (string, error)
 	// Streams are shared with the programs setup runs.
 	Streams command.Streams
 }
@@ -392,7 +396,7 @@ func (s *setup) addSSHKeys(ctx context.Context) error {
 // Tailscale's operator. Tailscale shows its login address as a QR code, and
 // someone approves it, so a run with no one to ask leaves it for later.
 func (s *setup) joinTailnet(ctx context.Context) error {
-	joined, err := tailscale.Joined(ctx)
+	joined, err := s.opts.Joined(ctx)
 	if err != nil {
 		return err
 	}
@@ -411,7 +415,7 @@ func (s *setup) joinTailnet(ctx context.Context) error {
 // once. When Tailscale can't be asked, offTailnet says why.
 func (s *setup) onTailnet(ctx context.Context) bool {
 	if s.tailnet == nil {
-		joined, err := tailscale.Joined(ctx)
+		joined, err := s.opts.Joined(ctx)
 		s.tailnet, s.tailnetErr = &joined, err
 	}
 	return *s.tailnet && s.tailnetErr == nil
@@ -435,7 +439,7 @@ func (s *setup) makeOperator(ctx context.Context) error {
 		s.ui.Already(s.offTailnet() + ", so Tailscale is left for a later run of setup")
 		return nil
 	}
-	if operator, err := tailscale.Operator(ctx); err == nil && operator == s.opts.User {
+	if operator, err := s.opts.Operator(ctx); err == nil && operator == s.opts.User {
 		s.ui.Already(s.opts.User + " is Tailscale's operator")
 		return nil
 	}

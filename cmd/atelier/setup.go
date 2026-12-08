@@ -22,6 +22,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/doctor"
 	"github.com/jeremytondo/atelier/internal/integrations/github"
 	"github.com/jeremytondo/atelier/internal/integrations/mise"
+	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/service"
 	"github.com/jeremytondo/atelier/internal/setup"
 	"github.com/jeremytondo/atelier/internal/system"
@@ -176,7 +177,9 @@ func runSetup(cmd *cobra.Command, flags setupFlags) error {
 		Health: func(ctx context.Context, role string) []string {
 			return doctor.Lines(doctor.Run(ctx, machineDoctor(role)))
 		},
-		Streams: streams,
+		Joined:   tailscale.Joined,
+		Operator: tailscale.Operator,
+		Streams:  streams,
 	}, &terminalUI{in: input, out: stdout, interactive: interactive, host: host})
 	var step *setup.StepError
 	switch {

@@ -86,7 +86,7 @@ func Command() string {
 		return err == nil
 	})
 	if name == MacAppCommand {
-		os.Setenv(beCLI, "1")
+		os.Setenv(beCLI, "true")
 	}
 	return name
 }

@@ -2,6 +2,7 @@ package tailscale
 
 import (
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
@@ -127,10 +128,14 @@ func TestCommandAppIsCLI(t *testing.T) {
 		t.Skip("Tailscale.app isn't installed")
 	}
 	t.Setenv(beCLI, "")
-	if got := Command(); got != MacAppCommand {
-		t.Fatalf("Command() = %q, want %q", got, MacAppCommand)
+	t.Setenv("TERM", "") // as under Atelier.app's agent
+	name := Command()
+	if name != MacAppCommand {
+		t.Fatalf("Command() = %q, want %q", name, MacAppCommand)
 	}
-	if got := os.Getenv(beCLI); got != "1" {
-		t.Errorf("%s = %q after Command() picked the app, want 1", beCLI, got)
+	// It runs `version`, which needs no login and changes nothing.
+	out, err := exec.Command(name, "version").CombinedOutput()
+	if err != nil || strings.Contains(string(out), "GUI") || strings.Contains(string(out), "Warning") {
+		t.Errorf("%s version = %q, %v; want the CLI's version", name, out, err)
 	}
 }
