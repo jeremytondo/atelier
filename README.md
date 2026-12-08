@@ -36,7 +36,7 @@ So far it does these things:
 - `atelier doctor` checks how this machine's parts fit together, and changes nothing.
 - `atelier os` shows and manages an Atelier OS machine's system through bootc: `update`, `channel` and `rollback`, each asking before it reboots. See [Updating a machine](os/README.md#updating-a-machine).
 - `atelier version` prints the versions of the parts of Atelier on the machine: the core, and on Atelier OS, the image.
-- `atelier server run` runs the Atelier server, which serves the API on this machine; `atelier server install` runs it as the user's service (systemd on Linux, launchd on macOS) and exposes it to the tailnet through Tailscale Serve on `:8443`, and `status`, `start`, `stop`, `logs` and `uninstall` manage it. See [Running the Atelier server](docs/operations.md), which also has the cross-host smoke check, `atelier -H <peer> whoami --json`.
+- `atelier server run` runs the Atelier server, which serves the API on this machine; `atelier server install` runs it as the user's service (systemd on Linux, launchd on macOS) and the server listens on the tailnet itself, on `:8443` at the machine's Tailscale addresses, and `status`, `start`, `stop`, `logs` and `uninstall` manage it. See [Running the Atelier server](docs/operations.md), which also has the cross-host smoke check, `atelier -H <peer> whoami --json`.
 - `atelier status`, `whoami`, `api list|describe|call` and `events` talk to a server's API: this machine's, or a tailnet peer's with `-H`. `atelier skill setup|status|show` installs the guide agents use to drive them.
 - `atelier op list|get|logs|cancel|wait` follows the long-running ops a server runs, such as the API's `os.*` (`os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`), which change an Atelier OS machine through bootc; `op wait --for` waits with a deterministic exit code. See [OS updates over the API](docs/operations.md#os-updates-over-the-api).
 - `atelier fleet list|status|call` sees the tailnet's other Atelier servers through this one, from a warm cache, and forwards calls to them. See [Fleet](docs/operations.md#fleet).
@@ -63,11 +63,7 @@ On a new Mac, open a terminal and run:
 curl -fsSL https://raw.githubusercontent.com/jeremytondo/atelier/main/install.sh | sh
 ```
 
-A headless Mac, such as a Mac mini, is a workstation instead:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/jeremytondo/atelier/main/install.sh | sh -s -- --role workstation
-```
+A Mac is always a desktop, where `Atelier.app` runs the server; a workstation is a Linux machine.
 
 `install.sh` does what `atelier-setup` does in the Linux image. It installs mise into `~/.local/bin`, then the core through mise, and hands off to `atelier setup`, which asks for a GitHub login, then sets up the rest; see [Setting up a machine](docs/operations.md#setting-up-a-machine). Arguments go to `atelier setup`, after `sh -s --`. Neither needs Homebrew. If setup stops partway, run the same command again.
 
@@ -77,7 +73,7 @@ curl -fsSL https://raw.githubusercontent.com/jeremytondo/atelier/main/install.sh
 | -- | -- |
 | `cmd/atelier` | The command line. It only parses flags and talks to the terminal. |
 | `internal/rpc` | The self-describing JSON-RPC method registry, its errors and wire types |
-| `internal/server` | The server: one registry served on `server.sock` and `serve.sock` |
+| `internal/server` | The server: one registry served on `server.sock` and, at the machine's tailnet addresses, on `:8443` |
 | `internal/client` | Calling a server's API, on this machine or a tailnet peer |
 | `internal/host` | The machine the server runs on: its `host_id` and `host.status` |
 | `internal/op` | Long-running jobs as ops: `op.*`, their progress and log lines |
