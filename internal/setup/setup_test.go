@@ -694,13 +694,13 @@ func TestRunChoosesTheRole(t *testing.T) {
 		{
 			name: "a Mac that was a workstation", macOS: true, recorded: "env = [\"workstation\", \"work\"]\n",
 			want:     "env = [\"desktop\", \"work\"]\n",
-			wantSaid: "This machine was a workstation. What that role set up stays until `mise bootstrap unapply workstation` removes it.",
+			wantSaid: "This machine was a workstation. Setup removes the Rex service it ran for that role; what the workstation module installed stays until `mise bootstrap unapply workstation` removes it.",
 		},
 		{name: "other modules", recorded: "env = [\"work\"]\n", want: "env = [\"workstation\", \"work\"]\n"},
 		{
 			name: "both roles", macOS: true, recorded: "env = [\n  'desktop',\n  'workstation',\n]\n",
 			want:     "env = [\"desktop\"]\n",
-			wantSaid: "This machine was a workstation. What that role set up stays until `mise bootstrap unapply workstation` removes it.",
+			wantSaid: "This machine was a workstation. Setup removes the Rex service it ran for that role; what the workstation module installed stays until `mise bootstrap unapply workstation` removes it.",
 		},
 		{
 			name: "mise's own settings", recorded: "[settings]\nexperimental = true\n",
@@ -1005,6 +1005,8 @@ func TestRunOnMacOS(t *testing.T) {
 		"mise uninstall --all github:jeremytondo/atelier",
 		"tailscale status --json",
 		"tailscale serve status --json",
+		// No Rex service to remove, nor its :7297.
+		"tailscale serve status --json",
 	}
 	if diff := cmp.Diff(wantLog, f.log(t)); diff != "" {
 		t.Errorf("calls (-want +got):\n%s", diff)
@@ -1025,6 +1027,8 @@ func TestRunOnMacOS(t *testing.T) {
 		"==> Remove the bootstrap copy of atelier",
 		"==> Wire Atelier.app's server",
 		"    Tailscale Serve leaves :8443 to the server's own tailnet listener",
+		"==> Remove a workstation's Rex service",
+		"    there's none; Rex.app is the server here",
 		"==> Check the services",
 		"==> Record that setup is done",
 	}
@@ -1070,6 +1074,8 @@ func TestRunOnMacOSAgainSkipsWhatsDone(t *testing.T) {
 		"    only Atelier.app's atelier is installed",
 		"==> Wire Atelier.app's server",
 		"    Tailscale Serve leaves :8443 to the server's own tailnet listener",
+		"==> Remove a workstation's Rex service",
+		"    there's none; Rex.app is the server here",
 		"==> Check the services",
 		"==> Record that setup is done",
 	}
@@ -1201,6 +1207,54 @@ func TestRunUpdatesMise(t *testing.T) {
 	}
 	if _, err := os.Stat(mise.ModulesFile(linux.home)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("setup wrote the role before mise was new enough: %v", err)
+	}
+}
+
+// TestRunOnMacOSRemovesTheWorkstationsRex: a Mac an earlier setup made a
+// workstation becomes a desktop, and loses the Rex LaunchAgent that setup
+// wrote and the :7297 pointing at its socket, which a sandboxed
+// Tailscale.app can't reach.
+func TestRunOnMacOSRemovesTheWorkstationsRex(t *testing.T) {
+	f := macFixture(t)
+	f.done(t)
+	f.cltInstalled(t)
+	f.onTailnet(t)
+	f.touch(t, filepath.Join(f.home, ".config", "mise", "miserc.local.toml"), "env = [\"workstation\"]\n")
+	plist := filepath.Join(f.home, "Library", "LaunchAgents", "dev.atelier.rex.plist")
+	f.touch(t, plist, "<plist/>")
+	f.touch(t, filepath.Join(f.dir, "loaded-dev.atelier.rex"), "")
+	f.serving(t, map[string]string{"7297": filepath.Join(f.home, ".local", "state", "atelier", "rex-serve.sock")})
+	ui := &fakeUI{}
+
+	if err := Run(context.Background(), f.opts, ui); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(plist); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Rex's agent is still there: %v", err)
+	}
+	log := f.log(t)
+	for _, want := range []string{"launchctl bootout gui/1000/dev.atelier.rex", "tailscale serve --https=7297 off"} {
+		if !slices.Contains(log, want) {
+			t.Errorf("setup didn't run %q; it ran:\n%s", want, strings.Join(log, "\n"))
+		}
+	}
+	if slices.Contains(ui.shown, "    there's none; Rex.app is the server here") {
+		t.Errorf("shown = %q", ui.shown)
+	}
+	if !slices.Contains(ui.shown, "This machine was a workstation. Setup removes the Rex service it ran for that role; what the workstation module installed stays until `mise bootstrap unapply workstation` removes it.") {
+		t.Errorf("shown = %q", ui.shown)
+	}
+	if got := f.read(t, filepath.Join(f.home, ".config", "mise", "miserc.local.toml")); got != "env = [\"desktop\"]\n" {
+		t.Errorf("miserc.local.toml = %q", got)
+	}
+
+	// Rex.app's own :7297, or anyone else's, is left alone.
+	f.serving(t, map[string]string{"7297": "/elsewhere/rex.sock"})
+	if err := Run(context.Background(), f.opts, &fakeUI{}); err != nil {
+		t.Fatal(err)
+	}
+	if log := f.log(t); strings.Count(strings.Join(log, "\n"), "tailscale serve --https=7297 off") != 1 {
+		t.Errorf("setup turned off a :7297 that isn't a Rex service's:\n%s", strings.Join(log, "\n"))
 	}
 }
 

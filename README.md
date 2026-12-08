@@ -86,7 +86,7 @@ A Mac is always a desktop, where `Atelier.app` runs the server; a workstation is
 | `internal/fanout` | Running a bounded number of calls at once |
 | `internal/fleet` | `fleet.*`: the tailnet's other Atelier servers, followed and called through this one |
 | `internal/socket` | Where the server's sockets live |
-| `internal/service` | Running the server as a systemd or launchd service, and its Tailscale Serve mapping |
+| `internal/service` | Running the server as a systemd or launchd service, Rex's service and its Tailscale Serve `:7297` on Linux, and turning off the old `:8443` Serve mapping |
 | `internal/setup` | Setting up a machine, step by step, and wiring its services |
 | `internal/doctor` | Checking how a machine's parts fit together, for `atelier doctor` and setup |
 | `internal/linux` | An Atelier OS machine's system: its versions, updates, channel and rollback |

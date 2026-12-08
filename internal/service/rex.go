@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
+	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -12,7 +15,8 @@ import (
 // systemd user unit, and listens on a socket that the machine's Tailscale
 // Serve forwards :7297 to. atelier setup writes the unit and points Serve
 // at the socket, so both halves of that contract live here. A Mac is a
-// desktop, which runs no Rex service: the Rex app is its server.
+// desktop, which runs no Rex service: the Rex app is its server. A Mac an
+// earlier setup made a workstation ran one, which RemoveOldRex takes away.
 
 const (
 	// RexUnitName is Rex's systemd user unit.
@@ -23,6 +27,9 @@ const (
 	// rexServeSocket is the socket's name, in the user's runtime directory,
 	// systemd's %t.
 	rexServeSocket = "rex-serve.sock"
+	// oldRexLabel is the LaunchAgent an earlier atelier setup ran Rex's
+	// server from on a Mac it set up as a workstation.
+	oldRexLabel = "dev.atelier.rex"
 	// rexNote heads the unit.
 	rexNote = "Installed by `atelier setup`, which also points Tailscale Serve's :7297 at rex-serve.sock, for the Rex apps on other machines. Edits are replaced on the next run of setup."
 )
@@ -75,4 +82,48 @@ func (m *Manager) InstallRex(ctx context.Context) (bool, error) {
 		return false, rpc.Errorf(rpc.CodeNotSupported, "Rex's service runs on Linux only, not on %q; a Mac's Rex.app runs its own server", m.Platform)
 	}
 	return ensure(ctx, m.RexController(), m.RexUnitPath(), rexUnit)
+}
+
+// oldRexPlist is the LaunchAgent an earlier setup wrote on a Mac it set up
+// as a workstation.
+func (m *Manager) oldRexPlist() string {
+	return filepath.Join(m.Home, "Library", "LaunchAgents", oldRexLabel+".plist")
+}
+
+// oldRexSocket reports whether a Tailscale Serve backend is a socket a Rex
+// service listened on for Serve.
+func oldRexSocket(target string) bool {
+	path, ok := strings.CutPrefix(target, "unix:")
+	return ok && filepath.Base(path) == rexServeSocket
+}
+
+// RemoveOldRex takes away the Rex service an earlier setup ran on a Mac it
+// made a workstation, now that a Mac is a desktop, whose Rex.app is the
+// server: it boots out and deletes ~/Library/LaunchAgents/dev.atelier.rex.plist,
+// and, if serve is set, turns off Tailscale Serve's :7297 when it points at
+// a Rex socket, which a sandboxed Tailscale.app can't reach. It reports
+// whether it removed anything. Off a Mac it does nothing.
+func (m *Manager) RemoveOldRex(ctx context.Context, serve bool) (bool, error) {
+	if m.Platform != MacOS {
+		return false, nil
+	}
+	removed := false
+	if _, err := os.Stat(m.oldRexPlist()); err == nil {
+		agent := Launchd{Label: oldRexLabel, Path: m.oldRexPlist(), UID: m.UID, Runner: m.Runner}
+		if err := agent.Uninstall(ctx); err != nil {
+			return false, err
+		}
+		removed = true
+	}
+	if !serve {
+		return removed, nil
+	}
+	s, err := m.serveStatus(ctx, RexServePort, "")
+	if err != nil || !oldRexSocket(s.Target) {
+		return removed, err
+	}
+	if err := m.tailscaleServe(ctx, "atelier setup", tailscale.ServeOffArgs(RexServePort)); err != nil {
+		return removed, err
+	}
+	return true, nil
 }
