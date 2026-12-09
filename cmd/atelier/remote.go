@@ -30,15 +30,18 @@ type globalFlags struct {
 	json    bool
 }
 
+// defaultTimeout is the default value of --timeout.
+const defaultTimeout = 10 * time.Second
+
 func (g *globalFlags) register(root *cobra.Command) {
 	flags := root.PersistentFlags()
 	flags.StringVarP(&g.host, "host", "H", "", "the server to talk to: local, unix:///path, a tailnet host such as ws1, or an http:// URL (default $"+client.HostEnv+", else local)")
-	flags.DurationVar(&g.timeout, "timeout", 10*time.Second, "how long connecting and each call may take; 0 waits forever")
+	flags.DurationVar(&g.timeout, "timeout", defaultTimeout, "how long connecting and each call may take; 0 waits forever")
 	flags.BoolVar(&g.json, "json", false, "print JSON, and errors as a JSON object on standard error")
 }
 
 // connect returns a client for the target -H/--host, or ATELIER_HOST,
-// names. ctx, which bounded made, bounds resolving it.
+// names. ctx (from bounded) limits resolving the target.
 func (g *globalFlags) connect(ctx context.Context) (*client.Client, error) {
 	if g.timeout < 0 {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "--timeout %s is negative; use 0 to wait forever", g.timeout)
@@ -268,14 +271,14 @@ func (g *globalFlags) fail(cmd *cobra.Command, err error) error {
 	return exitError{exitCode(e.Data.Code)}
 }
 
-// apiErrors annotates the commands attach added, whose errors fail reports.
+// apiErrors marks commands added by attach, whose errors fail reports.
 const apiErrors = "atelier.api_errors"
 
 // attach adds cmds to root, so that each one's errors, and its subcommands',
 // are reported once by fail: argument and flag errors as bad_request, and
-// any other error with the exit code its error.data.code maps to. The other
-// commands report errors as before. args are the command line's, which a
-// flag error on root itself is reported for.
+// any other error with the exit code its error.data.code maps to. Other
+// commands return Cobra's errors unchanged. args are the command line's,
+// used to attribute a flag error on root to its subcommand.
 func (g *globalFlags) attach(root *cobra.Command, args []string, cmds ...*cobra.Command) {
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		if cmd == root {

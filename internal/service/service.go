@@ -10,9 +10,8 @@
 //     the agent the app carries (see AppRunsServer)
 //
 // Either way, the server listens on the tailnet itself, on :8443 at the
-// machine's tailnet addresses. Install turns off a Tailscale Serve :8443
-// that still points at serve.sock, from before it did, which would keep
-// the tailnet from reaching it. The service definitions are rendered from
+// machine's tailnet addresses. Install also turns off any legacy Tailscale
+// Serve :8443 rule (see RemoveOldServe). The service definitions are rendered from
 // templates, and every program the package drives (systemctl, launchctl,
 // journalctl, tail, tailscale) runs through a Runner, so tests never touch
 // the machine's services. Systemd and Launchd drive any user service, not
@@ -55,8 +54,7 @@ const (
 	UnitName = "atelier.service"
 	// Label is the launchd LaunchAgent's label.
 	Label = "dev.atelier.server"
-	// ServePort is the port the server's tailnet listener takes, which
-	// Tailscale Serve used to proxy to serve.sock.
+	// ServePort is the server's tailnet listener port, socket.TailnetPort.
 	ServePort = socket.TailnetPort
 )
 
@@ -218,9 +216,8 @@ type InstallResult struct {
 	Unit     string   `json:"unit"`
 	UnitPath string   `json:"unit_path"`
 	Command  []string `json:"command,omitempty" doc:"The server's command line; absent when Atelier.app runs the server."`
-	// ServeRemoved means Tailscale Serve's :8443 pointed at serve.sock, from
-	// before the server listened on the tailnet itself, and install turned
-	// it off.
+	// ServeRemoved reports whether install turned off a legacy Tailscale Serve
+	// :8443 rule (see RemoveOldServe).
 	ServeRemoved bool `json:"tailscale_serve_removed,omitempty"`
 	// Notes are what install left alone, and why.
 	Notes []string `json:"notes,omitempty"`
@@ -233,12 +230,9 @@ type InstallResult struct {
 }
 
 // Install writes the service's definition and (re)starts the service, so
-// it runs now and at every login. Before that, if serve is set, it turns
-// off a Tailscale Serve :8443 that still points at serve.sock (see
-// RemoveOldServe), and refuses one that points elsewhere, since either
-// keeps the tailnet from reaching the server's own listener there. Running
-// it again updates an earlier install. When Atelier.app runs the server,
-// it only does that; see installBesideApp.
+// it runs now and at every login. Before that, if serve is set, it frees
+// :8443 with RemoveOldServe. Running it again updates an earlier install.
+// When Atelier.app runs the server, it only does that; see installBesideApp.
 func (m *Manager) Install(ctx context.Context, serve bool) (InstallResult, error) {
 	if m.AppRunsServer() {
 		return m.installBesideApp(ctx, serve)
@@ -262,8 +256,7 @@ func (m *Manager) Install(ctx context.Context, serve bool) (InstallResult, error
 	return result, m.Controller().Install(ctx, content)
 }
 
-// removeOldServe has install turn off an old Tailscale Serve :8443, saying
-// what it did in result.
+// removeOldServe calls RemoveOldServe and records its outcome on result.
 func (result *InstallResult) removeOldServe(ctx context.Context, m *Manager) error {
 	removed, note, err := m.RemoveOldServe(ctx, "atelier server install")
 	result.ServeRemoved = removed
@@ -273,12 +266,11 @@ func (result *InstallResult) removeOldServe(ctx context.Context, m *Manager) err
 	return err
 }
 
-// Ensure is Install without Tailscale, for atelier setup, which runs it on
-// every run and turns off an old Serve :8443 with RemoveOldServe. It
-// restarts the server only when its definition changed, so a run that
-// changes nothing doesn't cut short what the server is doing; otherwise it
-// only enables and starts it. Install, which a person runs,
-// always restarts it. Ensure reports whether the definition changed.
+// Ensure is Install without Tailscale, for atelier setup, which calls
+// RemoveOldServe separately. It restarts the server only when its definition
+// changed, so a run that changes nothing doesn't cut short what the server
+// is doing; otherwise it only enables and starts it. Install, which a person
+// runs, always restarts it. Ensure reports whether the definition changed.
 func (m *Manager) Ensure(ctx context.Context) (bool, error) {
 	if err := needPaths(map[string]string{"binary": m.Binary, "server.sock": m.Socket}); err != nil {
 		return false, err
@@ -362,8 +354,8 @@ func (m *Manager) EnsureServe(ctx context.Context, port, socket string) (bool, e
 	return true, m.tailscaleServe(ctx, "atelier setup", tailscale.ServeArgs(port, socket))
 }
 
-// tailscaleServe runs `tailscale` with args, which change Serve, as root
-// when SudoServe is set; its errors say to run retry again.
+// tailscaleServe runs `tailscale` with args to update Serve, as root when
+// SudoServe is set; any error tells the user to re-run the `retry` command.
 func (m *Manager) tailscaleServe(ctx context.Context, retry string, args []string) error {
 	var err error
 	if m.SudoServe != nil {
@@ -384,20 +376,20 @@ func socketNamed(target, name string) bool {
 	return ok && filepath.Base(path) == name
 }
 
-// oldServeRule reports whether Serve's use of a port is the rule an Atelier
-// server had it serve before it listened on the tailnet itself: HTTPS, with
-// / proxied to a serve.sock, and nothing else.
+// oldServeRule reports whether a Serve port matches the legacy serve.sock rule
+// (see RemoveOldServe).
 func oldServeRule(use tailscale.PortUse) bool {
 	return use.HTTPSOnly && len(use.Handlers) == 1 && socketNamed(use.Handlers["/"], "serve.sock")
 }
 
-// RemoveOldServe turns off Tailscale Serve's :8443 when it's still the
-// rule an older server set up, HTTPS to its serve.sock: Serve takes the
-// port before the server's own listener sees a connection. It reports
-// whether it turned it off. Anything else Serve does with :8443 is
-// refused, and left alone, since it keeps the tailnet from the server too.
-// When Tailscale isn't installed or running, there's nothing to turn off
-// now, which note says. retry is the command to run again.
+// RemoveOldServe turns off Tailscale Serve's :8443 when it still holds the
+// legacy rule an older server set up (HTTPS `/` proxied to `serve.sock`, from
+// before the server listened on the tailnet directly): Serve intercepts :8443
+// before the server's own listener sees a connection. It reports whether it
+// turned the rule off. Anything else Serve serves on :8443 is refused and left
+// alone. When Tailscale isn't installed or running, there's nothing to turn
+// off now, which `note` explains. `retry` is the command to run again. This
+// migration can be removed once no machine runs a pre-direct-tailnet server.
 func (m *Manager) RemoveOldServe(ctx context.Context, retry string) (removed bool, note string, err error) {
 	removed, note, taken, err := m.removeOldServe(ctx, retry)
 	if taken != "" {
@@ -406,8 +398,8 @@ func (m *Manager) RemoveOldServe(ctx context.Context, retry string) (removed boo
 	return removed, note, err
 }
 
-// removeOldServe is RemoveOldServe, saying what else takes :8443 in taken
-// rather than refusing it.
+// removeOldServe implements RemoveOldServe, returning any non-legacy Serve
+// config on :8443 in `taken` rather than refusing it.
 func (m *Manager) removeOldServe(ctx context.Context, retry string) (removed bool, note, taken string, err error) {
 	down := func(err error) string {
 		return fmt.Sprintf("Tailscale isn't running or logged in (%v), so Tailscale Serve's :%s can't be checked now; once it is, run `%s` again, or `tailscale serve --https=%s off` if it still points at serve.sock", err, ServePort, retry, ServePort)
@@ -443,8 +435,8 @@ type UninstallResult struct {
 	Unit     string   `json:"unit"`
 	// Removed is the unit file, if there was one to remove.
 	Removed string `json:"removed,omitempty"`
-	// ServeRemoved means Tailscale Serve's :8443 pointed at an old
-	// serve.sock, and no longer does.
+	// ServeRemoved reports whether Uninstall turned off a legacy Serve :8443
+	// rule (see RemoveOldServe).
 	ServeRemoved bool `json:"tailscale_serve_removed"`
 	// Notes are what was left alone, and why.
 	Notes []string `json:"notes"`
@@ -452,9 +444,9 @@ type UninstallResult struct {
 
 // Uninstall stops and disables the service, and removes the unit file. It
 // only removes what install wrote, and running it again does nothing. The
-// logs are kept. If serve is set, it first turns off Tailscale Serve's
-// :8443 when that still points at an old serve.sock. When both steps fail,
-// the error carries both, with the service's code.
+// logs are kept. If serve is set, it first removes any legacy Serve :8443
+// rule (see RemoveOldServe). When both steps fail, the error carries both,
+// with the service's code.
 func (m *Manager) Uninstall(ctx context.Context, serve bool) (UninstallResult, error) {
 	result := UninstallResult{Platform: m.Platform, Unit: m.Unit(), Notes: []string{}}
 	file, err := m.requireFile(true)
@@ -544,7 +536,7 @@ func (m *Manager) Stop(ctx context.Context) error {
 	return m.Controller().Stop(ctx)
 }
 
-// Logs writes the server's log to stdout: the last lines lines, then, if
+// Logs writes the server's log to stdout: the last `lines` lines, then, if
 // follow is set, new ones as they come.
 func (m *Manager) Logs(ctx context.Context, stdout, stderr io.Writer, lines int, follow bool) error {
 	if lines < 0 {
@@ -713,14 +705,13 @@ func serverStatus(ctx context.Context, path string) (server.Status, error) {
 	return st, nil
 }
 
-// serveError explains a failed tailscale command, run with args, suggesting
-// what to do before retry.
+// serveError explains a failed tailscale command run with args, suggesting
+// what to do before re-running `retry`.
 //
 // `tailscale serve --help` doesn't say who may change the Serve config. A
 // non-root user needs to be Tailscale's operator, and some tailscaled
-// versions reportedly refuse unix: targets to anyone but root even then, so
-// a permission failure offers both the operator fix and the command to run
-// as root.
+// versions let only root write Serve's config while it serves a Unix socket,
+// so permission failures offer both the operator fix and the sudo command.
 func serveError(err error, retry string, args []string) error {
 	if errors.Is(err, exec.ErrNotFound) {
 		return rpc.Errorf(rpc.CodeUnavailable, "tailscale isn't installed or isn't on PATH, so Tailscale Serve can't be changed; install Tailscale and run `%s` again", retry)
@@ -729,9 +720,8 @@ func serveError(err error, retry string, args []string) error {
 	lower := strings.ToLower(msg)
 	command := ShellJoin(append([]string{"tailscale"}, args...))
 	if strings.Contains(lower, "must be root") {
-		// tailscaled lets only root write Serve's config while it serves a
-		// path or Unix socket, as the old :8443 rule and Rex's :7297 do, so
-		// being its operator doesn't help.
+		// Some tailscaled versions let only root write Serve's config while it
+		// serves a path or Unix socket, so being its operator doesn't help.
 		return rpc.Errorf(rpc.CodeRefused, "Tailscale lets only root change its Serve config while it serves a Unix socket (%s), so making this user its operator won't help. Run `sudo %s` yourself, or `atelier setup`, which changes Serve as root, then run `%s` again", msg, command, retry)
 	}
 	for _, s := range []string{"access denied", "unauthorized", "permission denied", "not permitted", "operator"} {

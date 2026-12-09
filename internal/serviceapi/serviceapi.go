@@ -58,8 +58,8 @@ const (
 	// maxFollow is how long service.logs follows a log before it ends on
 	// its own, so a follow nobody cancels doesn't run forever.
 	maxFollow = time.Hour
-	// maxFollows bounds the follows of one service's log running at once,
-	// so followers can't pile up: with three services, six in all.
+	// maxFollows bounds concurrent log follows per service so followers can't
+	// pile up.
 	maxFollows = 2
 	// readTimeout bounds service.list, unless the caller's deadline is
 	// sooner.

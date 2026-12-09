@@ -36,7 +36,12 @@ func guide() string {
 		}
 		fmt.Fprintf(&ops, "| %d | `%s` | %s |", e.exit, e.state, e.advice)
 	}
-	return strings.NewReplacer("{{version}}", version.String(), "{{exit_codes}}", rows.String(), "{{op_exit_codes}}", ops.String()).Replace(agentGuide)
+	return strings.NewReplacer(
+		"{{version}}", version.String(),
+		"{{default_timeout}}", defaultTimeout.String(),
+		"{{exit_codes}}", rows.String(),
+		"{{op_exit_codes}}", ops.String(),
+	).Replace(agentGuide)
 }
 
 // skillMarker marks a SKILL.md that skill setup installed, so skill remove

@@ -36,10 +36,9 @@ func (m *Manager) launchd() Launchd {
 }
 
 // installBesideApp is Install when Atelier.app runs the server. It writes
-// no agent, and removes one an earlier install wrote, which would hold the
-// app's label; before that, if serve is set, it turns off a Tailscale Serve
-// :8443 that still points at serve.sock, as Install does. Like Install, it
-// refuses someone else's plist before changing anything.
+// no agent, removes any agent an earlier install wrote (which would hold the
+// app's label), and if serve is set, frees :8443 with RemoveOldServe. Like
+// Install, it refuses someone else's plist before changing anything.
 func (m *Manager) installBesideApp(ctx context.Context, serve bool) (InstallResult, error) {
 	result := InstallResult{Platform: m.Platform, Manager: m.ServiceManager(), Unit: m.Unit(), UnitPath: m.appAgent(), AppRunsServer: true}
 	file, err := m.requireFile(true)

@@ -9,9 +9,8 @@ enum HUDMetrics {
   /// Between the key column, the label, and what trails it.
   static let columnGap: CGFloat = 8
   static let keyColumnMinWidth: CGFloat = 52
-  /// What a line of body text with 3 points above and below came to before
-  /// rows had keycaps. A cap has to fit inside it; the row never grows to
-  /// fit a cap.
+  /// Fixed height matching body text plus 3pt above and below; keycaps must fit
+  /// inside rather than expanding the row.
   static let leaderRowHeight: CGFloat = 22
   static let leaderRowSpacing: CGFloat = 4
   /// One line or two, a window row is this tall, and rows touch.

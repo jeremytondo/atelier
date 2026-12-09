@@ -108,8 +108,9 @@ func (h *Host) VM(ctx context.Context) bool {
 	return h.vm
 }
 
-// Role is the part the machine plays in the workshop: mac on macOS, and on
-// Linux vm or workstation.
+// Role is the machine's kind in the workshop: mac on macOS, and vm or
+// workstation on Linux. Distinct from setup's role (desktop/workstation);
+// a Linux VM is set up as a workstation.
 func (h *Host) Role(ctx context.Context) string {
 	return role(runtime.GOOS, h.VM(ctx))
 }

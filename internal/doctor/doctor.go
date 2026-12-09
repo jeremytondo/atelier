@@ -37,8 +37,8 @@ type Check struct {
 // Config describes the machine. Each function stands in for a program
 // doctor asks, so tests replace them.
 type Config struct {
-	// Role is the machine's role: desktop, workstation, or "" when setup
-	// hasn't chosen one.
+	// Role is the setup role (see setup.Roles): desktop, workstation, or ""
+	// when setup hasn't chosen one.
 	Role string
 	// User is the machine's owner, who should be Tailscale's operator.
 	User string
@@ -108,11 +108,10 @@ func (tn tailnetState) listening(s service.TailnetStatus) (string, bool) {
 	return "tailnet " + s.Describe(), s.Listening
 }
 
-// serveTakes reports a Tailscale Serve rule left on the server's port,
-// which an older Atelier set up: Tailscale takes the port's connections
-// before the server's listener sees them, so peers get Serve's 502. It
-// doesn't apply off the tailnet, and Serve that can't be read is left to
-// the listener's own check.
+// serveTakes reports a Tailscale Serve rule left on the server's port (see
+// service.RemoveOldServe), which intercepts connections before the server's
+// listener sees them. Off the tailnet it doesn't apply, and an unreadable
+// Serve config is left to the listener's own check.
 func (tn tailnetState) serveTakes(status service.ServeStatus) (string, bool) {
 	if tn.err != nil || !tn.joined || !status.Served {
 		return "", false

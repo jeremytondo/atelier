@@ -16,8 +16,8 @@ var osRelease = []string{"/etc/os-release", "/usr/lib/os-release"}
 
 // AtelierLinux returns the version of the Atelier OS image the machine runs,
 // vX.Y.Z or dev-<commit>, and false on any other system. It also recognizes
-// the legacy atelier-linux IMAGE_ID so existing machines keep working until they
-// switch to atelier-os.
+// the legacy atelier-linux IMAGE_ID until all machines have switched to
+// atelier-os.
 func AtelierLinux() (string, bool) {
 	for _, path := range osRelease {
 		file, err := os.Open(path)

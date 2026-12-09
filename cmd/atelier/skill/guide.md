@@ -7,7 +7,7 @@ This guide comes from the `atelier` binary ({{version}}), so it always matches t
 - Never guess a method's params. Run `atelier api describe <method>` first; unknown fields are rejected.
 - Add `--json` to every command whose output you parse. Results go to standard output; errors go to standard error.
 - Branch on the exit code or `error.data.code`, never on message text.
-- Commands never prompt for input, so they can't hang waiting for you. `--timeout` (default `10s`) bounds connecting and each call.
+- Commands never prompt for input, so they can't hang waiting for you. `--timeout` (default `{{default_timeout}}`) bounds connecting and each call.
 - Check a method's `safety` before calling it. `read_only` methods change nothing; `mutating` ones change the machine, so call them only when the user asked for that change.
 
 ## Choose the machine
@@ -30,7 +30,7 @@ atelier whoami --json          # this machine
 atelier -H ws1 whoami --json   # another one
 ```
 
-`whoami` returns the machine's `host` name, its stable `host_id`, its `role` (workstation, vm or mac), its `capabilities`, and `you`: how the server admitted you. Check it before acting, so you never act on the wrong machine. `atelier status --json` adds versions, `api_revision`, `instance_id` (which changes when the server restarts) and listeners.
+`whoami` returns the machine's `host` name, its stable `host_id`, its `role` (`workstation`, `vm` or `mac`—distinct from `atelier setup`'s dotfiles role, which is `desktop` on macOS and `workstation` on all Linux machines including VMs), its `capabilities`, and `you`: how the server admitted you. Check it before acting, so you never act on the wrong machine. `atelier status --json` adds versions, `api_revision`, `instance_id` (which changes when the server restarts) and listeners.
 
 ## Discover and call the API
 

@@ -7,7 +7,7 @@ Atelier for Mac is installed with Homebrew from the shared tap [jeremytondo/home
 | Stable | `atelier` | Versioned releases, which keep their downloads for good | `mac/vX.Y.Z` |
 | Development | `atelier@dev` | The newest development build; each one replaces the last | `mac/dev` |
 
-Both are released from this repository. Up to `v0.0.2` they were released from `jeremytondo/atelier-next`, and its releases stay where they are; releases from here start at `0.3.0` so Homebrew sees an upgrade and the bundled `atelier` aligns ahead of `core/v0.2.1`.
+Both are released from this repository (earlier releases up to `v0.0.2` remain in `jeremytondo/atelier-next`; see [Releasing](#releasing) for versioning).
 
 ## Install, update, and switch
 
@@ -34,7 +34,7 @@ On an upgrade Homebrew quits a running Atelier, which finishes any command in pr
 
 ### The server inside the app
 
-The app runs this Mac's Atelier server from inside itself; [operations](../../docs/operations.md#on-a-mac-with-atelierapp) covers how, and how an upgrade replaces it. `atelier-mac restart` returns before the server is back, so wait a few seconds before `atelier-mac doctor`. To take Atelier's Serve mapping away too, run `atelier server uninstall` before `brew uninstall`, while the command is still there.
+The app runs this Mac's Atelier server from inside itself; [operations](../../docs/operations.md#on-a-mac-with-atelierapp) covers how, and how an upgrade replaces it. `atelier-mac restart` returns before the server is back, so wait a few seconds before `atelier-mac doctor`. If an older install left a legacy Tailscale Serve `:8443` mapping, run `atelier server uninstall` before `brew uninstall` while the command is still there.
 
 ### With mise
 
@@ -45,7 +45,7 @@ mise's `brew-cask:` backend installs the same casks without Homebrew. This is ho
 "brew-cask:jeremytondo/tap/atelier@dev" = "latest"   # or jeremytondo/tap/atelier
 ```
 
-It checks the download, installs the app and links both commands as Homebrew does, but it skips the cask's `uninstall` stanza, `caveats` and `conflicts_with`. So an upgrade leaves the old app and server running until `atelier-mac restart`, after which the new app reloads the server. `mise prune` won't remove the cask. Name one channel only, since both install `/Applications/Atelier.app`. To read the tap's cask, mise needs Ruby 3, which `apply` installs and `--dry-run` doesn't. This was read from mise's source (`v2026.12.4`), not tried.
+It checks the download, installs the app and links both commands as Homebrew does, but it skips the cask's `uninstall` stanza, `caveats` and `conflicts_with`. So an upgrade leaves the old app and server running until `atelier-mac restart`, after which the new app reloads the server. `mise prune` won't remove the cask. Name one channel only, since both install `/Applications/Atelier.app`. To read the tap's cask, mise needs Ruby 3, which `apply` installs and `--dry-run` doesn't (observed in mise `v2026.12.4` source).
 
 ### Checking a release on a Mac
 

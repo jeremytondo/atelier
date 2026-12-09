@@ -22,8 +22,8 @@ state=$HOME/.local/state/atelier
 mise=$HOME/.local/bin/mise
 user=$(id -un)
 # The core is released from the Atelier repository with core/vX.Y.Z tags,
-# beside the image's os/vX.Y.Z. mise holds back releases younger than a
-# day unless told not to, so a new machine always gets the newest core.
+# beside the image's os/vX.Y.Z. install_core bypasses mise's 24-hour release
+# hold-back and the mise-versions cache so a new machine gets the newest core.
 core=github:jeremytondo/atelier
 core_latest="${core}[version_prefix=core/v]@latest"
 

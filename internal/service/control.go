@@ -343,7 +343,7 @@ func (l Launchd) Logs(ctx context.Context, stdout, stderr io.Writer, lines int, 
 	return TailLog(ctx, l.Runner, l.LogPath, stdout, stderr, lines, follow)
 }
 
-// TailLog writes the last lines lines of the log file at path, then, if
+// TailLog writes the last `lines` lines of the log file at path, then, if
 // follow is set, new ones as they come, with tail. Its error is not_found
 // when there's no file at path.
 func TailLog(ctx context.Context, r Runner, path string, stdout, stderr io.Writer, lines int, follow bool) error {

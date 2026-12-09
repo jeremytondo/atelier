@@ -208,9 +208,9 @@ stream is stdout, stderr or info.
 	return cmd
 }
 
-// followLogs prints op id's log, then its new lines until it ends, which
-// ended reports. It subscribes before fetching the log, so no line falls
-// between the two, and prints each line once, by its line_no.
+// followLogs prints op id's log and then streams new lines until the op ends,
+// reporting whether it ended in ended. It subscribes before fetching the log,
+// so no line falls between the two, and prints each line once, by its line_no.
 func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (ended bool, err error) {
 	out := cmd.OutOrStdout()
 	var endpoint string

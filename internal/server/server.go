@@ -53,10 +53,9 @@ const (
 // maxRequest bounds a request body or WebSocket message.
 const maxRequest = 1 << 20
 
-// shutdownTimeout bounds Run's shutdown. It's longer than twice the time an
-// op's program has to stop (op.Exec's 5s SIGTERM grace), so a program that
-// ignores SIGTERM is killed and its output drained, plus the WebSocket
-// close wait.
+// shutdownTimeout bounds Run's shutdown. It exceeds twice op.Exec's SIGTERM
+// grace period (op.execGrace), so a program that ignores SIGTERM is killed and
+// its output drained, plus the WebSocket close wait.
 const shutdownTimeout = 12 * time.Second
 
 // Config configures a server.
@@ -376,8 +375,8 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// removeOldServeSocket removes the serve.sock an older server left in dir,
-// beside server.sock, from when Tailscale Serve proxied to it.
+// removeOldServeSocket removes a legacy serve.sock left beside server.sock
+// in dir (see service.RemoveOldServe).
 func removeOldServeSocket(dir string, log *slog.Logger) {
 	path := filepath.Join(dir, "serve.sock")
 	if info, err := os.Lstat(path); err != nil || info.Mode().Type() != os.ModeSocket {

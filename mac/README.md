@@ -2,24 +2,13 @@
 
 `Atelier.app` is Atelier's native Mac app: a keyboard-driven workspace for macOS with Desktops, ordered window lists, Quick Apps, and a leader menu. It is one native Mac app and an `atelier-mac` command. While it runs, it also offers the Mac's native actions to the rest of Atelier as the `mac.*` methods of the Atelier server on the same Mac; see [The `mac.*` provider](#the-mac-provider).
 
-It came here from its own repository, `jeremytondo/atelier-next`, which still holds its history and its releases up to `v0.0.2`. It is built, released, and installed from here now.
-
 ## Install
 
-Atelier needs macOS 27 on Apple silicon. `brew install --cask jeremytondo/tap/atelier` installs the stable app with both `atelier-mac` and the bundled `atelier` CLI/server on your path, and `jeremytondo/tap/atelier@dev` the newest development build instead; afterwards `atelier-mac doctor` checks the installation. [Installing and releasing](docs/releases.md) covers updating, switching channels, and how a release is made: the `Mac release` workflow, dispatched by `mise run mac:release:dev` and `mac:release:patch|minor|major`, publishes to this repository under `mac/dev` and `mac/vX.Y.Z` and updates the tap. Coming from the Hammerspoon version is covered in `docs/releases.md` of `jeremytondo/atelier-next`.
+Atelier requires macOS 27 on Apple silicon at runtime (the casks enforce 27, while the app builds with the macOS 26 SDK on Xcode 26). Install with `brew install --cask jeremytondo/tap/atelier` (or `jeremytondo/tap/atelier@dev`), then run `atelier-mac doctor`. See [Installing and releasing](docs/releases.md) for channels, mise installs, upgrades, and releases.
 
-The installed app runs this Mac's [Atelier server](../docs/operations.md#on-a-mac-with-atelierapp) from inside itself. To reach it from your other machines, run `atelier server install` once.
+The installed app runs this Mac's [Atelier server](../docs/operations.md#on-a-mac-with-atelierapp) from inside itself, and the server listens on the tailnet directly. If an older install left a Tailscale Serve rule on `:8443`, `atelier server install` removes it.
 
 Atelier goes by the order of your Spaces, so turn off "Automatically rearrange Spaces based on most recent use" in System Settings, under Desktop & Dock. Left on, macOS moves a Space whenever one of its windows comes forward.
-
-## The Hammerspoon version
-
-Atelier previously ran on Hammerspoon 2. That version is kept in two tags of `jeremytondo/atelier-next`, not in this tree:
-
-- `hammerspoon-final`: the complete version. Its `api/`, `defaults/`, and `tests/` describe the behaviour the native app must match, and its README lists the manual trial.
-- `hammerspoon-companion`: the above plus the `Atelier.app` Xcode project and the Spotlight action.
-
-Read behaviour and pull individual files from those tags. Do not restore either tree wholesale; the shapes belong to the old design.
 
 ## Build and check
 
@@ -43,17 +32,24 @@ The development app appears in the menu bar. It needs the Accessibility permissi
 
 ### How the code is laid out
 
-Each layer knows only the one below it: `App`, then `UI`, then `AtelierKit`, then `MacOS`. `AtelierKit` is everything Atelier knows and does, with nothing visible; `UI` is what appears on screen. Shortcuts, the leader menu, the `atelier-mac` command and the `mac.*` methods all run the same `AtelierKit` commands. Only `MacOS` touches Accessibility or private macOS calls, and its workarounds stay inside it. `Client` is what `atelier-mac` and the app's own socket agree on. `ServerLink` is the app's WebSocket to the Atelier server, with no knowledge of what it offers. Tests use Swift Testing and small hand-written fakes, such as `FakeMac`.
-
-Test window and Space changes only on disposable Desktops and saved test windows, never on your own; unit tests don't establish that macOS changed focus or Spaces. Never kill an app by name or pattern, only a process you started.
+Target dependencies in [`Package.swift`](Package.swift) enforce the package layering (`UI` → `AtelierKit` → `MacOS` → `DesktopBridge`, plus `Client` and `ServerLink`, with `App/` bundling `UI` and `AtelierKit`). Shortcuts, the leader menu, `atelier-mac`, and `mac.*` all run the same `AtelierKit` commands; only `MacOS` touches Accessibility or private macOS APIs. Tests use Swift Testing and small hand-written fakes such as `FakeMac`.
 
 ## Keys
 
-The built-in shortcuts are the ones `atelier-mac config show` lists. Option+Space opens the leader menu in the bottom-right corner of the screen: type a sequence such as `w f` for Fill or `s 3` for Space 3, Backspace goes up a level, Escape leaves, and a click or a switch of apps leaves too and lands where it was aimed. Directions are `h`, `j`, `k`, and `l`, as in Vim: `w h` puts the window on the left half and `s shift+l` moves the Space one place right. The arrow keys do the same without a row in the menu; they are bindings of their own, so changing or unbinding `w h` leaves `w left` alone, and an arrow you bind yourself gets its row. Every other key is consumed while the menu is open, so a typo never reaches the app. Holding Cmd+Option shows the current Desktop's numbered windows in the same corner, with Shift allowed for the reorder shortcuts. Holding Option for a moment shows the display's numbered Spaces there: Desktops, full-screen windows, and Split View pairs in Mission Control order, so the numbers are the ones Option+2 goes to and Option+Shift+2 moves the current Space to. Choosing a Space or opening the leader puts the list away until Option is released and held again.
+Run `atelier-mac config show` for the active bindings.
+
+- **Leader menu (`Option+Space`):** opens in the bottom-right corner; type sequences like `w f` (Fill) or `s 3` (Space 3). `Backspace` goes up a level, `Escape` / clicking / switching apps closes it, and other keys are consumed while open.
+- **Directions:** Vim keys (`h`, `j`, `k`, `l`, e.g. `w h` or `s shift+l`) and arrow keys have separate bindings—arrows are hidden from the menu unless you bind them yourself.
+- **Window list (hold `Cmd+Option`):** shows the current Desktop's numbered windows (Shift allowed for reorder shortcuts).
+- **Space list (hold `Option`):** shows the display's numbered Spaces (Desktops, full-screen windows, Split View pairs) in Mission Control order, matching `Option+N` / `Option+Shift+N`. Dismisses when you pick a Space or open the leader.
 
 ## Configuration
 
-Atelier runs with built-in keys and no Quick Apps. `~/.config/atelier/config-next.toml` overrides them (the name is temporary, while `config.toml` may still hold a file in an earlier draft format): `atelier-mac config show` prints what is in effect, `atelier-mac config open` opens the file (writing a commented starting point if there is none), and `atelier-mac config reload`, the menu bar, or ⌃⌥⌘R applies your edits; nothing applies on save. A key is modifiers and a key joined by `+`, a value is a command as the terminal takes it, and `unbind` removes a key. `theme`, at the top of the file, is `"light"`, `"dark"`, or `"system"` (the default, which follows macOS) and applies to everything Atelier shows; `[leader]` sets the leader key, the delay before its menu appears, and the inactivity timeout (or `false`); `[window-list]` sets the modifiers that show the window list; `[space-list]` sets the modifiers that show the list of Spaces, the delay before it appears, and `enabled = false` to never show it, none of which changes a shortcut. A setting with a problem is left out and listed by `config show` and the menu bar until it is fixed; a file that cannot be parsed is refused whole, and the previous configuration stays in effect. To try a configuration without touching your own, start the app with `ATELIER_CONFIG=/path/to/config.toml` in its environment.
+Atelier starts with built-in bindings and no Quick Apps; `~/.config/atelier/config-next.toml` overrides them (override path with `ATELIER_CONFIG=/path/to/config.toml`).
+
+- **Commands:** `atelier-mac config show` (effective config + validation issues), `atelier-mac config open` (creates a commented starter if missing), `atelier-mac config reload` (or menu bar / `⌃⌥⌘R`; edits do not apply on save).
+- **Syntax:** keys join modifiers with `+`, values are CLI commands, and `unbind` removes a binding. Invalid individual settings are skipped and reported; unparseable files keep the previous config active.
+- **Sections:** top-level `theme` (`"light"`, `"dark"`, `"system"`), `[leader]`, `[window-list]`, `[space-list]`, `[keymap.global]`, `[keymap.leader]`, and `[[quick-apps]]`. Run `atelier-mac config open` or `atelier-mac --help` for the full option list.
 
 ```toml
 theme = "dark"
@@ -76,7 +72,7 @@ shortcut = "ctrl+option+p"
 
 When it starts, the one running `Atelier.app` connects to the [Atelier server](../docs/operations.md) on the same Mac, at `server.sock`'s `GET /ws`, and registers the `mac` namespace with `provider.register`. The socket is `~/Library/Application Support/Atelier/server.sock`, or `$ATELIER_SOCKET` when the app is started with it set. The server then lists the `mac` capability and the methods below, and forwards each call to one, from this Mac or a tailnet peer, to the app, which runs it and answers.
 
-**Who can call them.** Local processes running as you, over `server.sock`, and the tailnet owner's other machines, over the server's tailnet listener on `:8443`; this Mac's own tailnet address, tagged machines, machines shared in and other users' machines are refused. See [the trust model](../docs/architecture.md#transport--trust).
+**Who can call them.** Registering is local-only over `server.sock`; once registered, any local caller or tailnet peer admitted by the server's `tailscale_owner` boundary can call `mac.*`. See [the trust model](../docs/architecture.md#transport--trust).
 
 | Method | Safety | What it does |
 | -- | -- | -- |
