@@ -1,0 +1,228 @@
+# Atelier API & CLI Surface
+
+> Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.
+> Do not edit by hand — run `mise run core:surface` to update. See [conventions.md](conventions.md) for design rules.
+
+API revision: `1` (min supported: `1`) · Namespaces: `13` · Methods: `39`
+
+## Namespace overview
+
+| Namespace | Methods | Capability | CLI surface |
+| --- | --- | --- | --- |
+| [`events.*`](#events) | 2 | `events` | `atelier events` (`/ws`) |
+| [`fleet.*`](#fleet) | 3 | `fleet` | `atelier fleet` |
+| [`help.*`](#help) | 2 | always | `atelier api list`, `atelier api describe` |
+| [`host.*`](#host) | 1 | always | `atelier api call` |
+| [`mac.*`](#mac) | 6 | `mac` | `atelier api call` (`atelier-mac` on Mac) |
+| [`mise.*`](#mise) | 2 | `mise` | `atelier api call` |
+| [`op.*`](#op) | 4 | `op` | `atelier op` |
+| [`os.*`](#os) | 5 | `os` | `atelier os` (local) / `atelier api call` |
+| [`provider.*`](#provider) | 2 | always | local `/ws` only (providers like `Atelier.app`) |
+| [`rex.*`](#rex) | 3 | `rex` | `atelier api call` |
+| [`server.*`](#server) | 3 | always | `atelier status`, `atelier whoami` |
+| [`service.*`](#service) | 3 | `systemd` / `launchd` | `atelier service` |
+| [`t3.*`](#t3) | 3 | `t3` | `atelier api call` |
+
+## CLI command tree
+
+Persistent root flags (accepted before or after the subcommand): `-H/--host`, `--json`, `--timeout` (default `10s`). Local-only commands (`setup`, `os`, `version`, `server`, `doctor`, `skill`) ignore or refuse `-H`.
+
+```text
+atelier                                                            The Atelier core
+  setup [--role desktop|workstation] [--token-stdin] [--dotfiles]  Set up this machine for its owner, and wire the whole stack
+  os                                                               Show and manage this machine's Atelier OS system
+    update [--reboot]                                              Apply the downloaded update, downloading one first if none is waiting
+    channel [stable|dev|vX.Y.Z] [--reboot]                         Show the channel this machine follows, or switch it
+    rollback [--reboot]                                            Boot the previous version
+  version                                                          Print the versions of the parts of Atelier on this machine
+  server                                                           Run the Atelier server, which serves the API on this machine, or manage its service
+    run [--socket PATH] [--fleet=false] [--log]                    Run the server in the foreground until interrupted
+    install [--no-serve] [--json]                                  Run the server as a service, now and at every login
+    uninstall [--no-serve] [--json]                                Stop the service and remove it
+    start [--json]                                                 Start the installed service, or the server Atelier.app runs
+    stop [--json]                                                  Stop the installed service, or the server Atelier.app runs, until start or the next login
+    status [--json]                                                Show the service's state, whether server.sock answers, and where it listens on the tailnet
+    logs [-n LINES] [-f]                                           Show the service's log
+  status [-H HOST] [--json]                                        Describe the server: versions, identity, capabilities and listeners
+  whoami [-H HOST] [--json]                                        Show which machine you're talking to, its role, and who you are
+  api                                                              Explore and call the server's API
+    list [--json]                                                  List the methods the server offers
+    describe METHOD [--json]                                       Describe a method: its params and result schemas, notes and examples
+    call METHOD [JSON | @FILE | -]                                 Call any method and print its result as JSON
+  events [--topic FILTER]... [--json]                              Stream live events from the server until interrupted
+  op                                                               Inspect, wait for and cancel long-running operations
+    list [--state STATE] [--json]                                  List the server's running and recently finished ops, newest first
+    get OP_ID [--logs] [--json]                                    Describe an op: its state, progress, and result or error
+    logs OP_ID [-f] [--json]                                       Print an op's log, or follow it until the op ends
+    cancel OP_ID [--json]                                          Ask an op to stop
+    wait OP_ID [--for DURATION] [--json]                           Wait for an op to end, and exit with a code that says how it ended
+  fleet                                                            See and call the tailnet's other Atelier servers through this one
+    list [--json]                                                  List the fleet's peers and whether the server is connected to each
+    status [PEER] [--json]                                         Show the fleet's cached snapshots, of every peer or one
+    call PEER METHOD [JSON | @FILE | -]                            Call any method on a peer, through the server's connection to it
+  service                                                          Show, restart and read the logs of the user services Atelier manages
+    list [--json]                                                  List the managed services and their state
+    restart NAME [--json]                                          Restart atelier, rex or t3, and wait for it
+    logs NAME [-n LINES] [-f] [--json]                             Print the latest lines of atelier's, rex's or t3's log, or follow it
+  doctor [--json]                                                  Check how this machine's parts of Atelier fit together
+  skill                                                            Show the agent guide, and install it as a skill for coding agents
+    show                                                           Print the agent guide, as Markdown
+    setup [--agent AGENT]...                                       Install or update the skill for coding agents
+    status [--json]                                                Show where the skill is installed, and whether it's current
+    remove [--agent AGENT]...                                      Delete the skill setup installed
+```
+
+## RPC API
+
+Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally, `tailnet://:8443` for peers). All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. `op` denotes an async `op.Snapshot` (wait with `op.wait` or `atelier op wait`). Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.
+
+### `events.*`
+
+Capability: `events` · CLI: `atelier events` (`/ws`)
+
+| Method | Safety | Params → Result | Summary |
+| --- | --- | --- | --- |
+| `events.subscribe` | `read_only` | `{topics: str[]}` → `{subscription_id}` | Subscribe to live events whose topics match the filters. |
+| `events.unsubscribe` | `read_only` | `{subscription_id: str}` → `{unsubscribed}` | End a subscription this connection made. |
+
+### `fleet.*`
+
+Capability: `fleet` · CLI: `atelier fleet`
+
+| Method | Safety | Params → Result | Summary |
+| --- | --- | --- | --- |
+| `fleet.call` | `mutating` | `{host: str, method: str, params?: any}` → `any` | Call any method on a peer, through this server's connection to it. |
+| `fleet.list` | `read_only` | `{}` → `{peers[]}` | List the fleet's peers and whether this server is connected to each. |
+| `fleet.status` | `read_only` | `{host?: str}` → `{peers[]}` | Snapshot every peer, or one, from this server's warm cache. |
+
+### `help.*`
+
+Capability: always · CLI: `atelier api list`, `atelier api describe`
+
+| Method | Safety | Params → Result | Summary |
+| --- | --- | --- | --- |
+| `help.all` | `read_only` | `{}` → `{error_codes[], methods[]}` | Describe every method this server offers. |
+| `help.method` | `read_only` | `{method: str}` → `{available, name, params{}, result{}, safety, summary, capability?, description?, examples[]?, notes[]?}` | Describe one method. |
+
+### `host.*`
+
+Capability: always · CLI: `atelier api call`
+
+| Method | Safety | Params → Result | Summary |
+| --- | --- | --- | --- |
+| `host.status` | `read_only` | `{}` → `{arch, atelier_version, host_id, hostname, os, role, tailscale{}, vm, os_image_version?}` | Describe this machine: identity, OS, role, versions and Tailscale state. |
+
+### `mac.*`
+
+Capability: `mac` · CLI: `atelier api call` (`atelier-mac` on Mac)
+
+| Method | Safety | Params → Result | Summary |
+| --- | --- | --- | --- |
+| `mac.app.open` | `mutating` | `{bundle_id?: str, name?: str}` → `{name, opened, bundle_id?}` | Launch a Mac app, or reopen it if it's running. |
+| `mac.notify` | `mutating` | `{title: str, body?: str, subtitle?: str}` → `{delivered, reason?}` | Show a macOS notification from Atelier. |
+| `mac.space.focus` | `mutating` | `{desktop?: int, position?: int}` → `{changed}` | Switch to a Space of the display with the keyboard. |
+| `mac.space.list` | `read_only` | `{}` → `{display, spaces[]}` | List the Spaces of the display with the keyboard, in Mission Control order. |
+| `mac.window.focus` | `mutating` | `{slot: int}` → `{focused}` | Bring the current Desktop's window in a numbered slot forward. |
+| `mac.window.list` | `read_only` | `{}` → `{on_desktop, windows[]}` | List the current Desktop's windows in Atelier's numbered order. |
+
+### `mise.*`
+
+Capability: `mise` · CLI: `atelier api call`
+
+| Method | Safety | Params → Result | Summary |
+| --- | --- | --- | --- |
+| `mise.status` | `read_only` | `{bump?: bool, tools?: str[]}` → `{outdated[]}` | List the mise tools whose installed version is older than the newest their config allows. |
+| `mise.upgrade` | `mutating` | `{bump?: bool, tools?: str[]}` → `op` | Upgrade outdated mise tools, as an op. |
+
+### `op.*`
+
+Capability: `op` · CLI: `atelier op`
+
+| Method | Safety | Params → Result | Summary |
+| --- | --- | --- | --- |
+| `op.cancel` | `mutating` | `{op_id: str}` → `op` | Ask an op to stop. |
+| `op.get` | `read_only` | `{op_id: str, include_logs?: bool}` → `op` | Describe an op: its state, progress, result or error, and optionally its log. |
+| `op.list` | `read_only` | `{state?: str}` → `{ops[]}` | List the ops this server is running or has recently finished. |
+| `op.wait` | `read_only` | `{op_id: str, timeout?: str}` → `op` | Wait for an op to end, up to a timeout, and describe it. |
+
+### `os.*`
+
+Capability: `os` · CLI: `atelier os` (local) / `atelier api call`
+
+| Method | Safety | Params → Result | Summary |
+| --- | --- | --- | --- |
+| `os.reboot` | `mutating` | `{}` → `op` | Reboot the machine now, as an op, into whatever is staged for the next boot. |
+| `os.rollback` | `mutating` | `{reboot?: bool}` → `op` | Queue the previous version for the next boot, as an op. |
+| `os.status` | `read_only` | `{}` → `{booted, channel, reboot_required, downloaded?, rollback?, staged?, staged_is_rollback?}` | Show the version this machine runs, any update waiting, the rollback version and the channel it follows. |
+| `os.switch` | `mutating` | `{channel: str, reboot?: bool}` → `op` | Switch the channel this machine follows, as an op. |
+| `os.update` | `mutating` | `{reboot?: bool}` → `op` | Apply the downloaded update, downloading one first if none is waiting, as an op. |
+
+### `provider.*`
+
+Capability: always · CLI: local `/ws` only (providers like `Atelier.app`)
+
+| Method | Safety | Params → Result | Summary |
+| --- | --- | --- | --- |
+| `provider.register` | `mutating` | `{methods: obj[], namespace: str}` → `{methods[], namespace, registered}` | Offer a namespace of methods that this connection answers. |
+| `provider.unregister` | `mutating` | `{namespace: str}` → `{unregistered}` | Stop offering the namespace this connection provides. |
+
+### `rex.*`
+
+Capability: `rex` · CLI: `atelier api call`
+
+| Method | Safety | Params → Result | Summary |
+| --- | --- | --- | --- |
+| `rex.focus` | `mutating` | `{session: str, block?: str, window?: str}` → `{focused, target{}}` | Focus a Rex window or block, bringing it forward for whoever is attached to its session. |
+| `rex.sessions` | `read_only` | `{}` → `{sessions[]}` | List Rex's sessions, their windows and blocks, with each terminal's title, cwd and OSC 7501 agent status. |
+| `rex.status` | `read_only` | `{}` → `{agents{}, api_revision, blocks, sessions, version, windows, pid?, platform?, started_at?}` | Report the Rex server's version, how many sessions, windows and blocks it has, and its terminals' agents by state. |
+
+### `server.*`
+
+Capability: always · CLI: `atelier status`, `atelier whoami`
+
+| Method | Safety | Params → Result | Summary |
+| --- | --- | --- | --- |
+| `server.ping` | `read_only` | `{}` → `{instance_id, pong}` | Check the server answers. |
+| `server.status` | `read_only` | `{}` → `{api_min_revision, api_revision, atelier_version, capabilities[], host_id, instance_id, listeners[], pid, started_at, you{}}` | Describe this server: versions, identity, capabilities, listeners and who you are. |
+| `server.whoami` | `read_only` | `{}` → `{capabilities[], host, host_id, role, you{}}` | Orient yourself: which machine this is, its role and capabilities, and who you are. |
+
+### `service.*`
+
+Capability: `systemd` / `launchd` · CLI: `atelier service`
+
+| Method | Safety | Params → Result | Summary |
+| --- | --- | --- | --- |
+| `service.list` | `read_only` | `{}` → `{services[]}` | List the user services Atelier manages (atelier, rex, t3) and their state in systemd or launchd. |
+| `service.logs` | `read_only` | `{name: str, follow?: bool, lines?: int}` → `op` | Stream one managed service's log (atelier, rex or t3) as an op's log lines. |
+| `service.restart` | `mutating` | `{name: str, force?: bool}` → `op` | Restart one of the user services Atelier manages (atelier, rex or t3), as an op. |
+
+### `t3.*`
+
+Capability: `t3` · CLI: `atelier api call`
+
+| Method | Safety | Params → Result | Summary |
+| --- | --- | --- | --- |
+| `t3.projects` | `read_only` | `{}` → `{projects[]}` | List T3 Code's projects, with their paths and how many threads each has, and how many are active. |
+| `t3.status` | `read_only` | `{}` → `{environment_id, listing, service_managed, url, version, label?, listing_error?, pid?, platform?, projects?, started_at?, threads{}?}` | Report the T3 Code server's version, where it listens, and how many projects and threads it has. |
+| `t3.threads` | `read_only` | `{active_only?: bool, limit?: int, project?: str}` → `{threads[], total, truncated?}` | List T3 Code's threads, newest first: title, project, status, model and a link to open each in T3. Never their messages. |
+
+## Error codes & CLI exit codes
+
+| `error.data.code` | JSON-RPC | CLI exit | Meaning |
+| --- | --- | --- | --- |
+| `bad_request` | `-32602` | `2` | The request or its params are malformed, have an unknown field, miss a required one, or hold a value of the wrong type. Fix the call; data.field names the field. |
+| `not_found` | `-32004` | `3` | The method, or the thing it was asked about, doesn't exist. An unknown method uses JSON-RPC code -32601. |
+| `not_supported` | `-32005` | `4` | The method exists, but a capability it needs isn't live on this host or for this caller. |
+| `refused` | `-32001` | `5` | The call is supported but not allowed, for example from this listener. |
+| `timeout` | `-32002` | `6` | The call didn't finish in time. |
+| `unavailable` | `-32003` | `7` | Something the call depends on can't be reached right now; retrying later may work. |
+| `internal` | `-32603` | `1` | The server failed in a way the caller can't fix. |
+
+`atelier op wait` and `atelier op logs -f` exit codes:
+
+| Op `state` | CLI exit | Meaning |
+| --- | --- | --- |
+| `succeeded` | `0` | The op succeeded; `result` holds what it did. |
+| `failed` | `8` | The op failed; `error.code` and `error.message` say why, and `atelier op logs <op_id>` shows its output. |
+| `canceled` | `9` | The op was canceled, by `atelier op cancel` or the server shutting down. |
+| `running` | `10` | Still running after `--for` (`op wait` only). Wait again with the same `op_id`; nothing was lost. |

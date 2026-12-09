@@ -53,6 +53,10 @@ run = "CGO_ENABLED=0 go build -o bin/atelier ./cmd/atelier"
 description = "Check the core's formatting, vet it and run its tests with the race detector"
 run = ['test -z "$(gofmt -l .)" || { gofmt -l .; echo "not gofmt-formatted" >&2; exit 1; }', "go vet ./...", "go test -race ./..."]
 
+[tasks."core:surface"]
+description = "Regenerate docs/surface.md from the current CLI and RPC registry"
+run = "go test ./cmd/atelier -run ^TestSurface$ -update"
+
 [tasks."core:release:patch"]
 description = "Dispatch the Core release workflow to cut a patch release"
 run = "gh workflow run core-release.yml -f bump=patch"

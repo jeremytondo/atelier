@@ -217,39 +217,73 @@ func providerCall(ctx context.Context, method string) (*wsCallState, error) {
 	return wc, nil
 }
 
-func (s *Server) providerRegister(ctx context.Context, p RegisterParams) (Registered, error) {
-	wc, err := providerCall(ctx, "provider.register")
-	if err != nil {
-		return Registered{}, err
+// ParseProviderRegistration parses a provider.register params JSON payload
+// (such as mac/Sources/AtelierKit/Provider/provider-register.json) into its
+// namespace and validated registry methods, each gated by a capability named
+// after the namespace. Returned methods carry a placeholder handler and are
+// intended for offline catalog inspection and reference generation.
+func ParseProviderRegistration(data []byte) (string, []rpc.Method, error) {
+	var p RegisterParams
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return "", nil, fmt.Errorf("decoding provider registration: %w", err)
 	}
+	methods, _, err := buildProvidedMethods(p)
+	if err != nil {
+		return "", nil, err
+	}
+	for i := range methods {
+		methods[i].Capability = p.Namespace
+		methods[i].Handler = func(context.Context, json.RawMessage) (any, error) {
+			return nil, rpc.NewError(rpc.CodeNotSupported, "offline provider method")
+		}
+	}
+	return p.Namespace, methods, nil
+}
+
+func buildProvidedMethods(p RegisterParams) ([]rpc.Method, []string, error) {
 	ns := p.Namespace
 	if !namespaceName.MatchString(ns) {
-		return Registered{}, rpc.NewError(rpc.CodeBadRequest, "namespace must be one snake_case segment of up to 32 characters, such as mac").WithField("namespace")
+		return nil, nil, rpc.NewError(rpc.CodeBadRequest, "namespace must be one snake_case segment of up to 32 characters, such as mac").WithField("namespace")
 	}
 	switch n := len(p.Methods); {
 	case n == 0:
-		return Registered{}, rpc.NewError(rpc.CodeBadRequest, "methods must offer at least one method").WithField("methods")
+		return nil, nil, rpc.NewError(rpc.CodeBadRequest, "methods must offer at least one method").WithField("methods")
 	case n > maxProvidedMethods:
-		return Registered{}, rpc.Errorf(rpc.CodeBadRequest, "methods may offer at most %d methods", maxProvidedMethods).WithField("methods")
+		return nil, nil, rpc.Errorf(rpc.CodeBadRequest, "methods may offer at most %d methods", maxProvidedMethods).WithField("methods")
 	}
 	methods := make([]rpc.Method, 0, len(p.Methods))
 	names := make([]string, 0, len(p.Methods))
 	for i, pm := range p.Methods {
 		field := fmt.Sprintf("methods[%d]", i)
 		if !strings.HasPrefix(pm.Name, ns+".") {
-			return Registered{}, rpc.Errorf(rpc.CodeBadRequest, "method %q must be in namespace %q, as %s.<name>", pm.Name, ns, ns).WithField(field + ".name")
+			return nil, nil, rpc.Errorf(rpc.CodeBadRequest, "method %q must be in namespace %q, as %s.<name>", pm.Name, ns, ns).WithField(field + ".name")
 		}
 		if slices.Contains(names, pm.Name) {
-			return Registered{}, rpc.Errorf(rpc.CodeBadRequest, "method %q is listed twice", pm.Name).WithField(field + ".name")
+			return nil, nil, rpc.Errorf(rpc.CodeBadRequest, "method %q is listed twice", pm.Name).WithField(field + ".name")
 		}
 		m, err := providedMethod(pm, field)
 		if err != nil {
-			return Registered{}, err
+			return nil, nil, err
 		}
 		names = append(names, pm.Name)
 		methods = append(methods, m)
 	}
 	slices.Sort(names)
+	return methods, names, nil
+}
+
+func (s *Server) providerRegister(ctx context.Context, p RegisterParams) (Registered, error) {
+	wc, err := providerCall(ctx, "provider.register")
+	if err != nil {
+		return Registered{}, err
+	}
+	ns := p.Namespace
+	methods, names, buildErr := buildProvidedMethods(p)
+	if buildErr != nil {
+		return Registered{}, buildErr
+	}
 
 	s.provMu.Lock()
 	defer s.provMu.Unlock()

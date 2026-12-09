@@ -56,7 +56,7 @@ MAC · CONTROL CENTER (desktop)                    FLEET PEERS (Linux workstatio
 
 ## 2. API & agent-first CLI contract
 
-One Go method registry drives validation, JSON schemas, CLI introspection, and `/llms.txt`.
+One Go method registry drives validation, JSON schemas, CLI introspection, and `/llms.txt`. See [surface.md](surface.md) for the generated map of every current CLI command and RPC method, and [conventions.md](conventions.md) for the rules for adding new ones.
 
 ### Transport & trust
 

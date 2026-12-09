@@ -47,6 +47,19 @@ type ErrorCodeDoc struct {
 // Catalog describes every registered method, sorted by name, with
 // availability as the capability check in ctx reports it.
 func (r *Registry) Catalog(ctx context.Context) Catalog {
+	return r.catalog(func(m *Method) bool {
+		return m.Capability == "" || r.hasCapability(ctx, m.Capability)
+	})
+}
+
+// StaticCatalog describes every registered method, sorted by name, without
+// probing live capabilities. It's for offline tools and generated reference
+// docs, where every method is reported as available.
+func (r *Registry) StaticCatalog() Catalog {
+	return r.catalog(func(*Method) bool { return true })
+}
+
+func (r *Registry) catalog(available func(*Method) bool) Catalog {
 	r.mu.RLock()
 	methods := make([]*Method, 0, len(r.methods))
 	for _, m := range r.methods {
@@ -57,7 +70,7 @@ func (r *Registry) Catalog(ctx context.Context) Catalog {
 
 	c := Catalog{Methods: make([]MethodDoc, 0, len(methods)), ErrorCodes: slices.Clone(errorCodes)}
 	for _, m := range methods {
-		c.Methods = append(c.Methods, r.describe(ctx, m))
+		c.Methods = append(c.Methods, describeMethod(m, available(m)))
 	}
 	return c
 }
@@ -70,17 +83,17 @@ func (r *Registry) Describe(ctx context.Context, name string) (MethodDoc, bool) 
 	if !ok {
 		return MethodDoc{}, false
 	}
-	return r.describe(ctx, m), true
+	return describeMethod(m, m.Capability == "" || r.hasCapability(ctx, m.Capability)), true
 }
 
-func (r *Registry) describe(ctx context.Context, m *Method) MethodDoc {
+func describeMethod(m *Method, available bool) MethodDoc {
 	return MethodDoc{
 		Name:        m.Name,
 		Summary:     m.Summary,
 		Description: m.Description,
 		Safety:      m.Safety,
 		Capability:  m.Capability,
-		Available:   m.Capability == "" || r.hasCapability(ctx, m.Capability),
+		Available:   available,
 		Notes:       slices.Clone(m.Notes),
 		Params:      m.Params,
 		Result:      m.Result,

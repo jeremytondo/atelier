@@ -109,14 +109,7 @@ SIGINT or SIGTERM shuts the server down and removes server.sock.`,
 			if err != nil {
 				return err
 			}
-			osapi.Register(srv, osapi.Config{})
-			miseapi.Register(srv, miseapi.Config{})
-			serviceapi.Register(srv, serviceapi.Config{})
-			rexapi.Register(srv, rexapi.Config{})
-			t3api.Register(srv, t3api.Config{})
-			if followFleet {
-				fleet.Register(srv, fleet.Config{})
-			}
+			registerServerAPIs(srv, followFleet)
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 			return srv.Run(ctx)
@@ -130,6 +123,20 @@ SIGINT or SIGTERM shuts the server down and removes server.sock.`,
 	cmd.Flags().BoolVar(&followFleet, "fleet", true, "follow the tailnet's other Atelier servers for fleet.*")
 	cmd.Flags().BoolVar(&toLog, "log", false, "append the server's output to the service's log rather than stderr")
 	return cmd
+}
+
+// registerServerAPIs registers every built-in API namespace on srv. Both
+// `atelier server run` and the surface generator call this, so a new namespace
+// can't be wired into the server without appearing in docs/surface.md.
+func registerServerAPIs(srv *server.Server, followFleet bool) {
+	osapi.Register(srv, osapi.Config{})
+	miseapi.Register(srv, miseapi.Config{})
+	serviceapi.Register(srv, serviceapi.Config{})
+	rexapi.Register(srv, rexapi.Config{})
+	t3api.Register(srv, t3api.Config{})
+	if followFleet {
+		fleet.Register(srv, fleet.Config{})
+	}
 }
 
 // logToService sends this process's output to the service's log. When it
