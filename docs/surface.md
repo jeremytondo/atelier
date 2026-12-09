@@ -13,7 +13,7 @@ API revision: `1` (min supported: `1`) · Namespaces: `13` · Methods: `39`
 | [`fleet.*`](#fleet) | 3 | `fleet` | `atelier fleet` |
 | [`help.*`](#help) | 2 | always | `atelier api list`, `atelier api describe` |
 | [`host.*`](#host) | 1 | always | `atelier api call` |
-| [`mac.*`](#mac) | 6 | `mac` | `atelier api call` (`atelier-mac` on Mac) |
+| [`mac.*`](#mac) | 6 | `mac` | `atelier api call` (separate `atelier-mac` CLI on Mac) |
 | [`mise.*`](#mise) | 2 | `mise` | `atelier api call` |
 | [`op.*`](#op) | 4 | `op` | `atelier op` |
 | [`os.*`](#os) | 5 | `os` | `atelier os` (local) / `atelier api call` |
@@ -25,56 +25,56 @@ API revision: `1` (min supported: `1`) · Namespaces: `13` · Methods: `39`
 
 ## CLI command tree
 
-Persistent root flags (accepted before or after the subcommand): `-H/--host`, `--json`, `--timeout` (default `10s`). Local-only commands (`setup`, `os`, `version`, `server`, `doctor`, `skill`) ignore or refuse `-H`.
+Persistent root flags (accepted before or after the subcommand): `-H/--host`, `--json`, `--timeout` (default `10s`). Local-only commands: `server`, `doctor` refuse `-H`; `setup`, `os`, `version`, `skill` ignore `-H`.
 
 ```text
-atelier                                                            The Atelier core
-  setup [--role desktop|workstation] [--token-stdin] [--dotfiles]  Set up this machine for its owner, and wire the whole stack
-  os                                                               Show and manage this machine's Atelier OS system
-    update [--reboot]                                              Apply the downloaded update, downloading one first if none is waiting
-    channel [stable|dev|vX.Y.Z] [--reboot]                         Show the channel this machine follows, or switch it
-    rollback [--reboot]                                            Boot the previous version
-  version                                                          Print the versions of the parts of Atelier on this machine
-  server                                                           Run the Atelier server, which serves the API on this machine, or manage its service
-    run [--socket PATH] [--fleet=false] [--log]                    Run the server in the foreground until interrupted
-    install [--no-serve] [--json]                                  Run the server as a service, now and at every login
-    uninstall [--no-serve] [--json]                                Stop the service and remove it
-    start [--json]                                                 Start the installed service, or the server Atelier.app runs
-    stop [--json]                                                  Stop the installed service, or the server Atelier.app runs, until start or the next login
-    status [--json]                                                Show the service's state, whether server.sock answers, and where it listens on the tailnet
-    logs [-n LINES] [-f]                                           Show the service's log
-  status [-H HOST] [--json]                                        Describe the server: versions, identity, capabilities and listeners
-  whoami [-H HOST] [--json]                                        Show which machine you're talking to, its role, and who you are
-  api                                                              Explore and call the server's API
-    list [--json]                                                  List the methods the server offers
-    describe METHOD [--json]                                       Describe a method: its params and result schemas, notes and examples
-    call METHOD [JSON | @FILE | -]                                 Call any method and print its result as JSON
-  events [--topic FILTER]... [--json]                              Stream live events from the server until interrupted
-  op                                                               Inspect, wait for and cancel long-running operations
-    list [--state STATE] [--json]                                  List the server's running and recently finished ops, newest first
-    get OP_ID [--logs] [--json]                                    Describe an op: its state, progress, and result or error
-    logs OP_ID [-f] [--json]                                       Print an op's log, or follow it until the op ends
-    cancel OP_ID [--json]                                          Ask an op to stop
-    wait OP_ID [--for DURATION] [--json]                           Wait for an op to end, and exit with a code that says how it ended
-  fleet                                                            See and call the tailnet's other Atelier servers through this one
-    list [--json]                                                  List the fleet's peers and whether the server is connected to each
-    status [PEER] [--json]                                         Show the fleet's cached snapshots, of every peer or one
-    call PEER METHOD [JSON | @FILE | -]                            Call any method on a peer, through the server's connection to it
-  service                                                          Show, restart and read the logs of the user services Atelier manages
-    list [--json]                                                  List the managed services and their state
-    restart NAME [--json]                                          Restart atelier, rex or t3, and wait for it
-    logs NAME [-n LINES] [-f] [--json]                             Print the latest lines of atelier's, rex's or t3's log, or follow it
-  doctor [--json]                                                  Check how this machine's parts of Atelier fit together
-  skill                                                            Show the agent guide, and install it as a skill for coding agents
-    show                                                           Print the agent guide, as Markdown
-    setup [--agent AGENT]...                                       Install or update the skill for coding agents
-    status [--json]                                                Show where the skill is installed, and whether it's current
-    remove [--agent AGENT]...                                      Delete the skill setup installed
+atelier                                                                       The Atelier core
+  setup [--role desktop|workstation] [--token-stdin] [--dotfiles OWNER/REPO]  Set up this machine for its owner, and wire the whole stack
+  os                                                                          Show and manage this machine's Atelier OS system
+    update [--reboot]                                                         Apply the downloaded update, downloading one first if none is waiting
+    channel [stable|dev|vX.Y.Z] [--reboot]                                    Show the channel this machine follows, or switch it
+    rollback [--reboot]                                                       Boot the previous version
+  version                                                                     Print the versions of the parts of Atelier on this machine
+  server                                                                      Run the Atelier server, which serves the API on this machine, or manage its service
+    run [--socket PATH] [--fleet=false] [--log]                               Run the server in the foreground until interrupted
+    install [--no-serve] [--json]                                             Run the server as a service, now and at every login
+    uninstall [--no-serve] [--json]                                           Stop the service and remove it
+    start [--json]                                                            Start the installed service, or the server Atelier.app runs
+    stop [--json]                                                             Stop the installed service, or the server Atelier.app runs, until start or the next login
+    status [--json]                                                           Show the service's state, whether server.sock answers, and where it listens on the tailnet
+    logs [-n LINES] [-f]                                                      Show the service's log
+  status [-H HOST] [--json]                                                   Describe the server: versions, identity, capabilities and listeners
+  whoami [-H HOST] [--json]                                                   Show which machine you're talking to, its role, and who you are
+  api                                                                         Explore and call the server's API
+    list [--json]                                                             List the methods the server offers
+    describe METHOD [--json]                                                  Describe a method: its params and result schemas, notes and examples
+    call METHOD [JSON | @FILE | -]                                            Call any method and print its result as JSON
+  events [--topic FILTER]... [--json]                                         Stream live events from the server until interrupted
+  op                                                                          Inspect, wait for and cancel long-running operations
+    list [--state STATE] [--json]                                             List the server's running and recently finished ops, newest first
+    get OP_ID [--logs] [--json]                                               Describe an op: its state, progress, and result or error
+    logs OP_ID [-f] [--json]                                                  Print an op's log, or follow it until the op ends
+    cancel OP_ID [--json]                                                     Ask an op to stop
+    wait OP_ID [--for DURATION] [--json]                                      Wait for an op to end, and exit with a code that says how it ended
+  fleet                                                                       See and call the tailnet's other Atelier servers through this one
+    list [--json]                                                             List the fleet's peers and whether the server is connected to each
+    status [PEER] [--json]                                                    Show the fleet's cached snapshots, of every peer or one
+    call PEER METHOD [JSON | @FILE | -]                                       Call any method on a peer, through the server's connection to it
+  service                                                                     Show, restart and read the logs of the user services Atelier manages
+    list [--json]                                                             List the managed services and their state
+    restart NAME [--json]                                                     Restart atelier, rex or t3, and wait for it
+    logs NAME [-n LINES] [-f] [--json]                                        Print the latest lines of atelier's, rex's or t3's log, or follow it
+  doctor [--json]                                                             Check how this machine's parts of Atelier fit together
+  skill                                                                       Show the agent guide, and install it as a skill for coding agents
+    show                                                                      Print the agent guide, as Markdown
+    setup [--agent AGENT]...                                                  Install or update the skill for coding agents
+    status [--json]                                                           Show where the skill is installed, and whether it's current
+    remove [--agent AGENT]...                                                 Delete the skill setup installed
 ```
 
 ## RPC API
 
-Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally, `tailnet://:8443` for peers). All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. `op` denotes an async `op.Snapshot` (wait with `op.wait` or `atelier op wait`). Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.
+Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-H <host>`). All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. `op` denotes an async `op.Snapshot` (wait with `op.wait` or `atelier op wait`). Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.
 
 ### `events.*`
 
@@ -114,7 +114,7 @@ Capability: always · CLI: `atelier api call`
 
 ### `mac.*`
 
-Capability: `mac` · CLI: `atelier api call` (`atelier-mac` on Mac)
+Capability: `mac` · CLI: `atelier api call` (separate `atelier-mac` CLI on Mac)
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |

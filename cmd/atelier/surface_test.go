@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -31,7 +32,7 @@ var namespaceCLI = map[string]string{
 	"fleet":    "`atelier fleet`",
 	"help":     "`atelier api list`, `atelier api describe`",
 	"host":     "`atelier api call`",
-	"mac":      "`atelier api call` (`atelier-mac` on Mac)",
+	"mac":      "`atelier api call` (separate `atelier-mac` CLI on Mac)",
 	"mise":     "`atelier api call`",
 	"op":       "`atelier op`",
 	"os":       "`atelier os` (local) / `atelier api call`",
@@ -41,6 +42,14 @@ var namespaceCLI = map[string]string{
 	"service":  "`atelier service`",
 	"t3":       "`atelier api call`",
 }
+
+// Local-only top-level commands, split by how they treat -H/--host.
+// Checked against newRootCmd in TestSurfaceInvariants and rendered into
+// docs/surface.md so the doc can't drift from the command tree.
+var (
+	localOnlyRefuseHost = []string{"server", "doctor"}
+	localOnlyIgnoreHost = []string{"setup", "os", "version", "skill"}
+)
 
 // guideLocalCommands are top-level CLI commands meant for humans setting up or
 // inspecting this machine directly, rather than agents driving the API.
@@ -140,6 +149,25 @@ func TestSurfaceInvariants(t *testing.T) {
 	}
 	checkCmd(root, true)
 
+	// Verify local-only command lists name real top-level commands, and any
+	// top-level command not attached to globalFlags is accounted for.
+	topCmds := map[string]*cobra.Command{}
+	for _, sub := range root.Commands() {
+		if !sub.Hidden {
+			topCmds[sub.Name()] = sub
+		}
+	}
+	for _, name := range append(slices.Clone(localOnlyRefuseHost), localOnlyIgnoreHost...) {
+		if _, ok := topCmds[name]; !ok {
+			t.Errorf("local-only list names %q, which isn't a top-level command", name)
+		}
+	}
+	for name, sub := range topCmds {
+		if sub.Annotations[apiErrors] == "" && !slices.Contains(localOnlyIgnoreHost, name) {
+			t.Errorf("top-level command %q isn't attached to globalFlags; add it to localOnlyIgnoreHost", name)
+		}
+	}
+
 	// Agent guide coverage: every top-level command and API namespace should
 	// either be documented in skill/guide.md or explicitly excluded.
 	text := guide()
@@ -147,13 +175,14 @@ func TestSurfaceInvariants(t *testing.T) {
 		if sub.Hidden || guideLocalCommands[sub.Name()] {
 			continue
 		}
-		needle := "atelier " + sub.Name()
-		if !strings.Contains(text, needle) && !strings.Contains(text, "-H ws1 "+sub.Name()) {
+		cmdRe := regexp.MustCompile(`\batelier\s+(?:-H\s+\S+\s+)?` + regexp.QuoteMeta(sub.Name()) + `\b`)
+		if !cmdRe.MatchString(text) {
 			t.Errorf("top-level command %q isn't mentioned in cmd/atelier/skill/guide.md (document it there or add it to guideLocalCommands)", sub.Name())
 		}
 	}
 	for ns := range seenNS {
-		if !strings.Contains(text, ns+".") && !strings.Contains(text, "atelier "+ns) {
+		nsRe := regexp.MustCompile(`(?:\b` + regexp.QuoteMeta(ns) + `\.[a-z_*]|\batelier\s+` + regexp.QuoteMeta(ns) + `\b)`)
+		if !nsRe.MatchString(text) {
 			t.Errorf("API namespace %q isn't mentioned in cmd/atelier/skill/guide.md", ns)
 		}
 	}
@@ -169,6 +198,7 @@ func fullCatalog(t *testing.T) rpc.Catalog {
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 	registerServerAPIs(srv, true)
 
 	data, err := os.ReadFile("../../mac/Sources/AtelierKit/Provider/provider-register.json")
@@ -219,7 +249,7 @@ func renderSurface(t *testing.T) string {
 		capLabel := namespaceCapability(methods)
 		cliLabel := namespaceCLI[ns]
 		if cliLabel == "" {
-			cliLabel = "`atelier api call`"
+			cliLabel = "?"
 		}
 		fmt.Fprintf(&b, "| [`%s.*`](#%s) | %d | %s | %s |\n", ns, ns, len(methods), capLabel, cliLabel)
 	}
@@ -228,14 +258,15 @@ func renderSurface(t *testing.T) string {
 	b.WriteString("\n## CLI command tree\n\n")
 	b.WriteString("Persistent root flags (accepted before or after the subcommand): ")
 	b.WriteString(formatPersistentFlags(root))
-	b.WriteString(". Local-only commands (`setup`, `os`, `version`, `server`, `doctor`, `skill`) ignore or refuse `-H`.\n\n")
+	fmt.Fprintf(&b, ". Local-only commands: %s refuse `-H`; %s ignore `-H`.\n\n",
+		formatCodeList(localOnlyRefuseHost), formatCodeList(localOnlyIgnoreHost))
 	b.WriteString("```text\n")
 	b.WriteString(renderCLITree(root))
 	b.WriteString("```\n")
 
 	// 3. API methods by namespace.
 	b.WriteString("\n## RPC API\n\n")
-	b.WriteString("Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally, `tailnet://:8443` for peers). ")
+	b.WriteString("Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-H <host>`). ")
 	b.WriteString("All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. ")
 	b.WriteString("`op` denotes an async `op.Snapshot` (wait with `op.wait` or `atelier op wait`). ")
 	b.WriteString("Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.\n")
@@ -325,8 +356,10 @@ func renderCLITree(root *cobra.Command) string {
 }
 
 // unlistedLocalFlags returns visible local flags whose names aren't already
-// shown in cmd.Use, so every public flag appears in the CLI tree.
+// shown as whole tokens in cmd.Use, so every public flag appears in the CLI
+// tree along with its value placeholder.
 func unlistedLocalFlags(cmd *cobra.Command) []string {
+	tokens := useTokens(cmd.Use)
 	var extra []string
 	cmd.LocalNonPersistentFlags().VisitAll(func(f *pflag.Flag) {
 		if f.Hidden || f.Name == "help" {
@@ -337,16 +370,37 @@ func unlistedLocalFlags(cmd *cobra.Command) []string {
 		if f.Shorthand != "" {
 			short = "-" + f.Shorthand
 		}
-		if strings.Contains(cmd.Use, long) || (short != "" && strings.Contains(cmd.Use, short)) {
+		if tokens[long] || (short != "" && tokens[short]) {
 			return
 		}
+		label := long
 		if short != "" {
-			extra = append(extra, short+"/"+long)
-		} else {
-			extra = append(extra, long)
+			label = short + "/" + long
 		}
+		if valName, _ := pflag.UnquoteUsage(f); valName != "" {
+			label += " " + valName
+		}
+		extra = append(extra, label)
 	})
 	return extra
+}
+
+func useTokens(use string) map[string]bool {
+	tokens := map[string]bool{}
+	for _, tok := range strings.FieldsFunc(use, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '[' || r == ']' || r == '|' || r == '=' || r == ','
+	}) {
+		tokens[tok] = true
+	}
+	return tokens
+}
+
+func formatCodeList(items []string) string {
+	out := make([]string, len(items))
+	for i, item := range items {
+		out[i] = "`" + item + "`"
+	}
+	return strings.Join(out, ", ")
 }
 
 func namespaceCapability(methods []rpc.MethodDoc) string {

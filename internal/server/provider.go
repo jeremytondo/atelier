@@ -234,7 +234,6 @@ func ParseProviderRegistration(data []byte) (string, []rpc.Method, error) {
 		return "", nil, err
 	}
 	for i := range methods {
-		methods[i].Capability = p.Namespace
 		methods[i].Handler = func(context.Context, json.RawMessage) (any, error) {
 			return nil, rpc.NewError(rpc.CodeNotSupported, "offline provider method")
 		}
@@ -267,6 +266,7 @@ func buildProvidedMethods(p RegisterParams) ([]rpc.Method, []string, error) {
 		if err != nil {
 			return nil, nil, err
 		}
+		m.Capability = ns
 		names = append(names, pm.Name)
 		methods = append(methods, m)
 	}
@@ -309,7 +309,6 @@ func (s *Server) providerRegister(ctx context.Context, p RegisterParams) (Regist
 	}
 	for i := range methods {
 		m := &methods[i]
-		m.Capability = ns
 		name := m.Name
 		m.Handler = func(ctx context.Context, params json.RawMessage) (any, error) {
 			return s.forward(ctx, prov, name, params)
