@@ -31,7 +31,7 @@
         "instance_id": "00000000-0000-4000-8000-000000000003",
         "last_seen": "2026-12-02T20:00:03.123456789Z",
         "host_id": "00000000-0000-4000-8000-000000000004",
-        "api_revision": 1,
+        "api_revision": 2,
         "capabilities": [
           "server",
           "help",
@@ -87,7 +87,7 @@
         "instance_id": "00000000-0000-4000-8000-000000000005",
         "last_seen": "2026-12-02T20:00:06.123456789Z",
         "host_id": "00000000-0000-4000-8000-000000000002",
-        "api_revision": 1,
+        "api_revision": 2,
         "capabilities": [
           "server",
           "help",

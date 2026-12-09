@@ -31,13 +31,18 @@ func newStatusCmd(g *globalFlags) *cobra.Command {
 			}
 			rows := [][2]string{
 				{"Atelier", s.AtelierVersion},
-				{"API revision", fmt.Sprintf("%d (oldest supported %d)", s.APIRevision, s.APIMinRevision)},
-				{"Host ID", s.HostID},
-				{"Instance ID", s.InstanceID},
-				{"PID", fmt.Sprint(s.PID)},
-				{"Started", s.StartedAt.Format(time.RFC3339)},
-				{"Capabilities", strings.Join(s.Capabilities, ", ")},
 			}
+			if s.Commit != "" {
+				rows = append(rows, [2]string{"Commit", formatCommit(s.Commit, s.Dirty)})
+			}
+			rows = append(rows,
+				[2]string{"API revision", fmt.Sprintf("%d (oldest supported %d)", s.APIRevision, s.APIMinRevision)},
+				[2]string{"Host ID", s.HostID},
+				[2]string{"Instance ID", s.InstanceID},
+				[2]string{"PID", fmt.Sprint(s.PID)},
+				[2]string{"Started", s.StartedAt.Format(time.RFC3339)},
+				[2]string{"Capabilities", strings.Join(s.Capabilities, ", ")},
+			)
 			for _, l := range s.Listeners {
 				detail := string(l.Admission)
 				if l.Primary {

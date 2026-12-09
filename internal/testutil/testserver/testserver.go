@@ -15,6 +15,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/version"
 )
 
 // Server is a running test server.
@@ -37,6 +38,9 @@ type Options struct {
 	Dir string
 	// Hostname defaults to ws1.
 	Hostname string
+	// Build returns the server's build identity; it defaults to v0.4.0 with
+	// no commit or dirty state.
+	Build func() version.Info
 	// Tailscale reads Tailscale's state; it defaults to failing.
 	Tailscale func(context.Context) (tailscale.Status, error)
 	// WhoIs says who each connection to the tailnet listener comes from;
@@ -75,6 +79,10 @@ func StartWith(t testing.TB, opts Options) *Server {
 			return tailscale.WhoIs{}, errors.New("no tailscale here")
 		}
 	}
+	buildProbe := opts.Build
+	if buildProbe == nil {
+		buildProbe = func() version.Info { return version.Info{Version: "v0.4.0"} }
+	}
 	ts := &Server{Dir: dir, Socket: filepath.Join(dir, "server.sock")}
 	s, err := server.New(server.Config{
 		SocketPath:  ts.Socket,
@@ -91,7 +99,7 @@ func StartWith(t testing.TB, opts Options) *Server {
 			VM:        func(context.Context) bool { return false },
 			OSImage:   func() (string, bool) { return "v0.2.1", true },
 			Tailscale: tailscaleProbe,
-			Version:   func() string { return "v0.4.0" },
+			Build:     buildProbe,
 		},
 	})
 	if err != nil {

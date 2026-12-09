@@ -176,6 +176,8 @@ type Snapshot struct {
 	APIRevision    int          `json:"api_revision,omitempty" doc:"The API revision the peer speaks."`
 	Capabilities   []string     `json:"capabilities,omitempty" doc:"The peer's capabilities, as its server.status lists them for this server."`
 	AtelierVersion string       `json:"atelier_version,omitempty"`
+	Commit         string       `json:"commit,omitempty" doc:"The peer's full Git commit SHA, once reached and when reported."`
+	Dirty          bool         `json:"dirty,omitempty" doc:"Whether the peer's binary was built from a working tree with uncommitted changes."`
 	HostStatus     *host.Status `json:"host_status,omitempty" doc:"The peer's host.status, refreshed on each host.* event it sends."`
 	LastEvent      *Event       `json:"last_event,omitempty" doc:"The last event the peer sent."`
 }
@@ -481,10 +483,12 @@ func (f *manager) heartbeat(ctx context.Context, end context.CancelCauseFunc, p 
 		f.update(p, func(s *Snapshot) bool {
 			now := time.Now().UTC()
 			s.LastSeen = &now
-			if s.APIRevision == st.APIRevision && slices.Equal(s.Capabilities, st.Capabilities) && s.AtelierVersion == st.AtelierVersion {
+			if s.APIRevision == st.APIRevision && slices.Equal(s.Capabilities, st.Capabilities) &&
+				s.AtelierVersion == st.AtelierVersion && s.Commit == st.Commit && s.Dirty == st.Dirty {
 				return false // seen, silently: a heartbeat isn't news
 			}
 			s.APIRevision, s.Capabilities, s.AtelierVersion = st.APIRevision, slices.Clone(st.Capabilities), st.AtelierVersion
+			s.Commit, s.Dirty = st.Commit, st.Dirty
 			return true
 		})
 	}
@@ -520,6 +524,7 @@ func (f *manager) online(p *peer, st server.Status, hs *host.Status) {
 	now := time.Now().UTC()
 	s.Status, s.LastError, s.LastSeen = Online, "", &now
 	s.HostID, s.InstanceID, s.APIRevision, s.AtelierVersion = st.HostID, st.InstanceID, st.APIRevision, st.AtelierVersion
+	s.Commit, s.Dirty = st.Commit, st.Dirty
 	s.Capabilities = slices.Clone(st.Capabilities)
 	s.HostStatus = hs
 	if previous != "" && previous != st.InstanceID {

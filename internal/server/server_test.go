@@ -27,9 +27,13 @@ import (
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/version"
 )
 
-const owner = "me@example.com"
+const (
+	owner      = "me@example.com"
+	testCommit = "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90"
+)
 
 func fakeProbes() host.Probes {
 	return host.Probes{
@@ -43,7 +47,7 @@ func fakeProbes() host.Probes {
 				User:         map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: owner}},
 			}, nil
 		},
-		Version: func() string { return "v0.4.0" },
+		Build: func() version.Info { return version.Info{Version: "v0.4.0", Commit: testCommit} },
 	}
 }
 
@@ -294,10 +298,13 @@ func TestServerStatus(t *testing.T) {
 	if err := json.Unmarshal(r.Result, &raw); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"atelier_version", "api_revision", "api_min_revision", "host_id", "instance_id", "pid", "started_at", "capabilities", "listeners", "you"} {
+	for _, field := range []string{"atelier_version", "commit", "dirty", "api_revision", "api_min_revision", "host_id", "instance_id", "pid", "started_at", "capabilities", "listeners", "you"} {
 		if _, ok := raw[field]; !ok {
 			t.Errorf("server.status lacks %q", field)
 		}
+	}
+	if string(raw["dirty"]) != "false" {
+		t.Errorf("dirty = %s, want false", raw["dirty"])
 	}
 	st := result[Status](t, r)
 
@@ -311,11 +318,11 @@ func TestServerStatus(t *testing.T) {
 	if st.InstanceID == "" || st.InstanceID == st.HostID {
 		t.Errorf("instance_id = %q", st.InstanceID)
 	}
-	if st.APIRevision != 1 || st.APIMinRevision != 1 {
-		t.Errorf("api_revision = %d, api_min_revision = %d; want 1, 1", st.APIRevision, st.APIMinRevision)
+	if st.APIRevision != 2 || st.APIMinRevision != 1 {
+		t.Errorf("api_revision = %d, api_min_revision = %d; want 2, 1", st.APIRevision, st.APIMinRevision)
 	}
-	if st.AtelierVersion != "v0.4.0" || st.PID != os.Getpid() || st.StartedAt.IsZero() {
-		t.Errorf("atelier_version = %q, pid = %d, started_at = %v", st.AtelierVersion, st.PID, st.StartedAt)
+	if st.AtelierVersion != "v0.4.0" || st.Commit != testCommit || st.Dirty || st.PID != os.Getpid() || st.StartedAt.IsZero() {
+		t.Errorf("atelier_version = %q, commit = %q, dirty = %v, pid = %d, started_at = %v", st.AtelierVersion, st.Commit, st.Dirty, st.PID, st.StartedAt)
 	}
 	if diff := cmp.Diff([]string{"server", "help", "host", "events", "op"}, st.Capabilities); diff != "" {
 		t.Errorf("capabilities (-want +got):\n%s", diff)
@@ -335,6 +342,54 @@ func TestServerStatus(t *testing.T) {
 	if !strings.Contains(string(raw["listeners"]), `"primary":true}`) || strings.Count(string(raw["listeners"]), "primary") != 1 {
 		t.Errorf("listeners = %s, want primary only on server.sock", raw["listeners"])
 	}
+
+	// Schema docs for commit (optional string) and dirty (required bool).
+	_, hr := ts.socket.call(t, "help.method", map[string]string{"method": "server.status"}, nil)
+	doc := result[rpc.MethodDoc](t, hr)
+	commitSchema := doc.Result.Properties["commit"]
+	dirtySchema := doc.Result.Properties["dirty"]
+	if commitSchema == nil || commitSchema.Type != "string" || commitSchema.Description == "" || slices.Contains(doc.Result.Required, "commit") {
+		t.Errorf("commit schema = %+v (required=%v), want optional documented string", commitSchema, doc.Result.Required)
+	}
+	if dirtySchema == nil || dirtySchema.Type != "boolean" || dirtySchema.Description == "" || !slices.Contains(doc.Result.Required, "dirty") {
+		t.Errorf("dirty schema = %+v (required=%v), want required documented boolean", dirtySchema, doc.Result.Required)
+	}
+
+	t.Run("dirty build", func(t *testing.T) {
+		dts := newTestServer(t, func(cfg *Config, _ *Server) {
+			if cfg != nil {
+				cfg.Probes.Build = func() version.Info {
+					return version.Info{Version: "devel-" + testCommit + "-dirty", Commit: testCommit, Dirty: true}
+				}
+			}
+		})
+		_, r := dts.socket.call(t, "server.status", nil, nil)
+		st := result[Status](t, r)
+		if st.Commit != testCommit || !st.Dirty || st.APIRevision != 2 || st.APIMinRevision != 1 {
+			t.Errorf("dirty server.status = %+v", st)
+		}
+	})
+
+	t.Run("no vcs metadata omits commit", func(t *testing.T) {
+		nts := newTestServer(t, func(cfg *Config, _ *Server) {
+			if cfg != nil {
+				cfg.Probes.Build = func() version.Info {
+					return version.Info{Version: "devel"}
+				}
+			}
+		})
+		_, r := nts.socket.call(t, "server.status", nil, nil)
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(r.Result, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := raw["commit"]; ok {
+			t.Errorf("commit should be omitted when empty, got %s", raw["commit"])
+		}
+		if string(raw["dirty"]) != "false" {
+			t.Errorf("dirty = %s, want false", raw["dirty"])
+		}
+	})
 }
 
 func TestInstanceIDChangesHostIDStays(t *testing.T) {

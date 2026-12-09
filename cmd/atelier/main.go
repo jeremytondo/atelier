@@ -73,9 +73,12 @@ development environment.`,
 	return root
 }
 
-// atelierLinux is held in a variable so tests can replace the machine's own
-// image.
-var atelierLinux = system.AtelierLinux
+// atelierLinux and buildInfo are held in variables so tests can replace the
+// machine's own image and binary build metadata.
+var (
+	atelierLinux = system.AtelierLinux
+	buildInfo    = version.Current
+)
 
 func newVersionCmd() *cobra.Command {
 	return &cobra.Command{
@@ -83,7 +86,11 @@ func newVersionCmd() *cobra.Command {
 		Short: "Print the versions of the parts of Atelier on this machine",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			rows := [][2]string{{"Atelier Core", version.String()}}
+			info := buildInfo()
+			rows := [][2]string{{"Atelier Core", info.Version}}
+			if info.Commit != "" {
+				rows = append(rows, [2]string{"Commit", formatCommit(info.Commit, info.Dirty)})
+			}
 			if image, ok := atelierLinux(); ok {
 				rows = append(rows, [2]string{"Atelier OS", image})
 			}
@@ -91,6 +98,15 @@ func newVersionCmd() *cobra.Command {
 			return err
 		},
 	}
+}
+
+// formatCommit formats a build commit SHA for human-readable output,
+// annotating dirty working-tree builds.
+func formatCommit(commit string, dirty bool) string {
+	if dirty {
+		return commit + " (dirty)"
+	}
+	return commit
 }
 
 // columns lines up name and version pairs, two spaces apart.

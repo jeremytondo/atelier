@@ -30,8 +30,8 @@ type Probes struct {
 	OSImage func() (string, bool)
 	// Tailscale reads Tailscale's state.
 	Tailscale func(ctx context.Context) (tailscale.Status, error)
-	// Version is the Atelier build's version.
-	Version func() string
+	// Build is the Atelier build's identity: version, commit, and dirty state.
+	Build func() version.Info
 }
 
 // DefaultProbes read the real machine.
@@ -41,7 +41,7 @@ func DefaultProbes() Probes {
 		VM:        system.VM,
 		OSImage:   system.AtelierLinux,
 		Tailscale: tailscale.ReadStatus,
-		Version:   version.String,
+		Build:     version.Current,
 	}
 }
 
@@ -79,8 +79,8 @@ func New(id string, probes Probes) *Host {
 	if probes.Tailscale == nil {
 		probes.Tailscale = defaults.Tailscale
 	}
-	if probes.Version == nil {
-		probes.Version = defaults.Version
+	if probes.Build == nil {
+		probes.Build = defaults.Build
 	}
 	return &Host{ID: id, probes: probes}
 }
@@ -127,9 +127,14 @@ func role(goos string, vm bool) string {
 	return goos
 }
 
+// Build is the Atelier build's identity.
+func (h *Host) Build() version.Info {
+	return h.probes.Build()
+}
+
 // Version is the Atelier build's version.
 func (h *Host) Version() string {
-	return h.probes.Version()
+	return h.Build().Version
 }
 
 // Status is host.status's result.

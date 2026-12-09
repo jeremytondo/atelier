@@ -27,6 +27,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
+	"github.com/jeremytondo/atelier/internal/version"
 )
 
 const owner = "me@example.com"
@@ -216,15 +217,25 @@ func codeOf(t *testing.T, err error) rpc.ErrorCode {
 }
 
 func TestHydration(t *testing.T) {
-	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
-	vm1 := testserver.StartWith(t, testserver.Options{Hostname: "vm1"})
+	const (
+		ws1Commit = "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90"
+		vm1Commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	)
+	ws1 := testserver.StartWith(t, testserver.Options{
+		Hostname: "ws1",
+		Build:    func() version.Info { return version.Info{Version: "v0.4.0", Commit: ws1Commit, Dirty: false} },
+	})
+	vm1 := testserver.StartWith(t, testserver.Options{
+		Hostname: "vm1",
+		Build:    func() version.Info { return version.Info{Version: "v0.4.0", Commit: vm1Commit, Dirty: true} },
+	})
 	h := newHarness(t, peerOf("ws1", ws1), peerOf("vm1", vm1))
 
 	for name, ts := range map[string]*testserver.Server{"ws1": ws1, "vm1": vm1} {
 		want := serverStatus(t, ts)
 		s := h.waitPeer(name, online)
-		if s.HostID != want.HostID || s.InstanceID != want.InstanceID || s.APIRevision != want.APIRevision || s.AtelierVersion != "v0.4.0" {
-			t.Errorf("%s snapshot identity = %s/%s/%d/%s, want %s/%s/%d/v0.4.0", name, s.HostID, s.InstanceID, s.APIRevision, s.AtelierVersion, want.HostID, want.InstanceID, want.APIRevision)
+		if s.HostID != want.HostID || s.InstanceID != want.InstanceID || s.APIRevision != want.APIRevision || s.AtelierVersion != "v0.4.0" || s.Commit != want.Commit || s.Dirty != want.Dirty {
+			t.Errorf("%s snapshot identity = %s/%s/%d/%s/%s/%v, want %s/%s/%d/v0.4.0/%s/%v", name, s.HostID, s.InstanceID, s.APIRevision, s.AtelierVersion, s.Commit, s.Dirty, want.HostID, want.InstanceID, want.APIRevision, want.Commit, want.Dirty)
 		}
 		if !slices.Contains(s.Capabilities, "server") || !slices.Contains(s.Capabilities, "op") {
 			t.Errorf("%s capabilities = %v", name, s.Capabilities)
@@ -651,6 +662,46 @@ func TestCapabilitiesRefresh(t *testing.T) {
 		return slices.Contains(snapshotOf(t, d).Capabilities, "flip")
 	})
 	h.waitPeer("ws1", func(s fleet.Snapshot) bool { return slices.Contains(s.Capabilities, "flip") })
+}
+
+// TestBuildInfoRefresh checks a peer's commit and dirty state are propagated
+// on hydration and refreshed on heartbeat, publishing fleet.peer.updated when
+// either changes.
+func TestBuildInfoRefresh(t *testing.T) {
+	const (
+		commitA = "1111111111111111111111111111111111111111"
+		commitB = "2222222222222222222222222222222222222222"
+	)
+	var current atomic.Pointer[version.Info]
+	current.Store(&version.Info{Version: "v0.4.0", Commit: commitA, Dirty: false})
+	ws1 := testserver.StartWith(t, testserver.Options{
+		Hostname: "ws1",
+		Build:    func() version.Info { return *current.Load() },
+	})
+	h := newHarness(t, peerOf("ws1", ws1))
+	if s := h.waitPeer("ws1", online); s.Commit != commitA || s.Dirty {
+		t.Fatalf("hydrated snapshot = %q/%v, want %q/false", s.Commit, s.Dirty, commitA)
+	}
+
+	// Flipping dirty alone triggers a heartbeat update.
+	current.Store(&version.Info{Version: "v0.4.0", Commit: commitA, Dirty: true})
+	h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool {
+		s := snapshotOf(t, d)
+		return s.Host == "ws1" && s.Commit == commitA && s.Dirty
+	})
+	if s := h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.Dirty }); s.Commit != commitA {
+		t.Errorf("after dirty flip: snapshot = %+v", s)
+	}
+
+	// Changing commit and clearing dirty triggers another heartbeat update.
+	current.Store(&version.Info{Version: "v0.4.0", Commit: commitB, Dirty: false})
+	h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool {
+		s := snapshotOf(t, d)
+		return s.Host == "ws1" && s.Commit == commitB && !s.Dirty
+	})
+	if s := h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.Commit == commitB && !s.Dirty }); s.Commit != commitB || s.Dirty {
+		t.Errorf("after commit change: snapshot = %+v", s)
+	}
 }
 
 // TestPeerReadLimit checks a peer's oversized answer is refused rather than

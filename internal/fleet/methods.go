@@ -52,7 +52,8 @@ func (f *manager) register(r *rpc.Registry) {
 	}
 	example := Snapshot{
 		ListEntry: entry, HostID: "4362a220-5d8e-4b6a-9f0e-0c1d2e3f4a5b",
-		APIRevision: 1, Capabilities: []string{"server", "help", "host", "events", "op", "os", "fleet"}, AtelierVersion: "v0.4.0",
+		APIRevision: server.APIRevision, Capabilities: []string{"server", "help", "host", "events", "op", "os", "fleet"}, AtelierVersion: "v0.4.0",
+		Commit: "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90",
 	}
 	eventsNote := "Changes to the cache are published as events: fleet.peer.added, fleet.peer.updated and fleet.peer.removed carry the peer's full snapshot, as fleet.status returns it; fleet.peer.restarted carries {host, previous_instance_id, instance_id} when a peer's instance_id changes, before the fleet.peer.updated with its new snapshot; fleet.ready is published once, with no data, when fleet.* goes live. Subscribe to fleet.* over GET /ws."
 
@@ -82,7 +83,7 @@ func (f *manager) register(r *rpc.Registry) {
 		Description: "Each peer's identity (host_id, instance_id), API revision, capabilities, host.status and last event, kept current from the events it pushes. Served from memory in well under a millisecond.",
 		Notes: []string{
 			eventsNote,
-			fmt.Sprintf("Each peer is checked every %.0f seconds: its capabilities and api_revision are refreshed then, and a change is published as fleet.peer.updated. Its op.event events are followed, but not its op.log lines.", heartbeat.Seconds()),
+			fmt.Sprintf("Each peer is checked every %.0f seconds: its capabilities, api_revision and build metadata are refreshed then, and a change is published as fleet.peer.updated. Its op.event events are followed, but not its op.log lines.", heartbeat.Seconds()),
 			"Compare instance_id to tell when a peer restarted, and api_revision and capabilities to adapt to older or newer peers.",
 			"A peer that's unreachable keeps the last snapshot it had, with last_error saying why it can't be reached now.",
 		},

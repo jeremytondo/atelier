@@ -3,7 +3,7 @@
 > Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.
 > Do not edit by hand — run `mise run core:surface` to update.
 
-API revision: `1` (min supported: `1`) · Namespaces: `13` · Methods: `39`
+API revision: `2` (min supported: `1`) · Namespaces: `13` · Methods: `39`
 
 ## Namespace overview
 
@@ -183,7 +183,7 @@ Capability: always · CLI: `atelier status`, `atelier whoami`
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
 | `server.ping` | `read_only` | `{}` → `{instance_id, pong}` | Check the server answers. |
-| `server.status` | `read_only` | `{}` → `{api_min_revision, api_revision, atelier_version, capabilities[], host_id, instance_id, listeners[], pid, started_at, you{}}` | Describe this server: versions, identity, capabilities, listeners and who you are. |
+| `server.status` | `read_only` | `{}` → `{api_min_revision, api_revision, atelier_version, capabilities[], dirty, host_id, instance_id, listeners[], pid, started_at, you{}, commit?}` | Describe this server: versions, identity, capabilities, listeners and who you are. |
 | `server.whoami` | `read_only` | `{}` → `{capabilities[], host, host_id, role, you{}}` | Orient yourself: which machine this is, its role and capabilities, and who you are. |
 
 ### `service.*`

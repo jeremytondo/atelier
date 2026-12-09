@@ -107,7 +107,8 @@ These examples illustrate the four core protocol shapes; use [surface.md](surfac
   "jsonrpc": "2.0", "id": 1,
   "result": {
     "atelier_version": "v...",
-    "api_revision": 1, "api_min_revision": 1,
+    "commit": "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90", "dirty": false,
+    "api_revision": 2, "api_min_revision": 1,
     "host_id": "4362a220-...", "instance_id": "daabe9a9-...",
     "pid": 13257, "started_at": "2026-12-02T20:00:00Z",
     "capabilities": ["server", "help", "host", "events", "op", "..."],
