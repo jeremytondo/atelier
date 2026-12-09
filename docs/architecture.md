@@ -26,8 +26,8 @@ MAC · CONTROL CENTER (desktop)                    FLEET PEERS (Linux workstatio
 ┌──────────────────────────────────────┐          ┌──────────────────────────────────────┐
 │ Atelier.app            CLI & Agents  │          │ atelier CLI & Agents (same binary)   │
 │ (Swift/macOS,          (atelier +    │          │  - local client of peer server       │
-│  registers mac.*)       built-in     │          │  - direct fallback with no daemon:   │
-│        │ server.sock     skill)      │          │    setup, os, version                │
+│  registers mac.*)       built-in     │          │  - local-only commands               │
+│        │ server.sock     skill)      │          │    (see surface.md)                  │
 │        │                   │         │          │               │ server.sock          │
 │        ▼                   ▼         │          │               ▼                      │
 │ ┌────────────────────────────────┐   │ tailnet  │ ┌──────────────────────────────────┐ │
@@ -42,15 +42,15 @@ MAC · CONTROL CENTER (desktop)                    FLEET PEERS (Linux workstatio
 │        │ integration  │ integration  │          │        │ integration   │ integration │
 │        ▼              ▼              │          │        ▼               ▼             │
 │ Rex.app & server  T3 Code (Mac)      │          │ rex.service        t3code.service    │
-│ terminals, OSC    agent threads,     │          │ persistent shells, agent sessions,   │
-│ 7501, Lua bridge  projects, worktrees│          │ OSC 7501, :7297    projects, :443    │
+│ terminals,        agent threads,     │          │ persistent shells, agent sessions,   │
+│ OSC 7501 status   projects, worktrees│          │ OSC 7501, :7297    projects, :443    │
 └──────────────────────────────────────┘          └──────────────────────────────────────┘
 ```
 
-* **Local Mac IPC.** `Atelier.app`, the CLI, and local agents connect to `server.sock` (`0600`, `peer_credentials`). Local-only registration such as `provider.register` is enforced at the listener boundary.
+* **Local IPC.** On every machine, the CLI, local agents, and (on a Mac) `Atelier.app` connect to `server.sock` (`0600`, `peer_credentials`). Local-only methods (`provider.register`, `fleet.call`) are enforced at the listener boundary.
 * **Fleet peer API.** Every server, on a Mac or a Linux machine, listens on the tailnet itself: plain HTTP on `:8443` at the machine's Tailscale addresses (`tailscale_owner`), which peers reach as `http://<host>.<tailnet>.ts.net:8443`. No Tailscale Serve sits in between. The JSON-RPC and WebSocket contract is the same everywhere, with no custom TLS or tokens.
-* **Rex integration.** Atelier glues into Rex rather than replacing it: launching and focusing terminals, observing OSC 7501 agent status, and exposing quick Atelier actions to Rex's palette and Lua.
-* **T3 Code integration.** T3 Code remains the agent and worktree UI. Atelier handles machine onboarding (`t3code.service`, Tailscale Serve `:443`) and surfaces projects and threads across the fleet.
+* **Rex integration.** Atelier glues into Rex rather than replacing it: observing sessions and OSC 7501 agent status, and focusing them (`rex.*`).
+* **T3 Code integration.** T3 Code remains the agent and worktree UI. T3 Code installs and serves itself (on `:443`), which Atelier leaves alone; Atelier reads its projects and threads through T3's read-only interfaces and surfaces them across the fleet (`t3.*`).
 
 ## 2. API & CLI contract
 
@@ -70,7 +70,7 @@ One Go method registry drives validation, JSON schemas, CLI introspection, and `
 * machines shared in from another tailnet (whois names a sharer);
 * any other user's machine, by login and user ID.
 
-No request header is trusted: `Tailscale-User-Login` and the like are ignored, since nothing between the caller and the server sets them. Two are checked, against DNS rebinding: a request whose `Host` isn't this machine's tailnet name (full or short) or a bound address, on `:8443`, is refused with HTTP 421, and one carrying `Origin` or `Sec-Fetch-Site`, which only browsers send, is refused with 403, so a web page open on another of the owner's machines can't reach the API. When Tailscale can't say who the caller is, or the server is already asking about 8 other connections, the call fails with `unavailable` and the connection closes, so the next call asks again.
+No request header is trusted: `Tailscale-User-Login` and the like are ignored, since nothing between the caller and the server sets them. Two are checked, against DNS rebinding: a request whose `Host` isn't this machine's tailnet name (full or short) or a bound address, on `:8443`, is refused with HTTP 421 (or 503 if the MagicDNS name can't be read), and one carrying `Origin` or `Sec-Fetch-Site`, which only browsers send, is refused with 403, so a web page open on another of the owner's machines can't reach the API. When Tailscale can't say who the caller is, or the server is already asking about 8 other connections, the call fails with `unavailable` and the connection closes, so the next call asks again.
 
 On macOS, whose network stack accepts traffic for any of the machine's addresses on any interface, a LAN neighbour can route a packet for the tailnet address to the Mac's Wi-Fi; `tailscale whois` knows nothing of its source, so admission refuses it.
 
@@ -78,14 +78,17 @@ On macOS, whose network stack accepts traffic for any of the machine's addresses
 
 **Why not Tailscale Serve.** Earlier versions had Tailscale Serve proxy `https://<host>:8443` to a `serve.sock` and trusted Serve's `Tailscale-User-Login` header. A Mac's `Tailscale.app` is App Sandboxed and can't connect to a Unix socket outside its container, so Serve answered every call to a Mac with HTTP 502; and Serve to a loopback TCP port would let any local process spoof the header. The direct listener works the same on macOS and Linux and needs only the `tailscale` command. A Serve mapping of `:8443` left from before would still take the port inside Tailscale, ahead of the server's listener, so `atelier setup` and `atelier server install` turn it off when it's HTTPS with `/` alone pointing at a `serve.sock`, and refuse to touch anything else on `:8443`; `atelier doctor` reports one still there. A running server also deletes a stale `serve.sock` beside `server.sock` when it starts. Serve is still used for Rex (`:7297`, Linux) and T3 Code (`:443`).
 
-**Local providers (`provider.*`).** Only registering is local: `provider.register` requires `server.sock`'s `/ws` and is refused over the tailnet listener, enforced at the listener level with no header tricks. Once registered, a provided method is admitted like any other method, so any of the tailnet owner's other machines can call `mac.*` over the tailnet listener (read window titles, apps and Spaces, launch apps, switch focus and Spaces, post notifications). The server forwards the method and params but not the caller's identity, so a provider must treat every forwarded call as reachable from the whole tailnet.
+**Local-only methods & providers (`fleet.call`, `provider.*`).** Two boundaries are enforced at the listener level with no header tricks:
+
+* `fleet.call` is local-only and returns `refused` over the tailnet listener, so a peer cannot relay calls through one server to the rest of the fleet.
+* `provider.register` requires `server.sock`'s `/ws` and is refused over the tailnet listener. Once registered, however, a provided method is admitted like any other method, so any of the tailnet owner's other machines can call `mac.*` over the tailnet listener (read window titles, apps and Spaces, launch apps, switch focus and Spaces, post notifications). The server forwards the method and params but not the caller's identity, so a provider must treat every forwarded call as reachable from the whole tailnet.
 
 ### Schema & safety
 
 * Monotonic `api_revision` plus `api_min_revision`.
 * `host_id` (stable, persisted on disk) plus `instance_id` (new per boot) so clients can detect restarts.
 * `snake_case` JSON everywhere, with strict `additionalProperties: false` schemas and `DisallowUnknownFields` decoding.
-* Standard string error codes in `error.data.code`: `bad_request`, `not_found`, `not_supported`, `refused`, `timeout`, `unavailable`.
+* Standard string error codes in `error.data.code`; see [surface.md](surface.md#error-codes--cli-exit-codes).
 * `read_only` / `mutating` safety tags on every method; mutating ops default safe (for example, `reboot: false`).
 * `help.all` / `help.method`, `GET /api/help`, and Markdown `GET /llms.txt` are generated directly from the live registry.
 
@@ -108,7 +111,7 @@ These examples illustrate the four core protocol shapes; use [surface.md](surfac
 <- {
   "jsonrpc": "2.0", "id": 1,
   "result": {
-    "atelier_version": "v0.4.0",
+    "atelier_version": "v...",
     "api_revision": 1, "api_min_revision": 1,
     "host_id": "4362a220-...", "instance_id": "daabe9a9-...",
     "pid": 13257, "started_at": "2026-12-02T20:00:00Z",
@@ -151,16 +154,18 @@ Strict field rejection plus readable string codes prevent silent no-ops and let 
 <- { "jsonrpc": "2.0", "id": 7, "result": { "op_id": "op_01J...", "state": "running" } }
 
 // Follow over /ws via events.subscribe (or `atelier op wait <id> --for 15m --json`)
+-> { "jsonrpc": "2.0", "id": 8, "method": "events.subscribe", "params": { "topics": ["op.event", "op.log"] } }
+<- { "jsonrpc": "2.0", "id": 8, "result": { "subscription_id": "sub_9f2c..." } }
 <- { "jsonrpc": "2.0", "method": "event", "params": {
      "subscription_id": "sub_9f2c...", "topic": "op.log", "seq": 1, "time": "2026-12-02T15:04:05Z",
      "data": { "op_id": "op_01J...", "op_kind": "os.update", "kind": "log", "line_no": 1, "stream": "stdout", "line": "Pulling manifest..." } } }
 <- { "jsonrpc": "2.0", "method": "event", "params": {
      "subscription_id": "sub_9f2c...", "topic": "op.event", "seq": 2, "time": "2026-12-02T15:04:31Z",
      "data": { "op_id": "op_01J...", "op_kind": "os.update", "kind": "done", "state": "succeeded",
-               "result": { "staged": "v0.9.3", "reboot_required": true } } } }
+               "result": { "staged": "v...", "reboot_required": true } } } }
 ```
 
-Every op event carries `op_kind`, so a follower can tell ops apart without asking. Log lines stay on their own `op.log` topic and are paced (a burst, then a few hundred lines a second, slowing a chattier program), so progress followers and fleet peers (which follow `op.event` only) are never flooded by a chatty job.
+Every op event carries `op_kind`, so a follower can tell ops apart without asking. Log lines stay on their own `op.log` topic and are paced (a burst, then a few hundred lines a second, slowing a chattier program), so progress followers and fleet peers (which never follow `op.log`) are never flooded by a chatty job.
 
 **4. Local provider reverse RPC (`provider.*`)**
 
@@ -185,8 +190,8 @@ The API is symmetric across Mac and Linux: no PTY scraping, no short RPC caps, n
 
 **Fleet status UI (<1ms)**
 
-1. The Mac `atelier server` holds a persistent peer `/ws` over the tailnet to every fleet server's tailnet listener on `:8443`.
-2. The Mac server folds each peer's `op.event` events into its cache and publishes `fleet.*` (`fleet.ready`, `fleet.peer.*`) as the cache changes; other state is [read on demand](operations.md#tools-services-rex-and-t3-code-over-the-api) through `fleet.call`.
+1. Every `atelier server` (unless `--fleet=false`) holds one persistent `/ws` over the tailnet to each peer's tailnet listener on `:8443`.
+2. It hydrates each peer's snapshot with `server.status` and `host.status`, folds the peer's events (never `fleet.*`, avoiding echo loops, and never `op.log`) into an in-memory cache, and publishes `fleet.*` (`fleet.ready`, `fleet.peer.*`) locally as the cache changes; other state is [read on demand](operations.md#tools-services-rex-and-t3-code-over-the-api) through `fleet.call`.
 3. `Atelier.app` or the CLI calls `fleet.status` plus `events.subscribe` on `server.sock`.
 4. It gets an instant <1ms snapshot and live NDJSON/UI diffs.
 
@@ -197,9 +202,9 @@ The API is symmetric across Mac and Linux: no PTY scraping, no short RPC caps, n
 3. The ws1 server runs the work with a direct Go exec (no PTY) and captures stdout, stderr, and exit status.
 4. An `op.event` stream, or `op wait --for 15m --json`, resolves cleanly.
 
-**Remote / Rex → Mac action**
+**Remote → Mac action**
 
-1. A ws1 CLI or Rex Lua script calls `mac.notify` over the tailnet at the Mac's tailnet listener.
+1. A CLI or agent on ws1 calls `mac.notify` over the tailnet at the Mac's tailnet listener.
 2. The Mac server forwards it as reverse RPC over local `server.sock` `/ws`.
 3. `Atelier.app` shows a native macOS notification and returns `{ "delivered": true }`.
 
