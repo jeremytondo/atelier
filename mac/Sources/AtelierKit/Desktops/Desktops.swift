@@ -55,7 +55,8 @@ extension Workspace {
     await wait(patience.confirmation) { mac.spaces() == [expected] }
   }
 
-  /// `done` is what would have been, for saying that it was not.
+  /// `done` is the past-tense verb for the attempted action, used in the
+  /// `.changed` error message (e.g. `"nothing was \(done)"`).
   func check(_ dispatch: SpaceDispatch, _ done: String, of what: String = "Desktops")
     throws(AtelierError)
   {

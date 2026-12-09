@@ -88,7 +88,7 @@ check() {
 }
 
 # Exits 2 when there are recoverable errors, so ignore its status and read the
-# JSON. Like homelab's vm:check, only DEPRECATED notices are acceptable.
+# JSON. Only DEPRECATED notices are acceptable.
 cloud_init=$(vm sudo cloud-init status --wait --format json || true)
 echo "$cloud_init" | jq '{status, extended_status, errors, recoverable_errors}'
 check "cloud-init finished" "$(jq -r .status <<<"$cloud_init")" done

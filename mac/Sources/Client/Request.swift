@@ -1,8 +1,8 @@
 import Foundation
 
 /// What the `atelier-mac` command and the running app agree on. The app does the
-/// work and words the answer; the command only carries both. This interface is
-/// unstable until Atelier's first release.
+/// work and words the answer; the command only carries both. Keep new fields
+/// optional so older and newer builds stay wire-compatible during upgrades.
 public struct Request: Codable, Equatable, Sendable {
   /// A grouped AtelierKit name such as `windows.list`.
   public var name: String

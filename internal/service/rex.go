@@ -68,8 +68,7 @@ func (m *Manager) RexController() Controller {
 // InstallRex writes rex.service and runs it, now and at every login. It
 // reports whether the unit changed. An unchanged one is only enabled and
 // started, never restarted, since a restart starts the programs in Rex's
-// sessions over. A changed one, such as the unit the dotfiles used to
-// track, is replaced and restarted. Only Linux runs it.
+// sessions over. A changed one is replaced and restarted. Only Linux runs it.
 func (m *Manager) InstallRex(ctx context.Context) (bool, error) {
 	if m.Platform != Linux {
 		return false, rpc.Errorf(rpc.CodeNotSupported, "Rex's service runs on Linux only, not on %q; a Mac's Rex.app runs its own server", m.Platform)

@@ -103,7 +103,7 @@ type Peer struct {
 	Target string
 }
 
-// Source finds the peers to follow. It's asked every 30 seconds.
+// Source finds the peers to follow. It's polled every `interval`.
 type Source func(ctx context.Context) ([]Peer, error)
 
 // tailscaleSource finds the peers on the tailnet that read reports: the

@@ -1,18 +1,17 @@
 name: OS release
 
-# One workflow, one input, following ATC. patch/minor/major cut a production
-# release: the next version is computed from the remote's os/ tags, the
-# commit is tagged os/vX.Y.Z, and the image is built from it and pushed as
-# :vX.Y.Z and :stable, with a GitHub Release carrying the qcow2 and the
-# installer ISO. dev rebuilds the dispatched ref
-# and pushes the moving :dev tag only. The weekly schedule cuts a patch
-# release from main so Fedora's updates reach :stable.
+# One workflow, one input. patch/minor/major cut a production release: the next
+# version is computed from the remote's os/ tags, the commit is tagged
+# os/vX.Y.Z, and the image is built from it and pushed as :vX.Y.Z and :stable,
+# with a GitHub Release carrying the qcow2 and the installer ISO. dev rebuilds
+# the dispatched ref and pushes the moving :dev tag only. The weekly schedule
+# cuts a patch release from main so Fedora's updates reach :stable.
 #
 # Production tags, images and releases are never moved, edited or deleted.
-# A failed production run never advances the version chain. The qcow2 and
-# the installer are built and checked before anything is published, so a run that fails up to
-# there leaves no trace. Once the tag is pushed, re-running resumes the
-# newest tag until its release is complete.
+# A failed production run never advances the version chain. The qcow2 and the
+# installer are built and checked before anything is published, so a run that
+# fails up to there leaves no trace. Once the tag is pushed, re-running resumes
+# the newest tag until its release is complete.
 
 on:
   workflow_dispatch:

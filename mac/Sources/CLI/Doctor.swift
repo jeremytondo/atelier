@@ -105,8 +105,8 @@ struct ServerCheck: Equatable, Codable {
   /// could not.
   var statusFailure: String?
 
-  /// Nil when `app` has no `atelier` inside, as a release from before it did
-  /// not.
+  /// Nil when `app` has no bundled `atelier` binary (for example, releases
+  /// built before the app bundled the server).
   static func make(app: InstalledApp, run: Run) -> ServerCheck? {
     let atelier = URL(filePath: app.path).appending(path: BundledServer.program).path
     guard FileManager.default.isExecutableFile(atPath: atelier) else { return nil }

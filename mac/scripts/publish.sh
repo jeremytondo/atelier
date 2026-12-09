@@ -10,9 +10,9 @@
 #
 # A stable release is a new versioned GitHub release, tagged mac/vX.Y.Z, and
 # is never overwritten. The dev channel is one rolling prerelease, tagged
-# mac/dev: the new archive is
-# added beside the old one, the tap moves to it, and only then is the old one
-# removed, so there is never a moment with nothing to download.
+# mac/dev: the new archive is added beside the old one, the tap moves to it,
+# and only then is the old one removed, so there is never a moment with nothing
+# to download.
 #
 # usage: mac/scripts/publish.sh DIST dev|stable TAG [--dry-run]
 #   --dry-run  change nothing, and say what would be done. It reads the

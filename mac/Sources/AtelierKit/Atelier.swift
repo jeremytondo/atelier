@@ -65,9 +65,9 @@ public struct Atelier: Sendable {
     }
   }
 
-  /// For now `config-next.toml`, since `config.toml` may still hold a file in
-  /// the format of an earlier draft; it becomes `config.toml` once that is
-  /// dealt with.
+  /// Kept as `config-next.toml` rather than `config.toml` so older draft
+  /// `config.toml` files are not parsed as this format; do not rename without
+  /// an explicit migration.
   static let configFileName = "config-next.toml"
 
   /// Atelier on the real Mac, answering the `atelier-mac` command from now on.

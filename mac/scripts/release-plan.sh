@@ -4,10 +4,9 @@
 # build is the next patch version, told apart from the last dev build by its
 # build, which is the UTC time and so always advances.
 #
-# The Mac app was released from jeremytondo/atelier-next up to v0.0.2, whose
-# tags are not in this repository. Releases from here start at 0.3.0 so
-# Homebrew sees an upgrade over v0.0.2 and the bundled `atelier` aligns ahead
-# of core/v0.2.1.
+# Releases start at 0.3.0 so Homebrew sees an upgrade over the last release
+# from the earlier repository (jeremytondo/atelier-next v0.0.2) and the bundled
+# `atelier` aligns ahead of core/v0.2.1.
 #
 # usage: mac/scripts/release-plan.sh dev|patch|minor|major
 set -euo pipefail

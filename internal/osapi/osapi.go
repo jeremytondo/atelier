@@ -28,8 +28,8 @@ import (
 	"github.com/jeremytondo/atelier/internal/system"
 )
 
-// capability is os.*'s capability, live on a Linux machine that runs Atelier
-// for Linux with bootc.
+// capability is os.*'s capability, live on an Atelier OS machine with bootc on
+// its PATH.
 const capability = "os"
 
 // stateTimeout bounds reading the machine's state once a change is made,

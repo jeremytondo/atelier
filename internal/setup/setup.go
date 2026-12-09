@@ -46,8 +46,9 @@ const (
 	CoreTool = "github:jeremytondo/atelier"
 )
 
-// Roles are the roles setup knows, each a module of the dotfiles,
-// config.<role>.toml.
+// Roles are the dotfiles module roles setup knows (config.<role>.toml).
+// Distinct from host.Role (mac/vm/workstation): a Linux VM is set up as a
+// workstation.
 var Roles = []string{Desktop, Workstation}
 
 // minMise is the oldest mise each role's module works with, its
@@ -630,9 +631,9 @@ func (s *setup) wireApp(ctx context.Context) error {
 
 // installServer runs the workstation module's atelier as this machine's
 // service, as `atelier server install` does, but restarts it only when the
-// service changed. First, on the tailnet, it turns off a Tailscale Serve
-// :8443 that still points at serve.sock, so a server it restarts binds the
-// tailnet listener at once rather than at its next look.
+// service changed. First, on the tailnet, it frees :8443 (see
+// service.RemoveOldServe) so a restarted server binds its tailnet listener at
+// once rather than waiting for the next poll.
 func (s *setup) installServer(ctx context.Context) error {
 	m, err := s.service()
 	if err != nil {
@@ -659,9 +660,8 @@ func (s *setup) installServer(ctx context.Context) error {
 	return nil
 }
 
-// freeServePort turns off, on the tailnet, a Tailscale Serve :8443 that
-// still points at serve.sock, which would keep the tailnet from the
-// server's own listener, and says what became of it.
+// freeServePort turns off any legacy Serve :8443 rule on the tailnet (see
+// service.RemoveOldServe) and reports the outcome.
 func (s *setup) freeServePort(ctx context.Context, m *service.Manager) error {
 	if !s.onTailnet(ctx) {
 		s.ui.Already(s.offTailnet() + ", so Tailscale Serve's :" + service.ServePort + " is left for a later run of setup")
