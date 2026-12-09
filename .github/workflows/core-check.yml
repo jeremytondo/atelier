@@ -15,7 +15,6 @@ on:
       - mise.toml
       - mac/Sources/AtelierKit/Provider/provider-register.json
       - mac/Tests/Fixtures/**
-      - docs/conventions.md
       - docs/operations.md
       - docs/surface.md
       - .github/workflows/core-check.yml
@@ -30,7 +29,6 @@ on:
       - mise.toml
       - mac/Sources/AtelierKit/Provider/provider-register.json
       - mac/Tests/Fixtures/**
-      - docs/conventions.md
       - docs/operations.md
       - docs/surface.md
       - .github/workflows/core-check.yml

@@ -56,7 +56,7 @@ MAC · CONTROL CENTER (desktop)                    FLEET PEERS (Linux workstatio
 
 ## 2. API & agent-first CLI contract
 
-One Go method registry drives validation, JSON schemas, CLI introspection, and `/llms.txt`. See [surface.md](surface.md) for the generated map of every current CLI command and RPC method, and [conventions.md](conventions.md) for the rules for adding new ones.
+One Go method registry drives validation, JSON schemas, CLI introspection, and `/llms.txt`. See [surface.md](surface.md) for the generated map of every current CLI command and RPC method.
 
 ### Transport & trust
 
@@ -95,6 +95,7 @@ On macOS, whose network stack accepts traffic for any of the machine's addresses
 * `atelier api list|describe|call` (inline JSON, `@file`, or `-` for stdin).
 * `--json`, NDJSON streams, `op wait --for`, and `whoami`.
 * `--timeout 10s` plus a self-updating `atelier skill`.
+* **API-first, thin CLI:** every server-backed capability starts as an RPC method reachable through `atelier api call`. Add a dedicated CLI subcommand only when it's run frequently by hand, needs streaming/waiting ergonomics (`-f`, `wait`), or must work locally without a running server.
 
 ### Namespaces & rollout
 

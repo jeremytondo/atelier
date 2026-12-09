@@ -10,7 +10,7 @@ This repository holds Atelier's parts. Each part has its own release workflow.
 | Atelier OS | [`os/`](os/README.md) | The image-based Linux system for workstations and VMs, built on Fedora bootc |
 | Atelier for Mac | [`mac/`](mac/README.md) | `Atelier.app`, the native keyboard-driven workspace for macOS, which offers the Mac's native actions to the rest of Atelier as `mac.*` |
 
-To set up a new Mac, see [Setting up a Mac](#setting-up-a-mac). The architecture Atelier is growing into is described in [docs/architecture.md](docs/architecture.md), the current API and CLI surface is generated in [docs/surface.md](docs/surface.md), and the API/CLI design rules live in [docs/conventions.md](docs/conventions.md).
+To set up a new Mac, see [Setting up a Mac](#setting-up-a-mac). The architecture Atelier is growing into is described in [docs/architecture.md](docs/architecture.md), and the generated map of the current API and CLI is in [docs/surface.md](docs/surface.md).
 
 Dotfiles stay in their own private repository, since they're personal settings rather than part of Atelier.
 

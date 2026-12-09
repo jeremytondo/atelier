@@ -1,7 +1,7 @@
 # Atelier API & CLI Surface
 
 > Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.
-> Do not edit by hand — run `mise run core:surface` to update. See [conventions.md](conventions.md) for design rules.
+> Do not edit by hand — run `mise run core:surface` to update.
 
 API revision: `1` (min supported: `1`) · Namespaces: `13` · Methods: `39`
 

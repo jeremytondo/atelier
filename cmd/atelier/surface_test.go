@@ -206,7 +206,7 @@ func renderSurface(t *testing.T) string {
 	var b strings.Builder
 	b.WriteString("# Atelier API & CLI Surface\n\n")
 	b.WriteString("> Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.\n")
-	b.WriteString("> Do not edit by hand — run `mise run core:surface` to update. See [conventions.md](conventions.md) for design rules.\n\n")
+	b.WriteString("> Do not edit by hand — run `mise run core:surface` to update.\n\n")
 	fmt.Fprintf(&b, "API revision: `%d` (min supported: `%d`) · Namespaces: `%d` · Methods: `%d`\n\n",
 		server.APIRevision, server.APIMinRevision, len(namespaces), len(catalog.Methods))
 
