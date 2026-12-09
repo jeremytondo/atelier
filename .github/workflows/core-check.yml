@@ -16,6 +16,7 @@ on:
       - mac/Sources/AtelierKit/Provider/provider-register.json
       - mac/Tests/Fixtures/**
       - docs/operations.md
+      - docs/surface.md
       - .github/workflows/core-check.yml
   push:
     branches: [main]
@@ -29,6 +30,7 @@ on:
       - mac/Sources/AtelierKit/Provider/provider-register.json
       - mac/Tests/Fixtures/**
       - docs/operations.md
+      - docs/surface.md
       - .github/workflows/core-check.yml
 
 permissions:
