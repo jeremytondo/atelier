@@ -66,7 +66,9 @@ extension Atelier {
     let login = login.status()
     let server = serverAgent.status()
     return AppReport(
-      version: Build.version, build: Build.number, path: runner.mac.appPath,
+      version: Build.version, build: Build.number,
+      core: Build.core.isEmpty ? nil : Build.core,
+      path: runner.mac.appPath,
       hasAccessibility: permissions.hasAccessibility,
       login: AppReport.Login(
         status: login.kind.rawValue, needsAttention: login.needsAttention,

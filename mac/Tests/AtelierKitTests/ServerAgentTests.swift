@@ -9,7 +9,7 @@ import Testing
 /// loaded when the app opens, never beside the agent an earlier install
 /// wrote, and reloaded once when it is another build.
 @Suite struct ServerAgentTests {
-  private let core = "v0.3.0-dev.42"
+  private let core = "v0.4.2-dev.8+afc9184"
 
   /// An installed app that carries the agent, which macOS has as `status`.
   private func installedMac(_ status: LoginItemStatus = .notRegistered, loaded: Bool = false)
@@ -104,10 +104,16 @@ import Testing
     let mac = installedMac(.enabled, loaded: true)
     let agent = ServerAgent(mac: mac, core: core)
     #expect(await agent.connected(version: core) == false)
-    // A stable release of the same version is another build.
-    #expect(await agent.connected(version: "v0.3.0") == true)
-    #expect(await agent.connected(version: "v0.0.1-dev.1") == false)
+    // A stable release is another build than a dev core.
+    #expect(await agent.connected(version: "v0.4.1") == true)
+    #expect(await agent.connected(version: "v0.4.2-dev.7+1234567") == false)
     #expect(mac.requests == ["reload server agent"])
+    // And a stable bundled core reloads when a dev server is running.
+    let stableMac = installedMac(.enabled, loaded: true)
+    let stableAgent = ServerAgent(mac: stableMac, core: "v0.4.1")
+    #expect(await stableAgent.connected(version: "v0.4.1") == false)
+    #expect(await stableAgent.connected(version: core) == true)
+    #expect(stableMac.requests == ["reload server agent"])
   }
 
   @Test func theReportCarriesTheServerAgent() async throws {

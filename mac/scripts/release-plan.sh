@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Decide what a Mac release is called, printing version, build, channel, and
-# tag as name=value lines. Stable versions come from the mac/vX.Y.Z tags; a dev
-# build is the next patch version, told apart from the last dev build by its
-# build, which is the UTC time and so always advances.
+# Decide what a Mac release is called, printing version, build, channel, tag,
+# and core_version as name=value lines. Stable Mac versions come from mac/vX.Y.Z
+# tags; a dev build is the next patch version. The build number is the monotonic
+# commit count of HEAD (`git rev-list --count HEAD`, never --first-parent), so
+# full git history is required.
 #
-# Releases start at 0.3.0 so Homebrew sees an upgrade over the last release
-# from the earlier repository (jeremytondo/atelier-next v0.0.2) and the bundled
-# `atelier` aligns ahead of core/v0.2.1.
+# Releases start at 0.3.0 so Homebrew sees an upgrade over earlier Mac releases.
+# The bundled Atelier Core version is resolved independently on the core/v* tag
+# line by mac/scripts/core-version.sh.
 #
 # usage: mac/scripts/release-plan.sh dev|patch|minor|major
 set -euo pipefail
@@ -16,13 +17,18 @@ die() {
 }
 [[ $# -eq 1 ]] || die 'usage: mac/scripts/release-plan.sh dev|patch|minor|major'
 bump=$1
-mac=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+mac=$(cd "$scripts/.." && pwd -P)
+repo=$(cd "$mac/.." && pwd -P)
 # First version cut from this repository before any mac/v* tag exists.
 initial=0.3.0
 
+[[ $(git -C "$repo" rev-parse --is-shallow-repository) == false ]] ||
+  die 'fetch full history before planning a release'
+
 # A lookup that fails must stop the plan, which would otherwise start again
 # from the initial version; finding no stable tag is not a failure.
-tags=$(git -C "$mac" tag --list 'mac/v*') || die 'could not list the tags'
+tags=$(git -C "$repo" tag --list 'mac/v*') || die 'could not list the tags'
 latest=$(grep -E '^mac/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' <<<"$tags" | sort -V | tail -n 1 || true)
 latest=${latest#mac/v}
 if [[ -z $latest ]]; then
@@ -48,4 +54,8 @@ else
   # publisher refuses a stable release that exists already.
   channel=stable tag="mac/v$version"
 fi
-printf 'version=%s\nbuild=%s\nchannel=%s\ntag=%s\n' "$version" "$(date -u +%Y%m%d%H%M%S)" "$channel" "$tag"
+build=$(git -C "$repo" rev-list --count HEAD) || die 'could not count commits on HEAD'
+[[ $build =~ ^[1-9][0-9]*$ ]] || die "unexpected commit count: $build"
+core_version=$("$scripts/core-version.sh" "$channel")
+printf 'version=%s\nbuild=%s\nchannel=%s\ntag=%s\ncore_version=%s\n' \
+  "$version" "$build" "$channel" "$tag" "$core_version"

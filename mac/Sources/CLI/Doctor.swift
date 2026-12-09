@@ -293,6 +293,9 @@ struct Diagnosis: Equatable {
   /// True when `installedAgent` is not one `atelier server install` wrote,
   /// which install leaves alone.
   var installedAgentIsForeign = false
+  /// The bundled Atelier Core version this build carries, as `Build.core`
+  /// names it; empty for a build that carries none.
+  var core: String = Build.core
 
   /// Where this command really is. Not its first argument, which is only the
   /// name it was run by when the shell found it on the PATH.
@@ -383,7 +386,7 @@ struct Diagnosis: Equatable {
             : "\(installedAgent), from an earlier atelier server install, keeps Atelier from running the Atelier server. Run atelier server install, which removes it, then atelier-mac restart."
         )
       }
-      problems += server.problems()
+      problems += server.problems(core: core)
     }
     return problems
   }
@@ -415,9 +418,10 @@ struct Diagnosis: Equatable {
         ("Server agent", unavailable), ("Configuration", unavailable),
       ]
     }
+    rows.append(("Bundled core", core.isEmpty ? "none in this build" : core))
     switch (installed, server) {
     case (_?, let server?):
-      rows += [("Server", server.serverText()), ("Tailnet", server.tailnetText)]
+      rows += [("Server", server.serverText(core: core)), ("Tailnet", server.tailnetText)]
     case (nil, _):
       rows += [("Server", "not checked; no installed app"), ("Tailnet", "not checked")]
     case (_?, nil):
@@ -441,6 +445,8 @@ struct Diagnosis: Equatable {
         var path: String
       }
       var command: Command
+      /// The bundled Atelier Core version this build carries, when present.
+      var bundledCore: String?
       var installed: InstalledApp?
       /// running, notRunning, or unreachable.
       var app: String
@@ -459,6 +465,7 @@ struct Diagnosis: Equatable {
     return encoded(
       Payload(
         command: Payload.Command(version: Build.version, build: Build.number, path: commandPath),
+        bundledCore: core.isEmpty ? nil : core,
         installed: installed, app: state, running: report, server: server, problems: problems))
   }
 }
@@ -468,12 +475,12 @@ struct Doctor: ParsableCommand {
     abstract:
       "Check the installation: builds, permission, open at login, the server, and configuration.",
     discussion: """
-      Reports the build of this command, of the installed app, and of the running app, and \
-      what the running app says of its Accessibility permission, open-at-login state, the \
-      Atelier server's agent, and configuration problems. When the app is not running those \
-      are reported as not checked. It also asks the installed app's own atelier about the \
-      Atelier server: whether it answers, whether it is the build this app carries, and \
-      whether it listens on the tailnet. \
+      Reports the build of this command, of the installed app, and of the running app, the \
+      bundled Atelier Core version, and what the running app says of its Accessibility \
+      permission, open-at-login state, the Atelier server's agent, and configuration problems. \
+      When the app is not running those are reported as not checked. It also asks the installed \
+      app's own atelier about the Atelier server: whether it answers, whether it matches the \
+      bundled Atelier Core version, and whether it listens on the tailnet. \
       Doctor only looks. It does not repair, launch, or change anything. It exits with 1 when \
       something is wrong.
       """)

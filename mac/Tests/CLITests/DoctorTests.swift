@@ -11,11 +11,11 @@ import Testing
     path: "/Applications/Atelier.app", version: Build.version, build: Build.number)
 
   private func report(
-    build: String = Build.number, hasAccessibility: Bool = true, login: String = "enabled",
-    needsAttention: Bool = false, problems: [AppReport.Problem] = []
+    build: String = Build.number, core: String? = nil, hasAccessibility: Bool = true,
+    login: String = "enabled", needsAttention: Bool = false, problems: [AppReport.Problem] = []
   ) -> AppReport {
     AppReport(
-      version: Build.version, build: build, path: "/Applications/Atelier.app",
+      version: Build.version, build: build, core: core, path: "/Applications/Atelier.app",
       hasAccessibility: hasAccessibility,
       login: AppReport.Login(
         status: login, needsAttention: needsAttention, summary: "Login summary.",
@@ -174,7 +174,7 @@ import Testing
 
   // MARK: - The server
 
-  private let core = "v0.3.0-dev.42"
+  private let core = "v0.4.2-dev.8+afc9184"
 
   /// `atelier server status --json` for the server the app's agent runs.
   private func service(
@@ -190,7 +190,7 @@ import Testing
     return #"{\#(fields), "server_socket": \#(socket), "tailnet": \#(tailnet)}"#
   }
 
-  private func status(_ version: String = "v0.3.0-dev.42") -> String {
+  private func status(_ version: String = "v0.4.2-dev.8+afc9184") -> String {
     #"{"atelier_version": "\#(version)", "pid": 4242, "api_revision": 3}"#
   }
 
@@ -216,22 +216,80 @@ import Testing
         ["server", "status", "--json"], ["status", "--json", "--timeout", "5s", "-H", "local"],
       ])
     #expect(check.problems(core: core).isEmpty)
-    #expect(check.serverText(core: core) == "v0.3.0-dev.42")
+    #expect(check.serverText(core: core) == "v0.4.2-dev.8+afc9184")
     #expect(check.tailnetText == "listening at 100.64.0.2:8443")
+    let (stable, _) = checked(service: service(), status: status("v0.4.1"))
+    #expect(stable.problems(core: "v0.4.1").isEmpty)
+    #expect(stable.serverText(core: "v0.4.1") == "v0.4.1")
     // A build that does not know what it carries does not compare.
     #expect(checked(service: service(), status: status("v0.2.1")).0.problems(core: "").isEmpty)
   }
 
   @Test func aServerOfAnotherBuildIsAProblem() {
-    // A stable server of the same version is another build too.
-    for version in ["v0.2.1", "v0.3.0"] {
-      let (check, _) = checked(service: service(), status: status(version))
-      let problems = check.problems(core: core)
-      #expect(problems.count == 1)
-      #expect(problems.first?.hasPrefix("The running Atelier server is \(version),") == true)
-      #expect(problems.first?.contains("atelier-mac restart") == true)
-      #expect(check.serverText(core: core).hasSuffix("not this build's v0.3.0-dev.42"))
+    // Both stable (vX.Y.Z) and dev (vX.Y.Z-dev.<count>+<sha>) bundled cores
+    // reject a running server carrying any other version.
+    let mismatches: [(bundled: String, running: [String])] = [
+      ("v0.4.1", ["v0.4.0", "v0.4.2-dev.8+afc9184"]),
+      (core, ["v0.4.1", "v0.4.2-dev.7+1234567", "v0.4.2-dev.8+deadbee"]),
+    ]
+    for (bundled, versions) in mismatches {
+      for version in versions {
+        let (check, _) = checked(service: service(), status: status(version))
+        let problems = check.problems(core: bundled)
+        #expect(problems.count == 1)
+        #expect(problems.first?.hasPrefix("The running Atelier server is \(version),") == true)
+        #expect(problems.first?.contains(bundled) == true)
+        #expect(problems.first?.contains("atelier-mac restart") == true)
+        #expect(check.serverText(core: bundled).hasSuffix("not this build's \(bundled)"))
+      }
     }
+  }
+
+  @Test func diagnosisReportsAppBuildAndBundledCoreSeparately() {
+    let (stableCheck, _) = checked(service: service(), status: status("v0.4.1"))
+    let stable = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching,
+      app: .running(report(core: "v0.4.1")), server: stableCheck, core: "v0.4.1")
+    #expect(stable.problems.isEmpty)
+    #expect(stable.text.contains("Command        \(Build.description)"))
+    #expect(stable.text.contains("Bundled core   v0.4.1"))
+    #expect(stable.text.contains("Server         v0.4.1"))
+    #expect(stable.json.contains("\"bundledCore\" : \"v0.4.1\""))
+    #expect(stable.json.contains("\"core\" : \"v0.4.1\""))
+
+    let (devMismatchCheck, _) = checked(service: service(), status: status("v0.4.1"))
+    let devMismatch = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching,
+      app: .running(report(core: core)), server: devMismatchCheck, core: core)
+    #expect(devMismatch.problems.count == 1)
+    #expect(devMismatch.problems[0].contains("v0.4.1"))
+    #expect(devMismatch.problems[0].contains(core))
+    #expect(devMismatch.text.contains("Bundled core   \(core)"))
+    #expect(devMismatch.text.contains("Server         v0.4.1, not this build's \(core)"))
+    #expect(devMismatch.json.contains("\"bundledCore\" : \"\(core)\""))
+
+    let unpackaged = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching,
+      app: .running(report()), core: "")
+    #expect(unpackaged.text.contains("Bundled core   none in this build"))
+    #expect(!unpackaged.json.contains("\"bundledCore\" :"))
+  }
+
+  @Test func appReportWithoutCoreDecodesFromOlderApp() throws {
+    let legacy = """
+      {
+        "version": "0.3.0",
+        "build": "100",
+        "path": "/Applications/Atelier.app",
+        "hasAccessibility": true,
+        "login": { "status": "enabled", "needsAttention": false, "summary": "Enabled." },
+        "configurationProblems": []
+      }
+      """
+    let decoded = try JSONDecoder().decode(AppReport.self, from: Data(legacy.utf8))
+    #expect(decoded.version == "0.3.0")
+    #expect(decoded.build == "100")
+    #expect(decoded.core == nil)
   }
 
   @Test func aServerThatIsNotAnsweringIsAProblemAndIsNotAskedMore() {

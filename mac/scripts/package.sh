@@ -2,21 +2,31 @@
 # Build the Atelier.app that ships: a Release build with the `atelier-mac` and
 # Go `atelier` commands inside it, and the LaunchAgent that runs that `atelier`
 # as the Mac's server, signed with Developer ID, notarized, stapled, and zipped
-# into mac/dist/. App, both commands, and dist/release.json must name the same
-# build, or nothing is produced. Publishing is another step; this uploads
-# nothing.
+# into mac/dist/.
+#
+# The Mac app, `atelier-mac`, and dist/release.json carry the Mac version and
+# monotonic commit-count build on the mac/v* line. The bundled `atelier` binary
+# carries its own version on the core/v* line, recorded separately in Build.core
+# and dist/release.json:
+#   - stable: fetches and SHA-256 verifies the newest released core/vX.Y.Z
+#     darwin/arm64 binary from GitHub Releases (failing loudly if incomplete).
+#   - dev: builds `./cmd/atelier` from HEAD stamped with core-version.sh dev.
+#
+# Publishing is another step; this uploads nothing.
 #
 # usage: mac/scripts/package.sh dev|stable VERSION BUILD [--skip-notarization]
-#   CHANNEL  dev or stable (stamps the bundled `atelier` version accordingly)
-#   VERSION  such as 0.3.0
-#   BUILD    digits only; a dev release advances it every time
+#   CHANNEL  dev or stable (selects how the bundled `atelier` is obtained)
+#   VERSION  Mac app version, such as 0.3.0
+#   BUILD    digits only (monotonic commit count of HEAD)
 #
 # Notarization reads ATELIER_APP_STORE_CONNECT_KEY_PATH, _KEY_ID, and
 # _ISSUER_ID, which mac/scripts/with-signing.sh provides on a runner. An archive
 # made with --skip-notarization is for looking at locally and must never be
 # published; release.json says which kind it is.
 set -euo pipefail
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+root=$(cd "$scripts/.." && pwd -P)
+repo=$(cd "$root/.." && pwd -P)
 die() {
   echo "package.sh: $*" >&2
   exit 1
@@ -32,11 +42,16 @@ notarize=true
 [[ $# -eq 4 ]] && notarize=false
 [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "VERSION must be like 0.3.0, not $version"
 [[ $build =~ ^[0-9]+$ ]] || die "BUILD must be digits, not $build"
-case $channel in
-  dev) core_version="v$version-dev.$build" ;;
-  stable) core_version="v$version" ;;
-  *) die "expected dev or stable, not $channel" ;;
-esac
+[[ $channel == dev || $channel == stable ]] || die "expected dev or stable, not $channel"
+
+core_version=$("$scripts/core-version.sh" "$channel")
+if [[ $channel == stable ]]; then
+  [[ $core_version =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+    die "unexpected stable core version: $core_version"
+else
+  [[ $core_version =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-dev\.[1-9][0-9]*\+[0-9a-f]{7,40})?$ ]] ||
+    die "unexpected dev core version: $core_version"
+fi
 
 identity=${ATELIER_SIGN_IDENTITY:-$(security find-identity -v -p codesigning |
   sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)}
@@ -52,19 +67,26 @@ stage="$dist/stage"
 rm -rf "$dist"
 mkdir -p "$stage"
 
-# Build the Go binary before mutating Build.swift so Go's VCS metadata records
-# a clean tree.
-repo=$(cd "$root/.." && pwd -P)
+# Obtain the bundled Go binary before mutating Build.swift so Go's VCS metadata
+# on dev builds records a clean tree, and verify its reported version before
+# building, signing, or notarizing.
 go_built="$stage/atelier"
-(
-  cd "$repo"
-  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath \
-    -ldflags "-s -w -X github.com/jeremytondo/atelier/internal/version.Version=$core_version" \
-    -o "$go_built" ./cmd/atelier
-)
+if [[ $channel == stable ]]; then
+  "$scripts/fetch-core.sh" "$core_version" "$go_built"
+else
+  (
+    cd "$repo"
+    CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath \
+      -ldflags "-s -w -X github.com/jeremytondo/atelier/internal/version.Version=$core_version" \
+      -o "$go_built" ./cmd/atelier
+  )
+fi
+core_name=$("$go_built" version | awk '/^Atelier Core / {print $3}')
+[[ $core_name == "$core_version" ]] || die "the bundled atelier names itself $core_name, not $core_version"
 
-# The build's name is compiled into the app and the command from this file.
-# It is put back afterwards, so packaging leaves the checkout as it was.
+# The build's name and bundled core version are compiled into the app and the
+# command from this file. It is put back afterwards, so packaging leaves the
+# checkout as it was.
 identity_file="$root/Sources/Client/Build.swift"
 saved=$(mktemp "${TMPDIR:-/tmp}/atelier-build-swift.XXXXXX")
 cp "$identity_file" "$saved"
@@ -75,9 +97,9 @@ sed -i '' -E \
   -e "s/(static let version = )\"[^\"]*\"/\1\"$version\"/" \
   -e "s/(static let number = )\"[^\"]*\"/\1\"$build\"/" \
   -e "s/(static let core = )\"[^\"]*\"/\1\"$core_version\"/" "$identity_file"
-grep -q "static let version = \"$version\"" "$identity_file" || die 'could not write the version into Build.swift'
-grep -q "static let number = \"$build\"" "$identity_file" || die 'could not write the build into Build.swift'
-grep -q "static let core = \"$core_version\"" "$identity_file" || die 'could not write the core version into Build.swift'
+grep -Fq "static let version = \"$version\"" "$identity_file" || die 'could not write the version into Build.swift'
+grep -Fq "static let number = \"$build\"" "$identity_file" || die 'could not write the build into Build.swift'
+grep -Fq "static let core = \"$core_version\"" "$identity_file" || die 'could not write the core version into Build.swift'
 
 # Signed below, once the commands are inside, so the build itself signs ad hoc.
 # SwiftPM's resource bundle targets, such as AtelierKit's, refuse a named
@@ -103,8 +125,9 @@ mkdir -p "$(dirname "$agent")"
 ditto "$root/App/LaunchAgents/dev.atelier.server.plist" "$agent"
 plutil -lint -s "$agent" || die 'the server LaunchAgent is not a valid plist'
 
-# Inside out: the bundled commands and AtelierKit's resource bundle first, then
-# the app that contains them.
+# Inside out: the bundled commands (re-signing the bundled atelier with our
+# Developer ID identity) and AtelierKit's resource bundle first, then the app
+# that contains them.
 codesign --force --options runtime --timestamp --identifier com.elevenideas.Atelier.cli \
   --sign "$identity" "$app/Contents/Helpers/atelier-mac"
 codesign --force --options runtime --timestamp --identifier com.elevenideas.Atelier.core \
@@ -115,7 +138,8 @@ done < <(find "$app/Contents/Resources" -maxdepth 1 -name '*.bundle' -print0)
 codesign --force --options runtime --timestamp --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 
-# One build, named the same across the app, atelier-mac, and bundled atelier.
+# Confirm the signed app, atelier-mac, and bundled atelier report their expected
+# Mac build and Atelier Core versions before notarizing.
 plist="$app/Contents/Info.plist"
 app_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist") ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist"))"
 command_name=$("$app/Contents/Helpers/atelier-mac" --version)
@@ -153,6 +177,7 @@ cat >"$dist/release.json" <<JSON
 {
   "version": "$version",
   "build": "$build",
+  "core": "$core_version",
   "asset": "$asset",
   "sha256": "$sha256",
   "notarized": $notarize

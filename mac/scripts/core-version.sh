@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Resolve the bundled Atelier Core version for a Mac build, on the core/v*
+# tag line rather than mac/v*. A full local history is required so commit
+# counts and tags are accurate.
+#
+#   stable  highest final SemVer core/vX.Y.Z tag, printed as vX.Y.Z
+#   dev     exact vX.Y.Z when HEAD carries the highest merged core/vX.Y.Z tag;
+#           otherwise v<next-patch>-dev.<count>+<sha> after that tag (or
+#           v0.1.0-dev.<count>+<sha> before any core/v* tag exists)
+#
+# usage: mac/scripts/core-version.sh dev|stable
+set -euo pipefail
+die() {
+  echo "core-version.sh: $*" >&2
+  exit 1
+}
+[[ $# -eq 1 ]] || die 'usage: mac/scripts/core-version.sh dev|stable'
+channel=$1
+mac=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+repo=$(cd "$mac/.." && pwd -P)
+
+[[ $(git -C "$repo" rev-parse --is-shallow-repository) == false ]] ||
+  die 'fetch full history before resolving the core version'
+
+semver='^core/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+
+case $channel in
+  stable)
+    tags=$(git -C "$repo" tag --list 'core/v*') || die 'could not list the core tags'
+    latest=$(grep -E "$semver" <<<"$tags" | sort -V | tail -n 1 || true)
+    [[ -n $latest ]] || die 'no core/vX.Y.Z tag found; cut a core release first'
+    printf '%s\n' "${latest#core/}"
+    ;;
+  dev)
+    tags=$(git -C "$repo" tag --merged HEAD --list 'core/v*') || die 'could not list the core tags'
+    latest=$(grep -E "$semver" <<<"$tags" | sort -V | tail -n 1 || true)
+    if [[ -n $latest ]]; then
+      ahead=$(git -C "$repo" rev-list --count "${latest}..HEAD") || die "could not count commits since $latest"
+      if [[ $ahead -eq 0 ]]; then
+        printf '%s\n' "${latest#core/}"
+        exit 0
+      fi
+      IFS=. read -r major minor patch <<<"${latest#core/v}"
+      next="$major.$minor.$((patch + 1))"
+    else
+      ahead=$(git -C "$repo" rev-list --count HEAD) || die 'could not count commits on HEAD'
+      next=0.1.0
+    fi
+    sha=$(git -C "$repo" rev-parse --short=7 HEAD) || die 'could not read HEAD revision'
+    printf 'v%s-dev.%s+%s\n' "$next" "$ahead" "$sha"
+    ;;
+  *)
+    die "expected dev or stable, not $channel"
+    ;;
+esac

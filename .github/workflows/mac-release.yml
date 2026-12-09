@@ -84,7 +84,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # The next stable version is worked out from the mac/ tags.
+          # Full history is required for commit-count builds and mac/v* and core/v* tags.
           fetch-depth: 0
           persist-credentials: false
       - name: Verify HEAD is still main
@@ -110,6 +110,7 @@ jobs:
         run: scripts/release-plan.sh "$BUMP" | tee -a "$GITHUB_OUTPUT"
       - name: Build, sign, and notarize
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CHANNEL: ${{ steps.plan.outputs.channel }}
           VERSION: ${{ steps.plan.outputs.version }}
           BUILD: ${{ steps.plan.outputs.build }}

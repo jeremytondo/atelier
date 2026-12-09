@@ -49,6 +49,9 @@ public struct AppReport: Codable, Equatable, Sendable {
 
   public var version: String
   public var build: String
+  /// The bundled Atelier Core version compiled into the running app, or nil
+  /// from a build that carries none or predates this field.
+  public var core: String?
   /// Where the running app is on disk.
   public var path: String
   public var hasAccessibility: Bool
@@ -60,11 +63,13 @@ public struct AppReport: Codable, Equatable, Sendable {
   public var configurationProblems: [Problem]
 
   public init(
-    version: String, build: String, path: String, hasAccessibility: Bool, login: Login,
-    server: ServerAgent? = nil, configurationFile: String?, configurationProblems: [Problem]
+    version: String, build: String, core: String? = nil, path: String, hasAccessibility: Bool,
+    login: Login, server: ServerAgent? = nil, configurationFile: String?,
+    configurationProblems: [Problem]
   ) {
     self.version = version
     self.build = build
+    self.core = core
     self.path = path
     self.hasAccessibility = hasAccessibility
     self.login = login
