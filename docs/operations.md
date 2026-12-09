@@ -19,8 +19,8 @@ A machine's role says how its owner uses it. Each role is a [mise module](https:
 
 | Role | Machines | The module installs | Setup wires |
 | -- | -- | -- | -- |
-| `desktop` | Every Mac | `Atelier.app` and `Rex.app` with mise's `brew-cask:`, without Homebrew. The app's `atelier` is linked into `/opt/homebrew/bin` | Removes setup's own copy of the core; wires the server `Atelier.app` runs, turning off an old Tailscale Serve `:8443` |
-| `workstation` | Every Linux machine: every Atelier OS machine | The core (`github:jeremytondo/atelier`) and Rex (`http:rex`) with mise; T3 Code and its service | The Atelier service, turning off an old Tailscale Serve `:8443`; Rex's service and `:7297` (see [Rex and T3 Code alongside Atelier](#rex-and-t3-code-alongside-atelier)) |
+| `desktop` | Every Mac | `Atelier.app` and `Rex.app` with mise's `brew-cask:`, without Homebrew. The app's `atelier` is linked into `/opt/homebrew/bin` | Removes setup's own copy of the core; wires the server `Atelier.app` runs and removes any legacy Serve `:8443` rule |
+| `workstation` | Every Linux machine: every Atelier OS machine (including VMs; note `whoami` reports a VM's machine kind as `vm`) | The core (`github:jeremytondo/atelier`) and Rex (`http:rex`) with mise; T3 Code and its service | The Atelier service (removing any legacy Serve `:8443` rule); Rex's service and `:7297` (see [Rex and T3 Code alongside Atelier](#rex-and-t3-code-alongside-atelier)) |
 
 Setup writes the role as the top-level `env = ["<role>"]` of `~/.config/mise/miserc.local.toml`, which stays on the machine, before anything else changes it, so a run that stops partway still leaves the machine with its role. It keeps the rest of the file, other modules in that list among them, and stops, changing nothing, if it can't read the list. The platform decides the role: a Mac is a desktop, and a Linux machine a workstation. `--role` only confirms it, and setup refuses a role the machine can't take. A role recorded from before is replaced; what its module installed stays until `mise bootstrap unapply <role>` removes it.
 
@@ -32,7 +32,7 @@ Setup writes the role as the top-level `env = ["<role>"]` of `~/.config/mise/mis
 4. It writes the role.
 5. On Linux, it adds the GitHub account's SSH keys when `~/.ssh/authorized_keys` has none, joins the tailnet on bare metal (`tailscale up --qr --operator=<user>`), makes the owner Tailscale's operator once the machine is on the tailnet, turns on linger, so the user's services run without a login session, and sets zsh as the login shell. A Mac is where SSH sessions start, not where they arrive; its Tailscale app joins the tailnet and lets its user change Serve, with no operator; and its LaunchAgent and zsh need nothing.
 6. It adopts the dotfiles with `mise bootstrap --adopt jeremytondo/dotfiles --take-remote-all`, which installs the shared tools and configs and the role's module, or runs `mise bootstrap` once they're adopted. `--dotfiles OWNER/REPO` adopts another repository, for testing.
-7. It wires what they installed. On a desktop, it removes the bootstrap copy of the core that ran setup, once `/opt/homebrew/bin/atelier` is `Atelier.app`'s (until then it stops and says why), so the app's is the only `atelier` and always the same build as the app and its server; and wires the app's server, as [`atelier server install` does beside the app](#on-a-mac-with-atelierapp), turning off a Tailscale Serve `:8443` that still points at `serve.sock`. Open Atelier once, so it starts the server at every login. On a workstation, it turns off an old Serve `:8443` the same way, then runs the core from mise's `latest` link as the Atelier service, so it follows `mise upgrade` and binds `:8443` as it starts, and runs Rex's server as its service, with `:7297`; a machine without Rex leaves that for a later run.
+7. It wires what they installed. On a desktop, it removes the bootstrap copy of the core that ran setup, once `/opt/homebrew/bin/atelier` is `Atelier.app`'s (until then it stops and says why), so the app's is the only `atelier` and always the same build as the app and its server; and wires the app's server, as [`atelier server install` does beside the app](#on-a-mac-with-atelierapp). Open Atelier once, so it starts the server at every login. On a workstation, it frees `:8443` if a legacy Serve rule remains, then runs the core from mise's `latest` link as the Atelier service (so it follows `mise upgrade` and binds `:8443`), and runs Rex's server as its service with `:7297`; a machine without Rex leaves that for a later run.
 8. It checks the services, as `atelier doctor` does, giving a server it just started up to 3 seconds to answer, and shows what it found.
 9. It records that setup is done, in `~/.local/state/atelier/setup-done`, and starts a zsh login shell.
 
@@ -61,14 +61,10 @@ On a workstation, `atelier setup` does this, and everything in [Prerequisites](#
 
 The service runs the `atelier` binary that ran `install` (the one on `PATH`, such as mise's `latest` link, when that's the same binary), with `server.sock`'s path spelled out, so the server always listens where the CLI looks. On macOS it gets a fixed `PATH` (`~/.local/bin`, mise's shims, `/opt/homebrew/bin`, `/usr/local/bin` and the system's), since launchd's own is too bare, and fixed so that installing again from another shell changes nothing. Run `install` again after moving the binary or changing `ATELIER_SOCKET`; it replaces only a definition it wrote itself.
 
-The server then listens on the tailnet itself, as `server.status` shows in its `tailnet://:8443` listener:
+The server then listens on the tailnet itself (`tailnet://:8443` in `server.status`); see [Transport & trust](architecture.md#transport--trust) for binding, admission, and DNS-rebinding rules.
 
-- It binds `:8443` at each of the machine's Tailscale IPv4 and IPv6 addresses, never at a wildcard. On Linux that keeps it off other networks; macOS accepts a packet for the tailnet address on any interface, so a LAN neighbour can reach the port, and admission refuses it, since `tailscale whois` doesn't know it. It reads them with `tailscale status --json` at start and every 10 seconds after, so it binds once Tailscale comes up, follows a change of address, and lets go when the machine leaves the tailnet. The listener's `addresses` say where it's bound, its `problem` why it isn't, as when Tailscale is down or something else holds the port, and its `warning` why it can't read the addresses while it stays bound; none of them stops the server.
-- A host firewall must let peers reach `:8443` on `tailscale0`. Atelier OS does; on another Linux with firewalld or ufw, allow it once, such as `sudo firewall-cmd --permanent --zone=trusted --add-interface=tailscale0 && sudo firewall-cmd --reload` or `sudo ufw allow in on tailscale0 to any port 8443 proto tcp`.
-- WireGuard encrypts the traffic, so it's plain HTTP.
-- Each connection's caller is found with `tailscale whois --json <address>`, once per connection, and admitted only when it's another machine of the tailnet user who owns this one. This machine itself, tagged machines, machines shared in from another tailnet and other users' machines are `refused` (5); a local process that dials the machine's own tailnet name gets a refusal that points it at `server.sock`. Requests naming another host, or carrying a browser's `Origin` or `Sec-Fetch-Site`, are refused, against DNS rebinding; no other header is trusted. When Tailscale can't say who's calling, the call is `unavailable` (7).
-
-The old Serve step is the only one that touches Tailscale's config, and it never touches `:443` (T3 Code) or `:7297` (Rex). `--no-serve` skips it, leaving Tailscale Serve alone.
+- **Host firewall:** peers must be able to reach TCP `:8443` on `tailscale0`. Atelier OS allows this by default; on another Linux with firewalld or ufw, allow it once: `sudo firewall-cmd --permanent --zone=trusted --add-interface=tailscale0 && sudo firewall-cmd --reload` or `sudo ufw allow in on tailscale0 to any port 8443 proto tcp`.
+- **Legacy Serve cleanup:** `install` never touches `:443` (T3 Code) or `:7297` (Rex), and only turns off a legacy `:8443` Serve rule pointing at `serve.sock`; `--no-serve` skips that step.
 
 ### On a Mac with Atelier.app
 
@@ -109,7 +105,7 @@ The app's agent and the one `install` writes have the same label, `dev.atelier.s
 | `atelier doctor [--json]` | Checks the machine as a whole, and changes nothing: that the first `atelier` on `PATH` is the role's (`Atelier.app`'s on a desktop, mise's on a workstation) and the only copy; the service, `server.sock`, that the server listens on the tailnet, and that no Tailscale Serve rule takes `:8443`; Rex, on a workstation with its service and `:7297`; T3 Code on a workstation; and on a workstation, Tailscale's operator. Off the tailnet, Tailscale's checks don't apply. Exits 1 when something needs fixing; `atelier setup` fixes most of it. See [Rex and T3 Code alongside Atelier](#rex-and-t3-code-alongside-atelier). |
 | `atelier server run [--log]` | Runs the server in the foreground, as the service does. `--log` appends everything it writes, a crash included, to `~/Library/Logs/Atelier/server.log`, or says why it can't and keeps to stderr. |
 
-These commands manage the machine they run on, so `-H` doesn't apply. `start`, `stop`, `logs` and `uninstall` don't need the socket path, so they work even without `$XDG_RUNTIME_DIR`. Errors follow the CLI's exit codes: `refused` (5) for a Tailscale permission problem or a definition atelier didn't write, `not_found` (3) when the service isn't installed, and `unavailable` (7) when systemd, launchd or Tailscale can't be reached.
+These commands manage the machine they run on (see [docs/surface.md](surface.md) for `-H` scope). `start`, `stop`, `logs` and `uninstall` don't need the socket path, so they work even without `$XDG_RUNTIME_DIR`. Errors follow the CLI's exit codes: `refused` (5) for a Tailscale permission problem or a definition atelier didn't write, `not_found` (3) when the service isn't installed, and `unavailable` (7) when systemd, launchd or Tailscale can't be reached.
 
 ## OS updates over the API
 
@@ -129,13 +125,11 @@ Once an `os.*` op has started running bootc it can't be canceled: `op.cancel` fa
 
 ## Tools, services, Rex and T3 Code over the API
 
-The server serves `mise.*`, `service.*`, `rex.*` and `t3.*`. Each method's params, results, errors and examples are in the live catalog: run `atelier api describe <method>`, such as `atelier api describe service.restart`. This section covers only what an operator sets up, and how the server runs them.
-
-**State is read on demand.** Of all the topics, only `op.*` (`op.event`, `op.log`), `fleet.*` and `provider.*` events are published today. mise's, the services', Rex's and T3 Code's state isn't pushed: read it when you need it, with the method itself, `-H <peer>`, or `fleet.call`. The fleet follows its peers' `mise.*`, `service.*`, `rex.*` and `t3.*` topics too, so events added there later reach it without a change.
+The server serves `mise.*`, `service.*`, `rex.*` and `t3.*`. Each method's exact behavior, params, limits, errors and examples live in the method registry: run `atelier api describe <method>` or check [surface.md](surface.md). State for these namespaces is read on demand (not pushed as events; see `atelier skill show` for published event topics). This section covers operator setup and host requirements.
 
 ### mise (`mise.*`)
 
-The `mise` capability is live while the server finds mise in `~/.local/bin`, where its installer puts it, or else on the server's `PATH` (a systemd user service's `PATH` usually lacks `~/.local/bin`). It looks again every 30 seconds, and at once after a call finds mise gone. mise runs with no input, `--cd` the user's home directory (omitted without an absolute one, when only `PATH` is searched), so it reads the global config, and `mise.upgrade` adds `--yes`. `mise.status` reads within 15 seconds, and identical calls meanwhile share one read. `mise.upgrade` runs as an op, one at a time, and only for tools that are outdated, so it never installs a tool no config requests. A mise failure is `unavailable` (7), with mise's message.
+The `mise` capability is live when the server finds `mise` in `~/.local/bin` or on its `PATH` (a systemd user service's `PATH` usually omits `~/.local/bin`). It runs in the user's home directory so it reads global config.
 
 ```sh
 atelier api call mise.status
@@ -153,9 +147,7 @@ Only these services can be named; any other name fails with `not_found` (3) and 
 | `rex` | `rex.service`, which `atelier setup` installs on a workstation | none: `Rex.app` runs its own server, which isn't managed, so `rex` is `not_supported` (4) | The journal. |
 | `t3` | `t3code.service` | `com.t3tools.t3code.service` | `$T3CODE_HOME/userdata/logs/boot-service.log` (`~/.t3` unless `$T3CODE_HOME` is absolute); on Linux, the journal until that file exists. |
 
-The methods need the `systemd` capability on Linux (systemd's user manager answers) or `launchd` on macOS (`launchctl` reads the user's `gui` domain), checked every 30 seconds. `systemctl` and `journalctl` run from `/usr/bin` or `/bin`, `launchctl` from `/bin` and `tail` from `/usr/bin` or `/bin`, never from `PATH`. `service.list` reads within 15 seconds.
-
-A restart, once asked, can't be canceled, and the server's shutdown doesn't cut it short. Restarting `atelier` restarts the server itself, so it's refused (`refused`, 5) unless the atelier service's main pid is this server's, and fails with `unavailable` (7), naming them, while other ops run, unless called with `"force": true`; `service.logs` ops don't count. A second later, unless `op.cancel` stops it first, the server asks its service manager to restart it (`systemctl --user --no-block` on Linux) and goes away: reconnect, and check that `server.status`'s `instance_id` changed. At most 2 `service.logs` follows of a service run at once; each ends on `op.cancel`, after an hour, or at shutdown.
+Requires the `systemd` capability on Linux or `launchd` on macOS. System binaries (`systemctl`, `journalctl`, `launchctl`, `tail`) are invoked from standard system paths rather than `PATH`. See `atelier api describe service.restart` and `service.logs` for self-restart and concurrency rules.
 
 ```sh
 atelier service list
@@ -181,7 +173,7 @@ On a workstation, which is a Linux machine, `atelier setup` runs Rex's server as
 
 ### Rex (`rex.*`)
 
-Everything goes through `rex api call`, with `--autostart=false` (Atelier never starts a Rex server) and without `REX_SERVER` (only this machine's Rex), in the user's home directory. rex is found in `~/.local/bin`, then mise's shims (`~/.local/share/mise/shims`), and only then on the server's `PATH`, so an earlier `PATH` directory can't shadow the installed one. The `rex` capability is live while a Rex server answers `server.version`, checked every 15 seconds and at once after a call finds Rex gone; without Rex installed or running it's simply absent, and nothing is logged. Reads finish within 15 seconds. Rex stays the terminal UI: Atelier only reads it, and focuses.
+Calls go through `rex api call --autostart=false` (never starting a Rex server, targeting only this machine's Rex), resolving `rex` from `~/.local/bin`, mise shims, then `PATH`. Rex stays the terminal UI: Atelier only reads and focuses.
 
 ```sh
 atelier api call rex.status
@@ -191,14 +183,18 @@ atelier api call rex.focus '{"session":"session:01a2…","block":"block:01a2…"
 
 ### T3 Code (`t3.*`)
 
-The server reads T3 Code's own server on this machine, through its read-only interfaces only: it never starts, messages, settles or archives anything, and never mints tokens. It finds the server through `$T3CODE_HOME/userdata/server-runtime.json` (`~/.t3` unless `$T3CODE_HOME` is absolute). The `t3` capability is live while that server answers its unauthenticated environment descriptor, checked every 15 seconds and at once after a call finds T3 gone. Reads finish within 15 seconds. Other devices reach T3 Code itself through Tailscale Serve on `:443`, which Atelier leaves alone.
+Atelier reads T3 Code's local server through `$T3CODE_HOME/userdata/server-runtime.json` (`~/.t3` unless `$T3CODE_HOME` is absolute), read-only, leaving T3's Tailscale Serve `:443` untouched.
 
 Projects and threads come from T3's MCP endpoint, which needs a bearer token. Atelier reads one from `t3-token` next to its host_id (`~/.local/state/atelier/t3-token` on Linux, `~/Library/Application Support/Atelier/t3-token` on macOS) on every call. Issue one once per machine, with `--scope orchestration:read`: a token issued without `--scope` gets T3's broad default scopes, including operate and write. Even `orchestration:read` lets its holder read every thread's full transcript, so treat the file like a password, and pick a TTL of 30 to 90 days, issuing a new one when it expires. Write it privately and atomically, so a failed issue never leaves a broken or readable file behind:
 
 ```sh
 (
   umask 077
-  dir=~/.local/state/atelier   # ~/Library/Application\ Support/Atelier on macOS
+  case $(uname) in
+    Darwin) dir="$HOME/Library/Application Support/Atelier" ;;
+    *)      dir="$HOME/.local/state/atelier" ;;
+  esac
+  mkdir -p "$dir"
   tmp=$(mktemp "$dir/t3-token.XXXXXX") &&
   if t3 auth session issue --scope orchestration:read --subject mcp-client --label atelier --ttl 90d --token-only > "$tmp"; then
     chmod 600 "$tmp" && mv "$tmp" "$dir/t3-token"
@@ -217,11 +213,7 @@ atelier api call t3.threads '{"active_only":true}'
 
 ## Fleet
 
-`atelier server run` follows the tailnet's other Atelier servers for `fleet.*` (`--fleet=false` turns it off). Every 30 seconds it reads `tailscale status --json` and follows the online Linux and macOS peers owned by the same tailnet user as this machine, leaving out tagged machines and machines shared in from other tailnets. It keeps one `/ws` connection to each peer's tailnet listener, at `http://<peer>.<tailnet>.ts.net:8443`: it hydrates the peer's snapshot with `server.status` and `host.status`, follows its `host.*`, `op.event`, `os.*`, `mise.*`, `service.*`, `rex.*` and `t3.*` events (not its ops' `op.log` lines), and checks it with `server.status` every 30 seconds, publishing a change to its capabilities or `api_revision` as `fleet.peer.updated`. A lost peer is marked `unreachable`, with `last_error`, and retried with exponential backoff up to a minute apart; a peer that comes back with a new `instance_id` is announced as `fleet.peer.restarted`. Peers' `fleet.*` events are never followed, so servers that follow each other can't echo them.
-
-There's no separate peer authentication: the peer asks `tailscale whois` who this machine is, finds it owned by its own owner, and its `tailscale_owner` admission lets it in. `fleet` is live once `tailscale status` has answered, and the server then publishes `fleet.ready`, once, so a client that found `fleet.*` unavailable knows to ask again; on a machine without Tailscale, `fleet.*` fails with `not_supported` (4).
-
-`fleet.call` forwards any method to a peer, but only for local callers on `server.sock`: over the tailnet listener it's `refused` (5), so a peer can't relay calls through this server to the rest of the fleet, and it never forwards `fleet.call` itself.
+`atelier server run` follows the tailnet's other Atelier servers for `fleet.*` (`--fleet=false` turns it off). No separate peer authentication is needed: peers authenticate each other via `tailscale_owner` admission. See `atelier api describe fleet.status` and `fleet.call` (or [surface.md](surface.md)) for polling, backoff, events, and forwarding rules.
 
 ```sh
 atelier fleet list
@@ -229,13 +221,11 @@ atelier fleet status ws1 --json
 atelier fleet call ws1 host.status
 ```
 
-`Atelier.app` shows the fleet in its menu from the Mac's own server: on each connection to `server.sock` it subscribes to `fleet.*` before it reads `fleet.status`, then follows the events, with no polling; see [The fleet in the menu](../mac/README.md#the-fleet-in-the-menu).
+`Atelier.app` shows the fleet in its menu from the Mac's own server without polling; see [The fleet in the menu](../mac/README.md#the-fleet-in-the-menu).
 
 ## Providers (`provider.*`)
 
-A local client, such as `Atelier.app`, can offer its own namespace of methods (`mac.*`) by calling `provider.register` over `server.sock`'s `GET /ws`; `atelier api describe provider.register` has the registration's shape, its limits and its errors. Registering is local-only: over the tailnet listener it's `refused` (5), and over `POST /rpc` it's `not_supported` (4). While the provider is connected, its methods are in `help.all`, `/api/help` and `/llms.txt`, gated by a capability named after the namespace, which `server.status` lists; when it unregisters or disconnects they go. The server publishes `provider.registered` and `provider.unregistered` events, and logs both.
-
-**Trust boundary.** Only registering is local; any of the tailnet owner's other machines can call a provided method. See [the trust model](architecture.md#transport--trust).
+A local client, such as `Atelier.app`, registers its own namespace (`mac.*`) over `server.sock`'s `GET /ws`; run `atelier api describe provider.register` for schema and limits. Only registering is local-only; any of the tailnet owner's other machines can call a provided method (see [Transport & trust](architecture.md#transport--trust)).
 
 On a Mac, `Atelier.app` is that provider: while it runs and is connected to the server, `mac` is in `atelier status --json`'s `capabilities`. [`mac/README.md`](../mac/README.md#the-mac-provider) has the methods, the notification permission, and the app's logs. To check it from a peer:
 

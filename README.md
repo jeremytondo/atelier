@@ -30,20 +30,14 @@ Each part's section or README describes its tasks.
 
 The Atelier core is the part of Atelier that holds its logic and connects the other parts. Its first interface is the `atelier` command, a single Go binary for Linux and macOS.
 
-So far it does these things:
+So far it covers:
 
-- `atelier setup` sets up a machine for its owner as a `desktop` or a `workstation`, adopts the owner's dotfiles, and wires the whole stack. See [Setting up a machine](docs/operations.md#setting-up-a-machine).
-- `atelier doctor` checks how this machine's parts fit together, and changes nothing.
-- `atelier os` shows and manages an Atelier OS machine's system through bootc: `update`, `channel` and `rollback`, each asking before it reboots. See [Updating a machine](os/README.md#updating-a-machine).
-- `atelier version` prints the versions of the parts of Atelier on the machine: the core, and on Atelier OS, the image.
-- `atelier server run` runs the Atelier server, which serves the API on this machine; `atelier server install` runs it as the user's service (systemd on Linux, launchd on macOS) and the server listens on the tailnet itself, on `:8443` at the machine's Tailscale addresses, and `status`, `start`, `stop`, `logs` and `uninstall` manage it. See [Running the Atelier server](docs/operations.md), which also has the cross-host smoke check, `atelier -H <peer> whoami --json`.
-- `atelier status`, `whoami`, `api list|describe|call` and `events` talk to a server's API: this machine's, or a tailnet peer's with `-H`. `atelier skill setup|status|show` installs the guide agents use to drive them.
-- `atelier op list|get|logs|cancel|wait` follows the long-running ops a server runs, such as the API's `os.*` (`os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`), which change an Atelier OS machine through bootc; `op wait --for` waits with a deterministic exit code. See [OS updates over the API](docs/operations.md#os-updates-over-the-api).
-- `atelier fleet list|status|call` sees the tailnet's other Atelier servers through this one, from a warm cache, and forwards calls to them. See [Fleet](docs/operations.md#fleet).
-- `atelier service list|restart|logs` manages the user services Atelier manages, `atelier`, `rex` and `t3`, through systemd or launchd, over the API's `service.*`.
-- The API also serves `mise.*` (outdated tools, and upgrades as ops), `rex.*` (Rex's sessions and their OSC 7501 agent status, and focusing them) and `t3.*` (T3 Code's projects and threads, read-only). See [Tools, services, Rex and T3 Code over the API](docs/operations.md#tools-services-rex-and-t3-code-over-the-api), and `atelier api describe <method>`.
+- **Setup & diagnostics:** `atelier setup` (wires a `desktop` or `workstation` and adopts dotfiles), `atelier doctor`, and `atelier version`. See [Setting up a machine](docs/operations.md#setting-up-a-machine).
+- **Server:** `atelier server run|install|status|start|stop|logs|uninstall` (local `server.sock` + direct tailnet listener on `:8443`). See [Running the Atelier server](docs/operations.md).
+- **API, fleet & ops:** `atelier status`, `whoami`, `api list|describe|call`, `events`, `op`, `fleet`, `service`, and `skill` (plus RPC namespaces `os.*`, `mise.*`, `rex.*`, `t3.*`, and `mac.*`). Target peers with `-H <peer>`.
+- **Atelier OS:** `atelier os` (`update`, `channel`, `rollback` via bootc). See [Updating a machine](os/README.md#updating-a-machine).
 
-Run `atelier --help` for the details.
+See [docs/surface.md](docs/surface.md) or run `atelier --help` for the full command and RPC catalog.
 
 ### Installing
 
@@ -112,7 +106,7 @@ Run from anywhere in the repository:
 | `mise run core:release:minor` | Cuts the next minor release. |
 | `mise run core:release:major` | Cuts the next major release. |
 
-The `Core check` workflow runs the tests and the build on pull requests that touch the core.
+The `Core check` workflow runs the tests and build on Linux (`ubuntu-24.04`) and macOS (`macos-15`) for pull requests and pushes to `main` touching the core; tests also guard `docs/operations.md` (sudoers rules) and `docs/surface.md`, so editing them triggers CI.
 
 ### Core releases
 

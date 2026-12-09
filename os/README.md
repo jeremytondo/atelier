@@ -28,8 +28,8 @@ Check which version a machine runs with `atelier version`, which also shows the 
 
 ```console
 $ atelier version
-Atelier Core  v0.1.0
-Atelier OS    v0.2.1
+Atelier Core  vX.Y.Z
+Atelier OS    vX.Y.Z
 ```
 
 Production images report `vX.Y.Z`. `dev` images report `dev-<commit>`. `atelier os` and `bootc status` show it too, and `grep IMAGE_VERSION /etc/os-release` works before setup has installed the core.
@@ -50,13 +50,13 @@ A production release does the following:
 
 1. It computes the next version from the repository's `os/vX.Y.Z` tags.
 2. It builds the image from that commit.
-3. It builds a qcow2 disk image from it with [image-builder](https://github.com/osbuild/image-builder). It's built from a local `:stable` tag, so machines created from it track `:stable`. The file isn't wrapped in `.xz` or similar, so Proxmox can import it directly. Like Fedora's cloud images, it's compressed inside the qcow2 format.
-4. It checks the qcow2 against GitHub's 2 GiB release-asset limit. Over the limit, the run fails before anything is published. From 90% of the limit, it warns. The run summary shows the size either way.
+3. It builds a qcow2 disk image from it with [image-builder](https://github.com/osbuild/image-builder) (built from a local `:stable` tag so machines created from it track `:stable`, compressed inside qcow2 so Proxmox can import it directly) and builds the bare-metal installer ISO, `atelier-os-installer-vX.Y.Z.iso`.
+4. It checks both the qcow2 and the installer ISO against GitHub's 2 GiB release-asset limit. Over the limit, the run fails before anything is published. From 90% of the limit, it warns. The run summary shows both sizes either way.
 5. It tags the commit `os/vX.Y.Z` and pushes the image as `:vX.Y.Z`.
 6. It moves `:stable` to the new image.
-7. It creates a GitHub Release with the qcow2 and its sha256 checksum.
+7. It creates a GitHub Release with the qcow2, the installer ISO, and their `.sha256` checksums.
 
-`dev` builds produce no qcow2, git tag or GitHub Release.
+`dev` builds produce no qcow2, installer ISO, git tag or GitHub Release.
 
 Git tags carry the `os/` prefix because each part of Atelier is released separately. Image tags and the version a machine reports don't, so they read `vX.Y.Z`.
 
@@ -117,7 +117,7 @@ The ISO installs as soon as it boots: it erases the disk, installs `:stable` and
 
 ### Building the installer
 
-A production release builds the installer with `mise run os:installer --output <file>`. The task downloads Fedora's netinstall ISO once into `~/.cache/atelier` and checks it against its pinned checksum. `--fedora-iso` uses one already downloaded. The task runs Fedora's `mkksiso` in a privileged container, so it needs podman or docker.
+A production release builds the installer by running `sudo os/scripts/installer --output <file>` directly; locally, run `mise run os:installer --output <file>`. The script downloads Fedora's netinstall ISO once into `~/.cache/atelier` and checks it against its pinned checksum. `--fedora-iso` uses one already downloaded. It runs Fedora's `mkksiso` in a privileged container, so it needs podman or docker.
 
 The installer adds two things to Fedora's ISO:
 
@@ -185,9 +185,9 @@ Machines follow `:stable`. Every 8 hours or so, the update timer downloads any n
 ```console
 $ atelier os
 Channel     stable
-Booted      v0.2.1
-Downloaded  v0.2.2
-Rollback    v0.2.0
+Booted      vX.Y.Z
+Downloaded  vX.Y.(Z+1)
+Rollback    vX.Y.(Z-1)
 ```
 
 To apply the downloaded update, run:

@@ -9,3 +9,4 @@ DerivedData/
 xcuserdata/
 *.xcodeproj/project.xcworkspace/
 .DS_Store
+*.iso

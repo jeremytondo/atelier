@@ -1,18 +1,12 @@
-# Atelier — The Development Workshop
+# Atelier — Architecture
 
-An *atelier* is a studio or workshop used by an artist, designer, or artisan. Atelier is all the parts that make up my development workshop. It provides the underlying CLI and API that **I and my agents** can use to control, manage, and customize the entire fleet as one seamless experience.
+Atelier is a personal development environment spanning a Mac control center (`Atelier.app`), Linux workstations and VMs (`Atelier OS`), and the tools and services they rely on, controlled by humans and agents through one CLI and API.
 
 This document covers Atelier's stable topology, trust boundaries, and protocol invariants. For the current generated catalog of every CLI command, RPC method, capability, and schema, see [surface.md](surface.md). For setup, service installation, and day-to-day runbooks, see [operations.md](operations.md).
 
-## Pillars
-
-* **Mac Workspace.** Setting up and using the Mac I work directly on: spaces, windows, quick apps, and notifications.
-* **Development Fleet.** Managing Linux workstations and VMs, and my Macs, across my tailnet from one consistent interface.
-* **Tools & Services.** Setting up, inspecting, and managing the tools and services I rely on, both locally and across the fleet.
-
 ## Core principles
 
-1. **Glue, not reinvention.** Use available, well-developed tools where they make sense instead of rolling our own: **Rex** for terminals and OSC 7501, **T3 Code** for agent threads, **Tailscale** for networking and auth, `mise` for tools, `bootc` for the Linux OS. Atelier is the glue between them.
+1. **Glue, not reinvention.** Use well-developed tools where they fit instead of rolling replacements: **Rex** for terminals and OSC 7501, **T3 Code** for agent threads, **Tailscale** for networking and auth, `mise` for tools, and `bootc` for the Linux OS. Atelier is the glue between them.
 2. **Symmetric server.** One Go binary (`atelier`) runs `atelier server` on Mac (`launchd`) and Linux (`systemd`). On a Mac, `Atelier.app` bundles and runs it; see [operations](operations.md#on-a-mac-with-atelierapp). The RPC, streaming ops, and push events are identical everywhere, gated by live `capabilities[]`.
 3. **Split listeners, Tailscale for identity.** Local callers use `server.sock` (`0600`, `peer_credentials`). The tailnet reaches a separate listener, plain HTTP on `:8443` at the machine's own Tailscale addresses, where `tailscale whois` names each connection's machine and user (`tailscale_owner`). That is a hard trust boundary with zero custom TLS or tokens: WireGuard encrypts the traffic, and Tailscale vouches for the peer.
 4. **Agent-first CLI & API.** Self-describing JSON schemas (`help.all`, `/llms.txt`), strict unknown-field rejection, readable string error codes, universal `--json`/NDJSON, deterministic `op wait`, `whoami`, and a self-updating `atelier skill`.
@@ -35,7 +29,7 @@ MAC · CONTROL CENTER (desktop)                    FLEET PEERS (Linux workstatio
 │ │ server.sock + tailnet :8443    │   │ WireGuard│ │ server.sock + tailnet :8443      │ │
 │ │ Registry: JSON Schema,         │   │          │ │ bootc OS updates (Linux), mise,  │ │
 │ │  /api/help, /llms.txt          │   │          │ │  services & health               │ │
-│ │ Warm fleet cache (<1ms)        │   │          │ │ Streaming op.* jobs, push events │ │
+│ │ Warm fleet cache (in memory)   │   │          │ │ Streaming op.* jobs, push events │ │
 │ │ Capability registry            │   │          │ │ Direct Go exec (no PTY)          │ │
 │ │ /rpc + /ws · JSON snake_case   │   │          │ │                                  │ │
 │ └────────────────────────────────┘   │          │ └──────────────────────────────────┘ │
@@ -51,6 +45,7 @@ MAC · CONTROL CENTER (desktop)                    FLEET PEERS (Linux workstatio
 * **Fleet peer API.** Every server, on a Mac or a Linux machine, listens on the tailnet itself: plain HTTP on `:8443` at the machine's Tailscale addresses (`tailscale_owner`), which peers reach as `http://<host>.<tailnet>.ts.net:8443`. No Tailscale Serve sits in between. The JSON-RPC and WebSocket contract is the same everywhere, with no custom TLS or tokens.
 * **Rex integration.** Atelier glues into Rex rather than replacing it: observing sessions and OSC 7501 agent status, and focusing them (`rex.*`).
 * **T3 Code integration.** T3 Code remains the agent and worktree UI. T3 Code installs and serves itself (on `:443`), which Atelier leaves alone; Atelier reads its projects and threads through T3's read-only interfaces and surfaces them across the fleet (`t3.*`).
+* **Machine roles.** Two vocabularies exist on purpose: `host.status` / `whoami` report the machine kind (`mac`, `vm`, or `workstation`), whereas `atelier setup` uses the dotfiles module role (`desktop` on macOS, `workstation` on all Linux machines including VMs).
 
 ## 2. API & CLI contract
 
@@ -70,11 +65,11 @@ One Go method registry drives validation, JSON schemas, CLI introspection, and `
 * machines shared in from another tailnet (whois names a sharer);
 * any other user's machine, by login and user ID.
 
-No request header is trusted: `Tailscale-User-Login` and the like are ignored, since nothing between the caller and the server sets them. Two are checked, against DNS rebinding: a request whose `Host` isn't this machine's tailnet name (full or short) or a bound address, on `:8443`, is refused with HTTP 421 (or 503 if the MagicDNS name can't be read), and one carrying `Origin` or `Sec-Fetch-Site`, which only browsers send, is refused with 403, so a web page open on another of the owner's machines can't reach the API. When Tailscale can't say who the caller is, or the server is already asking about 8 other connections, the call fails with `unavailable` and the connection closes, so the next call asks again.
+No request header is trusted: `Tailscale-User-Login` and the like are ignored, since nothing between the caller and the server sets them. Two are checked, against DNS rebinding: a request whose `Host` isn't this machine's tailnet name (full or short) or a bound address, on `:8443`, is refused with HTTP 421 (or 503 if the MagicDNS name can't be read), and one carrying `Origin` or `Sec-Fetch-Site`, which only browsers send, is refused with 403, so a web page open on another of the owner's machines can't reach the API. When Tailscale can't say who the caller is, or the server is already identifying a bounded number of concurrent connections, the call fails with `unavailable` and the connection closes, so the next call asks again.
 
 On macOS, whose network stack accepts traffic for any of the machine's addresses on any interface, a LAN neighbour can route a packet for the tailnet address to the Mac's Wi-Fi; `tailscale whois` knows nothing of its source, so admission refuses it.
 
-**Following Tailscale.** The server reads the machine's tailnet addresses at start and every 10 seconds after: it binds `:8443` once Tailscale comes up, moves when the addresses change, and lets go when the machine leaves the tailnet. A failure to bind or read never stops the server; `server.status` names it in the listener's `problem`, and lists the addresses it is bound at in `addresses`. When the addresses can't be read while it's bound, it stays bound and says why in `warning`, which isn't a problem.
+**Following Tailscale.** The server reads the machine's tailnet addresses at start and periodically after: it binds `:8443` once Tailscale comes up, moves when the addresses change, and lets go when the machine leaves the tailnet. A failure to bind or read never stops the server; `server.status` names it in the listener's `problem`, and lists the addresses it is bound at in `addresses`. When the addresses can't be read while it's bound, it stays bound and says why in `warning`, which isn't a problem.
 
 **Why not Tailscale Serve.** Earlier versions had Tailscale Serve proxy `https://<host>:8443` to a `serve.sock` and trusted Serve's `Tailscale-User-Login` header. A Mac's `Tailscale.app` is App Sandboxed and can't connect to a Unix socket outside its container, so Serve answered every call to a Mac with HTTP 502; and Serve to a loopback TCP port would let any local process spoof the header. The direct listener works the same on macOS and Linux and needs only the `tailscale` command. A Serve mapping of `:8443` left from before would still take the port inside Tailscale, ahead of the server's listener, so `atelier setup` and `atelier server install` turn it off when it's HTTPS with `/` alone pointing at a `serve.sock`, and refuse to touch anything else on `:8443`; `atelier doctor` reports one still there. A running server also deletes a stale `serve.sock` beside `server.sock` when it starts. Serve is still used for Rex (`:7297`, Linux) and T3 Code (`:443`).
 
@@ -165,7 +160,7 @@ Strict field rejection plus readable string codes prevent silent no-ops and let 
                "result": { "staged": "v...", "reboot_required": true } } } }
 ```
 
-Every op event carries `op_kind`, so a follower can tell ops apart without asking. Log lines stay on their own `op.log` topic and are paced (a burst, then a few hundred lines a second, slowing a chattier program), so progress followers and fleet peers (which never follow `op.log`) are never flooded by a chatty job.
+Every op event carries `op_kind`, so a follower can tell ops apart without asking. Log lines stay on their own `op.log` topic and are rate-limited after an initial burst, slowing a chattier program, so progress followers and fleet peers (which never follow `op.log`) are never flooded by a chatty job.
 
 **4. Local provider reverse RPC (`provider.*`)**
 
@@ -186,14 +181,14 @@ Provided methods join the registry under a capability named after the namespace 
 
 ## 3. Key interaction flows
 
-The API is symmetric across Mac and Linux: no PTY scraping, no short RPC caps, no Rex clutter.
+The API is symmetric across Mac and Linux, using direct process execution (no PTY scraping) and streaming ops.
 
-**Fleet status UI (<1ms)**
+**Fleet status UI (in-memory cache)**
 
 1. Every `atelier server` (unless `--fleet=false`) holds one persistent `/ws` over the tailnet to each peer's tailnet listener on `:8443`.
 2. It hydrates each peer's snapshot with `server.status` and `host.status`, folds the peer's events (never `fleet.*`, avoiding echo loops, and never `op.log`) into an in-memory cache, and publishes `fleet.*` (`fleet.ready`, `fleet.peer.*`) locally as the cache changes; other state is [read on demand](operations.md#tools-services-rex-and-t3-code-over-the-api) through `fleet.call`.
 3. `Atelier.app` or the CLI calls `fleet.status` plus `events.subscribe` on `server.sock`.
-4. It gets an instant <1ms snapshot and live NDJSON/UI diffs.
+4. It gets an instant in-memory snapshot and live NDJSON/UI diffs.
 
 **Agent / remote op + wait**
 
@@ -207,12 +202,3 @@ The API is symmetric across Mac and Linux: no PTY scraping, no short RPC caps, n
 1. A CLI or agent on ws1 calls `mac.notify` over the tailnet at the Mac's tailnet listener.
 2. The Mac server forwards it as reverse RPC over local `server.sock` `/ws`.
 3. `Atelier.app` shows a native macOS notification and returns `{ "delivered": true }`.
-
-## 4. Monorepo layout
-
-| Path | Role |
-| -- | -- |
-| `cmd/atelier/` | **CLI and server entry point.** Thin Cobra CLI and single Go binary for Mac and Linux. |
-| `internal/` | **Core packages.** RPC registry, server, client, ops, fleet, API namespaces, setup/doctor, and tool integrations; see the [README's layout](../README.md#layout). |
-| `os/` | **Fedora bootc Linux OS image** (`Atelier OS`) for workstations and VMs. Bootstraps `mise` and `atelier`. Published at `ghcr.io/jeremytondo/atelier-os`. |
-| `mac/` | **Native `Atelier.app`.** Optional macOS client for Spaces, ordered windows, Quick Apps, the leader HUD, and notifications. Registers `mac.*` and runs the Mac's `atelier server` from inside its bundle. |
