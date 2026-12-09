@@ -234,7 +234,7 @@ func TestHydration(t *testing.T) {
 	for name, ts := range map[string]*testserver.Server{"ws1": ws1, "vm1": vm1} {
 		want := serverStatus(t, ts)
 		s := h.waitPeer(name, online)
-		if s.HostID != want.HostID || s.InstanceID != want.InstanceID || s.APIRevision != want.APIRevision || s.AtelierVersion != "v0.4.0" || s.Commit != want.Commit || s.Dirty != want.Dirty {
+		if s.HostID != want.HostID || s.InstanceID != want.InstanceID || s.APIRevision != want.APIRevision || s.AtelierVersion != "v0.4.0" || s.Commit != want.Commit || s.Dirty == nil || *s.Dirty != want.Dirty {
 			t.Errorf("%s snapshot identity = %s/%s/%d/%s/%s/%v, want %s/%s/%d/v0.4.0/%s/%v", name, s.HostID, s.InstanceID, s.APIRevision, s.AtelierVersion, s.Commit, s.Dirty, want.HostID, want.InstanceID, want.APIRevision, want.Commit, want.Dirty)
 		}
 		if !slices.Contains(s.Capabilities, "server") || !slices.Contains(s.Capabilities, "op") {
@@ -263,6 +263,16 @@ func TestHydration(t *testing.T) {
 	var one fleet.Status
 	if err := json.Unmarshal(raw, &one); err != nil || len(one.Peers) != 1 || one.Peers[0].Host != "ws1" {
 		t.Errorf("fleet.status {host: ws1} = %s, %v", raw, err)
+	}
+	if !bytes.Contains(raw, []byte(`"commit":"`+ws1Commit+`"`)) || !bytes.Contains(raw, []byte(`"dirty":false`)) {
+		t.Errorf("fleet.status {host: ws1} JSON should carry commit and explicit dirty:false, got %s", raw)
+	}
+	vmRaw, err := h.call("fleet.status", fleet.StatusParams{Host: "vm1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(vmRaw, []byte(`"commit":"`+vm1Commit+`"`)) || !bytes.Contains(vmRaw, []byte(`"dirty":true`)) {
+		t.Errorf("fleet.status {host: vm1} JSON should carry commit and explicit dirty:true, got %s", vmRaw)
 	}
 	if _, err := h.call("fleet.status", fleet.StatusParams{Host: "nope"}); codeOf(t, err) != rpc.CodeNotFound {
 		t.Errorf("fleet.status {host: nope} = %v, want not_found", err)
@@ -666,7 +676,7 @@ func TestCapabilitiesRefresh(t *testing.T) {
 
 // TestBuildInfoRefresh checks a peer's commit and dirty state are propagated
 // on hydration and refreshed on heartbeat, publishing fleet.peer.updated when
-// either changes.
+// either changes independently and preserving explicit dirty:false in JSON.
 func TestBuildInfoRefresh(t *testing.T) {
 	const (
 		commitA = "1111111111111111111111111111111111111111"
@@ -679,28 +689,47 @@ func TestBuildInfoRefresh(t *testing.T) {
 		Build:    func() version.Info { return *current.Load() },
 	})
 	h := newHarness(t, peerOf("ws1", ws1))
-	if s := h.waitPeer("ws1", online); s.Commit != commitA || s.Dirty {
+	if s := h.waitPeer("ws1", online); s.Commit != commitA || s.Dirty == nil || *s.Dirty {
 		t.Fatalf("hydrated snapshot = %q/%v, want %q/false", s.Commit, s.Dirty, commitA)
 	}
 
-	// Flipping dirty alone triggers a heartbeat update.
+	// 1. Flipping dirty alone triggers a heartbeat update with dirty:true.
 	current.Store(&version.Info{Version: "v0.4.0", Commit: commitA, Dirty: true})
-	h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool {
+	ev := h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool {
 		s := snapshotOf(t, d)
-		return s.Host == "ws1" && s.Commit == commitA && s.Dirty
+		return s.Host == "ws1" && s.Commit == commitA && s.Dirty != nil && *s.Dirty
 	})
-	if s := h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.Dirty }); s.Commit != commitA {
+	if !bytes.Contains(ev, []byte(`"dirty":true`)) {
+		t.Errorf("dirty-flip event JSON = %s, want dirty:true", ev)
+	}
+	if s := h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.Dirty != nil && *s.Dirty }); s.Commit != commitA {
 		t.Errorf("after dirty flip: snapshot = %+v", s)
 	}
 
-	// Changing commit and clearing dirty triggers another heartbeat update.
-	current.Store(&version.Info{Version: "v0.4.0", Commit: commitB, Dirty: false})
-	h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool {
+	// 2. Changing commit alone (while keeping dirty:true) triggers a heartbeat update.
+	current.Store(&version.Info{Version: "v0.4.0", Commit: commitB, Dirty: true})
+	ev = h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool {
 		s := snapshotOf(t, d)
-		return s.Host == "ws1" && s.Commit == commitB && !s.Dirty
+		return s.Host == "ws1" && s.Commit == commitB && s.Dirty != nil && *s.Dirty
 	})
-	if s := h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.Commit == commitB && !s.Dirty }); s.Commit != commitB || s.Dirty {
-		t.Errorf("after commit change: snapshot = %+v", s)
+	if !bytes.Contains(ev, []byte(`"commit":"`+commitB+`"`)) || !bytes.Contains(ev, []byte(`"dirty":true`)) {
+		t.Errorf("commit-only event JSON = %s, want commitB and dirty:true", ev)
+	}
+	if s := h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.Commit == commitB }); s.Dirty == nil || !*s.Dirty {
+		t.Errorf("after commit-only change: snapshot = %+v", s)
+	}
+
+	// 3. Clearing dirty alone triggers a heartbeat update with explicit dirty:false.
+	current.Store(&version.Info{Version: "v0.4.0", Commit: commitB, Dirty: false})
+	ev = h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool {
+		s := snapshotOf(t, d)
+		return s.Host == "ws1" && s.Commit == commitB && s.Dirty != nil && !*s.Dirty
+	})
+	if !bytes.Contains(ev, []byte(`"dirty":false`)) {
+		t.Errorf("dirty-clear event JSON = %s, want explicit dirty:false", ev)
+	}
+	if s := h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.Commit == commitB && s.Dirty != nil && !*s.Dirty }); s.Commit != commitB {
+		t.Errorf("after dirty clear: snapshot = %+v", s)
 	}
 }
 

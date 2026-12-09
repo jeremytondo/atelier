@@ -34,7 +34,7 @@ func TestResolve(t *testing.T) {
 		"go install is not stamp":        {"", goInstall, true, Info{Version: "devel", Commit: "", Dirty: false}},
 		"vcs build":                      {"", vcs, true, Info{Version: "devel-" + sha, Commit: sha, Dirty: false}},
 		"dirty vcs build":                {"", dirty, true, Info{Version: "devel-" + sha + "-dirty", Commit: sha, Dirty: true}},
-		"dirty without revision":         {"", dirtyNoRev, true, Info{Version: "devel", Commit: "", Dirty: false}},
+		"dirty without revision":         {"", dirtyNoRev, true, Info{Version: "devel", Commit: "", Dirty: true}},
 		"no build info":                  {"", nil, false, Info{Version: "unknown", Commit: "", Dirty: false}},
 	} {
 		t.Run(name, func(t *testing.T) {

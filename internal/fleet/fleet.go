@@ -177,7 +177,7 @@ type Snapshot struct {
 	Capabilities   []string     `json:"capabilities,omitempty" doc:"The peer's capabilities, as its server.status lists them for this server."`
 	AtelierVersion string       `json:"atelier_version,omitempty"`
 	Commit         string       `json:"commit,omitempty" doc:"The peer's full Git commit SHA, once reached and when reported."`
-	Dirty          bool         `json:"dirty,omitempty" doc:"Whether the peer's binary was built from a working tree with uncommitted changes."`
+	Dirty          *bool        `json:"dirty,omitempty" doc:"Whether the peer's binary was built from a working tree with uncommitted changes; present once reached on API revision 2 or newer."`
 	HostStatus     *host.Status `json:"host_status,omitempty" doc:"The peer's host.status, refreshed on each host.* event it sends."`
 	LastEvent      *Event       `json:"last_event,omitempty" doc:"The last event the peer sent."`
 }
@@ -483,12 +483,13 @@ func (f *manager) heartbeat(ctx context.Context, end context.CancelCauseFunc, p 
 		f.update(p, func(s *Snapshot) bool {
 			now := time.Now().UTC()
 			s.LastSeen = &now
+			dirty := dirtyOf(st)
 			if s.APIRevision == st.APIRevision && slices.Equal(s.Capabilities, st.Capabilities) &&
-				s.AtelierVersion == st.AtelierVersion && s.Commit == st.Commit && s.Dirty == st.Dirty {
+				s.AtelierVersion == st.AtelierVersion && s.Commit == st.Commit && sameBoolPtr(s.Dirty, dirty) {
 				return false // seen, silently: a heartbeat isn't news
 			}
 			s.APIRevision, s.Capabilities, s.AtelierVersion = st.APIRevision, slices.Clone(st.Capabilities), st.AtelierVersion
-			s.Commit, s.Dirty = st.Commit, st.Dirty
+			s.Commit, s.Dirty = st.Commit, dirty
 			return true
 		})
 	}
@@ -524,7 +525,7 @@ func (f *manager) online(p *peer, st server.Status, hs *host.Status) {
 	now := time.Now().UTC()
 	s.Status, s.LastError, s.LastSeen = Online, "", &now
 	s.HostID, s.InstanceID, s.APIRevision, s.AtelierVersion = st.HostID, st.InstanceID, st.APIRevision, st.AtelierVersion
-	s.Commit, s.Dirty = st.Commit, st.Dirty
+	s.Commit, s.Dirty = st.Commit, dirtyOf(st)
 	s.Capabilities = slices.Clone(st.Capabilities)
 	s.HostStatus = hs
 	if previous != "" && previous != st.InstanceID {
@@ -571,9 +572,29 @@ func (f *manager) event(p *peer, ev rpc.Event, hs *host.Status) {
 	})
 }
 
+// dirtyOf returns a pointer to st.Dirty for peers speaking API revision 2 or
+// newer, and nil for older peers that do not report dirty state.
+func dirtyOf(st server.Status) *bool {
+	if st.APIRevision < 2 {
+		return nil
+	}
+	return new(st.Dirty)
+}
+
+func sameBoolPtr(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 // clone copies s deeply, so the copy shares nothing with the cache.
 func (s Snapshot) clone() Snapshot {
 	s.Capabilities = slices.Clone(s.Capabilities)
+	if s.Dirty != nil {
+		d := *s.Dirty
+		s.Dirty = &d
+	}
 	if s.LastSeen != nil {
 		t := *s.LastSeen
 		s.LastSeen = &t

@@ -17,6 +17,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/server"
 )
 
 // recorder records what a manager publishes.
@@ -79,6 +80,7 @@ func TestSnapshotsAreCopies(t *testing.T) {
 		seen := time.Date(2026, 12, 2, 20, 0, 0, 0, time.UTC)
 		return Snapshot{
 			ListEntry: ListEntry{Host: "ws1", Status: Online, LastSeen: &seen}, Capabilities: []string{"server", "op"},
+			Commit: "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90", Dirty: new(true),
 			HostStatus: &host.Status{Hostname: "ws1"},
 			LastEvent:  &Event{Topic: "host.changed", Time: seen, Data: json.RawMessage(`{"a":1}`)},
 		}
@@ -89,6 +91,7 @@ func TestSnapshotsAreCopies(t *testing.T) {
 	one, _ := f.snapshots("ws1")
 	for _, s := range []Snapshot{all[0], one[0]} {
 		s.Capabilities[0] = "changed"
+		*s.Dirty = false
 		*s.LastSeen = time.Time{}
 		s.HostStatus.Hostname = "changed"
 		s.LastEvent.Topic = "changed"
@@ -96,6 +99,36 @@ func TestSnapshotsAreCopies(t *testing.T) {
 	}
 	if again, _ := f.snapshots("ws1"); !reflect.DeepEqual(again[0], cached()) {
 		t.Errorf("changing a copy changed the cache: %+v", again[0])
+	}
+}
+
+func TestDirtyOfRevision(t *testing.T) {
+	rec := &recorder{}
+	f := newManager(noPeers, rec.publish, discard)
+	p := &peer{snap: Snapshot{ListEntry: ListEntry{Host: "old", Status: Connecting}}}
+	f.peers["old"] = p
+
+	// An API rev 1 peer does not report commit or dirty: dirty stays nil and
+	// is omitted from fleet JSON rather than falsely claiming false.
+	f.online(p, server.Status{
+		HostID: "h1", InstanceID: "i1", APIRevision: 1, AtelierVersion: "v0.3.0",
+	}, nil)
+	if p.snap.Dirty != nil || p.snap.Commit != "" {
+		t.Fatalf("rev 1 snapshot = commit %q dirty %v, want empty and nil", p.snap.Commit, p.snap.Dirty)
+	}
+	raw, err := json.Marshal(p.snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fields["dirty"]; ok {
+		t.Errorf("rev 1 snapshot JSON should omit dirty, got %s", raw)
+	}
+	if _, ok := fields["commit"]; ok {
+		t.Errorf("rev 1 snapshot JSON should omit commit, got %s", raw)
 	}
 }
 

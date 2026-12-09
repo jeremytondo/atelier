@@ -16,6 +16,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
+	"github.com/jeremytondo/atelier/internal/version"
 )
 
 var updateFixtures = flag.Bool("update", false, "rewrite mac/Tests/Fixtures/fleet from what real servers send")
@@ -31,7 +32,13 @@ var fixtureDir = filepath.Join("..", "..", "mac", "Tests", "Fixtures", "fleet")
 // what depends on the machine the test runs on. go test -run
 // TestMacFixtures -update rewrites them.
 func TestMacFixtures(t *testing.T) {
-	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	ws1Build := func() version.Info {
+		return version.Info{Version: "v0.4.0", Commit: "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90", Dirty: false}
+	}
+	ws3Build := func() version.Info {
+		return version.Info{Version: "v0.4.0", Commit: "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90", Dirty: true}
+	}
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1", Build: ws1Build})
 	// Nothing listens at ws2's socket, so it's unreachable.
 	gone := testutil.SocketDir(t)
 	ws2 := fleet.Peer{Host: "ws2", DNSName: "ws2.example.ts.net", Target: "unix://" + filepath.Join(gone, "server.sock")}
@@ -89,13 +96,13 @@ func TestMacFixtures(t *testing.T) {
 
 	var events []rpc.Event
 	// ws3 joins, and comes online.
-	ws3 := testserver.StartWith(t, testserver.Options{Hostname: "ws3"})
+	ws3 := testserver.StartWith(t, testserver.Options{Hostname: "ws3", Build: ws3Build})
 	h.src.set(nil, peerOf("ws1", ws1), ws2, peerOf("ws3", ws3))
 	events = append(events, next(fleet.TopicAdded, "ws3", anything), next(fleet.TopicUpdated, "ws3", online))
 	// ws1 goes, and comes back as a new instance.
 	ws1.Stop(t)
 	next(fleet.TopicUpdated, "ws1", unreachable)
-	testserver.StartWith(t, testserver.Options{Dir: ws1.Dir, Hostname: "ws1"})
+	testserver.StartWith(t, testserver.Options{Dir: ws1.Dir, Hostname: "ws1", Build: ws1Build})
 	events = append(events, next(fleet.TopicRestarted, "ws1", anything), next(fleet.TopicUpdated, "ws1", online))
 	// ws2 leaves.
 	h.src.set(nil, peerOf("ws1", ws1), peerOf("ws3", ws3))

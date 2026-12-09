@@ -49,9 +49,6 @@ func resolve(stamped string, info *debug.BuildInfo, ok bool) Info {
 			}
 		}
 	}
-	if commit == "" {
-		dirty = false
-	}
 
 	var ver string
 	switch {
