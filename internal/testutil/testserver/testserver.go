@@ -41,6 +41,9 @@ type Options struct {
 	// Build returns the server's build identity; it defaults to v0.4.0 with
 	// no commit or dirty state.
 	Build func() version.Info
+	// OSImage returns the machine's Atelier OS image version, and whether
+	// it runs one; it defaults to v0.2.1.
+	OSImage func() (string, bool)
 	// Tailscale reads Tailscale's state; it defaults to failing.
 	Tailscale func(context.Context) (tailscale.Status, error)
 	// WhoIs says who each connection to the tailnet listener comes from;
@@ -83,6 +86,10 @@ func StartWith(t testing.TB, opts Options) *Server {
 	if buildProbe == nil {
 		buildProbe = func() version.Info { return version.Info{Version: "v0.4.0"} }
 	}
+	osImage := opts.OSImage
+	if osImage == nil {
+		osImage = func() (string, bool) { return "v0.2.1", true }
+	}
 	ts := &Server{Dir: dir, Socket: filepath.Join(dir, "server.sock")}
 	s, err := server.New(server.Config{
 		SocketPath:  ts.Socket,
@@ -97,7 +104,7 @@ func StartWith(t testing.TB, opts Options) *Server {
 		Probes: host.Probes{
 			Hostname:  func() (string, error) { return hostname, nil },
 			VM:        func(context.Context) bool { return false },
-			OSImage:   func() (string, bool) { return "v0.2.1", true },
+			OSImage:   osImage,
 			Tailscale: tailscaleProbe,
 			Build:     buildProbe,
 		},
