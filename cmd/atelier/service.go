@@ -134,8 +134,8 @@ server stops following on its own after an hour.
 			if err != nil {
 				return err
 			}
-			final, err := g.followLogs(cmd, s.OpID)
-			if follow && final == nil {
+			ended, err := g.followLogs(cmd, s.OpID)
+			if follow && !ended {
 				// Interrupted, or failed: stop following on the server too.
 				cancelOp(g, cmd, s.OpID)
 			}

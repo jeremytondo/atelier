@@ -200,7 +200,7 @@ When no update is waiting, it downloads one first. Then it asks before rebooting
 
 To reboot into whatever is staged, without asking, run `atelier os reboot`.
 
-From another machine, `atelier -H <host> os` and its subcommands do the same through that machine's server, which needs the sudoers rule in [OS updates over the API](../docs/operations.md#os-updates-over-the-api). They never ask: a change reboots only with `--reboot`, and prints the change's log as it runs. `atelier -H <host> os reboot` returns at once, since the server goes down with the machine.
+From another machine, `atelier -H <host> os` and its subcommands do the same through that machine's server, which needs the sudoers rule in [OS updates over the API](../docs/operations.md#os-updates-over-the-api). They never ask: a change reboots only with `--reboot`, and prints the change's log as it runs. `atelier -H <host> os reboot` returns once the machine is rebooting, or fails if it can't reboot.
 
 Updates and rollbacks never touch home directories, mise tools or project files.
 

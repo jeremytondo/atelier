@@ -121,18 +121,24 @@ on standard output.`,
 			if wait < 0 || wait > op.MaxWait {
 				return rpc.Errorf(rpc.CodeBadRequest, "--for %s must be from 0 to %s", wait, op.MaxWait)
 			}
-			result, s, err := g.callSnapshot(cmd, wait, "op.wait", op.WaitParams{OpID: args[0], Timeout: wait.String()})
-			if err != nil {
-				return err
-			}
-			if err := printJSON(cmd.OutOrStdout(), result); err != nil {
-				return err
-			}
-			return g.opEnded(cmd, s, fmt.Sprintf("is still running after --for %s", wait))
+			return g.waitOp(cmd, args[0], wait)
 		},
 	}
 	cmd.Flags().DurationVar(&wait, "for", 10*time.Minute, "how long to wait for the op to end")
 	return cmd
+}
+
+// waitOp waits up to wait for op id to end, through op.wait, then prints the
+// op as JSON and exits with the status for how it ended.
+func (g *globalFlags) waitOp(cmd *cobra.Command, id string, wait time.Duration) error {
+	result, s, err := g.callSnapshot(cmd, wait, "op.wait", op.WaitParams{OpID: id, Timeout: wait.String()})
+	if err != nil {
+		return err
+	}
+	if err := printJSON(cmd.OutOrStdout(), result); err != nil {
+		return err
+	}
+	return g.opEnded(cmd, s, fmt.Sprintf("is still running after --for %s", wait))
 }
 
 // opExitTable lists opExits for help, with the still-running exit if
@@ -209,11 +215,33 @@ stream is stdout, stderr or info.
 }
 
 // followLogs prints op id's log and then streams new lines until the op ends,
-// returning how it ended in final, which is nil if it didn't. It subscribes
-// before fetching the log, so no line falls between the two, and prints each
-// line once, by its line_no.
-func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (final *op.Snapshot, err error) {
+// then exits as op wait would, reporting whether it ended in ended.
+func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (ended bool, err error) {
+	final, err := g.streamLogs(cmd, id, nil)
+	if final == nil {
+		return false, err
+	}
+	if err == nil {
+		err = g.opEnded(cmd, *final, "")
+	}
+	return true, err
+}
+
+// streamLogs prints op id's log and then streams new lines until the op
+// ends, returning how it ended in final, which is nil if it didn't. It hands
+// each line it prints to seen, if not nil. It subscribes before fetching the
+// log, so no line falls between the two, and prints each line once, by its
+// line_no.
+func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, seen func(op.LogLine)) (final *op.Snapshot, err error) {
 	out := cmd.OutOrStdout()
+	show := func(lines []op.LogLine) error {
+		if seen != nil {
+			for _, l := range lines {
+				seen(l)
+			}
+		}
+		return printLogs(out, g.json, lines)
+	}
 	var endpoint string
 	last := 0
 	err = g.follow(cmd, []string{op.LogTopic, op.Topic}, func(ctx context.Context, c *client.Client) (bool, error) {
@@ -227,7 +255,7 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (final *op.Snaps
 		if err != nil {
 			return false, err
 		}
-		if err := printLogs(out, g.json, s.Logs); err != nil {
+		if err := show(s.Logs); err != nil {
 			return false, err
 		}
 		last = s.LogLines
@@ -235,7 +263,7 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (final *op.Snaps
 			return false, nil
 		}
 		final = &s
-		return true, g.opEnded(cmd, s, "")
+		return true, nil
 	}, func(ev rpc.Event) (bool, error) {
 		var e op.Event
 		if json.Unmarshal(ev.Data, &e) != nil || e.OpID != id {
@@ -247,10 +275,10 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (final *op.Snaps
 				return false, nil
 			}
 			last = e.LineNo
-			return false, printLogs(out, g.json, []op.LogLine{{LineNo: e.LineNo, Time: ev.Time, Stream: e.Stream, Line: e.Line}})
+			return false, show([]op.LogLine{{LineNo: e.LineNo, Time: ev.Time, Stream: e.Stream, Line: e.Line}})
 		case op.EventDone:
 			final = &op.Snapshot{OpID: id, Kind: e.OpKind, State: e.State, Result: e.Result, Error: e.Error}
-			return true, g.opEnded(cmd, *final, "")
+			return true, nil
 		}
 		return false, nil
 	})
