@@ -425,4 +425,19 @@ import Testing
     #expect(ServerCheck.make(app: installed, run: run) != nil)
     #expect(asked == [atelier.path])
   }
+
+  @Test func theServerIsCheckedWithoutTheShellsAtelierHost() {
+    let inherited = [
+      "ATELIER_HOST": "studio", "PATH": "/usr/bin:/bin", "HOME": "/Users/someone",
+    ]
+    #expect(
+      ServerCheck.environment(from: inherited) == [
+        "PATH": "/usr/bin:/bin", "HOME": "/Users/someone",
+      ])
+  }
+
+  @Test func anEnvironmentWithoutAtelierHostIsKeptAsItIs() {
+    let inherited = ["PATH": "/usr/bin:/bin", "HOME": "/Users/someone", "TERM": "xterm"]
+    #expect(ServerCheck.environment(from: inherited) == inherited)
+  }
 }
