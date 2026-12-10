@@ -40,17 +40,22 @@ func (g *globalFlags) register(root *cobra.Command) {
 	flags.BoolVar(&g.json, "json", false, "print JSON, and errors as a JSON object on standard error")
 }
 
+// target is the server -H/--host names, or, when it's left out, empty or
+// whitespace, $ATELIER_HOST.
+func (g *globalFlags) target() string {
+	if strings.TrimSpace(g.host) != "" {
+		return g.host
+	}
+	return os.Getenv(client.HostEnv)
+}
+
 // connect returns a client for the target -H/--host, or ATELIER_HOST,
 // names. ctx (from bounded) limits resolving the target.
 func (g *globalFlags) connect(ctx context.Context) (*client.Client, error) {
 	if g.timeout < 0 {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "--timeout %s is negative; use 0 to wait forever", g.timeout)
 	}
-	host := g.host
-	if host == "" {
-		host = os.Getenv(client.HostEnv)
-	}
-	target, err := client.Resolve(ctx, host)
+	target, err := client.Resolve(ctx, g.target())
 	if err != nil {
 		return nil, err
 	}
@@ -58,15 +63,20 @@ func (g *globalFlags) connect(ctx context.Context) (*client.Client, error) {
 }
 
 // refuseHost is the PersistentPreRunE of each command that works on this
-// machine only, so it and its subcommands fail with bad_request when given
-// a -H/--host, even -H local, rather than quietly acting on this machine.
-// An empty -H "" means no -H, as it does for every other command, and
-// $ATELIER_HOST is ignored, so a shell that sets it can still run them.
+// machine only, so it and its subcommands fail with bad_request, rather
+// than quietly acting on this machine, when their target, from -H/--host
+// or else $ATELIER_HOST, isn't local (client.IsLocal). An empty or
+// whitespace -H means no -H, as it does for every other command, and
+// -H local overrides an $ATELIER_HOST that names another machine.
 func (g *globalFlags) refuseHost(cmd *cobra.Command, _ []string) error {
-	if g.host != "" {
-		return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only; -H/--host doesn't apply", cmd.CommandPath()))
+	switch {
+	case client.IsLocal(g.target()):
+		return nil
+	case strings.TrimSpace(g.host) != "":
+		return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only; drop -H/--host or pass -H local", cmd.CommandPath()))
+	default:
+		return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only, but $%s is %q; pass -H local to run it here, or unset %s", cmd.CommandPath(), client.HostEnv, os.Getenv(client.HostEnv), client.HostEnv))
 	}
-	return nil
 }
 
 // bounded is ctx limited by --timeout.

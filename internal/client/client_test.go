@@ -107,6 +107,24 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+func TestIsLocal(t *testing.T) {
+	for host, want := range map[string]bool{
+		"":                          true,
+		"  ":                        true,
+		"local":                     true,
+		" local\n":                  true,
+		"Local":                     false,
+		"ws1":                       false,
+		"localhost":                 false,
+		"unix:///tmp/a/server.sock": false,
+		"http://127.0.0.1:8080":     false,
+	} {
+		if got := IsLocal(host); got != want {
+			t.Errorf("IsLocal(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
+
 // TestNewIgnoresProxy reaches a tailnet peer directly, never through
 // $HTTP_PROXY, which would see its plain-HTTP calls.
 func TestNewIgnoresProxy(t *testing.T) {

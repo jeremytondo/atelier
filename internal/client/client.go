@@ -78,10 +78,18 @@ func Resolve(ctx context.Context, host string) (Target, error) {
 	return resolve(ctx, host, tailscale.ReadStatus)
 }
 
+// IsLocal reports whether host, a -H/--host or $ATELIER_HOST value, names
+// this machine's server over its local socket: it's empty, only
+// whitespace, or local.
+func IsLocal(host string) bool {
+	host = strings.TrimSpace(host)
+	return host == "" || host == "local"
+}
+
 func resolve(ctx context.Context, host string, status func(context.Context) (tailscale.Status, error)) (Target, error) {
 	host = strings.TrimSpace(host)
 	switch {
-	case host == "" || host == "local":
+	case IsLocal(host):
 		path, err := socket.DefaultPath()
 		if err != nil {
 			return Target{}, err
