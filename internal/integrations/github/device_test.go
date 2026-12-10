@@ -90,7 +90,7 @@ func TestRequestAsksForScopes(t *testing.T) {
 		fmt.Fprint(w, `{"device_code":"dev","user_code":"ABCD-1234"}`)
 	}))
 	defer server.Close()
-	if _, err := (DeviceFlow{BaseURL: server.URL, Client: server.Client()}).Request(context.Background()); err != nil {
+	if _, err := (DeviceFlow{BaseURL: server.URL, Client: server.Client()}).Request(context.Background(), Scopes); err != nil {
 		t.Fatal(err)
 	}
 	if want := "repo read:org gist workflow read:project"; scope != want {
@@ -122,5 +122,16 @@ func TestScopesLeaveOutAdmin(t *testing.T) {
 		if slices.Contains(Scopes, scope) {
 			t.Errorf("Scopes has %q", scope)
 		}
+	}
+}
+
+func TestKeeping(t *testing.T) {
+	got := Keeping([]string{"gist", "delete_repo", "read:org", "repo"})
+	want := []string{"repo", "read:org", "gist", "workflow", "read:project", "delete_repo"}
+	if !slices.Equal(got, want) {
+		t.Errorf("Keeping() = %q, want %q", got, want)
+	}
+	if !slices.Equal(Scopes, []string{"repo", "read:org", "gist", "workflow", "read:project"}) {
+		t.Errorf("Keeping changed Scopes to %q", Scopes)
 	}
 }

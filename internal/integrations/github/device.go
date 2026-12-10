@@ -61,6 +61,18 @@ type DeviceFlow struct {
 	Client  *http.Client
 }
 
+// Keeping returns Scopes plus the granted scopes they don't have, so a new
+// login keeps any scope added by hand.
+func Keeping(granted []string) []string {
+	scopes := slices.Clone(Scopes)
+	for _, scope := range granted {
+		if !slices.Contains(scopes, scope) {
+			scopes = append(scopes, scope)
+		}
+	}
+	return scopes
+}
+
 // Code is a device code and what the user needs to approve it.
 type Code struct {
 	DeviceCode              string `json:"device_code"`
@@ -80,10 +92,10 @@ func (c Code) URI() string {
 	return c.VerificationURI
 }
 
-// Request asks GitHub for a new device code.
-func (f DeviceFlow) Request(ctx context.Context) (Code, error) {
+// Request asks GitHub for a new device code, for a token with scopes.
+func (f DeviceFlow) Request(ctx context.Context, scopes []string) (Code, error) {
 	var code Code
-	err := f.post(ctx, "/login/device/code", url.Values{"client_id": {ClientID}, "scope": {strings.Join(Scopes, " ")}}, &code)
+	err := f.post(ctx, "/login/device/code", url.Values{"client_id": {ClientID}, "scope": {strings.Join(scopes, " ")}}, &code)
 	if err != nil {
 		return Code{}, fmt.Errorf("requesting a device code: %w", err)
 	}

@@ -54,7 +54,7 @@ func (g GH) SSHKeys(ctx context.Context, login string) ([]string, error) {
 // X-OAuth-Scopes header GitHub answers with. ok is false when there's no such
 // header, as with a fine-grained token, whose permissions aren't scopes.
 func (g GH) Scopes(ctx context.Context) (scopes []string, ok bool, err error) {
-	out, err := command.Output(ctx, g.Path, "api", "--include", "user")
+	out, err := command.Output(ctx, g.Path, "api", "--hostname", Host, "--include", "user")
 	if err != nil {
 		return nil, false, err
 	}
