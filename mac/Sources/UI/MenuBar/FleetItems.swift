@@ -3,8 +3,9 @@ import AtelierKit
 
 /// The menu's Fleet item: a summary such as "1 of 4 online", and a submenu
 /// with one item per peer the Atelier server on this Mac follows, or a line
-/// saying why there are none. Each peer's own submenu has its details and a
-/// way to copy its host name; nothing else does anything.
+/// saying why there are none. A peer whose services need a restart, a repair
+/// or an update is marked. Each peer's own submenu has its details and a way
+/// to copy its host name; nothing else does anything.
 @MainActor
 enum FleetItems {
   /// The Fleet item as `fleet` stands.
@@ -53,8 +54,8 @@ enum FleetItems {
   /// why it can't be reached, are in its submenu.
   private static func row(_ peer: FleetPeer) -> NSMenuItem {
     let row = NSMenuItem(title: peer.host, action: nil, keyEquivalent: "")
-    row.badge = NSMenuItemBadge(string: shortState(peer.state))
-    row.image = dot(peer.state)
+    row.badge = NSMenuItemBadge(string: badge(peer))
+    row.image = dot(peer.state, attention: !peer.needs.isEmpty)
     // macOS 27 hides menu items' images unless asked; the dot is the state.
     // The API needs the macOS 27 SDK (Swift 6.4); CI builds with Xcode 26.
     #if compiler(>=6.4)
@@ -73,6 +74,11 @@ enum FleetItems {
     return row
   }
 
+  /// The peer's state in a word, and whether its services need attention.
+  static func badge(_ peer: FleetPeer) -> String {
+    peer.needs.isEmpty ? shortState(peer.state) : "\(shortState(peer.state)) · needs attention"
+  }
+
   /// online, connecting, offline when unreachable, or a newer server's name.
   static func shortState(_ state: FleetPeer.State) -> String {
     state == .unreachable ? "offline" : state.name
@@ -85,6 +91,13 @@ enum FleetItems {
     let platform = [peer.os, peer.arch].compactMap { $0 }
     if !platform.isEmpty { lines.append("OS: \(platform.joined(separator: " "))") }
     if let version = peer.atelierVersion { lines.append("Atelier \(version)") }
+    for service in peer.services where service.name != "atelier" {
+      guard let version = service.running ?? service.installed else { continue }
+      let name = service.name == "rex" ? "Rex" : service.name == "t3" ? "T3" : service.name
+      let channel = service.channel.map { " (\($0))" } ?? ""
+      lines.append("\(name) \(version)\(channel)")
+    }
+    lines.append(contentsOf: peer.needs)
     if let seen = peer.lastSeen {
       let ago = seen.formatted(.relative(presentation: .named, unitsStyle: .abbreviated))
       lines.append("Last seen \(ago)")
@@ -126,10 +139,10 @@ enum FleetItems {
     return kept.joined(separator: "\n")
   }
 
-  private static func dot(_ state: FleetPeer.State) -> NSImage? {
+  private static func dot(_ state: FleetPeer.State, attention: Bool = false) -> NSImage? {
     let color: NSColor =
       switch state {
-      case .online: .systemGreen
+      case .online: attention ? .systemOrange : .systemGreen
       case .connecting: .systemYellow
       case .unreachable: .systemRed
       case .other: .systemGray

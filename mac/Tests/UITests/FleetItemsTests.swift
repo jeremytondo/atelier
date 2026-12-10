@@ -106,6 +106,40 @@ import Testing
     #expect(copy.target === FleetItems.Actions.shared)
   }
 
+  /// A peer whose services need a restart, a repair or an update is marked,
+  /// and its submenu says which, with its Rex and T3 versions.
+  @Test func needsAttention() throws {
+    let peer = FleetPeer(
+      host: "ws1", state: .online, atelierVersion: "v0.4.0", os: "linux", arch: "amd64",
+      services: [
+        FleetService(name: "atelier", running: "v0.4.0", channel: "stable", needsRestart: false),
+        FleetService(
+          name: "rex", running: "1.0.2-snapshot.2714", installed: "1.0.2.3099+3f2a1c9",
+          channel: "snapshot", needsRestart: true, behind: true),
+        FleetService(
+          name: "t3", running: "0.1.14-nightly.20261203.5664", channel: "nightly",
+          verdict: "needs_repair"),
+      ])
+    let menu = FleetItems.item(FleetModel(phase: .live, peers: [peer])).submenu
+    #expect(lines(menu) == ["ws1 | online · needs attention"])
+    #expect(
+      lines(menu?.items.first?.submenu) == [
+        "State: online", "OS: linux amd64", "Atelier v0.4.0",
+        "Rex 1.0.2-snapshot.2714 (snapshot)", "T3 0.1.14-nightly.20261203.5664 (nightly)",
+        "rex needs a restart", "rex is behind", "t3 needs repair", "-", "Copy Host Name",
+      ])
+    // Versions alone, with nothing needed, change nothing but the details.
+    let fine = FleetPeer(
+      host: "ws2", state: .online,
+      services: [
+        FleetService(name: "rex", running: "1.0.2", channel: "stable", needsRestart: false)
+      ])
+    let item = FleetItems.item(FleetModel(phase: .live, peers: [fine]))
+    let row = try #require(item.submenu?.items.first)
+    #expect(row.badge?.stringValue == "online")
+    #expect(lines(row.submenu) == ["State: online", "Rex 1.0.2 (stable)", "-", "Copy Host Name"])
+  }
+
   @Test func longErrorsWrap() {
     let error = Array(repeating: "dial tcp 100.64.0.2:8443: connect: refused", count: 6)
       .joined(separator: " ")
