@@ -25,7 +25,7 @@ API revision: `2` (min supported: `1`) · Namespaces: `13` · Methods: `39`
 
 ## CLI command tree
 
-Persistent root flags (accepted before or after the subcommand): `-H/--host`, `--json`, `--timeout` (default `10s`). Local-only commands, which refuse a `-H`, or else `$ATELIER_HOST`, other than `local` with `bad_request` (so `-H local` overrides `$ATELIER_HOST`): `setup`, `version`, `server`, `doctor`, `skill`.
+Persistent root flags (accepted before or after the subcommand): `-H/--host`, `--json`, `--timeout` (default `10s`). Local-only commands, which refuse a `-H`, or else `$ATELIER_HOST`, other than `local` with `bad_request` (so `-H local` overrides `$ATELIER_HOST`): `setup`, `server`, `doctor`, `skill`.
 
 ```text
 atelier                                                                       The Atelier core
@@ -35,7 +35,7 @@ atelier                                                                       Th
     channel [stable|dev|vX.Y.Z] [--reboot] [--json]                           Show the channel the machine follows, or switch it
     rollback [--reboot] [--json]                                              Boot the previous version
     reboot [--json]                                                           Reboot now, into whatever is staged for the next boot
-  version                                                                     Print the versions of the parts of Atelier on this machine
+  version [-H HOST] [--json]                                                  Print the versions of the parts of Atelier on this machine, or the one -H names
   server                                                                      Run the Atelier server, which serves the API on this machine, or manage its service
     run [--socket PATH] [--fleet=false] [--log]                               Run the server in the foreground until interrupted
     install [--no-serve] [--json]                                             Run the server as a service, now and at every login

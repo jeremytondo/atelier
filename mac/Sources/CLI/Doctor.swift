@@ -140,16 +140,22 @@ struct ServerCheck: Equatable, Codable {
   /// hang doctor.
   static let timeout = 15
 
+  /// The environment `live` runs a program with: `inherited`, less
+  /// ATELIER_HOST.
+  static func environment(from inherited: [String: String]) -> [String: String] {
+    // Doctor checks this Mac's own server: an ATELIER_HOST the shell exports
+    // would make atelier's local-only commands, such as server status, refuse.
+    var environment = inherited
+    environment["ATELIER_HOST"] = nil
+    return environment
+  }
+
   /// Runs `program` for real. Its own error output, when it fails, is why.
   static func live(_ program: String, _ arguments: [String]) -> Result<String, RunError> {
     let process = Process()
     process.executableURL = URL(filePath: program)
     process.arguments = arguments
-    // Doctor checks this Mac's own server: an ATELIER_HOST the shell exports
-    // would make atelier's local-only commands, such as server status, refuse.
-    var environment = ProcessInfo.processInfo.environment
-    environment["ATELIER_HOST"] = nil
-    process.environment = environment
+    process.environment = environment(from: ProcessInfo.processInfo.environment)
     let output = Pipe()
     let errors = Pipe()
     process.standardOutput = output

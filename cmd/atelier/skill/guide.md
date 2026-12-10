@@ -23,7 +23,9 @@ Every command talks to one server, chosen by `-H`/`--host`, which works before o
 
 `$ATELIER_HOST` sets the target when `-H` isn't given.
 
-`setup`, `version`, `server`, `doctor` and `skill` work on this machine only: they fail with `bad_request` (2) when `-H`, or else `$ATELIER_HOST`, names another machine. With `$ATELIER_HOST` set to one, run them here with `-H local` or unset it. For another machine's versions, use `atelier -H ws1 status`.
+`setup`, `server`, `doctor` and `skill` work on this machine only: they fail with `bad_request` (2) when `-H`, or else `$ATELIER_HOST`, names another machine. With `$ATELIER_HOST` set to one, run them here with `-H local` or unset it.
+
+`atelier version --json` gives the target machine's versions: `atelier_version`, `commit` and `dirty`, and `os_image_version` on Atelier OS. On this machine it needs no running server; `atelier -H ws1 version --json`, or `$ATELIER_HOST`, asks that machine's server.
 
 ## Orient first
 

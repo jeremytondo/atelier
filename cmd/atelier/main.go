@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremytondo/atelier/internal/client"
+	"github.com/jeremytondo/atelier/internal/host"
+	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/system"
 	"github.com/jeremytondo/atelier/internal/version"
 )
@@ -69,9 +74,7 @@ development environment.`,
 	g := &globalFlags{}
 	g.register(root)
 	root.AddCommand(newSetupCmd(g))
-	g.attach(root, args, newOSCmd(g))
-	root.AddCommand(newVersionCmd(g))
-	g.attach(root, args, newServerCmd(g), newStatusCmd(g), newWhoamiCmd(g), newAPICmd(g), newEventsCmd(g), newOpCmd(g), newFleetCmd(g), newServiceCmd(g), newDoctorCmd(g), newSkillCmd(g))
+	g.attach(root, args, newOSCmd(g), newVersionCmd(g), newServerCmd(g), newStatusCmd(g), newWhoamiCmd(g), newAPICmd(g), newEventsCmd(g), newOpCmd(g), newFleetCmd(g), newServiceCmd(g), newDoctorCmd(g), newSkillCmd(g))
 	return root
 }
 
@@ -82,26 +85,78 @@ var (
 	buildInfo    = version.Current
 )
 
+// versions are the versions of the parts of Atelier on one machine, as
+// atelier version --json prints them. Their fields are server.status's and
+// host.status's.
+type versions struct {
+	AtelierVersion string `json:"atelier_version"`
+	Commit         string `json:"commit,omitempty"`
+	Dirty          bool   `json:"dirty"`
+	OSImageVersion string `json:"os_image_version,omitempty"`
+}
+
 func newVersionCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "version",
-		Short: "Print the versions of the parts of Atelier on this machine",
-		Args:  cobra.NoArgs,
-		// Another machine's versions are atelier -H <host> status's.
-		PersistentPreRunE: g.refuseHost,
+		Use:   "version [-H HOST] [--json]",
+		Short: "Print the versions of the parts of Atelier on this machine, or the one -H names",
+		Long: `Prints the Atelier Core version, its commit and the Atelier OS image version.
+On this machine it reads them itself, so it works without a running server.
+On another machine, which -H or else $ATELIER_HOST names, it asks that
+machine's server, with server.status and host.status.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			info := buildInfo()
-			rows := [][2]string{{"Atelier Core", info.Version}}
-			if info.Commit != "" {
-				rows = append(rows, [2]string{"Commit", formatCommit(info.Commit, info.Dirty)})
+			v, err := g.versions(cmd)
+			if err != nil {
+				return err
 			}
-			if image, ok := atelierLinux(); ok {
-				rows = append(rows, [2]string{"Atelier OS", image})
+			if g.json {
+				return printValue(cmd.OutOrStdout(), v)
 			}
-			_, err := fmt.Fprint(cmd.OutOrStdout(), columns(rows))
+			rows := [][2]string{{"Atelier Core", v.AtelierVersion}}
+			if v.Commit != "" {
+				rows = append(rows, [2]string{"Commit", formatCommit(v.Commit, v.Dirty)})
+			}
+			if v.OSImageVersion != "" {
+				rows = append(rows, [2]string{"Atelier OS", v.OSImageVersion})
+			}
+			_, err = fmt.Fprint(cmd.OutOrStdout(), columns(rows))
 			return err
 		},
 	}
+}
+
+// versions reads the target's versions: this machine's from this binary
+// and its image, without a server, or another machine's from its server.
+func (g *globalFlags) versions(cmd *cobra.Command) (versions, error) {
+	if client.IsLocal(g.target()) {
+		info := buildInfo()
+		v := versions{AtelierVersion: info.Version, Commit: info.Commit, Dirty: info.Dirty}
+		if image, ok := atelierLinux(); ok {
+			v.OSImageVersion = image
+		}
+		return v, nil
+	}
+	var s server.Status
+	if err := g.callInto(cmd, "server.status", &s); err != nil {
+		return versions{}, err
+	}
+	var h host.Status
+	if err := g.callInto(cmd, "host.status", &h); err != nil {
+		return versions{}, err
+	}
+	return versions{AtelierVersion: s.AtelierVersion, Commit: s.Commit, Dirty: s.Dirty, OSImageVersion: h.OSImageVersion}, nil
+}
+
+// callInto calls method, without params, and decodes its result into v.
+func (g *globalFlags) callInto(cmd *cobra.Command, method string, v any) error {
+	result, err := g.call(cmd, method, nil)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(result, v); err != nil {
+		return rpc.Errorf(rpc.CodeInternal, "decoding %s: %v", method, err)
+	}
+	return nil
 }
 
 // formatCommit formats a build commit SHA for human-readable output,
