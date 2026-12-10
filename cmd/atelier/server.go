@@ -17,7 +17,6 @@ import (
 	"github.com/jeremytondo/atelier/internal/miseapi"
 	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/rexapi"
-	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/service"
 	"github.com/jeremytondo/atelier/internal/serviceapi"
@@ -31,12 +30,7 @@ func newServerCmd(g *globalFlags) *cobra.Command {
 		Short: "Run the Atelier server, which serves the API on this machine, or manage its service",
 		RunE:  group,
 		// The server and its service are always this machine's.
-		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			if g.host != "" {
-				return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only; -H/--host doesn't apply", cmd.CommandPath()))
-			}
-			return nil
-		},
+		PersistentPreRunE: g.refuseHost,
 	}
 	cmd.AddCommand(
 		newServerRunCmd(),

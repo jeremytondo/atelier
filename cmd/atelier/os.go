@@ -14,7 +14,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/linux"
 )
 
-func newOSCmd() *cobra.Command {
+func newOSCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "os",
 		Short: "Show and manage this machine's Atelier OS system",
@@ -27,6 +27,9 @@ into it. --reboot reboots without asking. Without a terminal to ask on, they
 never reboot unless --reboot is given, and the change starts at the next
 reboot.`,
 		Args: cobra.NoArgs,
+		// Another machine's OS is atelier -H <host> api call os.*'s; ignoring
+		// -H here would update or reboot this one.
+		PersistentPreRunE: g.refuseHost,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			machine, err := newMachine(cmd, false)
 			if err != nil {

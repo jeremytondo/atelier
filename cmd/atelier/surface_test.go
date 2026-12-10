@@ -43,13 +43,12 @@ var namespaceCLI = map[string]string{
 	"t3":       "`atelier api call`",
 }
 
-// Local-only top-level commands, split by how they treat -H/--host.
-// Checked against newRootCmd in TestSurfaceInvariants and rendered into
-// docs/surface.md so the doc can't drift from the command tree.
-var (
-	localOnlyRefuseHost = []string{"server", "doctor"}
-	localOnlyIgnoreHost = []string{"setup", "os", "version", "skill"}
-)
+// localOnly lists the top-level commands that work on this machine only.
+// They and their subcommands refuse -H/--host and ignore $ATELIER_HOST
+// (TestLocalOnlyRefusesHost). Checked against newRootCmd in
+// TestSurfaceInvariants and rendered into docs/surface.md so the doc can't
+// drift from the command tree.
+var localOnly = []string{"setup", "os", "version", "server", "doctor", "skill"}
 
 // guideLocalCommands are top-level CLI commands meant for humans setting up or
 // inspecting this machine directly, rather than agents driving the API.
@@ -157,14 +156,14 @@ func TestSurfaceInvariants(t *testing.T) {
 			topCmds[sub.Name()] = sub
 		}
 	}
-	for _, name := range append(slices.Clone(localOnlyRefuseHost), localOnlyIgnoreHost...) {
+	for _, name := range localOnly {
 		if _, ok := topCmds[name]; !ok {
-			t.Errorf("local-only list names %q, which isn't a top-level command", name)
+			t.Errorf("localOnly names %q, which isn't a top-level command", name)
 		}
 	}
 	for name, sub := range topCmds {
-		if sub.Annotations[apiErrors] == "" && !slices.Contains(localOnlyIgnoreHost, name) {
-			t.Errorf("top-level command %q isn't attached to globalFlags; add it to localOnlyIgnoreHost", name)
+		if sub.Annotations[apiErrors] == "" && !slices.Contains(localOnly, name) {
+			t.Errorf("top-level command %q isn't attached to globalFlags; if it works on this machine only, set PersistentPreRunE: g.refuseHost and add it to localOnly", name)
 		}
 	}
 
@@ -258,8 +257,8 @@ func renderSurface(t *testing.T) string {
 	b.WriteString("\n## CLI command tree\n\n")
 	b.WriteString("Persistent root flags (accepted before or after the subcommand): ")
 	b.WriteString(formatPersistentFlags(root))
-	fmt.Fprintf(&b, ". Local-only commands: %s refuse `-H`; %s ignore `-H`.\n\n",
-		formatCodeList(localOnlyRefuseHost), formatCodeList(localOnlyIgnoreHost))
+	fmt.Fprintf(&b, ". Local-only commands, which refuse `-H` with `bad_request` and ignore `$ATELIER_HOST`: %s.\n\n",
+		formatCodeList(localOnly))
 	b.WriteString("```text\n")
 	b.WriteString(renderCLITree(root))
 	b.WriteString("```\n")

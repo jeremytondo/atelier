@@ -68,7 +68,7 @@ development environment.`,
 	}
 	g := &globalFlags{}
 	g.register(root)
-	root.AddCommand(newSetupCmd(), newOSCmd(), newVersionCmd())
+	root.AddCommand(newSetupCmd(g), newOSCmd(g), newVersionCmd(g))
 	g.attach(root, args, newServerCmd(g), newStatusCmd(g), newWhoamiCmd(g), newAPICmd(g), newEventsCmd(g), newOpCmd(g), newFleetCmd(g), newServiceCmd(g), newDoctorCmd(g), newSkillCmd(g))
 	return root
 }
@@ -80,11 +80,13 @@ var (
 	buildInfo    = version.Current
 )
 
-func newVersionCmd() *cobra.Command {
+func newVersionCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print the versions of the parts of Atelier on this machine",
 		Args:  cobra.NoArgs,
+		// Another machine's versions are atelier -H <host> status's.
+		PersistentPreRunE: g.refuseHost,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			info := buildInfo()
 			rows := [][2]string{{"Atelier Core", info.Version}}
