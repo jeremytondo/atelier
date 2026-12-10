@@ -389,13 +389,17 @@ func TestRestartSelf(t *testing.T) {
 				if logs := getLogs(t, e.c, id); len(logs) == 0 || !strings.Contains(logs[0], "instance_id") {
 					t.Errorf("logs = %q, want the reconnect note", logs)
 				}
-				// The service manager stops this server.
+				// The service manager stops this server. Shutdown doesn't wait
+				// for the uncancelable op, and Await fails as shutting down
+				// for an op still running, so watch for its end instead.
 				e.ts.Stop(t)
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				snap, err := e.ts.Ops().Await(ctx, id, 5*time.Second)
-				if err != nil || snap.State != op.Succeeded {
-					t.Errorf("op = %+v, %v; want succeeded", snap, err)
+				var snap op.Snapshot
+				testutil.WaitFor(t, 5*time.Second, func() bool {
+					snap, _ = e.ts.Ops().Get(id, false)
+					return snap.Done()
+				})
+				if snap.State != op.Succeeded {
+					t.Errorf("op = %+v; want succeeded", snap)
 				}
 			})
 		}
