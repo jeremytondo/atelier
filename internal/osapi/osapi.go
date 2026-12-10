@@ -72,7 +72,8 @@ type Status struct {
 	RebootRequired   bool   `json:"reboot_required" doc:"Whether the next boot starts a version other than booted: os.reboot, or a change with reboot: true, starts it."`
 }
 
-func statusOf(s linux.State) Status {
+// StatusOf is the Status of a machine in state s.
+func StatusOf(s linux.State) Status {
 	return Status{
 		Channel:          s.Channel,
 		Booted:           s.Booted,
@@ -151,7 +152,7 @@ func (s *service) register(reg *rpc.Registry) {
 		if err != nil {
 			return Status{}, mapErr(err)
 		}
-		return statusOf(state), nil
+		return StatusOf(state), nil
 	})
 
 	rpc.Register(reg, rpc.Spec{
@@ -228,7 +229,7 @@ func (s *service) register(reg *rpc.Registry) {
 			if err := s.machine(o, nil).Bootc.Reboot(ctx); err != nil {
 				return nil, mapErr(err)
 			}
-			return Result{Status: statusOf(before), Rebooting: true}, nil
+			return Result{Status: StatusOf(before), Rebooting: true}, nil
 		})
 	})
 }
@@ -279,7 +280,7 @@ func (s *service) start(ctx context.Context, kind string, reboot bool, change fu
 			// what's staged is never also downloaded.
 			after := before
 			after.Next, after.NextIsRollback, after.Downloaded = ui.rebooting, kind == "os.rollback", ""
-			return Result{Status: statusOf(after), Rebooting: true}, nil
+			return Result{Status: StatusOf(after), Rebooting: true}, nil
 		}
 		// The change is made, so the op succeeds even if it was asked to
 		// stop meanwhile; read what it left whatever happens to ctx.
@@ -290,7 +291,7 @@ func (s *service) start(ctx context.Context, kind string, reboot bool, change fu
 			o.Logf("The change is made, but reading the machine's state afterwards failed: %v", mapErr(err))
 			return nil, nil
 		}
-		return Result{Status: statusOf(state)}, nil
+		return Result{Status: StatusOf(state)}, nil
 	})
 }
 

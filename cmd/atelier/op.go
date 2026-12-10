@@ -209,9 +209,10 @@ stream is stdout, stderr or info.
 }
 
 // followLogs prints op id's log and then streams new lines until the op ends,
-// reporting whether it ended in ended. It subscribes before fetching the log,
-// so no line falls between the two, and prints each line once, by its line_no.
-func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (ended bool, err error) {
+// returning how it ended in final, which is nil if it didn't. It subscribes
+// before fetching the log, so no line falls between the two, and prints each
+// line once, by its line_no.
+func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (final *op.Snapshot, err error) {
 	out := cmd.OutOrStdout()
 	var endpoint string
 	last := 0
@@ -233,7 +234,7 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (ended bool, err
 		if !s.Done() {
 			return false, nil
 		}
-		ended = true
+		final = &s
 		return true, g.opEnded(cmd, s, "")
 	}, func(ev rpc.Event) (bool, error) {
 		var e op.Event
@@ -248,15 +249,15 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (ended bool, err
 			last = e.LineNo
 			return false, printLogs(out, g.json, []op.LogLine{{LineNo: e.LineNo, Time: ev.Time, Stream: e.Stream, Line: e.Line}})
 		case op.EventDone:
-			ended = true
-			return true, g.opEnded(cmd, op.Snapshot{OpID: id, State: e.State, Error: e.Error}, "")
+			final = &op.Snapshot{OpID: id, Kind: e.OpKind, State: e.State, Result: e.Result, Error: e.Error}
+			return true, g.opEnded(cmd, *final, "")
 		}
 		return false, nil
 	})
 	if errors.Is(err, io.EOF) {
-		return false, rpc.Errorf(rpc.CodeUnavailable, "%s closed the event stream before op %s ended", endpoint, id)
+		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s closed the event stream before op %s ended", endpoint, id)
 	}
-	return ended, err
+	return final, err
 }
 
 // printLogs prints log lines: as is, or one JSON object per line with

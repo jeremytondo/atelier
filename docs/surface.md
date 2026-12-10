@@ -16,7 +16,7 @@ API revision: `2` (min supported: `1`) · Namespaces: `13` · Methods: `39`
 | [`mac.*`](#mac) | 6 | `mac` | `atelier api call` (separate `atelier-mac` CLI on Mac) |
 | [`mise.*`](#mise) | 2 | `mise` | `atelier api call` |
 | [`op.*`](#op) | 4 | `op` | `atelier op` |
-| [`os.*`](#os) | 5 | `os` | `atelier os` (local) / `atelier api call` |
+| [`os.*`](#os) | 5 | `os` | `atelier os` (this machine through bootc, or `-H` through `os.*`) |
 | [`provider.*`](#provider) | 2 | always | local `/ws` only (providers like `Atelier.app`) |
 | [`rex.*`](#rex) | 3 | `rex` | `atelier api call` |
 | [`server.*`](#server) | 3 | always | `atelier status`, `atelier whoami` |
@@ -25,15 +25,16 @@ API revision: `2` (min supported: `1`) · Namespaces: `13` · Methods: `39`
 
 ## CLI command tree
 
-Persistent root flags (accepted before or after the subcommand): `-H/--host`, `--json`, `--timeout` (default `10s`). Local-only commands, which refuse a `-H`, or else `$ATELIER_HOST`, other than `local` with `bad_request` (so `-H local` overrides `$ATELIER_HOST`): `setup`, `os`, `version`, `server`, `doctor`, `skill`.
+Persistent root flags (accepted before or after the subcommand): `-H/--host`, `--json`, `--timeout` (default `10s`). Local-only commands, which refuse a `-H`, or else `$ATELIER_HOST`, other than `local` with `bad_request` (so `-H local` overrides `$ATELIER_HOST`): `setup`, `version`, `server`, `doctor`, `skill`.
 
 ```text
 atelier                                                                       The Atelier core
   setup [--role desktop|workstation] [--token-stdin] [--dotfiles OWNER/REPO]  Set up this machine for its owner, and wire the whole stack
-  os                                                                          Show and manage this machine's Atelier OS system
-    update [--reboot]                                                         Apply the downloaded update, downloading one first if none is waiting
-    channel [stable|dev|vX.Y.Z] [--reboot]                                    Show the channel this machine follows, or switch it
-    rollback [--reboot]                                                       Boot the previous version
+  os [-H HOST] [--json]                                                       Show and manage a machine's Atelier OS system
+    update [--reboot] [--json]                                                Apply the downloaded update, downloading one first if none is waiting
+    channel [stable|dev|vX.Y.Z] [--reboot] [--json]                           Show the channel the machine follows, or switch it
+    rollback [--reboot] [--json]                                              Boot the previous version
+    reboot [--json]                                                           Reboot now, into whatever is staged for the next boot
   version                                                                     Print the versions of the parts of Atelier on this machine
   server                                                                      Run the Atelier server, which serves the API on this machine, or manage its service
     run [--socket PATH] [--fleet=false] [--log]                               Run the server in the foreground until interrupted
@@ -147,7 +148,7 @@ Capability: `op` · CLI: `atelier op`
 
 ### `os.*`
 
-Capability: `os` · CLI: `atelier os` (local) / `atelier api call`
+Capability: `os` · CLI: `atelier os` (this machine through bootc, or `-H` through `os.*`)
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |

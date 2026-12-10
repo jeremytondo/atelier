@@ -109,7 +109,7 @@ These commands manage the machine they run on (see [docs/surface.md](surface.md)
 
 ## OS updates over the API
 
-On Atelier OS, the server serves `os.*` (`os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`), the API's `atelier os`; the `os` capability is absent on macOS and on machines without the Atelier OS image and `bootc`. Changes run as ops: `os.update`, `os.switch` and `os.rollback` reboot only when called with `"reboot": true`, and `os.reboot` always reboots.
+On Atelier OS, the server serves `os.*` (`os.status`, `os.update`, `os.switch`, `os.rollback`, `os.reboot`), which `atelier -H <host> os` calls, as do `atelier os` and its subcommands whenever `-H` or `$ATELIER_HOST` names a server (with neither, or `-H local`, `atelier os` runs bootc itself, so it works without the server); the `os` capability is absent on macOS and on machines without the Atelier OS image and `bootc`. Changes run as ops: `os.update`, `os.switch` and `os.rollback` reboot only when called with `"reboot": true`, and `os.reboot` always reboots.
 
 bootc needs root. The server can't answer a password prompt, so it runs `sudo -n`, and where sudo would ask for a password, `os.*` fails with `refused` (5). Let the server's user run exactly the commands `os.*` runs, and nothing else, without a password, once, with `sudo visudo -f /etc/sudoers.d/atelier-os`, as one line:
 
