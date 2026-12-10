@@ -23,7 +23,7 @@ Every command talks to one server, chosen by `-H`/`--host`, which works before o
 
 `$ATELIER_HOST` sets the target when `-H` isn't given.
 
-`setup`, `os`, `server`, `doctor` and `skill` work on this machine only: they fail with `bad_request` (2) when `-H`, or else `$ATELIER_HOST`, names another machine. With `$ATELIER_HOST` set to one, run them here with `-H local` or unset it. For another machine's OS, use `atelier -H ws1 api call os.*`.
+`setup`, `server`, `doctor` and `skill` work on this machine only: they fail with `bad_request` (2) when `-H`, or else `$ATELIER_HOST`, names another machine. With `$ATELIER_HOST` set to one, run them here with `-H local` or unset it.
 
 `atelier version --json` gives the target machine's versions: `atelier_version`, `commit` and `dirty`, and `os_image_version` on Atelier OS. On this machine it needs no running server; `atelier -H ws1 version --json`, or `$ATELIER_HOST`, asks that machine's server.
 
@@ -62,6 +62,21 @@ atelier fleet call ws1 os.update '{"reboot": false}'
 ```
 
 `fleet status` answers from memory, so it's instant even when peers are slow. `fleet call` returns the peer's result, or its error with the matching exit code; it fails with `not_found` (3) for a peer not in the fleet and `unavailable` (7) for one that isn't online. It works only on the local server, never with `-H` to a peer. `atelier events --topic 'fleet.*' --json` streams changes: `fleet.peer.added`, `fleet.peer.updated` and `fleet.peer.removed` carry the peer's snapshot, `fleet.peer.restarted` its old and new `instance_id`, and `fleet.ready`, sent once when `fleet.*` goes live, has no data.
+
+## Atelier OS
+
+For another machine running Atelier OS (the `os` capability), `atelier -H <host> os` shows and changes its system through its server's `os.*` methods; `$ATELIER_HOST` works too. Without `-H`, or with `-H local`, `atelier os` runs `sudo bootc` on this machine itself, which may ask for a password. `-H` reaches peers only: the tailnet listener refuses calls from the machine itself, so for this machine's own server use `atelier api call os.*` and `atelier op wait`.
+
+```sh
+atelier -H ws1 os --json                  # os.status: channel, booted, downloaded, staged, rollback, reboot_required
+atelier -H ws1 os channel                 # the channel it follows: stable, dev or a release such as v0.2.1
+atelier -H ws1 os update --json           # os.update: waits for the op, prints it as op wait does
+atelier -H ws1 os channel dev --json      # os.switch to another channel
+atelier -H ws1 os rollback --json         # os.rollback: queue the previous version
+atelier -H ws1 os reboot --json           # os.reboot: prints the op as op wait does, or fails with 8
+```
+
+`update`, `channel <channel>` and `rollback` are `mutating`: they stage the change for the next boot, and reboot into it only with `--reboot`. With `--json` they exit as `op wait` does (below); without it they print the op's log as it runs, then the machine's status. With `--reboot`, once the op's log says `Rebooting into …`, a server that goes away went down with the machine: they exit 0, and `--json` prints the op as last seen, often `"done": false` and `running`. So does an op that then ends `failed` or `canceled` when its server no longer answers; one whose server still answers exits as `op wait` does. Losing the server before that fails with `unavailable` (7), naming the op, which may still be running: wait for it with `atelier -H ws1 op wait <op_id>`. `os reboot` exits 0 unless the reboot fails (8): `"done": false` means the server went down with the machine. Once the machine is back, `atelier -H ws1 os --json` shows what it booted.
 
 ## Tools (mise)
 

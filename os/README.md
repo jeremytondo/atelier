@@ -198,6 +198,10 @@ atelier os update
 
 When no update is waiting, it downloads one first. Then it asks before rebooting into the new version. `--reboot` reboots without asking. Without a terminal, as in `ssh <host> atelier os update`, it never reboots unless `--reboot` is given, and the new version starts at the next reboot. A downloaded update that's never applied is discarded at the next reboot and downloaded again afterwards.
 
+To reboot into whatever is staged, without asking, run `atelier os reboot`.
+
+From another machine, `atelier -H <host> os` and its subcommands do the same through that machine's server, which needs the sudoers rule in [OS updates over the API](../docs/operations.md#os-updates-over-the-api). They never ask: a change reboots only with `--reboot`, and prints the change's log as it runs. `atelier -H <host> os reboot` returns once the machine is rebooting, or fails if it can't reboot.
+
 Updates and rollbacks never touch home directories, mise tools or project files.
 
 ## Rolling back

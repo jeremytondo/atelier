@@ -35,7 +35,7 @@ So far it covers:
 - **Setup & diagnostics:** `atelier setup` (wires a `desktop` or `workstation` and adopts dotfiles), `atelier doctor`, and `atelier version`. See [Setting up a machine](docs/operations.md#setting-up-a-machine).
 - **Server:** `atelier server run|install|status|start|stop|logs|uninstall` (local `server.sock` + direct tailnet listener on `:8443`). See [Running the Atelier server](docs/operations.md).
 - **API, fleet & ops:** `atelier status`, `whoami`, `api list|describe|call`, `events`, `op`, `fleet`, `service`, and `skill` (plus RPC namespaces `os.*`, `mise.*`, `rex.*`, `t3.*`, and `mac.*`). Target peers with `-H <peer>`.
-- **Atelier OS:** `atelier os` (`update`, `channel`, `rollback` via bootc). See [Updating a machine](os/README.md#updating-a-machine).
+- **Atelier OS:** `atelier os` (`update`, `channel`, `rollback`, `reboot` via bootc, or another machine's with `-H`). See [Updating a machine](os/README.md#updating-a-machine).
 
 See [docs/surface.md](docs/surface.md) or run `atelier --help` for the full command and RPC catalog.
 

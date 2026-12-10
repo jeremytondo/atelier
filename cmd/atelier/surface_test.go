@@ -35,7 +35,7 @@ var namespaceCLI = map[string]string{
 	"mac":      "`atelier api call` (separate `atelier-mac` CLI on Mac)",
 	"mise":     "`atelier api call`",
 	"op":       "`atelier op`",
-	"os":       "`atelier os` (local) / `atelier api call`",
+	"os":       "`atelier os` (this machine through bootc, or `-H` through `os.*`)",
 	"provider": "local `/ws` only (providers like `Atelier.app`)",
 	"rex":      "`atelier api call`",
 	"server":   "`atelier status`, `atelier whoami`",
@@ -48,13 +48,12 @@ var namespaceCLI = map[string]string{
 // that isn't local (TestLocalOnlyRefusesHost, TestLocalOnlyRefusesAtelierHost). Checked against newRootCmd in
 // TestSurfaceInvariants and rendered into docs/surface.md so the doc can't
 // drift from the command tree.
-var localOnly = []string{"setup", "os", "server", "doctor", "skill"}
+var localOnly = []string{"setup", "server", "doctor", "skill"}
 
 // guideLocalCommands are top-level CLI commands meant for humans setting up or
 // inspecting this machine directly, rather than agents driving the API.
 var guideLocalCommands = map[string]bool{
 	"setup":  true,
-	"os":     true,
 	"doctor": true,
 }
 

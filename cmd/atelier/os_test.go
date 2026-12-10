@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"strings"
 	"testing"
 )
@@ -43,13 +42,9 @@ func TestOSChannelRefusesUnknown(t *testing.T) {
 	t.Cleanup(func() { atelierLinux = saved })
 	atelierLinux = func() (string, bool) { return "v0.2.1", true }
 
-	var stdout, stderr strings.Builder
-	err := run(context.Background(), []string{"os", "channel", "stabel"}, strings.NewReader(""), &stdout, &stderr)
-	want := `unknown channel "stabel": use stable, dev or a release such as v0.2.1`
-	if err == nil || err.Error() != want {
-		t.Errorf("os channel stabel = %v, want %q", err, want)
-	}
-	if stdout.String() != "" || stderr.String() != "" {
-		t.Errorf("printed %q and %q, want nothing, since bootc never runs", stdout.String(), stderr.String())
+	stdout, stderr, code := cli(t, "", "os", "channel", "stabel")
+	want := `atelier: bad_request: unknown channel "stabel": use stable, dev or a release such as v0.2.1` + "\n"
+	if code != 2 || stdout != "" || stderr != want {
+		t.Errorf("os channel stabel: exit %d, printed %q and %q; want 2 and only %q, since bootc never runs", code, stdout, stderr, want)
 	}
 }

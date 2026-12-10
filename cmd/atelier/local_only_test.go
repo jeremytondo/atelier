@@ -12,19 +12,24 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jeremytondo/atelier/internal/client"
+	"github.com/jeremytondo/atelier/internal/command"
+	"github.com/jeremytondo/atelier/internal/integrations/bootc"
 	"github.com/jeremytondo/atelier/internal/service"
 )
 
 // TestMain clears $ATELIER_HOST, which a developer's shell may export, so
 // tests that run local-only commands aren't refused for it. Tests that
-// need it set it themselves.
+// need it set it themselves. And atelier os never runs sudo or bootc on
+// this machine, which may run Atelier OS: tests that run it here give it a
+// fake (localOS).
 func TestMain(m *testing.M) {
 	os.Unsetenv(client.HostEnv)
+	localBootc = func(command.Streams) bootc.Bootc { return bootc.Bootc{Runner: refuseBootc{}} }
 	os.Exit(m.Run())
 }
 
 // localOnlyPaths is the path of every local-only command and its
-// subcommands, such as ["os", "update"].
+// subcommands, such as ["server", "status"].
 func localOnlyPaths(t *testing.T) [][]string {
 	t.Helper()
 	root := newRootCmd(nil)
