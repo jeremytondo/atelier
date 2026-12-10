@@ -360,7 +360,7 @@ struct Diagnosis: Equatable {
         "Atelier seems to be running but did not give a report: \(reason) Quit and reopen Atelier, then run atelier-mac doctor again."
       )
     case .running(let report):
-      if report.version != Build.version || report.build != Build.number, !switchingToThisBuild {
+      if report.version != Build.version || report.build != Build.number, !isSwitchingToThisBuild {
         problems.append(
           "The running app is build \(report.version) (\(report.build)) and this command is \(Build.description). Run atelier-mac restart to run the installed build."
         )
@@ -399,26 +399,22 @@ struct Diagnosis: Equatable {
             : "\(installedAgent), from an earlier atelier server install, keeps Atelier from running the Atelier server. Run atelier server install, which removes it, then atelier-mac restart."
         )
       }
-      problems += server.problems(core: core, switching: isSwitching)
+      problems += server.problems(core: core, switching: isSwitchingToThisBuild)
     }
     return problems
   }
 
-  /// The running app's word that it is finishing an update by itself, and
-  /// has not waited past its limit: builds that differ meanwhile are
-  /// expected, and pass.
-  var isSwitching: Bool {
-    guard case .running(let report) = app else { return false }
-    return report.update?.inProgress == true
-  }
-
-  /// `isSwitching`, to this command's build, or with only the server left
-  /// to reload.
-  private var switchingToThisBuild: Bool {
-    guard isSwitching, case .running(let report) = app, let update = report.update else {
+  /// The running app's word that it is finishing an update by itself, to
+  /// this command's build, and has not waited past its limit: builds that
+  /// differ meanwhile are expected, and pass. The target is the update's
+  /// version and build, or, when it names none because only the server is
+  /// left to reload, the running app's own.
+  var isSwitchingToThisBuild: Bool {
+    guard case .running(let report) = app, let update = report.update, update.inProgress else {
       return false
     }
-    return update.version == Build.version && update.build == Build.number
+    let target = (update.version ?? report.version, update.build ?? report.build)
+    return target == (Build.version, Build.number)
   }
 
   var text: String {

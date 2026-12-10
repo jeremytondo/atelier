@@ -36,6 +36,9 @@ public enum Server {
     }
     // No timeouts on the listener: waiting for the next client is its job.
     let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+    // Not handed to a program Atelier starts, as the restart after an update:
+    // a copy would keep the socket answering after Atelier quit.
+    if listener >= 0 { _ = fcntl(listener, F_SETFD, FD_CLOEXEC) }
     do throws(SocketError) {
       // Anything at the path is a leftover, since its owner would hold the lock.
       unlink(path)
@@ -60,6 +63,7 @@ public enum Server {
           usleep(100_000)
           continue
         }
+        _ = fcntl(connection, F_SETFD, FD_CLOEXEC)
         Socket.setTimeouts(connection)
         queue.async { serve(connection, answer, afterReply) }
       }

@@ -32,16 +32,17 @@ package protocol Mac: Sendable {
   /// read.
   var buildOnDisk: BundleBuild? { get }
 
-  /// Nil when the app at `appPath` is intact and signed by the same team as
-  /// this running app; otherwise why not. It reads the whole app, so not on
-  /// the main thread.
-  func signingProblemOnDisk() -> String?
+  /// Nil when the app at `appPath`, and the `atelier-mac` in it, are intact
+  /// and signed with Developer ID by `Build.team`, the team compiled into this
+  /// app; otherwise why not. It reads the whole app, off the cooperative pool.
+  func signingProblemOnDisk() async -> String?
 
   /// Starts the `atelier-mac restart` that the app at `appPath` carries, apart
   /// from this app, so that it outlives it: it asks this app to quit, once
-  /// any command is done, and opens the app on disk. Nil when it started, and
-  /// otherwise why not.
-  func restartAsAppOnDisk() -> String?
+  /// any command is done, and opens the app on disk. `ended` is told its exit
+  /// status, should it end while this app still runs. Nil when it started,
+  /// and otherwise why not.
+  func restartAsAppOnDisk(ended: @escaping @Sendable (Int32) -> Void) -> String?
 
   var loginItemStatus: LoginItemStatus { get }
 

@@ -133,6 +133,13 @@ import Testing
       app: .running(switching(core: "v0.4.1")), server: check, core: core)
     #expect(during.problems.isEmpty)
     #expect(during.text.contains("Server         v0.4.1, not this build's \(core)"))
+    // A switch to some other build excuses neither the app nor the server.
+    let elsewhere = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching,
+      app: .running(switching(version: "9.9.9", build: "1", core: "v0.4.1")), server: check,
+      core: core)
+    #expect(elsewhere.problems.count == 2)
+    #expect(elsewhere.problems[1].hasPrefix("The running Atelier server is v0.4.1"))
     // And while the new app waits to reload it.
     var reloading = report(core: core)
     reloading.update = AppReport.Update(

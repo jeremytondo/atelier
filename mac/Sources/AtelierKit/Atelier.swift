@@ -34,11 +34,13 @@ public struct Atelier: Sendable {
   /// `stateFolder` is where the window lists are kept between runs; without
   /// one they are not kept. `configFile` is the user's file; without one the
   /// defaults are all there is. `serverLink` is stopped before quitting.
-  /// `core` is the server's version this build carries, and `serverOps`
-  /// what the server is running, over `serverLink` unless given.
+  /// `core` is the server's version this build carries, `team` the team
+  /// an update must be signed by, and `serverOps` what the server is
+  /// running, over `serverLink` unless given.
   package init(
     mac: any Mac, stateFolder: URL? = nil, configFile: URL? = nil, patience: Patience = Patience(),
-    serverLink: ServerLink? = nil, core: String = Build.core, serverOps: ServerOps? = nil
+    serverLink: ServerLink? = nil, core: String = Build.core, team: String = Build.team,
+    serverOps: ServerOps? = nil
   ) {
     self.serverLink = serverLink
     fleet = Fleet(link: serverLink)
@@ -55,7 +57,7 @@ public struct Atelier: Sendable {
     let ops = serverOps ?? ServerOps(link: serverLink)
     serverAgent = ServerAgent(mac: mac, core: core, ops: ops, notices: notices)
     updates = Updates(
-      mac: mac, core: core, ops: ops, isCommandRunning: { await workspace.isBusy },
+      mac: mac, core: core, team: team, ops: ops, isCommandRunning: { await workspace.isBusy },
       notices: notices)
     quickApps = QuickApps(workspace: workspace, config: store)
     runner = CommandRunner(
@@ -72,6 +74,9 @@ public struct Atelier: Sendable {
       for await chord in mac.hotKeyPresses() { Task { await atelier.pressed(chord) } }
     }
   }
+
+  /// This build, as shown to a person: 0.3.0 (112).
+  public static let build = Build.description
 
   /// Kept as `config-next.toml` rather than `config.toml` so older draft
   /// `config.toml` files are not parsed as this format; do not rename without
@@ -110,8 +115,7 @@ public struct Atelier: Sendable {
     let serverAgent = atelier.serverAgent
     Task.detached { await serverAgent.begin() }
     // And only it finishes an update installed under it, by restarting.
-    let updates = atelier.updates
-    Task.detached { await updates.watch() }
+    atelier.updates.start()
     // And only it offers mac.* to the Atelier server, for as long as it runs.
     // The server forgets the namespace and the fleet subscription when a
     // connection ends, so each one registers and subscribes again.
@@ -130,7 +134,7 @@ public struct Atelier: Sendable {
       if let status = try? await link.call("server.status"),
         case .string(let version)? = status["atelier_version"]
       {
-        Task.detached { _ = await serverAgent.connected(version: version) }
+        serverAgent.follow(version: version)
       }
       do throws(RPCError) {
         _ = try await link.call("provider.register", params: MacProvider.registration)

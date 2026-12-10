@@ -63,7 +63,7 @@ import Testing
 
   @Test func theBuildsAreThereToReadOnly() {
     let items = UpdateItems.versions(
-      (app: "Atelier 0.4.0 (130)", server: "Server v0.4.0 running, v0.4.1 included"))
+      app: "Atelier 0.4.0 (130)", server: "Server v0.4.0 running, v0.4.1 included")
     #expect(lines(items) == ["Atelier 0.4.0 (130)", "Server v0.4.0 running, v0.4.1 included"])
     #expect(items.allSatisfy { !$0.isEnabled })
   }

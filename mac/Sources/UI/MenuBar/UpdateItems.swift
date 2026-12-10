@@ -24,8 +24,8 @@ enum UpdateItems {
 
   /// The app's build, and the server's against the one the app carries;
   /// only to read.
-  static func versions(_ versions: (app: String, server: String)) -> [NSMenuItem] {
-    [versions.app, versions.server].map { title in
+  static func versions(app: String, server: String) -> [NSMenuItem] {
+    [app, server].map { title in
       let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
       item.isEnabled = false
       return item

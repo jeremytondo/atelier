@@ -73,7 +73,8 @@ public final class MenuBar: NSObject, NSMenuDelegate {
     items += [
       .separator(), setupItem, .separator(),
     ]
-    items += UpdateItems.versions(atelier.versions)
+    items += UpdateItems.versions(
+      app: "Atelier \(Atelier.build)", server: atelier.serverAgent.versionText)
     items += [
       .separator(),
       NSMenuItem(

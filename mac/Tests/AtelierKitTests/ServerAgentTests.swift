@@ -117,31 +117,103 @@ import Testing
     #expect(stableMac.requests == ["reload server agent"])
   }
 
+  /// A clock the agent's pauses move on, as a real wait would.
+  private final class Clock: Sendable {
+    let time = Mutex(Date(timeIntervalSince1970: 1_000_000))
+    let pauses = Mutex(0)
+
+    var waiting: ServerAgent.Waiting {
+      var waiting = ServerAgent.Waiting()
+      waiting.now = { self.time.withLock { $0 } }
+      waiting.sleep = { pause in
+        self.pauses.withLock { $0 += 1 }
+        self.time.withLock { $0 += Double(pause.components.seconds) }
+        await Task.yield()
+      }
+      return waiting
+    }
+  }
+
   @Test func aReloadWaitsForTheServersOpsInsteadOfCuttingThemShort() async {
     let mac = installedMac(.enabled, loaded: true)
-    // Two askings find op_1 running, the third none.
-    let askings = Mutex(0)
+    let clock = Clock()
+    // Running until the clock passes the limit and a little more.
     let notices = Notices()
     let posted = notices.changes()
-    var waiting = ServerAgent.Waiting()
-    waiting.limit = .seconds(10)
-    waiting.sleep = { _ in }
     let agent = ServerAgent(
       mac: mac, core: core,
       ops: ServerOps {
-        askings.withLock { count in
-          count += 1
-          return count < 3 ? ["op_1 (os.update)"] : []
-        }
-      }, notices: notices, waiting: waiting)
+        clock.time.withLock { $0 } < Date(timeIntervalSince1970: 1_000_000 + OpWait.limit + 30)
+          ? ["op_1 (os.update)"] : []
+      }, notices: notices, waiting: clock.waiting)
     #expect(await agent.connected(version: "v0.4.1") == true)
-    #expect(askings.withLock { $0 } == 3)
     #expect(mac.requests == ["reload server agent"])
     #expect(agent.pendingReload == nil)
-    // The second asking was past the limit: a notice, and still no reload then.
+    // Past the limit: one notice, and no reload until they were done.
     var iterator = posted.makeAsyncIterator()
     let notice = await iterator.next()?.text
     #expect(notice?.contains("reloaded once its ops are done: op_1 (os.update)") == true)
+    notices.post("(none)")
+    #expect(await iterator.next()?.text == "(none)")
+  }
+
+  @Test func aServerThatCannotBeAskedIsNeverReloaded() async throws {
+    // As in a reconnect's gap, or a server that does not answer in time:
+    // not knowing is no answer, and the agent asks again.
+    let mac = installedMac(.enabled, loaded: true)
+    let clock = Clock()
+    let agent = ServerAgent(mac: mac, core: core, ops: ServerOps { nil }, waiting: clock.waiting)
+    let reloading = Task { await agent.connected(version: "v0.4.1") }
+    for _ in 0..<400 where clock.pauses.withLock({ $0 }) < 50 {
+      try await Task.sleep(for: .milliseconds(1))
+    }
+    #expect(clock.pauses.withLock { $0 } >= 50)
+    #expect(agent.pendingReload?.ops == nil)
+    #expect(mac.requests.isEmpty)
+    agent.disconnected()
+    #expect(await reloading.value == false)
+    #expect(mac.requests.isEmpty)
+  }
+
+  @Test func theConnectionsEndEndsTheWaitAndTheNextConnectionDecidesAfresh() async throws {
+    let mac = installedMac(.enabled, loaded: true)
+    let busy = Mutex(true)
+    let agent = ServerAgent(
+      mac: mac, core: core, ops: ServerOps { busy.withLock { $0 } ? ["op_1 (os.update)"] : [] },
+      waiting: Clock().waiting)
+    // Its own task, as the app runs it, which the connection's end cancels.
+    agent.follow(version: "v0.4.1")
+    for _ in 0..<400 where agent.pendingReload == nil {
+      try await Task.sleep(for: .milliseconds(1))
+    }
+    #expect(agent.pendingReload?.ops == ["op_1 (os.update)"])
+    agent.disconnected()
+    busy.withLock { $0 = false }
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(agent.pendingReload == nil)
+    #expect(mac.requests.isEmpty)
+    // The next connection, to the same old server, waits and reloads.
+    #expect(await agent.connected(version: "v0.4.1") == true)
+    #expect(mac.requests == ["reload server agent"])
+  }
+
+  @Test func quittingEndsTheWaitWithNoReload() async throws {
+    let mac = installedMac(.enabled, loaded: true)
+    let atelier = Atelier(
+      mac: mac, patience: .short, core: core, serverOps: ServerOps { ["op_1 (os.update)"] })
+    let agent = atelier.serverAgent
+    agent.follow(version: "v0.4.1")
+    for _ in 0..<400 where agent.pendingReload == nil {
+      try await Task.sleep(for: .milliseconds(1))
+    }
+    #expect(agent.pendingReload != nil)
+    // The real pause is ten seconds: cancelled, it does not hold the quit up.
+    let started = ContinuousClock.now
+    await atelier.prepareToQuit()
+    #expect(agent.pendingReload == nil)
+    #expect(await agent.connected(version: "v0.4.1") == false)
+    #expect(ContinuousClock.now - started < .seconds(5))
+    #expect(mac.requests.isEmpty)
   }
 
   @Test func whileAReloadWaitsTheReportSaysSoAndAServerReloadedMeanwhileIsLeftBe() async throws {
@@ -176,12 +248,11 @@ import Testing
     let agent = ServerAgent(mac: mac, core: core)
     #expect(agent.versionText == "Server \(core) included, not connected")
     _ = await agent.connected(version: core)
-    #expect(agent.runningServer == core)
     #expect(agent.versionText == "Server \(core)")
     _ = await agent.connected(version: "v0.4.1")
     #expect(agent.versionText == "Server v0.4.1 running, \(core) included")
     agent.disconnected()
-    #expect(agent.runningServer == nil)
+    #expect(agent.versionText == "Server \(core) included, not connected")
     let development = ServerAgent(mac: FakeMac(), core: "")
     #expect(development.versionText == "No server included")
     _ = await development.connected(version: "v0.4.1")

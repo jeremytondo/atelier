@@ -1,5 +1,7 @@
+import Client
 import Foundation
 import Security
+import Synchronization
 
 /// A build of the app as its Info.plist names it: `CFBundleShortVersionString`
 /// and `CFBundleVersion`, which a release writes from `Build.version` and
@@ -14,7 +16,19 @@ package struct BundleBuild: Equatable, Sendable {
   }
 
   /// As shown to a person: 0.3.0 (112).
-  package var description: String { "\(version) (\(build))" }
+  package var description: String { Build.describe(version: version, build: build) }
+
+  /// True when this is an older build than `other`, by version and then by
+  /// build number, as far as they can be compared.
+  package func isOlder(than other: BundleBuild) -> Bool {
+    let mine = version.split(separator: ".").map { Int($0) ?? 0 }
+    let theirs = other.version.split(separator: ".").map { Int($0) ?? 0 }
+    for index in 0..<max(mine.count, theirs.count) {
+      let (a, b) = (index < mine.count ? mine[index] : 0, index < theirs.count ? theirs[index] : 0)
+      if a != b { return a < b }
+    }
+    return (Int(build) ?? 0) < (Int(other.build) ?? 0)
+  }
 }
 
 /// The app on disk at this app's own path, which an update replaces under the
@@ -33,46 +47,67 @@ enum InstalledBuild {
     return BundleBuild(version: version, build: build)
   }
 
-  /// Nil when the app at `app` is intact, everything in it included, and
-  /// signed with Apple's Developer ID by the team that signed this running
-  /// app, with this app's identifier; otherwise why not. A copy still being
-  /// written fails too, until it is complete.
-  static func signingProblem(_ app: URL) -> String? {
-    guard let team = ownTeam() else {
-      return "this Atelier is not signed by a team, so it cannot tell who signed the new one"
+  /// The command inside the app that `restart` runs.
+  static let helper = "Contents/Helpers/atelier-mac"
+
+  /// What code must meet to be run as an update: signed by `team`, with
+  /// Apple's Developer ID when `developerID`, which a release always is, and
+  /// named `identifier`. `team` is the one compiled into this app
+  /// (`Build.team`), never read from the app on disk, which an update
+  /// replaces.
+  static func requirement(identifier: String, team: String, developerID: Bool = true) -> String {
+    var text =
+      #"anchor apple generic and identifier "\#(identifier)" and certificate leaf[subject.OU] = "\#(team)""#
+    if developerID {
+      // Apple's Developer ID intermediate, and a Developer ID Application leaf.
+      text +=
+        " and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
     }
-    let identifier = Bundle.main.bundleIdentifier ?? "com.elevenideas.Atelier"
-    var code: SecStaticCode?
-    var status = SecStaticCodeCreateWithPath(app as CFURL, [], &code)
-    guard status == errSecSuccess, let code else { return describe(status) }
-    var requirement: SecRequirement?
-    status = SecRequirementCreateWithString(
-      """
-      anchor apple generic and identifier "\(identifier)" \
-      and certificate leaf[subject.OU] = "\(team)"
-      """ as CFString, [], &requirement)
-    guard status == errSecSuccess, let requirement else { return describe(status) }
-    let flags = SecCSFlags(
-      rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate)
-    status = SecStaticCodeCheckValidity(code, flags, requirement)
-    return status == errSecSuccess ? nil : describe(status)
+    return text
   }
 
-  /// The team that signed this running app; nil for one signed ad hoc or
-  /// with no team.
-  private static func ownTeam() -> String? {
-    var code: SecCode?
-    guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+  /// Refusals already found, by the app's path, so a refused app is not read
+  /// in full again until something in it changes.
+  private static let refusals = Mutex<[String: (Fingerprint, String)]>([:])
+
+  /// Nil when the app at `app` is intact, everything in it included, and it
+  /// and its `atelier-mac` are signed by `team` as `requirement` says, named
+  /// `identifier` and `identifier.cli`; otherwise why not. A copy still being
+  /// written fails too, until it is complete. It reads the whole app, so not
+  /// on the cooperative pool.
+  static func signingProblem(
+    _ app: URL, team: String, identifier: String = "com.elevenideas.Atelier",
+    developerID: Bool = true
+  ) -> String? {
+    guard !team.isEmpty else {
+      return "this Atelier has no team to check the new one against"
+    }
+    let fingerprint = Fingerprint(app)
+    if let (seen, problem) = refusals.withLock({ $0[app.path] }), seen == fingerprint {
+      return problem
+    }
+    let problem =
+      check(
+        app, requirement(identifier: identifier, team: team, developerID: developerID),
+        flags: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate)
+      ?? check(
+        app.appending(path: helper),
+        requirement(identifier: "\(identifier).cli", team: team, developerID: developerID),
+        flags: kSecCSCheckAllArchitectures | kSecCSStrictValidate
+      ).map { "its atelier-mac: \($0)" }
+    refusals.withLock { $0[app.path] = problem.map { (fingerprint, $0) } }
+    return problem
+  }
+
+  private static func check(_ code: URL, _ text: String, flags: UInt32) -> String? {
     var staticCode: SecStaticCode?
-    guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode
-    else { return nil }
-    var info: CFDictionary?
-    guard
-      SecCodeCopySigningInformation(
-        staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-      let info = info as? [String: Any]
-    else { return nil }
-    return info[kSecCodeInfoTeamIdentifier as String] as? String
+    var status = SecStaticCodeCreateWithPath(code as CFURL, [], &staticCode)
+    guard status == errSecSuccess, let staticCode else { return describe(status) }
+    var requirement: SecRequirement?
+    status = SecRequirementCreateWithString(text as CFString, [], &requirement)
+    guard status == errSecSuccess, let requirement else { return describe(status) }
+    status = SecStaticCodeCheckValidity(staticCode, SecCSFlags(rawValue: flags), requirement)
+    return status == errSecSuccess ? nil : describe(status)
   }
 
   private static func describe(_ status: OSStatus) -> String {
@@ -80,19 +115,45 @@ enum InstalledBuild {
     return "its signature does not check out (\(text))"
   }
 
+  /// What a refusal was found for: the files an update writes, by inode,
+  /// size, and time of change. Any of them written again is another app.
+  private struct Fingerprint: Equatable {
+    var files: [[Int]]
+
+    init(_ app: URL) {
+      let main =
+        (try? PropertyListSerialization.propertyList(
+          from: Data(contentsOf: app.appending(path: "Contents/Info.plist")), format: nil)
+        as? [String: Any])?["CFBundleExecutable"] as? String ?? ""
+      files = [
+        "", "Contents/Info.plist", "Contents/_CodeSignature/CodeResources",
+        "Contents/MacOS/\(main)", InstalledBuild.helper,
+      ].map { path in
+        var info = stat()
+        guard stat(app.appending(path: path).path, &info) == 0 else { return [] }
+        return [
+          Int(info.st_ino), Int(info.st_size), info.st_ctimespec.tv_sec,
+          info.st_ctimespec.tv_nsec, info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec,
+        ]
+      }
+    }
+  }
+
   /// Runs the app's own `atelier-mac restart` in a session of its own, so
   /// that it outlives this app, which it asks to quit before opening the app
-  /// again. Its output goes nowhere. Nil when it started, and otherwise why
-  /// not.
-  static func restart(_ app: URL) -> String? {
-    let program = app.appending(path: "Contents/Helpers/atelier-mac").path
+  /// again. It inherits no descriptor but its standard ones, all three
+  /// /dev/null: a copy of Atelier's socket would keep it answering after
+  /// Atelier quit. `ended` is told how it exited, should that be while this
+  /// app still runs. Nil when it started, and otherwise why not.
+  static func restart(_ app: URL, ended: @escaping @Sendable (Int32) -> Void) -> String? {
+    let program = app.appending(path: helper).path
     guard FileManager.default.isExecutableFile(atPath: program) else {
       return "\(program) is not there to run"
     }
     var attributes: posix_spawnattr_t?
     posix_spawnattr_init(&attributes)
     defer { posix_spawnattr_destroy(&attributes) }
-    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
+    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
     var actions: posix_spawn_file_actions_t?
     posix_spawn_file_actions_init(&actions)
     defer { posix_spawn_file_actions_destroy(&actions) }
@@ -108,11 +169,13 @@ enum InstalledBuild {
     guard status == 0 else {
       return "\(program) did not start: \(String(cString: strerror(status)))"
     }
-    // Reaped when it ends, should it end while this app still runs.
     let child = pid
     DispatchQueue.global().async {
-      var ended: Int32 = 0
-      waitpid(child, &ended, 0)
+      var result: Int32 = 0
+      guard waitpid(child, &result, 0) == child else { return }
+      // Exited normally: its status; killed: 128 and the signal, as a shell says.
+      let signal = result & 0x7f
+      ended(signal == 0 ? (result >> 8) & 0xff : 128 + signal)
     }
     return nil
   }

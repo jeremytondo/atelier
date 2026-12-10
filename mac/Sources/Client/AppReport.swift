@@ -50,8 +50,10 @@ public struct AppReport: Codable, Equatable, Sendable {
   /// Finishing an update: the app restarting as the build installed under
   /// it, or the server waiting to be reloaded as the app's build.
   public struct Update: Codable, Equatable, Sendable {
-    /// The installed app's version and build it restarts as; nil when only
-    /// the server is left to reload.
+    /// The installed app's version and build it restarts as. Both are nil
+    /// when the app is the installed build already and only the server is
+    /// left to reload as it: then the app's own version and build are the
+    /// target.
     public var version: String?
     public var build: String?
     /// What it is doing or waiting for, in words.

@@ -16,22 +16,29 @@ public final class ServerAgent: Sendable {
   private struct State {
     /// Why the last request to macOS came to nothing, if it did.
     var failure: String?
-    /// Whether this run reloaded the agent for a server of another build.
+    /// Whether this run reloaded the agent for a server of another build,
+    /// or is waiting to.
     var reloadedForBuild = false
     /// The version of the server the app is connected to, while it is.
     var running: String?
-    /// The ops a reload waits for, while it does.
+    /// The wait for the server's ops before a reload, while there is one.
+    var wait: OpWait?
+    /// The ops it waits for; nil while they cannot be known.
     var waitingFor: [String]?
-    /// True once that wait passed its limit.
     var overdue = false
+    /// Changes with each connection's end, which ends a wait begun before it.
+    var generation = 0
+    /// Atelier is quitting: no reload from now on.
+    var stopped = false
+    var follower: Task<Void, Never>?
   }
 
   /// How a reload waits for the server's ops.
   package struct Waiting: Sendable {
     /// Between askings.
     package var interval = Duration.seconds(10)
-    /// Before the notice; it waits on after it.
-    package var limit = Duration.seconds(15 * 60)
+    package var now: @Sendable () -> Date = Date.init
+    /// Cancellable: a quit or the connection's end does not wait it out.
     package var sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 
     package init() {}
@@ -47,7 +54,7 @@ public final class ServerAgent: Sendable {
   private let log = Logger(subsystem: "com.elevenideas.Atelier", category: "server-agent")
 
   init(
-    mac: any Mac, core: String = Build.core, ops: ServerOps = ServerOps { nil },
+    mac: any Mac, core: String = Build.core, ops: ServerOps = ServerOps { [] },
     notices: Notices? = nil, waiting: Waiting = Waiting()
   ) {
     self.mac = mac
@@ -77,62 +84,119 @@ public final class ServerAgent: Sendable {
     }
   }
 
+  /// The app is connected to a server of `version`: `connected`, in a task
+  /// of the agent's own, which the connection's end and `stop` cancel, so
+  /// the connection does not wait on it.
+  package func follow(version: String) {
+    let follower = Task { [self] in _ = await connected(version: version) }
+    let previous = state.withLock { state in
+      defer { state.follower = follower }
+      return state.follower
+    }
+    previous?.cancel()
+  }
+
   /// The app is connected to a server of `version`. When that is not the
   /// build this app carries, as after an update replaced the app with both
   /// running, it reloads the agent, once a run, so the server runs from the
-  /// app as it is now: once the server runs no op, which a reload would cut
-  /// short. Past `waiting.limit` it leaves a notice and waits on. True when
-  /// it reloaded. It may wait long, so the connection should not wait on it.
+  /// app as it is now: once the server is known to run no op, which a
+  /// reload would cut short. An answer it cannot get is no answer, and it
+  /// asks again. Past `OpWait.limit` it leaves a notice and waits on. The
+  /// connection's end, a quit, or cancellation ends the wait with no reload,
+  /// and the next connection decides afresh. True when it reloaded.
   package func connected(version: String) async -> Bool {
     state.withLock { $0.running = version }
     guard mac.isInstalled, !core.isEmpty, version != core,
       mac.serverAgentStatus == .enabled, !mac.hasInstalledServerAgent
     else { return false }
-    let first = state.withLock { state in
-      defer { state.reloadedForBuild = true }
-      return !state.reloadedForBuild
+    let started: Int? = state.withLock { state in
+      guard !state.stopped, !state.reloadedForBuild else { return nil }
+      state.reloadedForBuild = true
+      state.wait = OpWait(since: waiting.now())
+      return state.generation
     }
-    guard first else { return false }
-    var waited = Duration.zero
-    // Not knowing, as with the link down, is no op to wait for.
-    while let running = await ops.running(), !running.isEmpty {
+    guard let generation = started else { return false }
+    /// Still this wait's to decide: the connection it began on, no quit.
+    func current() -> Bool {
+      !Task.isCancelled && state.withLock { !$0.stopped && $0.generation == generation }
+    }
+    while true {
+      guard current() else { return false }
+      let running = await ops.running()
+      guard current() else { return false }
       // Reloaded by someone else meanwhile, as by atelier service restart.
-      if state.withLock(\.running) == core { break }
-      let notice = state.withLock { state in
-        state.waitingFor = running
-        defer { state.overdue = waited >= waiting.limit }
-        return waited >= waiting.limit && !state.overdue
+      if state.withLock(\.running) == core {
+        endWait()
+        return false
       }
-      if notice {
+      if running?.isEmpty == true { break }
+      let notify = state.withLock { state in
+        state.waitingFor = running
+        let (overdue, notify) = state.wait?.step(at: waiting.now()) ?? (false, false)
+        state.overdue = overdue
+        return notify
+      }
+      if notify {
+        let what =
+          running.map { "once its ops are done: \($0.joined(separator: ", "))" }
+          ?? "once it can tell that no op is running"
         notices?.post(
-          "The Atelier server is \(version), and this Atelier carries \(core). It is reloaded once its ops are done: \(running.joined(separator: ", "))."
+          "The Atelier server is \(version), and this Atelier carries \(core). It is reloaded \(what)."
         )
       }
       await waiting.sleep(waiting.interval)
-      waited += waiting.interval
     }
-    state.withLock {
-      $0.waitingFor = nil
-      $0.overdue = false
-    }
-    guard state.withLock(\.running) != core else { return false }
+    endWait()
     log.notice("Reloading the Atelier server, which is \(version, privacy: .public)")
     await reload()
     return true
   }
 
-  /// The connection to the server ended.
-  package func disconnected() {
-    state.withLock { $0.running = nil }
+  private func endWait() {
+    state.withLock { state in
+      state.wait = nil
+      state.waitingFor = nil
+      state.overdue = false
+    }
   }
 
-  /// The version of the server the app is connected to; nil while it is not.
-  public var runningServer: String? { state.withLock(\.running) }
+  /// The connection to the server ended: a wait for its ops ends with it,
+  /// and the next connection decides afresh.
+  package func disconnected() {
+    let follower = state.withLock { state in
+      state.running = nil
+      state.generation += 1
+      return abandonWait(&state)
+    }
+    follower?.cancel()
+  }
+
+  /// Atelier is quitting: no reload from now on.
+  package func stop() {
+    let follower = state.withLock { state in
+      state.stopped = true
+      return abandonWait(&state)
+    }
+    follower?.cancel()
+  }
+
+  /// Ends a wait for the server's ops, if one is under way, and gives the
+  /// task to cancel. A reload already under way is let finish: the server
+  /// stopping is what ends the connection then, and an agent left
+  /// unregistered would leave no server at all.
+  private func abandonWait(_ state: inout State) -> Task<Void, Never>? {
+    guard state.wait != nil else { return nil }
+    state.reloadedForBuild = false
+    state.wait = nil
+    state.waitingFor = nil
+    state.overdue = false
+    return state.follower.take()
+  }
 
   /// The running server's version against the one this build carries, as
   /// the menu shows it.
   public var versionText: String {
-    let running = runningServer
+    let running = state.withLock(\.running)
     guard !core.isEmpty else {
       return running.map { "Server \($0) running, none included" } ?? "No server included"
     }
@@ -140,10 +204,10 @@ public final class ServerAgent: Sendable {
     return running == core ? "Server \(core)" : "Server \(running) running, \(core) included"
   }
 
-  /// The server's ops a reload for this build waits for, and whether it has
-  /// waited past its limit; nil while none waits.
-  public var pendingReload: (ops: [String], overdue: Bool)? {
-    state.withLock { state in state.waitingFor.map { ($0, state.overdue) } }
+  /// While a reload for this build waits: the server's ops it waits for, nil
+  /// while they cannot be known, and whether it has waited past its limit.
+  public var pendingReload: (ops: [String]?, overdue: Bool)? {
+    state.withLock { state in state.wait.map { _ in (state.waitingFor, state.overdue) } }
   }
 
   private func reload() async {

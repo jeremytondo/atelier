@@ -62,6 +62,8 @@ extension Atelier {
 
   /// What only the running app can say about itself, for `atelier-mac doctor`.
   func report() async -> AppReport {
+    // So a doctor run just after an update need not wait for the next look.
+    updates.glance()
     let configuration = await config.show()
     let login = login.status()
     let server = serverAgent.status()
@@ -94,23 +96,21 @@ extension Atelier {
         inProgress: status.isInProgress)
     }
     guard let pending = serverAgent.pendingReload else { return nil }
+    let what =
+      pending.ops.map { "once its ops are done: \($0.joined(separator: ", "))" }
+      ?? "once it can tell that no op is running"
     return AppReport.Update(
       version: nil, build: nil,
-      summary:
-        "The Atelier server is reloaded as this app's build once its ops are done: \(pending.ops.joined(separator: ", ")).",
+      summary: "The Atelier server is reloaded as this app's build \(what).",
       inProgress: !pending.overdue)
-  }
-
-  /// This app's build and the server's, as the menu shows them: Atelier
-  /// 0.4.0 (130), and Server v0.4.1, or Server v0.4.0 running, v0.4.1
-  /// included, when the server is another build than the one the app carries.
-  public var versions: (app: String, server: String) {
-    ("Atelier \(Build.description)", serverAgent.versionText)
   }
 
   /// For the app, before it ends by any road: the menu's Quit, macOS, or an
   /// update. Returns once no command is running, and none starts after.
   public func prepareToQuit() async {
+    // Nothing started now may undo the quit, or cut the server's ops short.
+    updates.stop()
+    serverAgent.stop()
     serverLink?.stop()
     await runner.workspace.closeWhenIdle()
   }

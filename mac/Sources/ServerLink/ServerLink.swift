@@ -370,6 +370,9 @@ final class Connection: Sendable {
   static func dial(_ path: String) throws(DialError) -> Connection {
     let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
     guard descriptor >= 0 else { throw DialError.system("socket") }
+    // Not handed to a program the app starts: a copy would keep the
+    // connection, and the app's mac.* with it, alive after the app quit.
+    _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
     // Reads have no time limit after the handshake: the server may have
     // nothing to say for hours. A write that cannot finish in time means the
     // server is stuck.

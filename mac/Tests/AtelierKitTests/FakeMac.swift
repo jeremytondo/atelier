@@ -33,6 +33,8 @@ final class FakeMac: Mac, Sendable {
     var signingProblemOnDisk: String?
     /// Why its `atelier-mac restart` would not start; nil to start it.
     var restartRefusal: String?
+    /// What the last restart started is told when it ends.
+    var restartEnded: (@Sendable (Int32) -> Void)?
     var displays: [DisplaySpaces] = []
     /// The full-screen and Split View Spaces whose apps could be named.
     var spaceNames: [UInt64: String] = [:]
@@ -217,18 +219,24 @@ final class FakeMac: Mac, Sendable {
 
   var buildOnDisk: BundleBuild? { state.withLock(\.buildOnDisk) }
 
-  func signingProblemOnDisk() -> String? {
+  func signingProblemOnDisk() async -> String? {
     state.withLock { state in
       state.requests.append("check signing on disk")
       return state.signingProblemOnDisk
     }
   }
 
-  func restartAsAppOnDisk() -> String? {
+  func restartAsAppOnDisk(ended: @escaping @Sendable (Int32) -> Void) -> String? {
     state.withLock { state in
       state.requests.append("restart as app on disk")
+      if state.restartRefusal == nil { state.restartEnded = ended }
       return state.restartRefusal
     }
+  }
+
+  /// The restart last started ends with `status`, this app still running.
+  func restartEnds(_ status: Int32) {
+    state.withLock(\.restartEnded)?(status)
   }
 
   var loginItemStatus: LoginItemStatus { state.withLock(\.loginItemStatus) }
