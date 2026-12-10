@@ -18,14 +18,19 @@ package serviceapi
 //	t3        T3's runtime file and        t3 service status's t3@<version>  unknown
 //	          environment descriptor
 //
-// Reading them runs t3 and asks Rex, so they're cached: read when the
-// server starts, then every versionsInterval and after a restart or repair.
-// Checking for newer versions reaches the network through mise, so it's
-// done every behindInterval, and when an installed version changes.
+// Reading them runs t3 and asks Rex, so they're cached, and only a
+// background watcher reads them: when the server starts, then every
+// versionsInterval and after a restart; a repair reads them itself before
+// it ends. service.list never reads them, though before the first read is
+// done it waits for it a little. Checking for newer versions reaches the
+// network through mise, so each tool is checked only when its installed
+// version changed, or behindInterval after its last check; a check that
+// fails is tried again on the next read, keeping what the last one found.
 // Anything that can't be read is left out, and what depends on it is
 // unknown, never guessed.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -53,8 +58,12 @@ const TopicVersions = "service.versions"
 var (
 	// versionsInterval is how often the services' versions are read again.
 	versionsInterval = 5 * time.Minute
-	// behindInterval is how often mise is asked for newer versions.
+	// behindInterval is how often mise is asked for a tool's newer
+	// versions, unless its installed version changes.
 	behindInterval = time.Hour
+	// firstReadWait is how long service.list waits, at most, for the first
+	// read, when the caller's deadline leaves time for it.
+	firstReadWait = 10 * time.Second
 )
 
 const (
@@ -111,15 +120,15 @@ type VersionsEvent struct {
 
 // Needs are what a service needs, from its versions and verdict: restart,
 // repair or update (when behind). Unknowns are left out.
-func (v ServiceVersions) Needs() []string {
+func Needs(v Versions, verdict *Verdict) []string {
 	var needs []string
-	if b := v.Versions.NeedsRestart; b != nil && *b {
+	if b := v.NeedsRestart; b != nil && *b {
 		needs = append(needs, "restart")
 	}
-	if v.Verdict != nil && v.Verdict.Status == t3.ServiceNeedsRepair {
+	if verdict != nil && verdict.Status == t3.ServiceNeedsRepair {
 		needs = append(needs, "repair")
 	}
-	if b := v.Versions.Behind; b != nil && *b {
+	if b := v.Behind; b != nil && *b {
 		needs = append(needs, "update")
 	}
 	return needs
@@ -154,24 +163,35 @@ type VersionProbes struct {
 
 // versionState is what's known of the services' versions.
 type versionState struct {
-	// mu guards everything below; readMu is held while the running and
-	// installed versions are read, so one read runs at a time.
-	mu     sync.Mutex
-	readMu sync.Mutex
-	// read is set once they've been read.
-	read bool
-	// local are each service's versions, without behind.
-	local map[Name]ServiceVersions
-	// behind is mise's answer for each tool, nil when unknown.
-	behind    map[Name]*mise.Outdated
-	behindOK  map[Name]bool
-	checkedAt time.Time
-	// checkedFor are the installed versions behind was checked for.
-	checkedFor map[Name]string
-	// published is what the last service.versions event carried.
-	published []ServiceVersions
+	// reading is held while the versions are read and stored, so reads,
+	// the watcher's and a repair's, don't overlap, and the last to finish
+	// is the newest.
+	reading sync.Mutex
+	// firstRead is closed once the watcher's first read is done, or it
+	// stopped without one.
+	firstRead     chan struct{}
+	firstReadOnce sync.Once
 	// kick asks the watcher to read them again.
 	kick chan struct{}
+
+	// mu guards everything below.
+	mu sync.Mutex
+	// local are each service's versions as last read, without behind; nil
+	// before the first read.
+	local map[Name]ServiceVersions
+	// behind is mise's last answer for each tool it was asked about.
+	behind map[Name]behindCheck
+	// published is what the last service.versions event carried.
+	published []ServiceVersions
+}
+
+// behindCheck is mise's last answer about a tool.
+type behindCheck struct {
+	// installed is the installed version it was asked about.
+	installed string
+	// outdated is mise's answer, nil when the tool isn't outdated.
+	outdated *mise.Outdated
+	at       time.Time
 }
 
 func (cfg *Config) versionDefaults() {
@@ -206,7 +226,7 @@ func (cfg *Config) versionDefaults() {
 		home := cfg.Home
 		p.Mise = func() (string, error) {
 			path := filepath.Join(home, ".local", "bin", "mise")
-			if !filepath.IsAbs(home) || !isExecutable(path) {
+			if !filepath.IsAbs(home) || !t3.Executable(path) {
 				return "", fmt.Errorf("no mise at %s", path)
 			}
 			return path, nil
@@ -217,31 +237,23 @@ func (cfg *Config) versionDefaults() {
 	}
 }
 
-func isExecutable(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
-}
-
 // watch keeps the versions current until ctx is done: read at once, then
-// every versionsInterval or when kicked, with behind checked every
-// behindInterval.
+// every versionsInterval or when kicked.
 func (s *svc) watch(ctx context.Context) {
-	s.refresh(ctx, true)
-	versions := time.NewTicker(versionsInterval)
-	defer versions.Stop()
-	behind := time.NewTicker(behindInterval)
-	defer behind.Stop()
+	firstDone := func() { s.vs.firstReadOnce.Do(func() { close(s.vs.firstRead) }) }
+	defer firstDone()
+	s.refresh(ctx)
+	firstDone()
+	ticker := time.NewTicker(versionsInterval)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-versions.C:
-			s.refresh(ctx, false)
+		case <-ticker.C:
 		case <-s.vs.kick:
-			s.refresh(ctx, false)
-		case <-behind.C:
-			s.refresh(ctx, true)
 		}
+		s.refresh(ctx)
 	}
 }
 
@@ -253,59 +265,52 @@ func (s *svc) refreshVersions() {
 	}
 }
 
-// refresh reads the versions, checks behind when asked to or when an
-// installed version changed, and publishes service.versions if what it
-// found differs from what was last published.
-func (s *svc) refresh(ctx context.Context, checkBehind bool) {
-	installed := s.readLocal(ctx)
-	s.vs.mu.Lock()
-	changed := !mapsEqual(installed, s.vs.checkedFor)
-	s.vs.mu.Unlock()
-	if (checkBehind || changed) && s.platform == service.Linux {
-		s.checkBehind(ctx, installed)
+// refresh reads the versions and publishes them, then checks behind for
+// the mise tools that are due, publishing again if that changed anything.
+func (s *svc) refresh(ctx context.Context) {
+	if !s.readVersions(ctx) {
+		return
 	}
-	s.publishVersions()
+	if s.platform == service.Linux && s.checkBehind(ctx) {
+		s.publishVersions()
+	}
 }
 
-func mapsEqual(a, b map[Name]string) bool {
-	if len(a) != len(b) {
+// readVersions reads every service's running and installed versions, and
+// t3's verdict, stores them and publishes them if they changed, reporting
+// whether it stored them. A read cut short by ctx is dropped.
+func (s *svc) readVersions(ctx context.Context) bool {
+	s.vs.reading.Lock()
+	defer s.vs.reading.Unlock()
+	local := map[Name]ServiceVersions{}
+	for _, m := range s.services {
+		local[m.name] = s.readOne(ctx, m.name)
+	}
+	if ctx.Err() != nil {
 		return false
 	}
-	for k, v := range a {
-		if w, ok := b[k]; !ok || w != v {
-			return false
-		}
-	}
+	s.vs.mu.Lock()
+	s.vs.local = local
+	s.vs.mu.Unlock()
+	s.publishVersions()
 	return true
 }
 
-// ensureVersions reads the versions once, if nothing has yet, for a
-// service.list that comes before the watcher's first read finished.
-func (s *svc) ensureVersions(ctx context.Context) {
-	s.vs.mu.Lock()
-	read := s.vs.read
-	s.vs.mu.Unlock()
-	if !read {
-		s.readLocal(ctx)
+// awaitFirstRead waits for the watcher's first read, for at most
+// firstReadWait and half the time ctx leaves, so what's left still reads
+// the services' states.
+func (s *svc) awaitFirstRead(ctx context.Context) {
+	wait := firstReadWait
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(deadline)/2)
 	}
-}
-
-// readLocal reads every service's running and installed versions, and
-// t3's verdict, returning the installed ones.
-func (s *svc) readLocal(ctx context.Context) map[Name]string {
-	s.vs.readMu.Lock()
-	defer s.vs.readMu.Unlock()
-	local := map[Name]ServiceVersions{}
-	installed := map[Name]string{}
-	for _, m := range s.services {
-		sv := s.readOne(ctx, m.name)
-		local[m.name] = sv
-		installed[m.name] = sv.Versions.Installed
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-s.vs.firstRead:
+	case <-timer.C:
+	case <-ctx.Done():
 	}
-	s.vs.mu.Lock()
-	s.vs.local, s.vs.read = local, true
-	s.vs.mu.Unlock()
-	return installed
 }
 
 // readOne reads one service's versions.
@@ -332,17 +337,10 @@ func (s *svc) readOne(ctx context.Context, name Name) ServiceVersions {
 		if verdict.Status == t3.ServiceInstalled {
 			v.Installed = verdict.Version
 		}
-		v.Channel = channelOf(cmpOr(v.Running, v.Installed))
+		v.Channel = channelOf(cmp.Or(v.Running, v.Installed))
 		v.NeedsRestart = plainDiffers(v.Running, v.Installed)
 	}
 	return sv
-}
-
-func cmpOr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }
 
 // readRunning runs a running-version probe, "" when it fails.
@@ -373,12 +371,16 @@ func (s *svc) atelierInstalled(ctx context.Context) string {
 		return linkedVersion(s.unitBinary(s.atelierUnit))
 	}
 	core := filepath.Join(s.probes.AppPath, "Contents", "Helpers", "atelier")
-	if !isExecutable(core) {
+	if !t3.Executable(core) {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeVersionTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, core, "version", "--json").Output()
+	cmd := exec.CommandContext(ctx, core, "version", "--json")
+	// version --json describes the machine $ATELIER_HOST names, if it's
+	// set; this one's bundled core is asked of itself.
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "ATELIER_HOST=") })
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
@@ -448,31 +450,54 @@ func linkedVersion(bin string) string {
 	return ""
 }
 
-// checkBehind asks mise, for each service it installs, whether a newer
-// version is out, as mise outdated does. A tool that isn't installed, or
-// that mise can't answer for, is unknown.
-func (s *svc) checkBehind(ctx context.Context, installed map[Name]string) {
-	behind := map[Name]*mise.Outdated{}
-	ok := map[Name]bool{}
-	path, err := s.probes.Mise()
-	if err == nil {
-		for _, name := range []Name{Atelier, Rex} {
-			if installed[name] == "" {
-				continue
-			}
-			t, found, err := s.outdated(ctx, path, miseTools[name])
-			if err != nil {
-				continue
-			}
-			ok[name] = true
-			if found {
-				behind[name] = &t
-			}
+// checkBehind asks mise, for each tool that's due, whether a newer version
+// is out, as mise outdated does, reporting whether it learned anything. A
+// tool is due when it's installed and wasn't checked for that version, or
+// was checked behindInterval ago. Only a check that succeeds is recorded,
+// so one that fails is tried again on the next read, and what the last one
+// found stands meanwhile.
+func (s *svc) checkBehind(ctx context.Context) bool {
+	now := time.Now().UTC()
+	s.vs.mu.Lock()
+	due := map[Name]string{}
+	for name := range miseTools {
+		installed := s.vs.local[name].Versions.Installed
+		last, ok := s.vs.behind[name]
+		if installed != "" && (!ok || last.installed != installed || now.Sub(last.at) >= behindInterval) {
+			due[name] = installed
 		}
 	}
-	s.vs.mu.Lock()
-	s.vs.behind, s.vs.behindOK, s.vs.checkedAt, s.vs.checkedFor = behind, ok, time.Now().UTC(), installed
 	s.vs.mu.Unlock()
+	if len(due) == 0 {
+		return false
+	}
+	path, err := s.probes.Mise()
+	if err != nil {
+		return false
+	}
+	learned := false
+	for _, name := range []Name{Atelier, Rex} {
+		installed, ok := due[name]
+		if !ok {
+			continue
+		}
+		t, found, err := s.outdated(ctx, path, miseTools[name])
+		if err != nil {
+			continue
+		}
+		check := behindCheck{installed: installed, at: time.Now().UTC()}
+		if found {
+			check.outdated = &t
+		}
+		s.vs.mu.Lock()
+		if s.vs.behind == nil {
+			s.vs.behind = map[Name]behindCheck{}
+		}
+		s.vs.behind[name] = check
+		s.vs.mu.Unlock()
+		learned = true
+	}
+	return learned
 }
 
 // outdated runs mise outdated for tool, reporting whether it's outdated.
@@ -500,51 +525,43 @@ func (s *svc) outdated(ctx context.Context, path, tool string) (mise.Outdated, b
 	return tools[i], true, nil
 }
 
-// current are the services' versions as last read, in table order, or nil
-// before they've been read.
-func (s *svc) current() []ServiceVersions {
+// current are the services' versions as last read, by name. Before the
+// first read, each is unknown. Behind is only reported when mise was asked
+// about the version installed now.
+func (s *svc) current() map[Name]ServiceVersions {
 	s.vs.mu.Lock()
 	defer s.vs.mu.Unlock()
-	if !s.vs.read {
-		return nil
-	}
-	out := make([]ServiceVersions, 0, len(s.services))
+	out := make(map[Name]ServiceVersions, len(s.services))
 	for _, m := range s.services {
 		sv, ok := s.vs.local[m.name]
 		if !ok {
 			sv = ServiceVersions{Name: m.name, Versions: Versions{Channel: ChannelUnknown}}
 		}
-		if sv.Verdict != nil {
-			verdict := *sv.Verdict
-			sv.Verdict = &verdict
-		}
-		if s.vs.behindOK[m.name] {
-			t := s.vs.behind[m.name]
-			sv.Versions.Behind = new(t != nil)
-			if t != nil {
-				sv.Versions.Latest = t.Latest
+		if check, ok := s.vs.behind[m.name]; ok && check.installed == sv.Versions.Installed {
+			sv.Versions.Behind = new(check.outdated != nil)
+			if check.outdated != nil {
+				sv.Versions.Latest = check.outdated.Latest
 			}
-			sv.Versions.CheckedAt = s.vs.checkedAt
+			sv.Versions.CheckedAt = check.at
 		}
-		out = append(out, sv)
+		out[m.name] = sv
 	}
 	return out
 }
 
-// versionsOf is name's versions as last read.
-func (s *svc) versionsOf(name Name) (Versions, *Verdict) {
-	for _, sv := range s.current() {
-		if sv.Name == name {
-			return sv.Versions, sv.Verdict
-		}
+// ordered are versions in the services' table order.
+func (s *svc) ordered(versions map[Name]ServiceVersions) []ServiceVersions {
+	out := make([]ServiceVersions, 0, len(s.services))
+	for _, m := range s.services {
+		out = append(out, versions[m.name])
 	}
-	return Versions{Channel: ChannelUnknown}, nil
+	return out
 }
 
 // publishVersions publishes service.versions when the versions differ from
 // those last published, when behind was checked aside.
 func (s *svc) publishVersions() {
-	now := s.current()
+	now := s.ordered(s.current())
 	s.vs.mu.Lock()
 	same := sameVersions(now, s.vs.published)
 	if !same {
@@ -584,6 +601,7 @@ func coreVersion(v string) string {
 // v0.5.0, is stable; a build the release workflow didn't stamp, devel-…,
 // as Atelier.app's dev build bundles, is dev.
 func coreChannel(v string) string {
+	v = coreVersion(v)
 	switch {
 	case strings.HasPrefix(v, "devel"):
 		return ChannelDev
@@ -596,10 +614,11 @@ func coreChannel(v string) string {
 // coreDiffers compares two core releases; a devel build, or an unknown
 // version, can't be compared.
 func coreDiffers(running, installed string) *bool {
-	if !release.MatchString(running) || !release.MatchString(coreVersion(installed)) {
+	running, installed = coreVersion(running), coreVersion(installed)
+	if !release.MatchString(running) || !release.MatchString(installed) {
 		return nil
 	}
-	return new(coreVersion(running) != coreVersion(installed))
+	return new(running != installed)
 }
 
 // channelOf is the channel a version's prerelease names: none is stable,

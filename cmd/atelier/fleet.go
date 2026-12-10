@@ -153,7 +153,13 @@ var versionParts = []string{"core", "os", "rex", "t3"}
 
 // part is one part's version on a machine, as it reports it.
 type part struct {
+	// version is the one shown: the running one, else the one installed.
 	version, channel string
+	// running is the one that's running, which drift compares: an
+	// installed version is in another form than a running one for Rex
+	// (1.0.2.3099+<commit> against 1.0.2-snapshot.3099), and isn't what the
+	// machine runs.
+	running string
 }
 
 // partsOf are a machine's parts, from its snapshot: the core's version and
@@ -162,9 +168,9 @@ type part struct {
 // worked out but which version to show: the running one, else the one
 // installed.
 func partsOf(s fleet.Snapshot) map[string]part {
-	parts := map[string]part{"core": {version: s.AtelierVersion}}
+	parts := map[string]part{"core": {version: s.AtelierVersion, running: s.AtelierVersion}}
 	if s.HostStatus != nil {
-		parts["os"] = part{version: s.HostStatus.OSImageVersion}
+		parts["os"] = part{version: s.HostStatus.OSImageVersion, running: s.HostStatus.OSImageVersion}
 	}
 	for _, sv := range s.Services {
 		v := sv.Versions
@@ -174,21 +180,22 @@ func partsOf(s fleet.Snapshot) map[string]part {
 		}
 		switch sv.Name {
 		case serviceapi.Atelier:
-			parts["core"] = part{version: s.AtelierVersion, channel: channel}
+			parts["core"] = part{version: s.AtelierVersion, running: s.AtelierVersion, channel: channel}
 		case serviceapi.Rex, serviceapi.T3:
 			version := cmp.Or(v.Running, v.Installed)
 			if version == "" && sv.Verdict != nil {
 				version = sv.Verdict.Version
 			}
-			parts[string(sv.Name)] = part{version: version, channel: channel}
+			parts[string(sv.Name)] = part{version: version, running: v.Running, channel: channel}
 		}
 	}
 	return parts
 }
 
-// drift finds, for each part, the machines whose version or channel differs
-// from the rest's: from the one most of them share, or from each other when
-// no one is shared by most. Only online machines count, and unknowns are
+// drift finds, for each part, the machines whose running version or
+// channel differs from the rest's: from the one most of them share, or from
+// each other when no one is shared by most. Only online machines count, and
+// only what runs: a stopped service's installed version, and unknowns, are
 // left out.
 func drift(machines []fleet.Snapshot) map[string]map[string]bool {
 	marked := map[string]map[string]bool{}
@@ -199,8 +206,8 @@ func drift(machines []fleet.Snapshot) map[string]map[string]bool {
 				continue
 			}
 			p := partsOf(s)[name]
-			if p.version != "" {
-				versions[s.Host] = strings.TrimPrefix(p.version, "v")
+			if p.running != "" {
+				versions[s.Host] = strings.TrimPrefix(p.running, "v")
 			}
 			if p.channel != "" {
 				channels[s.Host] = p.channel
@@ -270,9 +277,14 @@ func printVersions(w io.Writer, machines []fleet.Snapshot, name func(fleet.Snaps
 			}
 			cells = append(cells, cell)
 		}
+		// An offline machine's needs are from when it was last seen, so
+		// none are shown.
 		var needs []string
 		for _, sv := range s.Services {
-			for _, need := range sv.Needs() {
+			if s.Status != fleet.Online {
+				break
+			}
+			for _, need := range serviceapi.Needs(sv.Versions, sv.Verdict) {
 				needs = append(needs, string(sv.Name)+" "+need)
 			}
 		}

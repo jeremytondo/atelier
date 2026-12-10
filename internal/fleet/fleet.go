@@ -43,8 +43,6 @@ const (
 	TopicUpdated   = "fleet.peer.updated"
 	TopicRemoved   = "fleet.peer.removed"
 	TopicRestarted = "fleet.peer.restarted"
-	// TopicLocal carries this machine's own snapshot when it changes.
-	TopicLocal = "fleet.local.updated"
 	// TopicReady is published once, when fleet.* goes live, so a client
 	// that found it unavailable knows to ask again.
 	TopicReady = "fleet.ready"
@@ -200,8 +198,8 @@ type manager struct {
 	source  Source
 	log     *slog.Logger
 	publish func(topic string, data any) error
-	// callLocal calls a method on this server, for the local snapshot; nil when
-	// there's no local snapshot, as in tests of the peers alone.
+	// callLocal calls a method on this server, for fleet.status's local
+	// snapshot; nil when there's none, as in tests of the peers alone.
 	callLocal func(ctx context.Context, method string) (json.RawMessage, error)
 
 	// discovered is set once the Source has answered.
@@ -211,8 +209,6 @@ type manager struct {
 	// while holding it, so the events are in the order of the changes.
 	mu    sync.RWMutex
 	peers map[string]*peer
-	// local is this machine's own snapshot, nil until it's first read.
-	local *Snapshot
 	// followers are the peers' goroutines.
 	followers sync.WaitGroup
 }
@@ -223,6 +219,10 @@ type peer struct {
 	cancel context.CancelFunc
 	target string
 	snap   Snapshot
+	// retryServices is set while the peer's service.list failed in a way
+	// that may pass, so the heartbeat asks again; guarded by the manager's
+	// mu.
+	retryServices bool
 }
 
 // Register adds fleet.* to srv and follows the peers cfg.Source finds, until
@@ -239,7 +239,6 @@ func Register(srv *server.Server, cfg Config) {
 	srv.AddCapability(capability, func(context.Context) bool { return f.discovered.Load() })
 	f.register(srv.Registry())
 	srv.Go(f.run)
-	srv.Go(f.runLocal)
 }
 
 // newManager returns a manager that follows the peers source finds,
@@ -437,11 +436,11 @@ func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err erro
 	}
 	// A peer without service.* or its versions, as an older one, still
 	// comes online.
-	services := servicesOf(setup, st, func(ctx context.Context) (serviceapi.List, error) {
+	services, retry := servicesOf(setup, st, func(ctx context.Context) (serviceapi.List, error) {
 		return callAs[serviceapi.List](ctx, p.client, "service.list")
 	})
 	cancelSetup()
-	f.online(p, st, &hs, services)
+	f.online(p, st, &hs, services, retry)
 
 	beating.Go(func() { f.heartbeat(sctx, cancel, p, stream, st.InstanceID) })
 	for {
@@ -457,15 +456,6 @@ func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err erro
 		}
 		if !followed(ev.Topic) {
 			continue
-		}
-		if ev.Topic == serviceapi.TopicVersions {
-			var v serviceapi.VersionsEvent
-			if json.Unmarshal(ev.Data, &v) == nil && v.Services != nil {
-				f.update(p, func(s *Snapshot) bool {
-					s.Services = v.Services
-					return false // the event, recorded next, publishes it
-				})
-			}
 		}
 		var hs *host.Status
 		if strings.HasPrefix(ev.Topic, "host.") {
@@ -498,10 +488,13 @@ func (f *manager) heartbeat(ctx context.Context, end context.CancelCauseFunc, p 
 		if err == nil {
 			st, err = callAs[server.Status](cctx, p.client, "server.status")
 		}
-		// Versions missed while hydrating are asked for again.
+		// Versions missed while hydrating, as the list failed in a way that
+		// may pass, are asked for again.
 		var services []serviceapi.ServiceVersions
-		if err == nil && f.missingServices(p) {
-			services = servicesOf(cctx, st, func(ctx context.Context) (serviceapi.List, error) {
+		asked, retry := false, false
+		if err == nil && f.retryingServices(p) {
+			asked = true
+			services, retry = servicesOf(cctx, st, func(ctx context.Context) (serviceapi.List, error) {
 				return callAs[serviceapi.List](ctx, p.client, "service.list")
 			})
 		}
@@ -520,7 +513,11 @@ func (f *manager) heartbeat(ctx context.Context, end context.CancelCauseFunc, p 
 			now := time.Now().UTC()
 			s.LastSeen = &now
 			changed := false
-			if services != nil {
+			if asked {
+				p.retryServices = retry
+			}
+			// A service.versions event that came meanwhile is newer.
+			if services != nil && s.Services == nil {
 				s.Services, changed = services, true
 			}
 			dirty := dirtyOf(st)
@@ -549,11 +546,13 @@ func callAs[T any](ctx context.Context, c *client.Client, method string) (T, err
 	return v, nil
 }
 
-// missingServices reports whether p has no services' versions yet.
-func (f *manager) missingServices(p *peer) bool {
+// retryingServices reports whether p's services' versions should be asked
+// for again: it has none, and its service.list failed in a way that may
+// pass.
+func (f *manager) retryingServices(p *peer) bool {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	return p.snap.Services == nil
+	return p.retryServices && p.snap.Services == nil
 }
 
 // versionsRevision is the first API revision whose service.list carries
@@ -561,26 +560,31 @@ func (f *manager) missingServices(p *peer) bool {
 const versionsRevision = 3
 
 // servicesOf lists a server's services' versions with list, when its
-// server.status says it serves service.* with versions; nil when it
-// doesn't, as an older server, or the list fails.
-func servicesOf(ctx context.Context, st server.Status, list func(context.Context) (serviceapi.List, error)) []serviceapi.ServiceVersions {
-	if st.APIRevision < versionsRevision || !slices.Contains(st.Capabilities, "systemd") && !slices.Contains(st.Capabilities, "launchd") {
-		return nil
+// server.status says its service.list carries them; nil when it doesn't, as
+// an older server, or the list fails or is empty. It reports whether to
+// try again: only when the list failed in a way that may pass, not when
+// service.* isn't supported, or the server refused or doesn't know it.
+func servicesOf(ctx context.Context, st server.Status, list func(context.Context) (serviceapi.List, error)) (services []serviceapi.ServiceVersions, retry bool) {
+	if st.APIRevision < versionsRevision {
+		return nil, false
 	}
 	l, err := list(ctx)
-	if err != nil || len(l.Services) == 0 {
-		return nil
+	if err != nil {
+		switch rpc.AsError(err).Data.Code {
+		case rpc.CodeNotSupported, rpc.CodeNotFound, rpc.CodeRefused, rpc.CodeBadRequest:
+			return nil, false
+		}
+		return nil, true
 	}
-	versions := serviceapi.VersionsOf(l)
-	if slices.ContainsFunc(versions, func(v serviceapi.ServiceVersions) bool { return v.Versions.Channel == "" }) {
-		return nil // an older server, which reads no versions
+	if len(l.Services) == 0 {
+		return nil, false
 	}
-	return versions
+	return serviceapi.VersionsOf(l), false
 }
 
 // online records p's hydrated state, publishing fleet.peer.restarted first
 // if it's a new instance of a peer seen before.
-func (f *manager) online(p *peer, st server.Status, hs *host.Status, services []serviceapi.ServiceVersions) {
+func (f *manager) online(p *peer, st server.Status, hs *host.Status, services []serviceapi.ServiceVersions, retryServices bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.peers[p.snap.Host] != p {
@@ -598,6 +602,7 @@ func (f *manager) online(p *peer, st server.Status, hs *host.Status, services []
 	s.Capabilities = slices.Clone(st.Capabilities)
 	s.HostStatus = hs
 	s.Services = services
+	p.retryServices = retryServices
 	if previous != "" && previous != st.InstanceID {
 		f.publishLocked(TopicRestarted, Restarted{Host: s.Host, PreviousInstanceID: previous, InstanceID: st.InstanceID})
 	}
@@ -631,12 +636,22 @@ func (f *manager) event(p *peer, ev rpc.Event, hs *host.Status) {
 	if len(data) > maxEventData {
 		data = fmt.Appendf(nil, `{"truncated":true,"bytes":%d}`, len(data))
 	}
+	var services []serviceapi.ServiceVersions
+	if ev.Topic == serviceapi.TopicVersions {
+		var v serviceapi.VersionsEvent
+		if json.Unmarshal(ev.Data, &v) == nil {
+			services = v.Services
+		}
+	}
 	f.update(p, func(s *Snapshot) bool {
 		now := time.Now().UTC()
 		s.LastSeen = &now
 		s.LastEvent = &Event{Topic: ev.Topic, Time: ev.Time, Data: data}
 		if hs != nil {
 			s.HostStatus = hs
+		}
+		if services != nil {
+			s.Services = services
 		}
 		return true
 	})
@@ -673,7 +688,8 @@ func (s Snapshot) clone() Snapshot {
 		hs := *s.HostStatus
 		s.HostStatus = &hs
 	}
-	s.Services = cloneServices(s.Services)
+	// The services' pointers are never written through, only replaced.
+	s.Services = slices.Clone(s.Services)
 	if s.LastEvent != nil {
 		ev := *s.LastEvent
 		ev.Data = bytes.Clone(ev.Data)
@@ -682,93 +698,42 @@ func (s Snapshot) clone() Snapshot {
 	return s
 }
 
-func cloneServices(list []serviceapi.ServiceVersions) []serviceapi.ServiceVersions {
-	if list == nil {
+// localSnapshot reads this machine's own snapshot from this server, as a
+// peer's is read: its server.status, host.status and service.list. It's nil
+// when there's no server to ask, or its server.status fails; whatever else
+// fails is left out.
+func (f *manager) localSnapshot(ctx context.Context) *Snapshot {
+	if f.callLocal == nil {
 		return nil
 	}
-	out := slices.Clone(list)
-	for i := range out {
-		v := &out[i].Versions
-		if v.NeedsRestart != nil {
-			v.NeedsRestart = new(*v.NeedsRestart)
-		}
-		if v.Behind != nil {
-			v.Behind = new(*v.Behind)
-		}
-		if out[i].Verdict != nil {
-			verdict := *out[i].Verdict
-			out[i].Verdict = &verdict
-		}
-	}
-	return out
-}
-
-// runLocal keeps this machine's own snapshot, read from this server, as a
-// peer's is: its server.status, host.status and service.list, every
-// heartbeat, publishing fleet.local.updated when it changes.
-func (f *manager) runLocal(ctx context.Context) {
-	if f.callLocal == nil {
-		return
-	}
-	ticker := time.NewTicker(heartbeat)
-	defer ticker.Stop()
-	for {
-		f.refreshLocal(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-// refreshLocal reads this machine's snapshot. What it can't read now keeps
-// what was read before.
-func (f *manager) refreshLocal(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	call := func(method string, v any) bool {
+	call := func(ctx context.Context, method string, v any) error {
 		raw, err := f.callLocal(ctx, method)
-		return err == nil && json.Unmarshal(raw, v) == nil
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(raw, v)
 	}
 	var st server.Status
-	if !call("server.status", &st) {
-		return
+	if call(ctx, "server.status", &st) != nil {
+		return nil
 	}
-	var hs host.Status
-	hsOK := call("host.status", &hs)
-	services := servicesOf(ctx, st, func(context.Context) (serviceapi.List, error) {
-		var l serviceapi.List
-		if !call("service.list", &l) {
-			return l, errors.New("service.list failed")
-		}
-		return l, nil
-	})
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	next := Snapshot{}
-	if f.local != nil {
-		next = f.local.clone()
-	}
-	if hsOK {
-		next.HostStatus = &hs
-	}
-	if services != nil {
-		next.Services = services
-	}
-	next.Host = localName(next.HostStatus)
-	next.Endpoint = "local"
-	next.Status = Online
-	next.InstanceID, next.HostID, next.APIRevision = st.InstanceID, st.HostID, st.APIRevision
-	next.AtelierVersion, next.Commit, next.Dirty = st.AtelierVersion, st.Commit, dirtyOf(st)
-	next.Capabilities = slices.Clone(st.Capabilities)
-	before := f.local
 	now := time.Now().UTC()
-	next.LastSeen = &now
-	f.local = &next
-	if before == nil || !sameIgnoringSeen(*before, next) {
-		f.publishLocked(TopicLocal, next)
+	s := &Snapshot{ListEntry: ListEntry{Endpoint: "local", Status: Online, LastSeen: &now}}
+	s.InstanceID, s.HostID, s.APIRevision = st.InstanceID, st.HostID, st.APIRevision
+	s.AtelierVersion, s.Commit, s.Dirty = st.AtelierVersion, st.Commit, dirtyOf(st)
+	s.Capabilities = slices.Clone(st.Capabilities)
+	var hs host.Status
+	if call(ctx, "host.status", &hs) == nil {
+		s.HostStatus = &hs
 	}
+	s.Host = localName(s.HostStatus)
+	s.Services, _ = servicesOf(ctx, st, func(ctx context.Context) (serviceapi.List, error) {
+		var l serviceapi.List
+		return l, call(ctx, "service.list", &l)
+	})
+	return s
 }
 
 // localName is this machine's short name, as peers know it: its MagicDNS
@@ -783,25 +748,6 @@ func localName(hs *host.Status) string {
 	}
 	short, _, _ := strings.Cut(name, ".")
 	return short
-}
-
-func sameIgnoringSeen(a, b Snapshot) bool {
-	a.LastSeen, b.LastSeen = nil, nil
-	x, err1 := json.Marshal(a)
-	y, err2 := json.Marshal(b)
-	return err1 == nil && err2 == nil && bytes.Equal(x, y)
-}
-
-// localSnapshot returns a copy of this machine's snapshot, or nil before
-// it's read.
-func (f *manager) localSnapshot() *Snapshot {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-	if f.local == nil {
-		return nil
-	}
-	s := f.local.clone()
-	return &s
 }
 
 // snapshots returns copies of the cached snapshots of every peer, or of

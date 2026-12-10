@@ -19,6 +19,10 @@ import (
 const (
 	// restartWait is how long service restart waits for the restart.
 	restartWait = 2 * time.Minute
+	// repairWait is how long service repair waits for the repair, longer
+	// than its worst case: t3 service status (30s), then t3 service install
+	// and the status after it (2m).
+	repairWait = 3 * time.Minute
 	// cancelWait bounds service logs -f canceling its op.
 	cancelWait = 5 * time.Second
 )
@@ -63,7 +67,7 @@ it, with unknowns left out.`,
 					since = s.Since.Local().Format(time.DateTime)
 				}
 				v := s.Versions
-				needs := strings.Join(serviceapi.ServiceVersions{Name: s.Name, Versions: v, Verdict: s.Verdict}.Needs(), ", ")
+				needs := strings.Join(serviceapi.Needs(v, s.Verdict), ", ")
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, s.Unit, s.State, pid, since,
 					orDash(v.Running), orDash(v.Installed), orDash(v.Channel), orDash(needs), s.Error)
 			}
@@ -128,7 +132,7 @@ func newServiceRepairCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "repair NAME [--json]",
 		Short: "Repair t3's service, as T3's own status says to, and wait for it",
-		Long: `Calls service.repair, then waits for its op, up to 2m, and prints how T3's
+		Long: `Calls service.repair, then waits for its op, up to 3m, and prints how T3's
 service stands after; with --json, the op as op wait prints it, and the exit
 code says how it ended, as op wait's does. Only t3 has a repair.
 
@@ -142,7 +146,7 @@ thread running in it. With -H, it repairs another machine's.`,
 			if err != nil {
 				return err
 			}
-			result, s, err := g.callSnapshot(cmd, restartWait, "op.wait", op.WaitParams{OpID: s.OpID, Timeout: restartWait.String()})
+			result, s, err := g.callSnapshot(cmd, repairWait, "op.wait", op.WaitParams{OpID: s.OpID, Timeout: repairWait.String()})
 			if err != nil {
 				return err
 			}
@@ -161,7 +165,7 @@ thread running in it. With -H, it repairs another machine's.`,
 					fmt.Fprintf(cmd.OutOrStdout(), "Nothing to repair: %s\n", res.Verdict.Detail)
 				}
 			}
-			return g.opEnded(cmd, s, fmt.Sprintf("is still running after %s", restartWait))
+			return g.opEnded(cmd, s, fmt.Sprintf("is still running after %s", repairWait))
 		},
 	}
 }

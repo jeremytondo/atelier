@@ -56,7 +56,7 @@ func (f *manager) register(r *rpc.Registry) {
 		APIRevision: server.APIRevision, Capabilities: []string{"server", "help", "host", "events", "op", "os", "fleet"}, AtelierVersion: "v0.4.0",
 		Commit: "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90", Dirty: new(false),
 	}
-	eventsNote := "Changes to the cache are published as events: fleet.peer.added, fleet.peer.updated and fleet.peer.removed carry the peer's full snapshot, as fleet.status returns it; fleet.peer.restarted carries {host, previous_instance_id, instance_id} when a peer's instance_id changes, before the fleet.peer.updated with its new snapshot; fleet.local.updated carries this machine's own snapshot when it changes; fleet.ready is published once, with no data, when fleet.* goes live. Subscribe to fleet.* over GET /ws."
+	eventsNote := "Changes to the cache are published as events: fleet.peer.added, fleet.peer.updated and fleet.peer.removed carry the peer's full snapshot, as fleet.status returns it; fleet.peer.restarted carries {host, previous_instance_id, instance_id} when a peer's instance_id changes, before the fleet.peer.updated with its new snapshot; fleet.ready is published once, with no data, when fleet.* goes live. Subscribe to fleet.* over GET /ws."
 
 	rpc.Register(r, rpc.Spec{
 		Name:        "fleet.list",
@@ -80,12 +80,12 @@ func (f *manager) register(r *rpc.Registry) {
 
 	rpc.Register(r, rpc.Spec{
 		Name:        "fleet.status",
-		Summary:     "Snapshot this machine and every peer, or one peer, from this server's warm cache.",
-		Description: "Each peer's identity (host_id, instance_id), API revision, build metadata (atelier_version, commit, dirty), capabilities, host.status, services' versions and last event, kept current from the events it pushes, and this machine's own snapshot as local. Served from memory in well under a millisecond.",
+		Summary:     "Snapshot this machine and every peer, or one peer; peers come from this server's warm cache.",
+		Description: "Each peer's identity (host_id, instance_id), API revision, build metadata (atelier_version, commit, dirty), capabilities, host.status, services' versions and last event, kept current from the events it pushes and served from memory, and this machine's own snapshot as local, read from this server when asked.",
 		Notes: []string{
 			eventsNote,
 			"services is each managed service's versions and t3's verdict, as the peer's service.list reports them: read when the peer comes online, and replaced by each service.versions event it sends. Nothing is worked out here: needs_restart, behind, channel and the verdict are the peer's own. A peer that reports none, as an older one, has no services.",
-			fmt.Sprintf("local is this machine, read from this server's own server.status, host.status and service.list every %.0f seconds, with endpoint local; its changes are published as fleet.local.updated, carrying it. It's left out when a host is asked for.", heartbeat.Seconds()),
+			"local is this machine, read from this server's own server.status, host.status and service.list on each call, with endpoint local. It's left out when a host is asked for, or this server's server.status fails; no event carries it.",
 			fmt.Sprintf("Each peer is checked every %.0f seconds: its capabilities, api_revision and build metadata are refreshed then, and a change is published as fleet.peer.updated. Its op.event events are followed, but not its op.log lines.", heartbeat.Seconds()),
 			"Compare instance_id to tell when a peer restarted, and api_revision and capabilities to adapt to older or newer peers.",
 			"A peer that's unreachable keeps the last snapshot it had, with last_error saying why it can't be reached now.",
@@ -96,14 +96,14 @@ func (f *manager) register(r *rpc.Registry) {
 		},
 		Safety:     rpc.ReadOnly,
 		Capability: capability,
-	}, func(_ context.Context, p StatusParams) (Status, error) {
+	}, func(ctx context.Context, p StatusParams) (Status, error) {
 		snaps, ok := f.snapshots(p.Host)
 		if !ok {
 			return Status{}, rpc.Errorf(rpc.CodeNotFound, "no peer %q in the fleet; see fleet.list", p.Host).WithField("host")
 		}
 		st := Status{Peers: snaps}
 		if p.Host == "" {
-			st.Local = f.localSnapshot()
+			st.Local = f.localSnapshot(ctx)
 		}
 		return st, nil
 	})

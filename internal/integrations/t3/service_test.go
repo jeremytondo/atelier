@@ -77,8 +77,19 @@ func TestReadServiceStatus(t *testing.T) {
 	}
 }
 
+// tempDir is a temporary directory with its symlinks resolved, as
+// RepairBinary returns paths: on macOS, /var is /private/var.
+func tempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestRepairBinary(t *testing.T) {
-	home := t.TempDir()
+	home := tempDir(t)
 	t3Home := filepath.Join(home, ".t3")
 	versions := filepath.Join(t3Home, "runtime", "versions")
 	build := script(t, filepath.Join(versions, "0.1.14", "t3"), "")
@@ -111,5 +122,50 @@ func TestRepairBinary(t *testing.T) {
 		if path != launcher || err != nil || (next != "") != (ignored != "") {
 			t.Errorf("RepairBinary(%q) = %q %q %v, want the launcher", next, path, ignored, err)
 		}
+	}
+}
+
+// TestRepairBinarySymlinks compares the build T3 names with
+// runtime/versions as their symlinks resolve: a home reached through a link
+// still matches, and a t3 that links out of runtime/versions doesn't.
+func TestRepairBinarySymlinks(t *testing.T) {
+	root := tempDir(t)
+	// /home links to /var/home, as on Fedora Atomic.
+	real := filepath.Join(root, "var", "home", "me")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "var", "home"), filepath.Join(root, "home")); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(root, "home", "me")
+	build := script(t, filepath.Join(real, ".t3", "runtime", "versions", "0.1.15", "t3"), "")
+
+	// Atelier knows the home by one path, T3 names the build by the other,
+	// either way round.
+	for _, tt := range []struct{ home, next string }{
+		{linked, build},
+		{real, filepath.Join(linked, ".t3", "runtime", "versions", "0.1.15", "t3")},
+	} {
+		path, ignored, err := t3.RepairBinary(filepath.Join(tt.home, ".t3"), tt.home, tt.next)
+		if path != build || ignored != "" || err != nil {
+			t.Errorf("RepairBinary(home %s, %s) = %q %q %v, want %s", tt.home, tt.next, path, ignored, err, build)
+		}
+	}
+
+	// A t3 in runtime/versions that links elsewhere isn't run: the launcher
+	// is.
+	evil := script(t, filepath.Join(real, "evil", "t3"), "")
+	escape := filepath.Join(real, ".t3", "runtime", "versions", "0.1.16", "t3")
+	if err := os.MkdirAll(filepath.Dir(escape), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(evil, escape); err != nil {
+		t.Fatal(err)
+	}
+	launcher := script(t, t3.Launcher(real), "")
+	path, ignored, err := t3.RepairBinary(filepath.Join(linked, ".t3"), real, escape)
+	if path != launcher || ignored == "" || err != nil {
+		t.Errorf("RepairBinary(%s, linking to %s) = %q %q %v, want the launcher", escape, evil, path, ignored, err)
 	}
 }

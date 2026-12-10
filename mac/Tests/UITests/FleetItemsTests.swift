@@ -138,6 +138,12 @@ import Testing
     let row = try #require(item.submenu?.items.first)
     #expect(row.badge?.stringValue == "online")
     #expect(lines(row.submenu) == ["State: online", "Rex 1.0.2 (stable)", "-", "Copy Host Name"])
+    // Offline, its services' needs are from when it was last seen: none show.
+    let away = FleetPeer(host: "ws3", state: .unreachable, services: peer.services)
+    let awayRow = try #require(
+      FleetItems.item(FleetModel(phase: .live, peers: [away])).submenu?.items.first)
+    #expect(awayRow.badge?.stringValue == "offline")
+    #expect(!lines(awayRow.submenu).contains { $0.hasSuffix("needs repair") })
   }
 
   @Test func longErrorsWrap() {

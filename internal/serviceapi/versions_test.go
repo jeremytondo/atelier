@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -317,7 +319,10 @@ func TestVersionsMac(t *testing.T) {
 	home := t.TempDir()
 	calls := fakeMise(t, home)
 	app := filepath.Join(home, "Applications", "Atelier.app")
-	writeFile(t, filepath.Join(app, "Contents", "Helpers", "atelier"), "#!/bin/sh\n[ \"$*\" = 'version --json' ] && echo '{\"atelier_version\":\"v0.4.9\",\"dirty\":false}'\n", true)
+	// The bundled core is asked of itself, even when $ATELIER_HOST names
+	// another machine.
+	t.Setenv("ATELIER_HOST", "ws1")
+	writeFile(t, filepath.Join(app, "Contents", "Helpers", "atelier"), "#!/bin/sh\n[ -z \"$ATELIER_HOST\" ] && [ \"$*\" = 'version --json' ] && echo '{\"atelier_version\":\"v0.4.9\",\"dirty\":false}'\n", true)
 	newFakeT3(t, home, needsRepairT3)
 	e := startHome(t, service.MacOS, home, serviceapi.VersionProbes{
 		Rex: running("1.0.2-preview.1"), T3: running("0.1.14-nightly.20261203.5664"), AppPath: app,
@@ -367,6 +372,12 @@ func TestRepair(t *testing.T) {
 	t3 := newFakeT3(t, home, "")
 	build := t3.binary(t, filepath.Join(home, ".t3", "runtime", "versions", "0.1.15", "t3"), "runtime")
 	t3.setStatus(t, needsRepairT3+"Next: Run `"+build+" service install` to repair it.\n")
+	// The build runs as its symlinks resolve, as a temporary directory's
+	// do on macOS.
+	build, err := filepath.EvalSymlinks(build)
+	if err != nil {
+		t.Fatal(err)
+	}
 	e := startHome(t, service.Linux, home, serviceapi.VersionProbes{})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -377,6 +388,11 @@ func TestRepair(t *testing.T) {
 	defer stream.Close()
 
 	snap := repairOp(t, e)
+	// Once the op ends, service.list shows the repair, without waiting
+	// for the next read.
+	if v := versionsOf(t, e)[serviceapi.T3]; v.Verdict == nil || v.Verdict.Status != "installed" || v.Versions.Installed != "0.1.15" {
+		t.Errorf("t3 just after the repair = %+v %+v, want installed at 0.1.15", v.Versions, v.Verdict)
+	}
 	if snap.State != op.Succeeded {
 		t.Fatalf("op = %+v", snap)
 	}
@@ -483,5 +499,240 @@ func TestRepairNotInstalled(t *testing.T) {
 	}
 	if runs := t3.runs(t); len(runs) != 0 {
 		t.Errorf("ran %q", runs)
+	}
+}
+
+// lines counts the lines in path, 0 when it's missing.
+func lines(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(data), "\n")
+}
+
+// TestListWaitsForTheFirstRead never reads the versions on a call:
+// service.list calls that come during the watcher's first read wait for it
+// and answer with it, and nothing reads them twice.
+func TestListWaitsForTheFirstRead(t *testing.T) {
+	var reads atomic.Int32
+	release := make(chan struct{})
+	rex := func(ctx context.Context) (string, error) {
+		reads.Add(1)
+		select {
+		case <-release:
+			return "1.0.2-snapshot.3099", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	e := startHome(t, service.Linux, t.TempDir(), serviceapi.VersionProbes{Rex: rex})
+	testutil.WaitFor(t, 5*time.Second, func() bool { return reads.Load() == 1 })
+
+	var wg sync.WaitGroup
+	lists := make([]serviceapi.List, 2)
+	errs := make([]error, 2)
+	for i := range lists {
+		wg.Go(func() {
+			raw, err := e.c.Call(context.Background(), "service.list", nil)
+			if err == nil {
+				err = json.Unmarshal(raw, &lists[i])
+			}
+			errs[i] = err
+		})
+	}
+	time.Sleep(200 * time.Millisecond) // both are waiting
+	close(release)
+	wg.Wait()
+	for i, list := range lists {
+		if errs[i] != nil {
+			t.Fatalf("service.list: %v", errs[i])
+		}
+		if v := list.Services[1].Versions; v.Running != "1.0.2-snapshot.3099" || v.Channel != "snapshot" {
+			t.Errorf("rex's versions = %+v, want the first read's", v)
+		}
+	}
+	if n := reads.Load(); n != 1 {
+		t.Errorf("Rex was asked %d times, want once", n)
+	}
+}
+
+// TestUnchangedReadsPublishNothing publishes service.versions only when a
+// read finds something new.
+func TestUnchangedReadsPublishNothing(t *testing.T) {
+	serviceapi.SetIntervals(t, 20*time.Millisecond, time.Hour)
+	var reads atomic.Int32
+	var version atomic.Value
+	version.Store("1.0.2-snapshot.3099")
+	rex := func(context.Context) (string, error) {
+		reads.Add(1)
+		return version.Load().(string), nil
+	}
+	e := startHome(t, service.Linux, t.TempDir(), serviceapi.VersionProbes{Rex: rex})
+	// The second read begins once the first has published.
+	testutil.WaitFor(t, 5*time.Second, func() bool { return reads.Load() >= 2 })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := e.c.Subscribe(ctx, []string{serviceapi.TopicVersions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	n := reads.Load()
+	testutil.WaitFor(t, 5*time.Second, func() bool { return reads.Load() >= n+3 })
+
+	// The first event after reads that found nothing new is the change.
+	version.Store("1.0.2-snapshot.3120")
+	ev, err := stream.Next(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data serviceapi.VersionsEvent
+	if err := json.Unmarshal(ev.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if got := data.Services[1].Versions.Running; got != "1.0.2-snapshot.3120" {
+		t.Errorf("published rex at %s with nothing changed", got)
+	}
+}
+
+// TestRepairAndRestartExclude never repairs t3's service while it
+// restarts, or restarts it while it's repaired.
+func TestRepairAndRestartExclude(t *testing.T) {
+	home := t.TempDir()
+	t3 := newFakeT3(t, home, needsRepairT3)
+	gate := filepath.Join(home, "gate")
+	writeFile(t, filepath.Join(home, ".local", "bin", "t3"), `#!/bin/sh
+case "$1 $2" in
+"service status") cat '`+t3.status+`' ;;
+"service install")
+	while [ ! -e '`+gate+`' ]; do sleep 0.02; done
+	echo "launcher $*" >> '`+t3.ran+`'
+	printf 'Status: installed · t3@0.1.15\n' > '`+t3.status+`' ;;
+esac
+`, true)
+	e := startHome(t, service.Linux, home, serviceapi.VersionProbes{})
+	restart := "systemctl --user restart t3code.service"
+	e.runner.reply(restart, "", nil)
+
+	repair := testclient.StartOp(t, e.c, "service.repair", `{"name":"t3"}`)
+	_, err := testclient.Call(t, e.c, "service.restart", `{"name":"t3"}`)
+	wantCode(t, err, rpc.CodeUnavailable)
+	writeFile(t, gate, "", false)
+	if snap := testclient.Wait(t, e.c, repair); snap.State != op.Succeeded {
+		t.Fatalf("repair = %+v", snap)
+	}
+
+	t3.setStatus(t, needsRepairT3)
+	release := e.runner.hold(restart)
+	defer release()
+	restarting := testclient.StartOp(t, e.c, "service.restart", `{"name":"t3"}`)
+	_, err = testclient.Call(t, e.c, "service.repair", `{"name":"t3"}`)
+	wantCode(t, err, rpc.CodeUnavailable)
+	release()
+	if snap := testclient.Wait(t, e.c, restarting); snap.State != op.Succeeded {
+		t.Fatalf("restart = %+v", snap)
+	}
+	if runs := t3.runs(t); len(runs) != 1 || countCalls(e.runner, restart) != 1 {
+		t.Errorf("ran %q and restarted %d times, want each once", runs, countCalls(e.runner, restart))
+	}
+}
+
+// TestBehindRetries tries a mise check that failed again on the next read,
+// keeping what the last one found until one succeeds.
+func TestBehindRetries(t *testing.T) {
+	serviceapi.SetIntervals(t, 20*time.Millisecond, 50*time.Millisecond)
+	home := t.TempDir()
+	linuxHome(t, home, "0.5.0", "1.0.2.3099+3f2a1c9")
+	newFakeT3(t, home, installedT3)
+	fail, calls, answer := filepath.Join(home, "mise-fails"), filepath.Join(home, "mise-calls"), filepath.Join(home, "mise-rex")
+	writeFile(t, answer, `{"http:rex":{"name":"http:rex","requested":"latest","current":"1.0.2.3099+3f2a1c9","latest":"1.0.2.3120+9b0e4d2"}}`, false)
+	writeFile(t, filepath.Join(home, ".local", "bin", "mise"), `#!/bin/sh
+echo "$*" >> '`+calls+`'
+[ -e '`+fail+`' ] && { echo "network down" >&2; exit 1; }
+for a; do last=$a; done
+case "$last" in
+http:rex) cat '`+answer+`' ;;
+*) echo '{}' ;;
+esac
+`, true)
+	e := startHome(t, service.Linux, home, serviceapi.VersionProbes{Rex: running("1.0.2-snapshot.3099")})
+	var rex serviceapi.Versions
+	testutil.WaitFor(t, 10*time.Second, func() bool {
+		rex = versionsOf(t, e)[serviceapi.Rex].Versions
+		return rex.Behind != nil
+	})
+	if !is(rex.Behind, true) || rex.Latest != "1.0.2.3120+9b0e4d2" {
+		t.Fatalf("rex = %+v, want behind", rex)
+	}
+	checked := rex.CheckedAt
+
+	// mise fails: it's asked again on each read, and rex stays behind.
+	writeFile(t, fail, "", false)
+	n := lines(t, calls)
+	testutil.WaitFor(t, 10*time.Second, func() bool { return lines(t, calls) >= n+4 })
+	if v := versionsOf(t, e)[serviceapi.Rex].Versions; !is(v.Behind, true) || v.Latest != rex.Latest || !v.CheckedAt.Equal(checked) {
+		t.Errorf("rex while mise fails = %+v, want what the last check found", v)
+	}
+
+	// mise answers again, and Rex is up to date.
+	writeFile(t, answer, `{}`, false)
+	if err := os.Remove(fail); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WaitFor(t, 10*time.Second, func() bool {
+		rex = versionsOf(t, e)[serviceapi.Rex].Versions
+		return is(rex.Behind, false)
+	})
+	if rex.Latest != "" || !rex.CheckedAt.After(checked) {
+		t.Errorf("rex once mise answers = %+v", rex)
+	}
+}
+
+// TestBehindFollowsMiseTools asks mise again when the core's or Rex's
+// installed version changes, never when T3's does.
+func TestBehindFollowsMiseTools(t *testing.T) {
+	serviceapi.SetIntervals(t, 20*time.Millisecond, time.Hour)
+	home := t.TempDir()
+	linuxHome(t, home, "0.5.0", "1.0.2.3099+3f2a1c9")
+	calls := fakeMise(t, home)
+	t3 := newFakeT3(t, home, installedT3)
+	e := startHome(t, service.Linux, home, serviceapi.VersionProbes{})
+	testutil.WaitFor(t, 10*time.Second, func() bool {
+		got := versionsOf(t, e)
+		return got[serviceapi.Atelier].Versions.Behind != nil && got[serviceapi.Rex].Versions.Behind != nil
+	})
+	n := lines(t, calls)
+	if n != 2 {
+		t.Errorf("mise ran %d times, want once for each tool", n)
+	}
+
+	t3.setStatus(t, "Status: installed · t3@0.1.15\n")
+	testutil.WaitFor(t, 10*time.Second, func() bool { return versionsOf(t, e)[serviceapi.T3].Versions.Installed == "0.1.15" })
+	if got := lines(t, calls); got != n {
+		t.Errorf("mise ran %d more times when T3 changed, want none", got-n)
+	}
+
+	// Rex updates: mise is asked about the new install.
+	installs := filepath.Join(home, ".local", "share", "mise", "installs", "http-rex")
+	if err := os.MkdirAll(filepath.Join(installs, "1.0.2.3120+9b0e4d2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(installs, "latest")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("./1.0.2.3120+9b0e4d2", filepath.Join(installs, "latest")); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WaitFor(t, 10*time.Second, func() bool {
+		v := versionsOf(t, e)[serviceapi.Rex].Versions
+		return v.Installed == "1.0.2.3120+9b0e4d2" && v.Behind != nil
+	})
+	if got := lines(t, calls); got != n+1 {
+		t.Errorf("mise ran %d more times when Rex changed, want once", got-n)
 	}
 }

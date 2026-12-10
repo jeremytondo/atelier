@@ -126,6 +126,17 @@ func TestDrift(t *testing.T) {
 	if len(got) != len(want) || !got["air"]["rex"] || !got["mini"]["rex"] || len(got["air"]) != 1 || len(got["mini"]) != 1 {
 		t.Errorf("drift = %v, want %v", got, want)
 	}
+	// Rex stopped on one machine: its installed version, in mise's form,
+	// isn't compared with the others' running ones.
+	stopped := machine("ws2", fleet.Online, "v0.5.0", "", "snapshot")
+	stopped.Services[1].Versions.Installed = "1.0.2.3099+3f2a1c9"
+	if got := drift([]fleet.Snapshot{
+		machine("ws1", fleet.Online, "v0.5.0", "1.0.2-snapshot.3099", "snapshot"),
+		machine("vm4", fleet.Online, "v0.5.0", "1.0.2-snapshot.3099", "snapshot"),
+		stopped,
+	}); len(got) != 0 {
+		t.Errorf("drift with a stopped Rex = %v, want none", got)
+	}
 	// The same everywhere, nothing's marked; unknowns don't count.
 	if got := drift([]fleet.Snapshot{
 		machine("a", fleet.Online, "v0.5.0", "1.0.2", "stable"),
@@ -183,7 +194,30 @@ esac
 	if code != 0 || !strings.Contains(stdout, `"state":"succeeded"`) || !strings.Contains(stdout, `"repaired":true`) {
 		t.Fatalf("op.wait = %d %q %q", code, stdout, stderr)
 	}
+	// The build runs as its symlinks resolve, as a temporary directory's
+	// do on macOS.
+	if resolved, err := filepath.EvalSymlinks(build); err == nil {
+		build = resolved
+	}
 	if data, _ := os.ReadFile(ran); strings.TrimSpace(string(data)) != build {
 		t.Errorf("ran %q, want %s", data, build)
+	}
+}
+
+// TestVersionsOffline shows an offline machine's last versions, but no
+// needs: they're from when it was last seen.
+func TestVersionsOffline(t *testing.T) {
+	needy := []serviceapi.ServiceVersions{{Name: serviceapi.Rex, Versions: serviceapi.Versions{Running: "1.0.2-snapshot.2714", NeedsRestart: new(true), Channel: "snapshot"}}}
+	var out strings.Builder
+	err := printVersions(&out, []fleet.Snapshot{
+		{ListEntry: fleet.ListEntry{Host: "ws1", Status: fleet.Online}, AtelierVersion: "v0.5.0", Services: needy},
+		{ListEntry: fleet.ListEntry{Host: "old", Status: fleet.Unreachable}, AtelierVersion: "v0.5.0", Services: needy},
+	}, func(s fleet.Snapshot) string { return s.Host })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := strings.Split(out.String(), "\n")
+	if len(rows) < 4 || !strings.HasSuffix(rows[2], "rex restart") || !strings.HasPrefix(rows[3], "old") || !strings.HasSuffix(rows[3], " -") {
+		t.Errorf("printVersions =\n%s", out.String())
 	}
 }

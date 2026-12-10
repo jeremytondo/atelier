@@ -97,8 +97,9 @@ func Launcher(home string) string {
 	return filepath.Join(home, ".local", "bin", "t3")
 }
 
-// executable reports whether path is a regular file anyone may run.
-func executable(path string) bool {
+// Executable reports whether path is, or links to, a regular file anyone
+// may run.
+func Executable(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
 }
@@ -111,7 +112,7 @@ const statusTimeout = 30 * time.Second
 // is read whatever its exit status; it fails only when there's no launcher,
 // or nothing it printed says how the service stands.
 func ReadServiceStatus(ctx context.Context, launcher string) (ServiceStatus, error) {
-	if launcher == "" || !executable(launcher) {
+	if launcher == "" || !Executable(launcher) {
 		return ServiceStatus{Verdict: ServiceUnknown}, fmt.Errorf("%w: no t3 at %s", ErrNotInstalled, launcher)
 	}
 	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
@@ -140,35 +141,49 @@ func ReadServiceStatus(ctx context.Context, launcher string) (ServiceStatus, err
 // it's an executable t3 directly under t3Home/runtime/versions/<version>/,
 // else the launcher in ~/.local/bin. Anything else the Next line names is
 // never run, so a status line can't make Atelier run an arbitrary program.
-// It reports why it ignored the Next line, if it did.
+// Both the build and runtime/versions are compared with their symlinks
+// resolved, so a home reached through a link (/home to /var/home) still
+// matches, and a t3 that links out of runtime/versions doesn't; the build
+// is returned resolved, so what was checked is what runs. It reports why it
+// ignored the Next line, if it did.
 func RepairBinary(t3Home, home, next string) (path, ignored string, err error) {
 	if next != "" {
-		why := runtimeBuild(t3Home, next)
+		build, why := runtimeBuild(t3Home, next)
 		if why == "" {
-			return next, "", nil
+			return build, "", nil
 		}
 		ignored = fmt.Sprintf("T3 named %s, which isn't run: %s", next, why)
 	}
 	launcher := Launcher(home)
-	if launcher == "" || !executable(launcher) {
+	if launcher == "" || !Executable(launcher) {
 		return "", ignored, fmt.Errorf("%w: no executable t3 at %s to repair the service with", ErrNotInstalled, launcher)
 	}
 	return launcher, ignored, nil
 }
 
-// runtimeBuild says why path isn't an executable t3Home/runtime/versions/*/t3,
-// or "" when it is.
-func runtimeBuild(t3Home, path string) string {
+// runtimeBuild resolves path to an executable
+// t3Home/runtime/versions/<version>/t3, or says why it isn't one.
+func runtimeBuild(t3Home, path string) (build, why string) {
 	versions := filepath.Join(t3Home, "runtime", "versions")
-	switch {
-	case t3Home == "" || !filepath.IsAbs(t3Home):
-		return "T3 Code's data directory isn't known"
-	case !filepath.IsAbs(path) || filepath.Clean(path) != path:
-		return "it isn't a clean absolute path"
-	case filepath.Base(path) != "t3" || filepath.Dir(filepath.Dir(path)) != versions:
-		return "it isn't a t3 in " + filepath.Join(versions, "<version>")
-	case !executable(path):
-		return "it isn't an executable file"
+	if t3Home == "" || !filepath.IsAbs(t3Home) {
+		return "", "T3 Code's data directory isn't known"
 	}
-	return ""
+	if !filepath.IsAbs(path) {
+		return "", "it isn't an absolute path"
+	}
+	realVersions, err := filepath.EvalSymlinks(versions)
+	if err != nil {
+		return "", fmt.Sprintf("%s can't be read: %v", versions, err)
+	}
+	build, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Sprintf("it can't be read: %v", err)
+	}
+	switch {
+	case filepath.Base(build) != "t3" || filepath.Dir(filepath.Dir(build)) != realVersions:
+		return "", "it isn't a t3 in " + filepath.Join(versions, "<version>")
+	case !Executable(build):
+		return "", "it isn't an executable file"
+	}
+	return build, ""
 }

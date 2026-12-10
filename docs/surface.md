@@ -95,7 +95,7 @@ Capability: `fleet` · CLI: `atelier fleet`
 | --- | --- | --- | --- |
 | `fleet.call` | `mutating` | `{host: str, method: str, params?: any}` → `any` | Call any method on a peer, through this server's connection to it. |
 | `fleet.list` | `read_only` | `{}` → `{peers[]}` | List the fleet's peers and whether this server is connected to each. |
-| `fleet.status` | `read_only` | `{host?: str}` → `{peers[], local{}?}` | Snapshot this machine and every peer, or one peer, from this server's warm cache. |
+| `fleet.status` | `read_only` | `{host?: str}` → `{peers[], local{}?}` | Snapshot this machine and every peer, or one peer; peers come from this server's warm cache. |
 
 ### `help.*`
 

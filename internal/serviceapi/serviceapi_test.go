@@ -53,6 +53,21 @@ type fakeRunner struct {
 	// write follow, and block until ctx is done.
 	logLines []string
 	follow   []string
+	// held are calls that wait for their channel to close before
+	// answering.
+	held map[string]chan struct{}
+}
+
+// hold makes call wait until release, or its context is done.
+func (f *fakeRunner) hold(call string) (release func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.held == nil {
+		f.held = map[string]chan struct{}{}
+	}
+	ch := make(chan struct{})
+	f.held[call] = ch
+	return sync.OnceFunc(func() { close(ch) })
 }
 
 type reply struct {
@@ -83,8 +98,18 @@ func (f *fakeRunner) Calls() []string {
 	return slices.Clone(f.calls)
 }
 
-func (f *fakeRunner) Output(_ context.Context, name string, args ...string) (string, error) {
+func (f *fakeRunner) Output(ctx context.Context, name string, args ...string) (string, error) {
 	call := f.record(name, args)
+	f.mu.Lock()
+	held := f.held[call]
+	f.mu.Unlock()
+	if held != nil {
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r, ok := f.replies[call]

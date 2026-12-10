@@ -67,8 +67,9 @@ public struct FleetPeer: Equatable, Sendable {
   }
 
   /// What the peer's services need, in words, such as "rex needs a restart";
-  /// empty when nothing is known to.
-  public var needs: [String] { services.flatMap(\.needs) }
+  /// empty when nothing is known to, or the peer isn't online, since an
+  /// offline peer's services are as they were when it was last seen.
+  public var needs: [String] { state == .online ? services.flatMap(\.needs) : [] }
 
   /// A peer from JSON, or nil when it is not one.
   init?(_ json: JSONValue?) {
