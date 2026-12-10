@@ -37,7 +37,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       core_version: ${{ steps.plan.outputs.core_version }}
-      core_sha256: ${{ steps.verify-core.outputs.core_sha256 }}
+      core_sha256: ${{ steps.fetch-core.outputs.core_sha256 }}
     defaults:
       run:
         shell: bash
@@ -74,11 +74,10 @@ jobs:
         env:
           BUMP: ${{ inputs.bump }}
         run: scripts/release-plan.sh "$BUMP" | tee -a "$GITHUB_OUTPUT"
-      - name: Verify released core binary
-        id: verify-core
-        # Execute the downloaded core binary only in this credential-free job
-        # and pass its SHA-256 digest to package so the signing runner verifies
-        # the bytes without running them with release credentials in reach.
+      - name: Fetch released core binary
+        id: fetch-core
+        # Fetch and record the binary's SHA-256 before executing it, with
+        # GH_TOKEN scoped only to the fetch step.
         if: steps.plan.outputs.channel == 'stable'
         working-directory: mac
         env:
@@ -86,13 +85,27 @@ jobs:
           CORE_VERSION: ${{ steps.plan.outputs.core_version }}
         run: |
           scripts/fetch-core.sh "$CORE_VERSION" "$RUNNER_TEMP/atelier"
+          core_sha256=$(shasum -a 256 "$RUNNER_TEMP/atelier" | awk '{print tolower($1)}')
+          echo "core_sha256=$core_sha256" >> "$GITHUB_OUTPUT"
+      - name: Verify released core binary
+        # Execute the downloaded core binary only in this credential-free job,
+        # confirm its reported version, and confirm the file was not modified
+        # during execution; package re-checks core_sha256 without running it.
+        if: steps.plan.outputs.channel == 'stable'
+        env:
+          CORE_VERSION: ${{ steps.plan.outputs.core_version }}
+          CORE_SHA256: ${{ steps.fetch-core.outputs.core_sha256 }}
+        run: |
           core_name=$("$RUNNER_TEMP/atelier" version | awk '/^Atelier Core / {print $3}')
           [[ $core_name == "$CORE_VERSION" ]] || {
             echo "::error::bundled atelier reported $core_name, expected $CORE_VERSION"
             exit 1
           }
-          core_sha256=$(shasum -a 256 "$RUNNER_TEMP/atelier" | awk '{print tolower($1)}')
-          echo "core_sha256=$core_sha256" >> "$GITHUB_OUTPUT"
+          after_sha256=$(shasum -a 256 "$RUNNER_TEMP/atelier" | awk '{print tolower($1)}')
+          [[ $after_sha256 == "$CORE_SHA256" ]] || {
+            echo "::error::bundled atelier digest changed during version check"
+            exit 1
+          }
 
   package:
     # The signing credentials live in the mac-release environment, whose GitHub
