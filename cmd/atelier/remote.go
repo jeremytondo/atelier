@@ -59,11 +59,11 @@ func (g *globalFlags) connect(ctx context.Context) (*client.Client, error) {
 
 // refuseHost is the PersistentPreRunE of each command that works on this
 // machine only, so it and its subcommands fail with bad_request when given
-// -H/--host, even -H local or an empty -H "", rather than quietly acting on
-// this machine. $ATELIER_HOST is ignored, so a shell that sets it can still
-// run them.
+// a -H/--host, even -H local, rather than quietly acting on this machine.
+// An empty -H "" means no -H, as it does for every other command, and
+// $ATELIER_HOST is ignored, so a shell that sets it can still run them.
 func (g *globalFlags) refuseHost(cmd *cobra.Command, _ []string) error {
-	if cmd.Flags().Changed("host") {
+	if g.host != "" {
 		return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only; -H/--host doesn't apply", cmd.CommandPath()))
 	}
 	return nil

@@ -80,7 +80,6 @@ func TestLocalOnlyRefusesHost(t *testing.T) {
 			"before":      append([]string{"-H", "ws1"}, path...),
 			"after":       append(slices.Clone(path), "-H", "ws1"),
 			"long local":  append(slices.Clone(path), "--host=local"),
-			"empty":       append(slices.Clone(path), "-H", ""),
 			"json before": append([]string{"--json", "-H", "ws1"}, path...),
 			"json after":  append(slices.Clone(path), "-H", "ws1", "--json"),
 		} {
@@ -120,15 +119,22 @@ func TestLocalOnlyRefusesHost(t *testing.T) {
 }
 
 // TestLocalOnlyIgnoresAtelierHost: $ATELIER_HOST, which a shell may set for
-// the remote commands, doesn't stop local-only commands.
+// the remote commands, doesn't stop local-only commands, and neither does an
+// empty -H "", which means no -H, as it does for every other command.
 func TestLocalOnlyIgnoresAtelierHost(t *testing.T) {
 	t.Setenv("ATELIER_HOST", "ws1")
 	for _, path := range localOnlyPaths(t) {
-		t.Run(strings.Join(path, "_"), func(t *testing.T) {
-			if ran, _, stderr, code := runStubbed(t, path); !ran || code != 0 {
-				t.Errorf("atelier %s with $ATELIER_HOST: ran %v, exit %d: %s", strings.Join(path, " "), ran, code, stderr)
-			}
-		})
+		for name, args := range map[string][]string{
+			"no -H":       path,
+			"empty after": append(slices.Clone(path), "-H", ""),
+			"empty long":  append([]string{"--host="}, path...),
+		} {
+			t.Run(strings.Join(path, "_")+"/"+name, func(t *testing.T) {
+				if ran, _, stderr, code := runStubbed(t, args); !ran || code != 0 {
+					t.Errorf("atelier %s with $ATELIER_HOST: ran %v, exit %d: %s", strings.Join(args, " "), ran, code, stderr)
+				}
+			})
+		}
 	}
 	// And unstubbed, end to end.
 	stdout, stderr, code := cli(t, "", "version")
