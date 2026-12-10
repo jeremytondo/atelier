@@ -10,6 +10,8 @@ import (
 // Status is server.status's result.
 type Status struct {
 	AtelierVersion string         `json:"atelier_version"`
+	Commit         string         `json:"commit,omitempty" doc:"Full Git commit SHA embedded at build time; omitted when built without VCS metadata."`
+	Dirty          bool           `json:"dirty" doc:"Whether the binary was built from a working tree with uncommitted changes."`
 	APIRevision    int            `json:"api_revision" doc:"The API revision this server speaks. It only grows."`
 	APIMinRevision int            `json:"api_min_revision" doc:"The oldest API revision a client written against may still rely on."`
 	HostID         string         `json:"host_id" doc:"Stable ID of this machine, kept across restarts and reboots."`
@@ -71,8 +73,11 @@ func (s *Server) register() {
 			}
 			listeners = append(listeners, info)
 		}
+		build := s.host.Build()
 		return Status{
-			AtelierVersion: s.host.Version(),
+			AtelierVersion: build.Version,
+			Commit:         build.Commit,
+			Dirty:          build.Dirty,
 			APIRevision:    APIRevision,
 			APIMinRevision: APIMinRevision,
 			HostID:         s.host.ID,

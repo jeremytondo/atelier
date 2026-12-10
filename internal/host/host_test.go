@@ -18,6 +18,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
+	"github.com/jeremytondo/atelier/internal/version"
 )
 
 func TestLoadOrCreateID(t *testing.T) {
@@ -107,7 +108,7 @@ func fakeProbes(ts func(context.Context) (tailscale.Status, error)) Probes {
 		VM:        func(context.Context) bool { return true },
 		OSImage:   func() (string, bool) { return "v0.2.1", true },
 		Tailscale: ts,
-		Version:   func() string { return "v1.2.3" },
+		Build:     func() version.Info { return version.Info{Version: "v1.2.3"} },
 	}
 }
 

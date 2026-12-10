@@ -21,6 +21,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
+	"github.com/jeremytondo/atelier/internal/version"
 )
 
 // startServer runs a test server, and clears the environment that picks a
@@ -124,16 +125,57 @@ func TestHostFlagAnywhere(t *testing.T) {
 }
 
 func TestStatusAndWhoamiForHumans(t *testing.T) {
+	const sha = "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90"
 	ts := startServer(t)
 	stdout, stderr, code := cli(t, "", "status", "-H", "unix://"+ts.Socket)
 	if code != 0 {
 		t.Fatalf("status: exit %d: %s", code, stderr)
 	}
-	for _, want := range []string{"Atelier       v0.4.0\n", "Capabilities  server, help, host, events, op\n", "unix://" + ts.Socket + " (peer_credentials, primary)", "admitted by peer_credentials"} {
+	for _, want := range []string{"Atelier       v0.4.0\n", "API revision  2 (oldest supported 1)\n", "Capabilities  server, help, host, events, op\n", "unix://" + ts.Socket + " (peer_credentials, primary)", "admitted by peer_credentials"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("status doesn't say %q:\n%s", want, stdout)
 		}
 	}
+	if strings.Contains(stdout, "Commit") {
+		t.Errorf("status without commit shouldn't print Commit row:\n%s", stdout)
+	}
+
+	for name, tt := range map[string]struct {
+		info       version.Info
+		wantCommit string
+	}{
+		"clean commit": {
+			info:       version.Info{Version: "v0.4.0", Commit: sha, Dirty: false},
+			wantCommit: "Commit        " + sha + "\n",
+		},
+		"dirty commit": {
+			info:       version.Info{Version: "v0.4.0", Commit: sha, Dirty: true},
+			wantCommit: "Commit        " + sha + " (dirty)\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := testserver.StartWith(t, testserver.Options{
+				Build: func() version.Info { return tt.info },
+			})
+			out, errOut, exit := cli(t, "", "status", "-H", "unix://"+s.Socket)
+			if exit != 0 {
+				t.Fatalf("status: exit %d: %s", exit, errOut)
+			}
+			if !strings.Contains(out, tt.wantCommit) {
+				t.Errorf("status doesn't say %q:\n%s", tt.wantCommit, out)
+			}
+			jsonOut, errOut, exit := cli(t, "", "status", "--json", "-H", "unix://"+s.Socket)
+			if exit != 0 {
+				t.Fatalf("status --json: exit %d: %s", exit, errOut)
+			}
+			var st server.Status
+			oneLine(t, jsonOut, &st)
+			if st.APIRevision != 2 || st.APIMinRevision != 1 || st.Commit != tt.info.Commit || st.Dirty != tt.info.Dirty {
+				t.Errorf("status --json = %+v, want api=2/1 commit=%q dirty=%v", st, tt.info.Commit, tt.info.Dirty)
+			}
+		})
+	}
+
 	stdout, stderr, code = cli(t, "", "-H", "unix://"+ts.Socket, "whoami")
 	if code != 0 {
 		t.Fatalf("whoami: exit %d: %s", code, stderr)

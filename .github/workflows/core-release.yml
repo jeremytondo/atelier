@@ -108,19 +108,34 @@ jobs:
 
       - name: Build
         run: |
-          mkdir -p dist
+          expected_commit=$(git rev-parse HEAD)
+          test -n "$expected_commit"
           for target in $TARGETS; do
             os=${target%/*}
             arch=${target#*/}
             build="$RUNNER_TEMP/$os-$arch"
             mkdir -p "$build"
-            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -buildvcs=true \
               -ldflags "-s -w -X github.com/jeremytondo/atelier/internal/version.Version=$VERSION" \
               -o "$build/atelier" ./cmd/atelier
-            tar -czf "dist/atelier_${os}_${arch}.tar.gz" -C "$build" atelier
+            build_info=$(go version -m "$build/atelier")
+            commit=$(awk '$1 == "build" && $2 ~ /^vcs\.revision=/ {sub(/^vcs\.revision=/, "", $2); print $2}' <<<"$build_info")
+            modified=$(awk '$1 == "build" && $2 ~ /^vcs\.modified=/ {sub(/^vcs\.modified=/, "", $2); print $2}' <<<"$build_info")
+            test "$commit" = "$expected_commit"
+            test "$modified" = "false"
           done
-          # The binary for this runner reports the version it was stamped with.
-          test "$("$RUNNER_TEMP/linux-amd64/atelier" version | awk '/^Atelier Core / {print $3}')" = "$VERSION"
+          # The binary for this runner reports the version it was stamped with,
+          # its commit, and a clean working tree.
+          version_out=$("$RUNNER_TEMP/linux-amd64/atelier" version)
+          printf '%s\n' "$version_out"
+          test "$(awk '/^Atelier Core / {print $3}' <<<"$version_out")" = "$VERSION"
+          test "$(awk '/^Commit / {sub(/^Commit[[:space:]]+/, ""); print}' <<<"$version_out")" = "$expected_commit"
+          mkdir -p dist
+          for target in $TARGETS; do
+            os=${target%/*}
+            arch=${target#*/}
+            tar -czf "dist/atelier_${os}_${arch}.tar.gz" -C "$RUNNER_TEMP/$os-$arch" atelier
+          done
           cd dist
           sha256sum atelier_*.tar.gz >checksums.txt
           cat checksums.txt
