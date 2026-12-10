@@ -26,6 +26,13 @@ final class FakeMac: Mac, Sendable {
     var isServerAgentLoaded = false
     /// Whether the agent `atelier server install` wrote is there.
     var hasInstalledServerAgent = false
+    /// The build of the app on disk where this app runs from; nil while it
+    /// cannot be read.
+    var buildOnDisk: BundleBuild?
+    /// Why the app on disk is not one to run; nil when it is.
+    var signingProblemOnDisk: String?
+    /// Why its `atelier-mac restart` would not start; nil to start it.
+    var restartRefusal: String?
     var displays: [DisplaySpaces] = []
     /// The full-screen and Split View Spaces whose apps could be named.
     var spaceNames: [UInt64: String] = [:]
@@ -206,6 +213,22 @@ final class FakeMac: Mac, Sendable {
 
   func terminate() {
     state.withLock { $0.requests.append("terminate") }
+  }
+
+  var buildOnDisk: BundleBuild? { state.withLock(\.buildOnDisk) }
+
+  func signingProblemOnDisk() -> String? {
+    state.withLock { state in
+      state.requests.append("check signing on disk")
+      return state.signingProblemOnDisk
+    }
+  }
+
+  func restartAsAppOnDisk() -> String? {
+    state.withLock { state in
+      state.requests.append("restart as app on disk")
+      return state.restartRefusal
+    }
   }
 
   var loginItemStatus: LoginItemStatus { state.withLock(\.loginItemStatus) }

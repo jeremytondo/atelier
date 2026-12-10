@@ -214,6 +214,9 @@ actor Workspace {
     return try await command(try await observe())
   }
 
+  /// Whether a command is running now.
+  var isBusy: Bool { isRunning }
+
   /// Atelier is leaving, so no command may start from now on; one started
   /// now would be cut short. Busy, changing nothing, while a command runs or
   /// when Atelier is closed already.

@@ -42,6 +42,16 @@ package struct LiveMac: Mac {
     }
   }
 
+  package var buildOnDisk: BundleBuild? { InstalledBuild.read(Bundle.main.bundleURL) }
+
+  package func signingProblemOnDisk() -> String? {
+    InstalledBuild.signingProblem(Bundle.main.bundleURL)
+  }
+
+  package func restartAsAppOnDisk() -> String? {
+    InstalledBuild.restart(Bundle.main.bundleURL)
+  }
+
   package var loginItemStatus: LoginItemStatus { LoginItem.status }
 
   package func registerLoginItem() -> String? {

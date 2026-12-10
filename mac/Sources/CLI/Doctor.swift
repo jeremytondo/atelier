@@ -186,7 +186,9 @@ struct ServerCheck: Equatable, Codable {
 
   /// What is wrong, each with what to do about it, when the server should be
   /// `core`, as `Build.core` names it; empty for a build that does not know.
-  func problems(core: String = Build.core) -> [String] {
+  /// While `switching`, the app is on its way to running that server, so
+  /// another is not a problem.
+  func problems(core: String = Build.core, switching: Bool = false) -> [String] {
     guard let service else {
       return [
         "The installed app's atelier could not describe the Atelier server (\(failure ?? "no answer")). Run atelier server status to see more."
@@ -203,7 +205,7 @@ struct ServerCheck: Equatable, Codable {
         "The Atelier server answers at \(service.serverSocket.path), but atelier status could not read it (\(statusFailure)). Run atelier server logs to see why."
       )
     }
-    if let running = serverStatus, !core.isEmpty, running.atelierVersion != core {
+    if let running = serverStatus, !core.isEmpty, running.atelierVersion != core, !switching {
       problems.append(
         "The running Atelier server is \(running.atelierVersion), and this build of Atelier carries \(core). Run atelier-mac restart, which reloads it; give it a few seconds before checking again."
       )
@@ -358,7 +360,7 @@ struct Diagnosis: Equatable {
         "Atelier seems to be running but did not give a report: \(reason) Quit and reopen Atelier, then run atelier-mac doctor again."
       )
     case .running(let report):
-      if report.version != Build.version || report.build != Build.number {
+      if report.version != Build.version || report.build != Build.number, !switchingToThisBuild {
         problems.append(
           "The running app is build \(report.version) (\(report.build)) and this command is \(Build.description). Run atelier-mac restart to run the installed build."
         )
@@ -397,9 +399,26 @@ struct Diagnosis: Equatable {
             : "\(installedAgent), from an earlier atelier server install, keeps Atelier from running the Atelier server. Run atelier server install, which removes it, then atelier-mac restart."
         )
       }
-      problems += server.problems(core: core)
+      problems += server.problems(core: core, switching: isSwitching)
     }
     return problems
+  }
+
+  /// The running app's word that it is finishing an update by itself, and
+  /// has not waited past its limit: builds that differ meanwhile are
+  /// expected, and pass.
+  var isSwitching: Bool {
+    guard case .running(let report) = app else { return false }
+    return report.update?.inProgress == true
+  }
+
+  /// `isSwitching`, to this command's build, or with only the server left
+  /// to reload.
+  private var switchingToThisBuild: Bool {
+    guard isSwitching, case .running(let report) = app, let update = report.update else {
+      return false
+    }
+    return update.version == Build.version && update.build == Build.number
   }
 
   var text: String {
@@ -411,7 +430,13 @@ struct Diagnosis: Equatable {
     switch app {
     case .running(let report):
       rows += [
-        ("Running app", "\(report.version) (\(report.build))  \(report.path)"),
+        ("Running app", "\(report.version) (\(report.build))  \(report.path)")
+      ]
+      if let update = report.update {
+        rows.append(
+          ("Update", (update.inProgress ? "in progress: " : "stalled: ") + update.summary))
+      }
+      rows += [
         ("Accessibility", report.hasAccessibility ? "granted" : "missing"),
         ("Open at login", report.login.summary),
         ("Server agent", report.server?.summary ?? "none in this build"),

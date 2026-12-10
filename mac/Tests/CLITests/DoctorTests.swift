@@ -87,6 +87,68 @@ import Testing
     #expect(foreign.problems[0].hasPrefix("The installed app is build 9.9.9 (1)"))
   }
 
+  /// The running app's report of an update it is finishing: restarting as
+  /// this command's build, unless `version` and `build` say otherwise.
+  private func switching(
+    inProgress: Bool = true, version: String? = Build.version, build: String? = Build.number,
+    core: String? = nil
+  ) -> AppReport {
+    var report = report(build: "older", core: core)
+    report.update = AppReport.Update(
+      version: version, build: build,
+      summary:
+        "Atelier restarts as \(Build.description) once the Atelier server's ops are done: op_1 (os.update).",
+      inProgress: inProgress)
+    return report
+  }
+
+  @Test func anOlderAppRunningWhileItSwitchesToTheInstalledBuildPasses() {
+    let diagnosis = diagnosis(.running(switching()), installed: matching)
+    #expect(diagnosis.problems.isEmpty)
+    // The mismatch is still there to read.
+    #expect(diagnosis.text.contains("Running app    \(Build.version) (older)"))
+    #expect(diagnosis.text.contains("Update         in progress: Atelier restarts as"))
+    #expect(diagnosis.text.hasSuffix("Everything checks out."))
+    #expect(diagnosis.json.contains("\"inProgress\" : true"))
+  }
+
+  @Test func aSwitchThatStalledOrIsToAnotherBuildIsAProblem() {
+    let overdue = diagnosis(.running(switching(inProgress: false)), installed: matching)
+    #expect(overdue.problems.count == 1)
+    #expect(overdue.problems[0].hasPrefix("The running app is build \(Build.version) (older)"))
+    #expect(overdue.text.contains("Update         stalled: "))
+    let elsewhere = diagnosis(
+      .running(switching(version: "9.9.9", build: "1")), installed: matching)
+    #expect(elsewhere.problems.count == 1)
+    // Only the server left to reload does not excuse an older app.
+    let serverOnly = diagnosis(
+      .running(switching(version: nil, build: nil)), installed: matching)
+    #expect(serverOnly.problems.count == 1)
+  }
+
+  @Test func theServerOfTheBuildBeforePassesWhileTheAppSwitches() {
+    let (check, _) = checked(service: service(), status: status("v0.4.1"))
+    let during = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching,
+      app: .running(switching(core: "v0.4.1")), server: check, core: core)
+    #expect(during.problems.isEmpty)
+    #expect(during.text.contains("Server         v0.4.1, not this build's \(core)"))
+    // And while the new app waits to reload it.
+    var reloading = report(core: core)
+    reloading.update = AppReport.Update(
+      version: nil, build: nil, summary: "The Atelier server is reloaded…", inProgress: true)
+    let waiting = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching,
+      app: .running(reloading), server: check, core: core)
+    #expect(waiting.problems.isEmpty)
+    reloading.update?.inProgress = false
+    let stalled = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching,
+      app: .running(reloading), server: check, core: core)
+    #expect(stalled.problems.count == 1)
+    #expect(stalled.problems[0].contains("atelier-mac restart"))
+  }
+
   @Test func theSameBuildRunningFromSomewhereElseIsNotTheInstalledApp() {
     // Builds from a source checkout all call themselves the same thing.
     let elsewhere = AppReport(

@@ -1,6 +1,7 @@
 import Client
 import Foundation
 import MacOS
+import Synchronization
 import Testing
 
 @testable import AtelierKit
@@ -114,6 +115,77 @@ import Testing
     #expect(await stableAgent.connected(version: "v0.4.1") == false)
     #expect(await stableAgent.connected(version: core) == true)
     #expect(stableMac.requests == ["reload server agent"])
+  }
+
+  @Test func aReloadWaitsForTheServersOpsInsteadOfCuttingThemShort() async {
+    let mac = installedMac(.enabled, loaded: true)
+    // Two askings find op_1 running, the third none.
+    let askings = Mutex(0)
+    let notices = Notices()
+    let posted = notices.changes()
+    var waiting = ServerAgent.Waiting()
+    waiting.limit = .seconds(10)
+    waiting.sleep = { _ in }
+    let agent = ServerAgent(
+      mac: mac, core: core,
+      ops: ServerOps {
+        askings.withLock { count in
+          count += 1
+          return count < 3 ? ["op_1 (os.update)"] : []
+        }
+      }, notices: notices, waiting: waiting)
+    #expect(await agent.connected(version: "v0.4.1") == true)
+    #expect(askings.withLock { $0 } == 3)
+    #expect(mac.requests == ["reload server agent"])
+    #expect(agent.pendingReload == nil)
+    // The second asking was past the limit: a notice, and still no reload then.
+    var iterator = posted.makeAsyncIterator()
+    let notice = await iterator.next()?.text
+    #expect(notice?.contains("reloaded once its ops are done: op_1 (os.update)") == true)
+  }
+
+  @Test func whileAReloadWaitsTheReportSaysSoAndAServerReloadedMeanwhileIsLeftBe() async throws {
+    let mac = installedMac(.enabled, loaded: true)
+    let release = Mutex(false)
+    let atelier = Atelier(
+      mac: mac, patience: .short, core: core,
+      serverOps: ServerOps { release.withLock { $0 } ? [] : ["op_1 (os.update)"] })
+    let agent = atelier.serverAgent
+    let reloading = Task { await agent.connected(version: "v0.4.1") }
+    for _ in 0..<200 where agent.pendingReload == nil {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(agent.pendingReload?.ops == ["op_1 (os.update)"])
+    let reply = await atelier.reply(to: Request(name: "doctor"))
+    let report = try JSONDecoder().decode(AppReport.self, from: Data(reply.output.utf8))
+    #expect(report.update?.version == nil)
+    #expect(report.update?.inProgress == true)
+    #expect(report.update?.summary.contains("op_1 (os.update)") == true)
+    // Someone else restarted it as this build meanwhile.
+    #expect(await agent.connected(version: core) == false)
+    release.withLock { $0 = true }
+    // Cancelled, its pause between askings ends at once.
+    reloading.cancel()
+    #expect(await reloading.value == false)
+    #expect(mac.requests.isEmpty)
+  }
+
+  @Test func theMenuNamesTheRunningServerAgainstTheOneIncluded() async {
+    let mac = installedMac(.enabled, loaded: true)
+    mac.change { $0.serverAgentRefusal = "no" }
+    let agent = ServerAgent(mac: mac, core: core)
+    #expect(agent.versionText == "Server \(core) included, not connected")
+    _ = await agent.connected(version: core)
+    #expect(agent.runningServer == core)
+    #expect(agent.versionText == "Server \(core)")
+    _ = await agent.connected(version: "v0.4.1")
+    #expect(agent.versionText == "Server v0.4.1 running, \(core) included")
+    agent.disconnected()
+    #expect(agent.runningServer == nil)
+    let development = ServerAgent(mac: FakeMac(), core: "")
+    #expect(development.versionText == "No server included")
+    _ = await development.connected(version: "v0.4.1")
+    #expect(development.versionText == "Server v0.4.1 running, none included")
   }
 
   @Test func theReportCarriesTheServerAgent() async throws {

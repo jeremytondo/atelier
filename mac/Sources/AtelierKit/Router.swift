@@ -81,7 +81,31 @@ extension Atelier {
       configurationFile: configuration.filePath,
       configurationProblems: configuration.problems.map {
         AppReport.Problem(location: $0.location, message: $0.message)
-      })
+      },
+      update: updateReport)
+  }
+
+  /// The update being finished, if one is: the app's own restart first, and
+  /// otherwise a reload of the server that waits for its ops.
+  private var updateReport: AppReport.Update? {
+    if let status = updates.status {
+      return AppReport.Update(
+        version: status.build.version, build: status.build.build, summary: status.summary,
+        inProgress: status.isInProgress)
+    }
+    guard let pending = serverAgent.pendingReload else { return nil }
+    return AppReport.Update(
+      version: nil, build: nil,
+      summary:
+        "The Atelier server is reloaded as this app's build once its ops are done: \(pending.ops.joined(separator: ", ")).",
+      inProgress: !pending.overdue)
+  }
+
+  /// This app's build and the server's, as the menu shows them: Atelier
+  /// 0.4.0 (130), and Server v0.4.1, or Server v0.4.0 running, v0.4.1
+  /// included, when the server is another build than the one the app carries.
+  public var versions: (app: String, server: String) {
+    ("Atelier \(Build.description)", serverAgent.versionText)
   }
 
   /// For the app, before it ends by any road: the menu's Quit, macOS, or an
