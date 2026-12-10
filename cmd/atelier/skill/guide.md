@@ -71,10 +71,10 @@ atelier -H ws1 os channel                 # the channel it follows: stable, dev 
 atelier -H ws1 os update --json           # os.update: waits for the op, prints it as op wait does
 atelier -H ws1 os channel dev --json      # os.switch to another channel
 atelier -H ws1 os rollback --json         # os.rollback: queue the previous version
-atelier -H ws1 os reboot --json           # os.reboot: prints the op once it's rebooting, or fails with 8
+atelier -H ws1 os reboot --json           # os.reboot: prints the op as op wait does, or fails with 8
 ```
 
-`update`, `channel <channel>` and `rollback` are `mutating`: they stage the change for the next boot, and reboot into it only with `--reboot`. With `--json` they exit as `op wait` does (below); without it they print the op's log as it runs, then the machine's status. If the connection to the server is lost before the op ends, they fail with `unavailable` (7), naming the op, which may still be running: wait for it with `atelier -H ws1 op wait <op_id>`. Without `--json`, a server lost once the op's log says `Rebooting into …` went down with the machine, so they say so and exit 0; with `--json`, which can't tell, it's still 7. Once the machine is back, `atelier -H ws1 os --json` shows what it booted.
+`update`, `channel <channel>` and `rollback` are `mutating`: they stage the change for the next boot, and reboot into it only with `--reboot`. With `--json` they exit as `op wait` does (below); without it they print the op's log as it runs, then the machine's status. With `--reboot`, once the op's log says `Rebooting into …`, a server that goes away went down with the machine: they exit 0, and `--json` prints the op as last seen, often `"done": false` and `running`. So does an op that then ends `failed` or `canceled` when its server no longer answers; one whose server still answers exits as `op wait` does. Losing the server before that fails with `unavailable` (7), naming the op, which may still be running: wait for it with `atelier -H ws1 op wait <op_id>`. `os reboot` exits 0 unless the reboot fails (8): `"done": false` means the server went down with the machine. Once the machine is back, `atelier -H ws1 os --json` shows what it booted.
 
 ## Tools (mise)
 

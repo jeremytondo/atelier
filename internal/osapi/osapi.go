@@ -32,6 +32,12 @@ import (
 // its PATH.
 const capability = "os"
 
+// RebootLogPrefix starts the line an os.* op logs once nothing can stop it
+// rebooting: the line then names the version it reboots into. atelier os
+// matches it to tell a server going down for the reboot from a lost
+// connection.
+const RebootLogPrefix = "Rebooting into "
+
 // stateTimeout bounds reading the machine's state once a change is made,
 // which happens even if the op was asked to stop meanwhile.
 const stateTimeout = time.Minute
@@ -225,7 +231,11 @@ func (s *service) register(reg *rpc.Registry) {
 		Capability: capability,
 	}, func(ctx context.Context, _ struct{}) (op.Snapshot, error) {
 		return s.startJob(ctx, "os.reboot", func(ctx context.Context, o *op.Op, before linux.State) (any, error) {
-			o.Logf("Rebooting into %s.", next(before))
+			if !o.TrySetUncancelable() {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			o.Logf(RebootLogPrefix+"%s.", next(before))
 			if err := s.machine(o, nil).Bootc.Reboot(ctx); err != nil {
 				return nil, mapErr(err)
 			}
@@ -267,9 +277,13 @@ func next(s linux.State) string {
 // reboot, and ending with the machine's status.
 func (s *service) start(ctx context.Context, kind string, reboot bool, change func(context.Context, linux.Machine) error) (op.Snapshot, error) {
 	return s.startJob(ctx, kind, func(ctx context.Context, o *op.Op, before linux.State) (any, error) {
-		ui := &opUI{o: o, reboot: reboot}
+		ui := &opUI{ctx: ctx, o: o, reboot: reboot}
 		m := s.machine(o, ui)
-		if err := change(ctx, m); err != nil {
+		err := change(ctx, m)
+		if ui.stopped {
+			return nil, ctx.Err()
+		}
+		if err != nil {
 			return nil, mapErr(err)
 		}
 		if ui.rebooting != "" {
@@ -341,20 +355,33 @@ func (c changing) Run(ctx context.Context, name string, args ...string) error {
 // opUI is a change's UI: what it says is logged, and it reboots only when
 // its call said to.
 type opUI struct {
+	ctx    context.Context
 	o      *op.Op
 	reboot bool
 	// rebooting is the version the change is rebooting into.
 	rebooting string
+	// stopped is set when the op was asked to stop before it could reboot.
+	stopped bool
 }
 
 func (u *opUI) Say(message string) { u.o.Log(op.Info, message) }
 
+// Reboot marks the op uncancelable before it says it's rebooting, so the
+// line is logged only once nothing can stop the reboot. An op already asked
+// to stop doesn't reboot: Reboot waits for its ctx to end, so nothing more
+// runs, and the op ends canceled.
 func (u *opUI) Reboot(version string) bool {
-	if u.reboot {
-		u.rebooting = version
-		u.o.Logf("Rebooting into %s.", version)
+	if !u.reboot {
+		return false
 	}
-	return u.reboot
+	if !u.o.TrySetUncancelable() {
+		u.stopped = true
+		<-u.ctx.Done()
+		return false
+	}
+	u.rebooting = version
+	u.o.Logf(RebootLogPrefix+"%s.", version)
+	return true
 }
 
 // sudoRefusals are what sudo -n prints when it would have asked for a
