@@ -49,7 +49,7 @@ type setupFlags struct {
 	login bool
 }
 
-func newSetupCmd() *cobra.Command {
+func newSetupCmd(g *globalFlags) *cobra.Command {
 	var flags setupFlags
 	cmd := &cobra.Command{
 		Use:   "setup [--role desktop|workstation] [--token-stdin]",
@@ -69,7 +69,8 @@ in with the token and asks nothing:
   gh auth token | ssh <host> atelier-setup --token-stdin
 
 docs/operations.md, under "Setting up a machine", has each step.`,
-		Args: cobra.NoArgs,
+		Args:              cobra.NoArgs,
+		PersistentPreRunE: g.refuseHost,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runSetup(cmd, flags)
 		},

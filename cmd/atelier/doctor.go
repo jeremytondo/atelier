@@ -14,7 +14,6 @@ import (
 	"github.com/jeremytondo/atelier/internal/integrations/rex"
 	"github.com/jeremytondo/atelier/internal/integrations/t3"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
-	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/service"
 	"github.com/jeremytondo/atelier/internal/setup"
 )
@@ -72,13 +71,8 @@ Tailscale Serve's :7297 on a Linux workstation. It exits 1 when something
 needs fixing; atelier setup fixes most of it.
 
 --json prints {"role", "checks": [{"name", "ok", "detail"}]}.`,
-		Args: cobra.NoArgs,
-		PreRunE: func(cmd *cobra.Command, _ []string) error {
-			if g.host != "" {
-				return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only; -H/--host doesn't apply", cmd.CommandPath()))
-			}
-			return nil
-		},
+		Args:              cobra.NoArgs,
+		PersistentPreRunE: g.refuseHost,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			home, _ := os.UserHomeDir()
 			role := setup.RecordedRole(home)

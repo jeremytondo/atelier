@@ -155,7 +155,8 @@ setup installs a small skill for Claude Code (~/.claude/skills/atelier) and
 Codex (~/.codex/skills/atelier) that tells the agent to run atelier skill show,
 so upgrading atelier updates what agents know. status shows where it's
 installed, and remove deletes what setup installed.`,
-		RunE: group,
+		RunE:              group,
+		PersistentPreRunE: g.refuseHost,
 	}
 	cmd.AddCommand(newSkillShowCmd(), newSkillSetupCmd(g), newSkillStatusCmd(g), newSkillRemoveCmd(g))
 	return cmd
