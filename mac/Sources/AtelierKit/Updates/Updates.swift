@@ -13,7 +13,8 @@ public struct UpdateStatus: Equatable, Sendable {
     case starting
     /// A command is running, which is never cut short.
     case waitingForCommand
-    /// The Atelier server is running these ops, as "op_id (kind)".
+    /// The Atelier server is running these ops, as "op_id (kind)"; none
+    /// named while it is there and cannot say.
     case waitingForOps([String])
     /// The installed app's `atelier-mac restart` has started, and will quit
     /// this app and open that one.
@@ -53,8 +54,14 @@ public struct UpdateStatus: Equatable, Sendable {
   public var canRestartNow: Bool {
     switch phase {
     case .starting, .waitingForCommand, .waitingForOps, .failed: true
-    case .restarting, .refused: false
+    // A restart that never came is offered again, as its summary says.
+    case .restarting: isOverdue
+    case .refused: false
     }
+  }
+
+  private static func name(_ ops: [String]) -> String {
+    ops.isEmpty ? "it does not say which" : ops.joined(separator: ", ")
   }
 
   /// What it is doing, as a person reads it.
@@ -64,9 +71,9 @@ public struct UpdateStatus: Equatable, Sendable {
     case .waitingForCommand:
       "Atelier restarts as \(installed) once the command in progress is done."
     case .waitingForOps(let ops) where isOverdue:
-      "Atelier \(installed) is installed and still waits for the Atelier server's ops: \(ops.joined(separator: ", ")). Restart Now leaves them running, and the new Atelier reloads the server once they are done."
+      "Atelier \(installed) is installed and still waits for the Atelier server's ops: \(Self.name(ops)). Restart Now leaves them running, and the new Atelier reloads the server once they are done."
     case .waitingForOps(let ops):
-      "Atelier restarts as \(installed) once the Atelier server's ops are done: \(ops.joined(separator: ", "))."
+      "Atelier restarts as \(installed) once the Atelier server's ops are done: \(Self.name(ops))."
     case .restarting where isOverdue:
       "Atelier has been restarting as \(installed) for too long. Choose Restart Now, or run atelier-mac restart."
     case .restarting: "Atelier is restarting as \(installed)."
@@ -102,8 +109,8 @@ public final class Updates: Sendable {
   /// Between looks at the app on disk, so a new one is seen within a minute.
   package static let interval = Duration.seconds(30)
 
-  /// The part of the switch it is in, each with its own clock.
-  private enum Stage: Equatable {
+  /// The part of the switch it is in.
+  private enum Stage: Hashable {
     case command, ops, restart
   }
 
@@ -111,11 +118,40 @@ public final class Updates: Sendable {
   private struct Wait {
     let build: BundleBuild
     var status: UpdateStatus
-    var stage: Stage?
-    var clock: OpWait
+    /// Each stage's clock, from the first time the wait entered it, for as
+    /// long as the wait lasts: going back and forth does not reset it.
+    var clocks: [Stage: OpWait] = [:]
     var tries = 0
     /// Not tried again by itself before then.
     var nextTry: Date?
+    /// Restarts that did not start or ended with this app still running. A
+    /// restart under way in between is no success: the app is still here.
+    var failures = 0
+    /// Passed the signing check once, so the menu's word need not read the
+    /// app again; the check just before each restart always does.
+    var vetted = false
+
+    init(build: BundleBuild) {
+      self.build = build
+      status = UpdateStatus(installed: build, phase: .starting)
+    }
+
+    /// Moves to `phase` in `stage`, stepping that stage's clock: whether it
+    /// is overdue, and the notice to leave when that is news.
+    mutating func advance(_ phase: UpdateStatus.Phase, _ stage: Stage?, at: Date) -> (
+      overdue: Bool, notice: String?
+    ) {
+      var (late, notify) = (false, false)
+      if let stage {
+        var clock = clocks[stage] ?? OpWait(since: at)
+        (late, notify) = clock.step(at: at)
+        clocks[stage] = clock
+      }
+      // A second failure in a row is no longer on its way.
+      if case .failed = phase, failures >= 2 { late = true }
+      status = UpdateStatus(installed: build, phase: phase, isOverdue: late)
+      return (late, notify ? status.summary : nil)
+    }
   }
 
   private struct State {
@@ -140,6 +176,9 @@ public final class Updates: Sendable {
   private let now: @Sendable () -> Date
   private let interval: Duration
   private let state = Mutex(State())
+  /// Held while the restart is started, and set by `stop`, which takes it
+  /// too: once `stop` returns, no restart starts.
+  private let spawning = Mutex(false)
   private let log = Logger(subsystem: "com.elevenideas.Atelier", category: "updates")
 
   init(
@@ -186,13 +225,15 @@ public final class Updates: Sendable {
   }
 
   /// Atelier is quitting, by whatever road: no more looks, and no restart
-  /// is started from now on, so a quit is never undone by one.
+  /// starts once this returns, so a quit is never undone by one. A restart
+  /// being started this moment is waited for; it is quick.
   package func stop() {
     let watcher = state.withLock { state in
       state.stopped = true
       return state.watcher.take()
     }
     watcher?.cancel()
+    spawning.withLock { $0 = true }
   }
 
   /// From the menu: restart as the installed build once no command runs,
@@ -203,21 +244,23 @@ public final class Updates: Sendable {
     await check()
   }
 
-  /// What can be told without waiting, for `atelier-mac doctor`: reads the
-  /// app on disk's Info.plist only, and when that is a build not seen yet,
-  /// says the switch is starting and takes a full look in the background.
+  /// What can be told without waiting, for `atelier-mac doctor`: it reads
+  /// the app on disk's Info.plist and nothing more, and starts nothing.
+  /// While the watcher runs, a build not seen yet shows as starting, which
+  /// it may for up to one `interval`, before its signature has been
+  /// checked; the watcher's next look takes it from there.
   package func glance() {
-    guard isEnabled, !state.withLock(\.stopped), let disk = mac.buildOnDisk else { return }
-    guard disk != running else {
-      state.withLock { $0.wait = nil }
-      return
+    guard isEnabled, let disk = mac.buildOnDisk else { return }
+    let at = now()
+    state.withLock { state in
+      guard !state.stopped, state.watcher != nil else { return }
+      if disk == running {
+        state.wait = nil
+        state.forced = false
+      } else if state.wait?.build != disk {
+        state.wait = begin(disk, at: at)
+      }
     }
-    let new = state.withLock { state in
-      guard state.wait?.build != disk else { return false }
-      state.wait = begin(disk, at: now())
-      return true
-    }
-    if new { Task { [self] in await check() } }
   }
 
   /// One look, and whatever step it calls for. A look asked for while one
@@ -251,9 +294,7 @@ public final class Updates: Sendable {
         "Atelier \(build.description, privacy: .public) is older than this one, and is run all the same."
       )
     }
-    return Wait(
-      build: build, status: UpdateStatus(installed: build, phase: .starting),
-      clock: OpWait(since: at))
+    return Wait(build: build)
   }
 
   private func look() async {
@@ -262,38 +303,59 @@ public final class Updates: Sendable {
     guard let disk = mac.buildOnDisk else { return }
     guard disk != running else {
       // As after Homebrew reopened the app, or the update was put back.
-      state.withLock { $0.wait = nil }
+      state.withLock { state in
+        state.wait = nil
+        state.forced = false
+      }
       return
     }
     let at = now()
-    let waiting = state.withLock { state -> Bool in
+    let (done, notice, vetted) = state.withLock { state -> (Bool, String?, Bool) in
       if state.wait?.build != disk { state.wait = begin(disk, at: at) }
-      // A restart under way is given its time, unless Restart Now.
-      guard !state.forced, let next = state.wait?.nextTry else { return false }
-      return at < next
+      guard var wait = state.wait else { return (true, nil, false) }
+      defer { state.wait = wait }
+      guard !state.forced else { return (false, nil, wait.vetted) }
+      if let next = wait.nextTry, at < next {
+        // A restart under way is given its time, which still counts.
+        let (_, notice) = wait.advance(wait.status.phase, .restart, at: at)
+        return (true, notice, wait.vetted)
+      }
+      if wait.tries >= Self.tries {
+        // Tried as often as it tries by itself: overdue until Restart Now,
+        // with nothing read or run meanwhile.
+        wait.status = UpdateStatus(installed: disk, phase: wait.status.phase, isOverdue: true)
+        return (true, nil, wait.vetted)
+      }
+      return (false, nil, wait.vetted)
     }
-    guard !waiting else {
-      // Its time still counts: a restart that never comes is overdue.
-      if let phase = status?.phase { set(disk, phase, stage: .restart, at: at) }
-      return
-    }
-    // Checked before every restart, never trusted from an earlier look: the
-    // app may be written again meanwhile.
-    if let problem = await mac.signingProblemOnDisk() {
-      set(disk, .refused(problem), stage: nil, at: at)
-      return
+    if let notice { notices.post(notice) }
+    guard !done else { return }
+    // For the menu's word, once: a refusal is kept until the app changes.
+    if !vetted {
+      guard await vet(disk, at: at) else { return }
     }
     // Advisory, for the menu's word: the real guard is the restart's own
     // quit, which Atelier refuses as busy while a command runs.
     if await isCommandRunning() {
-      set(disk, .waitingForCommand, stage: .command, at: at)
+      set(disk, .waitingForCommand, .command, at: at)
       return
     }
-    if !state.withLock(\.forced), let running = await ops.running(), !running.isEmpty {
-      set(disk, .waitingForOps(running), stage: .ops, at: at)
-      return
+    if !state.withLock(\.forced) {
+      switch await ops.ask() {
+      case .running(let running) where !running.isEmpty:
+        set(disk, .waitingForOps(running), .ops, at: at)
+        return
+      case .unknown:
+        // The server is there and cannot say: waited for as for ops, up
+        // to their limit. The new app's reload waits on regardless.
+        guard set(disk, .waitingForOps([]), .ops, at: at, quiet: true) else { return }
+      case .running, .notConnected:
+        // None, or no server to have any: restarting the app cuts none short.
+        break
+      }
     }
-    // Claimed under the lock, so a quit that came meanwhile wins.
+    // The one check that counts: the app as it is now, just before it runs.
+    guard await vet(disk, at: at) else { return }
     let attempt = state.withLock { state -> Int? in
       guard !state.stopped, var wait = state.wait, wait.build == disk else { return nil }
       guard state.forced || wait.tries < Self.tries else { return nil }
@@ -303,50 +365,63 @@ public final class Updates: Sendable {
       state.wait = wait
       return wait.tries
     }
-    guard let attempt else {
-      // Tried as often as it tries by itself: overdue, until Restart Now.
-      if !state.withLock(\.stopped), let phase = status?.phase {
-        set(disk, phase, stage: .restart, at: at, overdue: true)
-      }
-      return
+    guard let attempt else { return }
+    // Started under the lock `stop` takes: after it, never.
+    let outcome = spawning.withLock { stopped -> String?? in
+      guard !stopped else { return .none }
+      log.notice(
+        "Restarting as Atelier \(disk.description, privacy: .public), try \(attempt, privacy: .public)."
+      )
+      return .some(mac.restartAsAppOnDisk { [self] status in ended(disk, status) })
     }
-    log.notice(
-      "Restarting as Atelier \(disk.description, privacy: .public), try \(attempt, privacy: .public)."
-    )
-    let failure = mac.restartAsAppOnDisk { [self] status in ended(disk, status) }
+    guard case .some(let failure) = outcome else { return }
     if let failure {
       log.error("Could not restart as the installed Atelier: \(failure, privacy: .public)")
-      set(disk, .failed(failure), stage: .restart, at: at)
+      set(disk, .failed(failure), .restart, at: at, failed: true)
     } else {
-      set(disk, .restarting, stage: .restart, at: at)
+      set(disk, .restarting, .restart, at: at)
     }
   }
 
-  /// The restart's `atelier-mac` ended with this app still running.
+  /// Whether the app on disk is one to run; refused when not.
+  private func vet(_ disk: BundleBuild, at: Date) async -> Bool {
+    let problem = await mac.signingProblemOnDisk()
+    state.withLock { state in
+      guard state.wait?.build == disk else { return }
+      state.wait?.vetted = problem == nil
+    }
+    if let problem { set(disk, .refused(problem), nil, at: at) }
+    return problem == nil
+  }
+
+  /// The restart's `atelier-mac` ended. This app is still here to be told,
+  /// so it did not work, whatever it said; unless the app is quitting.
   private func ended(_ build: BundleBuild, _ status: Int32) {
-    guard status != 0 else { return }
-    let why = "atelier-mac restart exited with status \(status)"
+    guard !state.withLock(\.stopped) else { return }
+    let why =
+      status == 0
+      ? "atelier-mac restart ended with this Atelier still running"
+      : "atelier-mac restart exited with status \(status)"
     log.error("\(why, privacy: .public)")
-    set(build, .failed(why), stage: .restart, at: now())
+    set(build, .failed(why), .restart, at: now(), failed: true)
   }
 
-  /// Sets the status for `build`, starting the stage's clock when it is a
-  /// new stage, and leaves a notice, once, when the stage becomes overdue.
+  /// Moves the wait for `build` on to `phase`, if it is still the wait, and
+  /// leaves a notice, once, when its stage becomes overdue, unless `quiet`.
+  /// Whether the stage is overdue.
+  @discardableResult
   private func set(
-    _ build: BundleBuild, _ phase: UpdateStatus.Phase, stage: Stage?, at: Date,
-    overdue: Bool = false
-  ) {
-    let notice = state.withLock { state -> String? in
-      guard var wait = state.wait, wait.build == build else { return nil }
-      if wait.stage != stage {
-        wait.stage = stage
-        wait.clock = OpWait(since: at)
-      }
-      let (late, notify) = stage == nil ? (false, false) : wait.clock.step(at: at)
-      wait.status = UpdateStatus(installed: build, phase: phase, isOverdue: late || overdue)
+    _ build: BundleBuild, _ phase: UpdateStatus.Phase, _ stage: Stage?, at: Date,
+    failed: Bool = false, quiet: Bool = false
+  ) -> Bool {
+    let (overdue, notice) = state.withLock { state -> (Bool, String?) in
+      guard var wait = state.wait, wait.build == build else { return (false, nil) }
+      if failed { wait.failures += 1 }
+      let result = wait.advance(phase, stage, at: at)
       state.wait = wait
-      return notify ? wait.status.summary : nil
+      return result
     }
-    if let notice { notices.post(notice) }
+    if let notice, !quiet { notices.post(notice) }
+    return overdue
   }
 }

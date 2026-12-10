@@ -42,6 +42,10 @@ import Testing
     try write(app, version: "0.4.1", build: "131")
     try script(app.appending(path: "Contents/MacOS/Atelier"), "exit 0")
     try script(app.appending(path: InstalledBuild.helper), "exit 0")
+    // A resource the signature seals, which no restart reads.
+    let resources = app.appending(path: "Contents/Resources")
+    try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+    try "sealed\n".write(to: resources.appending(path: "data.txt"), atomically: true, encoding: .utf8)
     return app
   }
 
@@ -168,19 +172,36 @@ import Testing
     let identity = try #require(Self.developmentIdentity)
     let app = try app()
     let team = try sign(app, as: identity, helperIdentifier: "com.elevenideas.Atelier.cli")
-    // The team, by the requirement less Developer ID, which this identity is not.
+    // A release must be Developer ID: an Apple Development signature is
+    // not, and it is the requirement that says so, asked first and afresh.
+    let notDeveloperID = InstalledBuild.signingProblem(app, team: team)
+    #expect(notDeveloperID?.contains("requirement") == true)
+    // Another team, by the requirement less Developer ID.
+    let otherTeam = InstalledBuild.signingProblem(app, team: "ZZZZZ99999", developerID: false)
+    #expect(otherTeam?.contains("requirement") == true)
+    // Neither refusal is taken for the team's own, on the same app.
     #expect(InstalledBuild.signingProblem(app, team: team, developerID: false) == nil)
-    // Another team.
-    #expect(InstalledBuild.signingProblem(app, team: "ZZZZZ99999", developerID: false) != nil)
-    // A release must be Developer ID: an Apple Development signature is not.
-    #expect(InstalledBuild.signingProblem(app, team: team) != nil)
+    #expect(InstalledBuild.signingProblem(app, team: team) == notDeveloperID)
     // An atelier-mac that is not Atelier's, though the team's.
     let other = try self.app()
     _ = try sign(other, as: identity, helperIdentifier: "com.example.other")
     let problem = InstalledBuild.signingProblem(other, team: team, developerID: false)
     #expect(problem?.hasPrefix("its atelier-mac:") == true)
-    // A file changed after signing breaks the app's seal, and the refusal
-    // is not kept once it is signed again.
+  }
+
+  @Test(.enabled(if: developmentIdentity != nil, "needs an Apple Development identity"))
+  func aRefusalIsNotKeptOnceAnythingInTheAppIsWrittenAgain() throws {
+    let identity = try #require(Self.developmentIdentity)
+    let app = try app()
+    let team = try sign(app, as: identity, helperIdentifier: "com.elevenideas.Atelier.cli")
+    // A sealed resource changed, as halfway through a copy: refused.
+    let resource = app.appending(path: "Contents/Resources/data.txt")
+    try "half\n".write(to: resource, atomically: true, encoding: .utf8)
+    #expect(InstalledBuild.signingProblem(app, team: team, developerID: false) != nil)
+    // The copy finished: as signed again, and nothing is stuck.
+    try "sealed\n".write(to: resource, atomically: true, encoding: .utf8)
+    #expect(InstalledBuild.signingProblem(app, team: team, developerID: false) == nil)
+    // So too for the main program, signed again.
     try script(app.appending(path: "Contents/MacOS/Atelier"), "exit 1")
     #expect(InstalledBuild.signingProblem(app, team: team, developerID: false) != nil)
     _ = try sign(app, as: identity, helperIdentifier: "com.elevenideas.Atelier.cli")

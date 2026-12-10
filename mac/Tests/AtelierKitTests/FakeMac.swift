@@ -35,6 +35,10 @@ final class FakeMac: Mac, Sendable {
     var restartRefusal: String?
     /// What the last restart started is told when it ends.
     var restartEnded: (@Sendable (Int32) -> Void)?
+    /// Held at, when set, before the server's agent is reloaded.
+    var reloadGate: Gate?
+    /// Held at, when set, before the signature on disk is checked.
+    var signingGate: Gate?
     var displays: [DisplaySpaces] = []
     /// The full-screen and Split View Spaces whose apps could be named.
     var spaceNames: [UInt64: String] = [:]
@@ -220,7 +224,8 @@ final class FakeMac: Mac, Sendable {
   var buildOnDisk: BundleBuild? { state.withLock(\.buildOnDisk) }
 
   func signingProblemOnDisk() async -> String? {
-    state.withLock { state in
+    await state.withLock(\.signingGate)?.pass()
+    return state.withLock { state in
       state.requests.append("check signing on disk")
       return state.signingProblemOnDisk
     }
@@ -257,8 +262,10 @@ final class FakeMac: Mac, Sendable {
 
   /// Registered, launchd loads it.
   func reloadServerAgent() async -> String? {
-    state.withLock { state in
-      state.requests.append("reload server agent")
+    await state.withLock(\.reloadGate)?.pass()
+    let cancelled = Task.isCancelled
+    return state.withLock { state in
+      state.requests.append("reload server agent" + (cancelled ? " (cancelled)" : ""))
       guard state.serverAgentRefusal == nil else { return state.serverAgentRefusal }
       state.serverAgentStatus = .enabled
       state.isServerAgentLoaded = true
@@ -628,5 +635,40 @@ extension Request {
         continuation.resume(with: Result { try send(to: path) })
       }
     }
+  }
+}
+
+/// Holds whoever passes it until it is opened, counting them.
+final class Gate: Sendable {
+  private let state = Mutex<(open: Bool, arrived: Int, waiting: [CheckedContinuation<Void, Never>])>(
+    (false, 0, []))
+
+  /// How many have come to it.
+  var arrived: Int { state.withLock(\.arrived) }
+
+  func pass() async {
+    await withCheckedContinuation { continuation in
+      let through = state.withLock { state in
+        state.arrived += 1
+        if state.open { return true }
+        state.waiting.append(continuation)
+        return false
+      }
+      if through { continuation.resume() }
+    }
+  }
+
+  func open() {
+    let waiting = state.withLock { state in
+      state.open = true
+      defer { state.waiting = [] }
+      return state.waiting
+    }
+    for continuation in waiting { continuation.resume() }
+  }
+
+  /// Until `count` have come, within a second.
+  func waitFor(_ count: Int = 1) async {
+    for _ in 0..<1000 where arrived < count { try? await Task.sleep(for: .milliseconds(1)) }
   }
 }

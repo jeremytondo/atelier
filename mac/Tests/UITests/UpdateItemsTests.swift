@@ -61,6 +61,13 @@ import Testing
     #expect(items(.waitingForCommand).last?.title == "Restart Now")
   }
 
+  @Test func aRestartThatNeverCameOffersRestartNowAsItsSummarySays() {
+    let items = items(.restarting, overdue: true)
+    #expect(items[1].subtitle?.contains("Choose Restart Now") == true)
+    #expect(items.last?.title == "Restart Now")
+    #expect(items.last?.action == #selector(Target.restart))
+  }
+
   @Test func theBuildsAreThereToReadOnly() {
     let items = UpdateItems.versions(
       app: "Atelier 0.4.0 (130)", server: "Server v0.4.0 running, v0.4.1 included")

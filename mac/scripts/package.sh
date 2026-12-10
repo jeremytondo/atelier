@@ -121,13 +121,21 @@ fi
 # The team that signs with $identity, as codesign records it: the
 # certificate's OU, which an identity's name does not always give (an Apple
 # Development name ends with the person's ID, not the team's). The app runs
-# an update only when that team signed it.
-probe=$(mktemp "${TMPDIR:-/tmp}/atelier-team-probe.XXXXXX")
-cp /usr/bin/true "$probe"
-codesign --force --sign "$identity" "$probe" 2>/dev/null || { rm -f "$probe"; die "could not sign with $identity"; }
-team=$(codesign -dv "$probe" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+# an update only when that team signed it. The probe is a copy of the
+# atelier just built, signed without a timestamp, so nothing leaves the Mac.
+probe="$stage/atelier-team-probe"
+cp "$go_built" "$probe"
+if ! signed=$(codesign --force --timestamp=none --sign "$identity" "$probe" 2>&1); then
+  rm -f "$probe"
+  die "could not sign with $identity: $signed"
+fi
+details=$(codesign -dv "$probe" 2>&1) || true
 rm -f "$probe"
-[[ $team =~ ^[A-Z0-9]{10}$ ]] || die "could not tell which team $identity signs for"
+team=$(sed -n 's/^TeamIdentifier=//p' <<<"$details")
+[[ $team =~ ^[A-Z0-9]{10}$ ]] || die "could not tell which team $identity signs for: $details"
+# What the app holds an update to, Developer ID by that team; see
+# InstalledBuild.requirement.
+developer_id='certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
 
 # The build's name, bundled core version and signing team are compiled into
 # the app and the command from this file. It is put back afterwards, so packaging leaves the
@@ -184,9 +192,14 @@ while IFS= read -r -d '' bundle; do
 done < <(find "$app/Contents/Resources" -maxdepth 1 -name '*.bundle' -print0)
 codesign --force --options runtime --timestamp --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
-# The requirement the app checks an update against, which it must meet itself.
-codesign --verify --deep --strict -R="anchor apple generic and identifier \"com.elevenideas.Atelier\" and certificate leaf[subject.OU] = \"$team\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$app" ||
-  die "the app does not meet its own update requirement for team $team"
+# The requirements the app checks an update and its atelier-mac against,
+# which this app must meet itself.
+codesign --verify --deep --strict \
+  -R="anchor apple generic and identifier \"com.elevenideas.Atelier\" and certificate leaf[subject.OU] = \"$team\" and $developer_id" \
+  "$app" || die "the app does not meet its own update requirement for team $team"
+codesign --verify --strict \
+  -R="anchor apple generic and identifier \"com.elevenideas.Atelier.cli\" and certificate leaf[subject.OU] = \"$team\" and $developer_id" \
+  "$app/Contents/Helpers/atelier-mac" || die "atelier-mac does not meet its update requirement for team $team"
 
 # Confirm the signed app, atelier-mac, and bundled atelier report their expected
 # Mac build and Atelier Core versions before notarizing. When a stable binary

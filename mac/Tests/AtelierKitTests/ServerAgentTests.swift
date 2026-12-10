@@ -239,6 +239,70 @@ import Testing
     // Cancelled, its pause between askings ends at once.
     reloading.cancel()
     #expect(await reloading.value == false)
+    #expect(agent.pendingReload == nil)
+    #expect(mac.requests.isEmpty)
+  }
+
+  @Test func aCancelledWaitIsClearedAndTheNextConnectionDecidesAfresh() async throws {
+    let mac = installedMac(.enabled, loaded: true)
+    let busy = Mutex(true)
+    let agent = ServerAgent(
+      mac: mac, core: core, ops: ServerOps { busy.withLock { $0 } ? ["op_1 (os.update)"] : [] })
+    let waiting = Task { await agent.connected(version: "v0.4.1") }
+    for _ in 0..<400 where agent.pendingReload == nil { try await Task.sleep(for: .milliseconds(1)) }
+    waiting.cancel()
+    #expect(await waiting.value == false)
+    #expect(agent.pendingReload == nil)
+    busy.withLock { $0 = false }
+    #expect(await agent.connected(version: "v0.4.1") == true)
+    #expect(mac.requests == ["reload server agent"])
+  }
+
+  @Test func aReconnectDuringAReloadDoesNotCutItShort() async throws {
+    let mac = installedMac(.enabled, loaded: true)
+    let gate = Gate()
+    mac.change { $0.reloadGate = gate }
+    let agent = ServerAgent(mac: mac, core: core, ops: ServerOps { [] })
+    agent.follow(version: "v0.4.1")
+    await gate.waitFor()
+    // The reload stops the server: the connection ends, and the next one,
+    // to the new server, follows it.
+    agent.disconnected()
+    agent.follow(version: core)
+    agent.stop()
+    gate.open()
+    for _ in 0..<400 where mac.requests.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(mac.requests == ["reload server agent"])
+  }
+
+  @Test(arguments: ["stop", "disconnected"])
+  func anEndAtTheMomentOfTheReloadMeansNoReload(end: String) async {
+    let mac = installedMac(.enabled, loaded: true)
+    let agent = Mutex<ServerAgent?>(nil)
+    // The end lands after the server said it runs no op, before the claim.
+    let ops = ServerOps {
+      let agent = agent.withLock { $0 }
+      if end == "stop" { agent?.stop() } else { agent?.disconnected() }
+      return []
+    }
+    let made = ServerAgent(mac: mac, core: core, ops: ops)
+    agent.withLock { $0 = made }
+    #expect(await made.connected(version: "v0.4.1") == false)
+    #expect(made.pendingReload == nil)
+    #expect(mac.requests.isEmpty)
+  }
+
+  @Test func aFollowAfterItsConnectionEndedChangesNothing() async {
+    let mac = installedMac(.enabled, loaded: true)
+    let agent = ServerAgent(mac: mac, core: core, ops: ServerOps { [] })
+    // As onConnect would, once the link has cancelled it at the connection's end.
+    let late = Task {
+      try? await Task.sleep(for: .seconds(30))
+      agent.follow(version: "v0.4.1")
+    }
+    late.cancel()
+    await late.value
+    #expect(agent.versionText == "Server \(core) included, not connected")
     #expect(mac.requests.isEmpty)
   }
 

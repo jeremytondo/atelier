@@ -66,15 +66,17 @@ enum InstalledBuild {
     return text
   }
 
-  /// Refusals already found, by the app's path, so a refused app is not read
-  /// in full again until something in it changes.
+  /// Refusals already found, by the app's path and what it was checked
+  /// against, so a refused app is not read in full again until something
+  /// in it changes. A pass is never kept.
   private static let refusals = Mutex<[String: (Fingerprint, String)]>([:])
 
   /// Nil when the app at `app` is intact, everything in it included, and it
   /// and its `atelier-mac` are signed by `team` as `requirement` says, named
   /// `identifier` and `identifier.cli`; otherwise why not. A copy still being
-  /// written fails too, until it is complete. It reads the whole app, so not
-  /// on the cooperative pool.
+  /// written fails too, until it is complete: a refusal is kept only when
+  /// nothing in the app changed while it was checked. It reads the whole
+  /// app, so not on the cooperative pool.
   static func signingProblem(
     _ app: URL, team: String, identifier: String = "com.elevenideas.Atelier",
     developerID: Bool = true
@@ -82,8 +84,10 @@ enum InstalledBuild {
     guard !team.isEmpty else {
       return "this Atelier has no team to check the new one against"
     }
-    let fingerprint = Fingerprint(app)
-    if let (seen, problem) = refusals.withLock({ $0[app.path] }), seen == fingerprint {
+    let key = [app.path, team, identifier, developerID ? "developer-id" : "any"]
+      .joined(separator: "\u{0}")
+    let before = Fingerprint(app)
+    if let (seen, problem) = refusals.withLock({ $0[key] }), seen == before {
       return problem
     }
     let problem =
@@ -95,7 +99,11 @@ enum InstalledBuild {
         requirement(identifier: "\(identifier).cli", team: team, developerID: developerID),
         flags: kSecCSCheckAllArchitectures | kSecCSStrictValidate
       ).map { "its atelier-mac: \($0)" }
-    refusals.withLock { $0[app.path] = problem.map { (fingerprint, $0) } }
+    // Written meanwhile, it is another app: nothing is kept for it.
+    let after = Fingerprint(app)
+    refusals.withLock {
+      $0[key] = problem.flatMap { before == after ? (before, $0) : nil }
+    }
     return problem
   }
 
@@ -115,26 +123,25 @@ enum InstalledBuild {
     return "its signature does not check out (\(text))"
   }
 
-  /// What a refusal was found for: the files an update writes, by inode,
-  /// size, and time of change. Any of them written again is another app.
+  /// What a refusal was found for: every file and folder in the app, by
+  /// path, inode, size, and times of change. Anything in it written again
+  /// is another app.
   private struct Fingerprint: Equatable {
-    var files: [[Int]]
+    var entries: [String: [Int]] = [:]
 
     init(_ app: URL) {
-      let main =
-        (try? PropertyListSerialization.propertyList(
-          from: Data(contentsOf: app.appending(path: "Contents/Info.plist")), format: nil)
-        as? [String: Any])?["CFBundleExecutable"] as? String ?? ""
-      files = [
-        "", "Contents/Info.plist", "Contents/_CodeSignature/CodeResources",
-        "Contents/MacOS/\(main)", InstalledBuild.helper,
-      ].map { path in
+      func describe(_ path: String) -> [Int]? {
         var info = stat()
-        guard stat(app.appending(path: path).path, &info) == 0 else { return [] }
+        guard lstat(path, &info) == 0 else { return nil }
         return [
           Int(info.st_ino), Int(info.st_size), info.st_ctimespec.tv_sec,
           info.st_ctimespec.tv_nsec, info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec,
         ]
+      }
+      entries[""] = describe(app.path)
+      guard let walk = FileManager.default.enumerator(atPath: app.path) else { return }
+      while let relative = walk.nextObject() as? String {
+        entries[relative] = describe(app.appending(path: relative).path)
       }
     }
   }
@@ -153,7 +160,19 @@ enum InstalledBuild {
     var attributes: posix_spawnattr_t?
     posix_spawnattr_init(&attributes)
     defer { posix_spawnattr_destroy(&attributes) }
-    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+    // A session of its own, no descriptor but those below, every signal
+    // handled by default and none blocked, whatever this app had.
+    posix_spawnattr_setflags(
+      &attributes,
+      Int16(
+        POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF
+          | POSIX_SPAWN_SETSIGMASK))
+    var none = sigset_t()
+    sigemptyset(&none)
+    posix_spawnattr_setsigmask(&attributes, &none)
+    var all = sigset_t()
+    sigfillset(&all)
+    posix_spawnattr_setsigdefault(&attributes, &all)
     var actions: posix_spawn_file_actions_t?
     posix_spawn_file_actions_init(&actions)
     defer { posix_spawn_file_actions_destroy(&actions) }
@@ -172,7 +191,9 @@ enum InstalledBuild {
     let child = pid
     DispatchQueue.global().async {
       var result: Int32 = 0
-      guard waitpid(child, &result, 0) == child else { return }
+      var waited: pid_t
+      repeat { waited = waitpid(child, &result, 0) } while waited == -1 && errno == EINTR
+      guard waited == child else { return }
       // Exited normally: its status; killed: 128 and the signal, as a shell says.
       let signal = result & 0x7f
       ended(signal == 0 ? (result >> 8) & 0xff : 128 + signal)

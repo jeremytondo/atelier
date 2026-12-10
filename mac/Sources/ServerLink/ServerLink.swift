@@ -160,6 +160,9 @@ public final class ServerLink: Sendable {
 
   private var isStopped: Bool { state.withLock { $0.stopped } }
 
+  /// Whether a connection to the server is up now, for calls to go out on.
+  public var isConnected: Bool { state.withLock { !$0.stopped && $0.connection != nil } }
+
   /// One connection, from dialing to its end. True when `onConnect`
   /// finished, so the next attempt need not wait long.
   private func session(_ handlers: Handlers, reported: inout Bool) -> Bool {
