@@ -125,7 +125,7 @@ Once an `os.*` op has started running bootc it can't be canceled: `op.cancel` fa
 
 ## Tools, services, Rex and T3 Code over the API
 
-The server serves `mise.*`, `service.*`, `rex.*` and `t3.*`. Each method's exact behavior, params, limits, errors and examples live in the method registry: run `atelier api describe <method>` or check [surface.md](surface.md). State for these namespaces is read on demand (not pushed as events; see `atelier skill show` for published event topics). This section covers operator setup and host requirements.
+The server serves `mise.*`, `service.*`, `rex.*` and `t3.*`. Each method's exact behavior, params, limits, errors and examples live in the method registry: run `atelier api describe <method>` or check [surface.md](surface.md). State for these namespaces is read on demand, not pushed as events, except the services' versions, which the server publishes as `service.versions` when they change (see `atelier skill show` for published event topics). This section covers operator setup and host requirements.
 
 ### mise (`mise.*`)
 
@@ -152,8 +152,31 @@ Requires the `systemd` capability on Linux or `launchd` on macOS. System binarie
 ```sh
 atelier service list
 atelier service restart rex          # waits for the op, up to 2m
+atelier service repair t3            # repairs T3's service, as T3 says to; waits up to 2m
 atelier service logs t3 -n 50 -f     # cancels the op when interrupted
 ```
+
+#### Versions and drift
+
+`service.list` reports each service's versions beside its state, which they don't replace: `rex` on a Mac is `unsupported` as a service, yet its versions are read from the server `Rex.app` runs. Each service has:
+
+| Field | Means | From |
+| -- | -- | -- |
+| `running` | The version running now | This server's build (`atelier`); Rex's `server.version` (`rex`); T3's runtime file and environment descriptor (`t3`) |
+| `installed` | The version a restart would start | On Linux, the mise install the unit's `ExecStart` runs through mise's `latest` link (`atelier`, `rex`); on a Mac, the core bundled in `Atelier.app` (`atelier`); the `t3@<version>` `t3 service status` names (`t3`). Not read for Rex on a Mac, since `Rex.app` updates itself and its helper's `Info.plist` lags |
+| `needs_restart` | `running` and `installed` differ | Core versions without their `v`; Rex's by release, then by build number when both give one (mise's `1.0.2.3099+<commit>` is the server's `1.0.2-snapshot.3099`); T3's as strings |
+| `behind`, `latest`, `checked_at` | A newer version is out | `mise outdated` for `github:jeremytondo/atelier` and `http:rex`, on Linux only, run with `MISE_USE_VERSIONS_HOST=0` from `~/.local/bin/mise`. It reaches the network, so it's checked when the server starts, hourly, and when an installed version changes, never on a call |
+| `channel` | The release channel it follows | Its version: a core `vX.Y.Z` is `stable`, a `devel-…` build (`Atelier.app`'s dev cask) `dev`; Rex's `-preview.N` or `-snapshot.N` suffix, or none for `stable`; T3's `-nightly…` suffix. `unknown` without a version |
+
+What can't be read is left out, so a missing `needs_restart` or `behind` means unknown, never false: Macs report `behind` as unknown, as Homebrew and `Rex.app`'s updater would each need their own check, and so does T3, which updates itself. For `t3`, `verdict` is T3's own, from `t3 service status`: `installed`, `not_installed`, `needs_repair` (its systemd unit or LaunchAgent still launches an older build than the one T3 runs now, as after T3 updated itself) or `unknown`.
+
+The server reads the versions when it starts, every 5 minutes and after a restart or repair, and publishes them as a `service.versions` event when they change, so the fleet keeps every machine's without polling. `atelier doctor` reports a T3 service that needs repair too.
+
+#### Repairing T3's service
+
+`service.repair` (`atelier service repair t3`) repairs only `t3`'s service; any other service is refused (5). It runs `t3 service status`, and when it says `needs an update or repair`, runs `<t3> service install` as an op, the way the dotfiles' workstation hook does during `mise bootstrap`, with the `t3` its `Next:` line names, only when that's an executable `t3` directly in `$T3CODE_HOME/runtime/versions/<version>/` (`~/.t3` by default). Anything else the `Next:` line names is never run: `~/.local/bin/t3` repairs the service instead, and the op's log says so. A service T3 says is installed is left alone; one that isn't installed fails with `not_found`.
+
+**Repairing T3 restarts T3's server, which interrupts every thread running in it.** Run it when nothing is running there, or when you've decided it can be cut short. From another machine, run it with `atelier -H <peer> service repair t3`, or through this machine's server with `atelier fleet call <peer> service.repair '{"name":"t3"}'` and then `fleet call <peer> op.wait` with its `op_id`.
 
 ### Rex and T3 Code alongside Atelier
 
@@ -217,9 +240,12 @@ atelier api call t3.threads '{"active_only":true}'
 
 ```sh
 atelier fleet list
+atelier fleet status                 # this machine and every peer, with their versions
 atelier fleet status ws1 --json
 atelier fleet call ws1 host.status
 ```
+
+`fleet status` shows this machine first, then each peer, and a second table of each one's versions: the Atelier core, its Atelier OS image, Rex and T3, each with its channel, and what its services need (`restart`, `repair` or `update`). It only gathers what each machine reports of itself, in `server.status`, `host.status` and `service.list` (see [Versions and drift](#versions-and-drift)). The goal is every machine on the same version of each, on the same channel, so a version or channel that differs from the one most online machines share, or from each other's when no one is shared by most, is marked `≠`. Core versions compare as strings, without their `v`, so a Mac's and a Linux machine's builds of one release match only when both are stamped releases.
 
 `Atelier.app` shows the fleet in its menu from the Mac's own server without polling; see [The fleet in the menu](../mac/README.md#the-fleet-in-the-menu).
 

@@ -30,6 +30,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
+	"github.com/jeremytondo/atelier/internal/serviceapi"
 	"github.com/jeremytondo/atelier/internal/socket"
 )
 
@@ -42,6 +43,8 @@ const (
 	TopicUpdated   = "fleet.peer.updated"
 	TopicRemoved   = "fleet.peer.removed"
 	TopicRestarted = "fleet.peer.restarted"
+	// TopicLocal carries this machine's own snapshot when it changes.
+	TopicLocal = "fleet.local.updated"
 	// TopicReady is published once, when fleet.* goes live, so a client
 	// that found it unavailable knows to ask again.
 	TopicReady = "fleet.ready"
@@ -179,7 +182,10 @@ type Snapshot struct {
 	Commit         string       `json:"commit,omitempty" doc:"The peer's full Git commit SHA, once reached and when reported."`
 	Dirty          *bool        `json:"dirty,omitempty" doc:"Whether the peer's binary was built from a working tree with uncommitted changes; present once reached on API revision 2 or newer."`
 	HostStatus     *host.Status `json:"host_status,omitempty" doc:"The peer's host.status, refreshed on each host.* event it sends."`
-	LastEvent      *Event       `json:"last_event,omitempty" doc:"The last event the peer sent."`
+	// Services are what the peer's service.list says of each service's
+	// versions, refreshed by its service.versions events.
+	Services  []serviceapi.ServiceVersions `json:"services,omitempty" doc:"Each managed service's versions and t3's verdict, as the peer's service.list reports them, refreshed on each service.versions event it sends; absent for a peer without them, such as an older one."`
+	LastEvent *Event                       `json:"last_event,omitempty" doc:"The last event the peer sent."`
 }
 
 // Restarted is a fleet.peer.restarted event's data.
@@ -194,6 +200,9 @@ type manager struct {
 	source  Source
 	log     *slog.Logger
 	publish func(topic string, data any) error
+	// callLocal calls a method on this server, for the local snapshot; nil when
+	// there's no local snapshot, as in tests of the peers alone.
+	callLocal func(ctx context.Context, method string) (json.RawMessage, error)
 
 	// discovered is set once the Source has answered.
 	discovered atomic.Bool
@@ -202,6 +211,8 @@ type manager struct {
 	// while holding it, so the events are in the order of the changes.
 	mu    sync.RWMutex
 	peers map[string]*peer
+	// local is this machine's own snapshot, nil until it's first read.
+	local *Snapshot
 	// followers are the peers' goroutines.
 	followers sync.WaitGroup
 }
@@ -222,9 +233,13 @@ func Register(srv *server.Server, cfg Config) {
 		cfg.Source = tailscaleSource(tailscale.ReadStatus)
 	}
 	f := newManager(cfg.Source, srv.Publish, srv.Logger())
+	f.callLocal = func(ctx context.Context, method string) (json.RawMessage, error) {
+		return srv.Registry().Call(ctx, method, nil)
+	}
 	srv.AddCapability(capability, func(context.Context) bool { return f.discovered.Load() })
 	f.register(srv.Registry())
 	srv.Go(f.run)
+	srv.Go(f.runLocal)
 }
 
 // newManager returns a manager that follows the peers source finds,
@@ -420,8 +435,13 @@ func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err erro
 	if err != nil {
 		return false, err
 	}
+	// A peer without service.* or its versions, as an older one, still
+	// comes online.
+	services := servicesOf(setup, st, func(ctx context.Context) (serviceapi.List, error) {
+		return callAs[serviceapi.List](ctx, p.client, "service.list")
+	})
 	cancelSetup()
-	f.online(p, st, &hs)
+	f.online(p, st, &hs, services)
 
 	beating.Go(func() { f.heartbeat(sctx, cancel, p, stream, st.InstanceID) })
 	for {
@@ -437,6 +457,15 @@ func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err erro
 		}
 		if !followed(ev.Topic) {
 			continue
+		}
+		if ev.Topic == serviceapi.TopicVersions {
+			var v serviceapi.VersionsEvent
+			if json.Unmarshal(ev.Data, &v) == nil && v.Services != nil {
+				f.update(p, func(s *Snapshot) bool {
+					s.Services = v.Services
+					return false // the event, recorded next, publishes it
+				})
+			}
 		}
 		var hs *host.Status
 		if strings.HasPrefix(ev.Topic, "host.") {
@@ -469,6 +498,13 @@ func (f *manager) heartbeat(ctx context.Context, end context.CancelCauseFunc, p 
 		if err == nil {
 			st, err = callAs[server.Status](cctx, p.client, "server.status")
 		}
+		// Versions missed while hydrating are asked for again.
+		var services []serviceapi.ServiceVersions
+		if err == nil && f.missingServices(p) {
+			services = servicesOf(cctx, st, func(ctx context.Context) (serviceapi.List, error) {
+				return callAs[serviceapi.List](ctx, p.client, "service.list")
+			})
+		}
 		cancel()
 		switch {
 		case ctx.Err() != nil:
@@ -483,8 +519,12 @@ func (f *manager) heartbeat(ctx context.Context, end context.CancelCauseFunc, p 
 		f.update(p, func(s *Snapshot) bool {
 			now := time.Now().UTC()
 			s.LastSeen = &now
+			changed := false
+			if services != nil {
+				s.Services, changed = services, true
+			}
 			dirty := dirtyOf(st)
-			if s.APIRevision == st.APIRevision && slices.Equal(s.Capabilities, st.Capabilities) &&
+			if !changed && s.APIRevision == st.APIRevision && slices.Equal(s.Capabilities, st.Capabilities) &&
 				s.AtelierVersion == st.AtelierVersion && s.Commit == st.Commit && sameBoolPtr(s.Dirty, dirty) {
 				return false // seen, silently: a heartbeat isn't news
 			}
@@ -509,9 +549,38 @@ func callAs[T any](ctx context.Context, c *client.Client, method string) (T, err
 	return v, nil
 }
 
+// missingServices reports whether p has no services' versions yet.
+func (f *manager) missingServices(p *peer) bool {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return p.snap.Services == nil
+}
+
+// versionsRevision is the first API revision whose service.list carries
+// versions.
+const versionsRevision = 3
+
+// servicesOf lists a server's services' versions with list, when its
+// server.status says it serves service.* with versions; nil when it
+// doesn't, as an older server, or the list fails.
+func servicesOf(ctx context.Context, st server.Status, list func(context.Context) (serviceapi.List, error)) []serviceapi.ServiceVersions {
+	if st.APIRevision < versionsRevision || !slices.Contains(st.Capabilities, "systemd") && !slices.Contains(st.Capabilities, "launchd") {
+		return nil
+	}
+	l, err := list(ctx)
+	if err != nil || len(l.Services) == 0 {
+		return nil
+	}
+	versions := serviceapi.VersionsOf(l)
+	if slices.ContainsFunc(versions, func(v serviceapi.ServiceVersions) bool { return v.Versions.Channel == "" }) {
+		return nil // an older server, which reads no versions
+	}
+	return versions
+}
+
 // online records p's hydrated state, publishing fleet.peer.restarted first
 // if it's a new instance of a peer seen before.
-func (f *manager) online(p *peer, st server.Status, hs *host.Status) {
+func (f *manager) online(p *peer, st server.Status, hs *host.Status, services []serviceapi.ServiceVersions) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.peers[p.snap.Host] != p {
@@ -528,6 +597,7 @@ func (f *manager) online(p *peer, st server.Status, hs *host.Status) {
 	s.Commit, s.Dirty = st.Commit, dirtyOf(st)
 	s.Capabilities = slices.Clone(st.Capabilities)
 	s.HostStatus = hs
+	s.Services = services
 	if previous != "" && previous != st.InstanceID {
 		f.publishLocked(TopicRestarted, Restarted{Host: s.Host, PreviousInstanceID: previous, InstanceID: st.InstanceID})
 	}
@@ -603,12 +673,135 @@ func (s Snapshot) clone() Snapshot {
 		hs := *s.HostStatus
 		s.HostStatus = &hs
 	}
+	s.Services = cloneServices(s.Services)
 	if s.LastEvent != nil {
 		ev := *s.LastEvent
 		ev.Data = bytes.Clone(ev.Data)
 		s.LastEvent = &ev
 	}
 	return s
+}
+
+func cloneServices(list []serviceapi.ServiceVersions) []serviceapi.ServiceVersions {
+	if list == nil {
+		return nil
+	}
+	out := slices.Clone(list)
+	for i := range out {
+		v := &out[i].Versions
+		if v.NeedsRestart != nil {
+			v.NeedsRestart = new(*v.NeedsRestart)
+		}
+		if v.Behind != nil {
+			v.Behind = new(*v.Behind)
+		}
+		if out[i].Verdict != nil {
+			verdict := *out[i].Verdict
+			out[i].Verdict = &verdict
+		}
+	}
+	return out
+}
+
+// runLocal keeps this machine's own snapshot, read from this server, as a
+// peer's is: its server.status, host.status and service.list, every
+// heartbeat, publishing fleet.local.updated when it changes.
+func (f *manager) runLocal(ctx context.Context) {
+	if f.callLocal == nil {
+		return
+	}
+	ticker := time.NewTicker(heartbeat)
+	defer ticker.Stop()
+	for {
+		f.refreshLocal(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// refreshLocal reads this machine's snapshot. What it can't read now keeps
+// what was read before.
+func (f *manager) refreshLocal(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	call := func(method string, v any) bool {
+		raw, err := f.callLocal(ctx, method)
+		return err == nil && json.Unmarshal(raw, v) == nil
+	}
+	var st server.Status
+	if !call("server.status", &st) {
+		return
+	}
+	var hs host.Status
+	hsOK := call("host.status", &hs)
+	services := servicesOf(ctx, st, func(context.Context) (serviceapi.List, error) {
+		var l serviceapi.List
+		if !call("service.list", &l) {
+			return l, errors.New("service.list failed")
+		}
+		return l, nil
+	})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	next := Snapshot{}
+	if f.local != nil {
+		next = f.local.clone()
+	}
+	if hsOK {
+		next.HostStatus = &hs
+	}
+	if services != nil {
+		next.Services = services
+	}
+	next.Host = localName(next.HostStatus)
+	next.Endpoint = "local"
+	next.Status = Online
+	next.InstanceID, next.HostID, next.APIRevision = st.InstanceID, st.HostID, st.APIRevision
+	next.AtelierVersion, next.Commit, next.Dirty = st.AtelierVersion, st.Commit, dirtyOf(st)
+	next.Capabilities = slices.Clone(st.Capabilities)
+	before := f.local
+	now := time.Now().UTC()
+	next.LastSeen = &now
+	f.local = &next
+	if before == nil || !sameIgnoringSeen(*before, next) {
+		f.publishLocked(TopicLocal, next)
+	}
+}
+
+// localName is this machine's short name, as peers know it: its MagicDNS
+// name's first label, or else its hostname's.
+func localName(hs *host.Status) string {
+	if hs == nil {
+		return ""
+	}
+	name := hs.Tailscale.DNSName
+	if name == "" {
+		name = hs.Hostname
+	}
+	short, _, _ := strings.Cut(name, ".")
+	return short
+}
+
+func sameIgnoringSeen(a, b Snapshot) bool {
+	a.LastSeen, b.LastSeen = nil, nil
+	x, err1 := json.Marshal(a)
+	y, err2 := json.Marshal(b)
+	return err1 == nil && err2 == nil && bytes.Equal(x, y)
+}
+
+// localSnapshot returns a copy of this machine's snapshot, or nil before
+// it's read.
+func (f *manager) localSnapshot() *Snapshot {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if f.local == nil {
+		return nil
+	}
+	s := f.local.clone()
+	return &s
 }
 
 // snapshots returns copies of the cached snapshots of every peer, or of

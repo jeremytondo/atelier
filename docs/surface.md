@@ -3,7 +3,7 @@
 > Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.
 > Do not edit by hand — run `mise run core:surface` to update.
 
-API revision: `2` (min supported: `1`) · Namespaces: `13` · Methods: `39`
+API revision: `3` (min supported: `1`) · Namespaces: `13` · Methods: `40`
 
 ## Namespace overview
 
@@ -20,7 +20,7 @@ API revision: `2` (min supported: `1`) · Namespaces: `13` · Methods: `39`
 | [`provider.*`](#provider) | 2 | always | local `/ws` only (providers like `Atelier.app`) |
 | [`rex.*`](#rex) | 3 | `rex` | `atelier api call` |
 | [`server.*`](#server) | 3 | always | `atelier status`, `atelier whoami` |
-| [`service.*`](#service) | 3 | `systemd` / `launchd` | `atelier service` |
+| [`service.*`](#service) | 4 | `systemd` / `launchd` | `atelier service` |
 | [`t3.*`](#t3) | 3 | `t3` | `atelier api call` |
 
 ## CLI command tree
@@ -59,11 +59,12 @@ atelier                                                                       Th
     wait OP_ID [--for DURATION] [--json]                                      Wait for an op to end, and exit with a code that says how it ended
   fleet                                                                       See and call the tailnet's other Atelier servers through this one
     list [--json]                                                             List the fleet's peers and whether the server is connected to each
-    status [PEER] [--json]                                                    Show the fleet's cached snapshots, of every peer or one
+    status [PEER] [--json]                                                    Show the fleet's cached snapshots, this machine's and every peer's, or one peer's
     call PEER METHOD [JSON | @FILE | -]                                       Call any method on a peer, through the server's connection to it
-  service                                                                     Show, restart and read the logs of the user services Atelier manages
-    list [--json]                                                             List the managed services and their state
+  service                                                                     Show, restart, repair and read the logs of the user services Atelier manages
+    list [--json]                                                             List the managed services, their state and versions
     restart NAME [--json]                                                     Restart atelier, rex or t3, and wait for it
+    repair NAME [--json]                                                      Repair t3's service, as T3's own status says to, and wait for it
     logs NAME [-n LINES] [-f] [--json]                                        Print the latest lines of atelier's, rex's or t3's log, or follow it
   doctor [--json]                                                             Check how this machine's parts of Atelier fit together
   skill                                                                       Show the agent guide, and install it as a skill for coding agents
@@ -94,7 +95,7 @@ Capability: `fleet` · CLI: `atelier fleet`
 | --- | --- | --- | --- |
 | `fleet.call` | `mutating` | `{host: str, method: str, params?: any}` → `any` | Call any method on a peer, through this server's connection to it. |
 | `fleet.list` | `read_only` | `{}` → `{peers[]}` | List the fleet's peers and whether this server is connected to each. |
-| `fleet.status` | `read_only` | `{host?: str}` → `{peers[]}` | Snapshot every peer, or one, from this server's warm cache. |
+| `fleet.status` | `read_only` | `{host?: str}` → `{peers[], local{}?}` | Snapshot this machine and every peer, or one peer, from this server's warm cache. |
 
 ### `help.*`
 
@@ -193,8 +194,9 @@ Capability: `systemd` / `launchd` · CLI: `atelier service`
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
-| `service.list` | `read_only` | `{}` → `{services[]}` | List the user services Atelier manages (atelier, rex, t3) and their state in systemd or launchd. |
+| `service.list` | `read_only` | `{}` → `{services[]}` | List the user services Atelier manages (atelier, rex, t3), their state in systemd or launchd, and their versions. |
 | `service.logs` | `read_only` | `{name: str, follow?: bool, lines?: int}` → `op` | Stream one managed service's log (atelier, rex or t3) as an op's log lines. |
+| `service.repair` | `mutating` | `{name: str}` → `op` | Repair t3's service, as T3's own status says to, as an op. |
 | `service.restart` | `mutating` | `{name: str, force?: bool}` → `op` | Restart one of the user services Atelier manages (atelier, rex or t3), as an op. |
 
 ### `t3.*`

@@ -1,13 +1,17 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
+	"io"
+	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/jeremytondo/atelier/internal/fleet"
+	"github.com/jeremytondo/atelier/internal/serviceapi"
 )
 
 func newFleetCmd(g *globalFlags) *cobra.Command {
@@ -51,10 +55,18 @@ func newFleetListCmd(g *globalFlags) *cobra.Command {
 func newFleetStatusCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status [PEER] [--json]",
-		Short: "Show the fleet's cached snapshots, of every peer or one",
-		Long: `Calls fleet.status, which the server answers from memory. --json prints
-{"peers": [...]} as the API returns it, with each peer's identity,
-capabilities, host.status and last event.`,
+		Short: "Show the fleet's cached snapshots, this machine's and every peer's, or one peer's",
+		Long: `Calls fleet.status, which the server answers from memory. Without PEER it
+shows this machine too, first. A second table shows each machine's versions:
+the Atelier core, its Atelier OS image, Rex and T3, each with the channel it
+follows, and what its services need (restart, repair or update), as each
+machine's own service.list says. A version or channel that differs from the
+rest of the fleet's, among the machines online, is marked ≠: the goal is
+every machine on the same version of each, on the same channel.
+
+--json prints {"peers": [...], "local": {...}} as the API returns it, with
+each machine's identity, capabilities, host.status, services' versions and
+last event.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var p fleet.StatusParams
@@ -65,9 +77,19 @@ capabilities, host.status and last event.`,
 			if printed || err != nil {
 				return err
 			}
+			machines := st.Peers
+			if st.Local != nil {
+				machines = append([]fleet.Snapshot{*st.Local}, machines...)
+			}
+			name := func(s fleet.Snapshot) string {
+				if st.Local != nil && s.Endpoint == "local" {
+					return s.Host + " (this machine)"
+				}
+				return s.Host
+			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			fmt.Fprintln(tw, "HOST\tSTATUS\tROLE\tOS\tATELIER\tAPI\tLAST SEEN\tLAST EVENT")
-			for _, s := range st.Peers {
+			for _, s := range machines {
 				role, osName := "", ""
 				if s.HostStatus != nil {
 					role, osName = s.HostStatus.Role, s.HostStatus.OS+"/"+s.HostStatus.Arch
@@ -79,9 +101,12 @@ capabilities, host.status and last event.`,
 				if s.LastEvent != nil {
 					event = s.LastEvent.Topic
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Host, s.Status, role, osName, s.AtelierVersion, api, seen(s.LastSeen), event)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name(s), s.Status, role, osName, s.AtelierVersion, api, seen(s.LastSeen), event)
 			}
-			return tw.Flush()
+			if err := tw.Flush(); err != nil {
+				return err
+			}
+			return printVersions(cmd.OutOrStdout(), machines, name)
 		},
 	}
 }
@@ -121,4 +146,145 @@ func seen(t *time.Time) string {
 		return "-"
 	}
 	return t.Local().Format(time.RFC3339)
+}
+
+// The parts of a machine whose versions fleet status shows, in order.
+var versionParts = []string{"core", "os", "rex", "t3"}
+
+// part is one part's version on a machine, as it reports it.
+type part struct {
+	version, channel string
+}
+
+// partsOf are a machine's parts, from its snapshot: the core's version and
+// the OS image's from server.status and host.status, and every service's
+// channel, and Rex's and T3's versions, from service.list. Nothing is
+// worked out but which version to show: the running one, else the one
+// installed.
+func partsOf(s fleet.Snapshot) map[string]part {
+	parts := map[string]part{"core": {version: s.AtelierVersion}}
+	if s.HostStatus != nil {
+		parts["os"] = part{version: s.HostStatus.OSImageVersion}
+	}
+	for _, sv := range s.Services {
+		v := sv.Versions
+		channel := v.Channel
+		if channel == serviceapi.ChannelUnknown {
+			channel = ""
+		}
+		switch sv.Name {
+		case serviceapi.Atelier:
+			parts["core"] = part{version: s.AtelierVersion, channel: channel}
+		case serviceapi.Rex, serviceapi.T3:
+			version := cmp.Or(v.Running, v.Installed)
+			if version == "" && sv.Verdict != nil {
+				version = sv.Verdict.Version
+			}
+			parts[string(sv.Name)] = part{version: version, channel: channel}
+		}
+	}
+	return parts
+}
+
+// drift finds, for each part, the machines whose version or channel differs
+// from the rest's: from the one most of them share, or from each other when
+// no one is shared by most. Only online machines count, and unknowns are
+// left out.
+func drift(machines []fleet.Snapshot) map[string]map[string]bool {
+	marked := map[string]map[string]bool{}
+	for _, name := range versionParts {
+		versions, channels := map[string]string{}, map[string]string{}
+		for _, s := range machines {
+			if s.Status != fleet.Online {
+				continue
+			}
+			p := partsOf(s)[name]
+			if p.version != "" {
+				versions[s.Host] = strings.TrimPrefix(p.version, "v")
+			}
+			if p.channel != "" {
+				channels[s.Host] = p.channel
+			}
+		}
+		for _, values := range []map[string]string{versions, channels} {
+			for host := range outliers(values) {
+				if marked[host] == nil {
+					marked[host] = map[string]bool{}
+				}
+				marked[host][name] = true
+			}
+		}
+	}
+	return marked
+}
+
+// outliers are the keys whose value isn't the one most share; every key,
+// when no value is shared by more than any other and they differ.
+func outliers(values map[string]string) map[string]bool {
+	counts := map[string]int{}
+	for _, v := range values {
+		counts[v]++
+	}
+	if len(counts) < 2 {
+		return nil
+	}
+	mode, top, tied := "", 0, false
+	for v, n := range counts {
+		switch {
+		case n > top:
+			mode, top, tied = v, n, false
+		case n == top:
+			tied = true
+		}
+	}
+	out := map[string]bool{}
+	for k, v := range values {
+		if tied || v != mode {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+// printVersions prints each machine's versions, channels and needs, and
+// marks what differs from the rest of the fleet.
+func printVersions(w io.Writer, machines []fleet.Snapshot, name func(fleet.Snapshot) string) error {
+	if len(machines) == 0 {
+		return nil
+	}
+	marked := drift(machines)
+	fmt.Fprintln(w)
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "HOST\tCORE\tOS\tREX\tT3\tNEEDS")
+	for _, s := range machines {
+		parts := partsOf(s)
+		cells := []string{name(s)}
+		for _, part := range versionParts {
+			p := parts[part]
+			cell := orDash(p.version)
+			if p.channel != "" {
+				cell += " (" + p.channel + ")"
+			}
+			if marked[s.Host][part] {
+				cell += " ≠"
+			}
+			cells = append(cells, cell)
+		}
+		var needs []string
+		for _, sv := range s.Services {
+			for _, need := range sv.Needs() {
+				needs = append(needs, string(sv.Name)+" "+need)
+			}
+		}
+		cells = append(cells, orDash(strings.Join(needs, ", ")))
+		fmt.Fprintln(tw, strings.Join(cells, "\t"))
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if len(marked) > 0 {
+		_, err := fmt.Fprintln(w, "≠ differs from the rest of the fleet")
+		return err
+	}
+	return nil
 }

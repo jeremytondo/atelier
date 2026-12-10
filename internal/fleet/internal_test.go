@@ -112,7 +112,7 @@ func TestDirtyOfRevision(t *testing.T) {
 	// is omitted from fleet JSON rather than falsely claiming false.
 	f.online(p, server.Status{
 		HostID: "h1", InstanceID: "i1", APIRevision: 1, AtelierVersion: "v0.3.0",
-	}, nil)
+	}, nil, nil)
 	if p.snap.Dirty != nil || p.snap.Commit != "" {
 		t.Fatalf("rev 1 snapshot = commit %q dirty %v, want empty and nil", p.snap.Commit, p.snap.Dirty)
 	}
