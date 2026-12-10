@@ -11,7 +11,9 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/jeremytondo/atelier/internal/client"
+	"github.com/jeremytondo/atelier/internal/host"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
+	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 	"github.com/jeremytondo/atelier/internal/version"
 )
@@ -64,6 +66,13 @@ func TestVersion(t *testing.T) {
 			ok:       true,
 			want:     "Atelier Core  v1.2.3\nAtelier OS    v0.2.1\n",
 			wantJSON: `{"atelier_version":"v1.2.3","dirty":false,"os_image_version":"v0.2.1"}` + "\n",
+		},
+		"Atelier OS without an IMAGE_VERSION": {
+			info:     version.Info{Version: "v1.2.3", Commit: sha},
+			image:    "",
+			ok:       true,
+			want:     "Atelier Core  v1.2.3\nCommit        " + sha + "\n",
+			wantJSON: `{"atelier_version":"v1.2.3","commit":"` + sha + `","dirty":false}` + "\n",
 		},
 		"stamped no vcs elsewhere": {
 			info:     version.Info{Version: "v1.2.3"},
@@ -206,6 +215,46 @@ func TestVersionLocalOverridesAtelierHost(t *testing.T) {
 		if code != 0 || stderr != "" || !strings.Contains(stdout, "v1.2.3") || strings.Contains(stdout, "v0.4.0") {
 			t.Errorf("atelier %s: exit %d, printed %q, %q; want this machine's v1.2.3", strings.Join(args, " "), code, stdout, stderr)
 		}
+	}
+}
+
+// TestVersionHostStatusFails: when the target's server answers
+// server.status but host.status fails, atelier version prints nothing on
+// stdout, not even the versions it did get, and reports host.status's
+// error, with its exit code.
+func TestVersionHostStatusFails(t *testing.T) {
+	noLocalServer(t)
+	t.Setenv(client.HostEnv, "")
+	ts := testserver.Start(t)
+	if !ts.Registry().Remove("host.status") {
+		t.Fatal("the test server has no host.status")
+	}
+	const message = "host.status is broken here"
+	rpc.Register(ts.Registry(), rpc.Spec{Name: "host.status", Summary: "Fail.", Safety: rpc.ReadOnly},
+		func(context.Context, struct{}) (host.Status, error) {
+			return host.Status{}, rpc.Errorf(rpc.CodeNotSupported, message)
+		})
+	unix := "unix://" + ts.Socket
+	want := exitCode(rpc.CodeNotSupported)
+
+	stdout, stderr, code := cli(t, "", "-H", unix, "version")
+	if code != want || stdout != "" || stderr != "atelier: not_supported: "+message+"\n" {
+		t.Errorf("atelier version: exit %d, printed %q, %q; want not_supported, exit %d", code, stdout, stderr, want)
+	}
+
+	t.Setenv(client.HostEnv, unix)
+	stdout, stderr, code = cli(t, "", "version", "--json")
+	var got struct {
+		Error struct {
+			Message string `json:"message"`
+			Data    struct {
+				Code string `json:"code"`
+			} `json:"data"`
+		} `json:"error"`
+	}
+	oneLine(t, stderr, &got)
+	if code != want || stdout != "" || got.Error.Message != message || got.Error.Data.Code != "not_supported" {
+		t.Errorf("atelier version --json: exit %d, printed %q, %q; want not_supported, exit %d", code, stdout, stderr, want)
 	}
 }
 
