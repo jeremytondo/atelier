@@ -79,6 +79,22 @@ func await(t *testing.T, e *Engine, id string) Snapshot {
 	return s
 }
 
+// ended waits for op id to end by watching it, for an engine whose context
+// is done: Await fails as shutting down for an op that hasn't ended yet,
+// though it may be about to.
+func ended(t *testing.T, e *Engine, id string) Snapshot {
+	t.Helper()
+	var s Snapshot
+	testutil.WaitFor(t, 10*time.Second, func() bool {
+		var err error
+		if s, err = e.Get(id, false); err != nil {
+			t.Fatal(err)
+		}
+		return s.Done()
+	})
+	return s
+}
+
 var idPattern = regexp.MustCompile(`^op_[0-9A-HJKMNP-TV-Z]{26}$`)
 
 func TestIDs(t *testing.T) {
@@ -673,7 +689,8 @@ func TestTrySetUncancelable(t *testing.T) {
 		}
 		stop(snap.OpID)
 		close(ready)
-		return <-got, await(t, e, snap.OpID)
+		// The job reports before it ends, and stop may have shut e down.
+		return <-got, ended(t, e, snap.OpID)
 	}
 
 	// Asked to stop just before marking: not marked, and canceled.
