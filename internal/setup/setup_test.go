@@ -936,7 +936,7 @@ func TestRunLogsInAgainForMissingScopes(t *testing.T) {
 // TestRunKeepsTheLoginWhenANewOneFails is a login made again for its scopes
 // that doesn't finish: setup keeps the old one and goes on.
 func TestRunKeepsTheLoginWhenANewOneFails(t *testing.T) {
-	hint := "Add them with `gh auth refresh -h github.com -s workflow,read:project`."
+	hint := "Add the missing scopes with `gh auth refresh -h github.com -s workflow,read:project`."
 	for _, tt := range []struct {
 		name  string
 		reply string
@@ -1001,6 +1001,39 @@ func TestRunKeepsTheLoginWhenANewOneFails(t *testing.T) {
 				t.Errorf("setup stopped at %q", last)
 			}
 		})
+	}
+}
+
+// TestRunStopsWhenALoginMadeAgainIsCancelled is setup cancelled during a
+// login made again for its scopes: it stops instead of going on, and keeps
+// the old login.
+func TestRunStopsWhenALoginMadeAgainIsCancelled(t *testing.T) {
+	f := newFixture(t)
+	f.done(t)
+	f.touch(t, filepath.Join(f.dir, "logged-in"), "gho_old\n")
+	f.touch(t, filepath.Join(f.dir, "scopes"), "gist, read:org, repo")
+	f.opts.Interactive = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+	f.opts.GitHub = github.DeviceFlow{BaseURL: server.URL, Client: server.Client()}
+	ui := &fakeUI{}
+
+	if err := Run(ctx, f.opts, ui); err == nil {
+		t.Fatal("Run succeeded after it was cancelled")
+	}
+
+	if got := f.read(t, filepath.Join(f.dir, "logged-in")); got != "gho_old\n" {
+		t.Errorf("gh got token %q", got)
+	}
+	for _, line := range ui.shown {
+		if line == "==> Check mise's version" {
+			t.Errorf("setup went on after it was cancelled: %q", ui.shown)
+		}
 	}
 }
 

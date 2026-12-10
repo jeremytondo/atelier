@@ -333,6 +333,8 @@ func (s *setup) logIn(ctx context.Context) error {
 	}
 	granted, err := s.scopes(ctx)
 	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
 	case errors.Is(err, errNoScopes):
 		s.ui.Say("Couldn't read the token's scopes; kept the login.")
 		return nil
@@ -362,7 +364,7 @@ func (s *setup) logIn(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return err
 		}
-		s.ui.Say("The new login didn't finish, so the old one is kept: " + err.Error() + ". Add them with " + refresh(missing) + ".")
+		s.ui.Say("The new login didn't finish, so the old one is kept: " + err.Error() + ". Add the missing scopes with " + refresh(missing) + ".")
 	}
 	return nil
 }
@@ -378,6 +380,8 @@ func (s *setup) logInWithToken(ctx context.Context) error {
 	}
 	granted, err := s.scopes(ctx)
 	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
 	case errors.Is(err, errNoScopes):
 		s.ui.Say("Couldn't read the token's scopes.")
 	case err != nil:
