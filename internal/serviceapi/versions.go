@@ -63,7 +63,7 @@ var (
 	behindInterval = time.Hour
 	// firstReadWait is how long service.list waits, at most, for the first
 	// read, when the caller's deadline leaves time for it.
-	firstReadWait = 10 * time.Second
+	firstReadWait = 5 * time.Second
 )
 
 const (
@@ -238,22 +238,26 @@ func (cfg *Config) versionDefaults() {
 }
 
 // watch keeps the versions current until ctx is done: read at once, then
-// every versionsInterval or when kicked.
+// every versionsInterval or when kicked. The first read is done, for
+// service.list, before mise is first asked about behind, which reaches
+// the network.
 func (s *svc) watch(ctx context.Context) {
 	firstDone := func() { s.vs.firstReadOnce.Do(func() { close(s.vs.firstRead) }) }
 	defer firstDone()
-	s.refresh(ctx)
-	firstDone()
 	ticker := time.NewTicker(versionsInterval)
 	defer ticker.Stop()
 	for {
+		read := s.readVersions(ctx)
+		firstDone()
+		if read && s.platform == service.Linux && s.checkBehind(ctx) {
+			s.publishVersions()
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		case <-s.vs.kick:
 		}
-		s.refresh(ctx)
 	}
 }
 
@@ -262,17 +266,6 @@ func (s *svc) refreshVersions() {
 	select {
 	case s.vs.kick <- struct{}{}:
 	default:
-	}
-}
-
-// refresh reads the versions and publishes them, then checks behind for
-// the mise tools that are due, publishing again if that changed anything.
-func (s *svc) refresh(ctx context.Context) {
-	if !s.readVersions(ctx) {
-		return
-	}
-	if s.platform == service.Linux && s.checkBehind(ctx) {
-		s.publishVersions()
 	}
 }
 
@@ -300,6 +293,11 @@ func (s *svc) readVersions(ctx context.Context) bool {
 // firstReadWait and half the time ctx leaves, so what's left still reads
 // the services' states.
 func (s *svc) awaitFirstRead(ctx context.Context) {
+	select {
+	case <-s.vs.firstRead:
+		return
+	default:
+	}
 	wait := firstReadWait
 	if deadline, ok := ctx.Deadline(); ok {
 		wait = min(wait, time.Until(deadline)/2)
@@ -531,6 +529,11 @@ func (s *svc) outdated(ctx context.Context, path, tool string) (mise.Outdated, b
 func (s *svc) current() map[Name]ServiceVersions {
 	s.vs.mu.Lock()
 	defer s.vs.mu.Unlock()
+	return s.currentLocked()
+}
+
+// currentLocked is current, with s.vs.mu held.
+func (s *svc) currentLocked() map[Name]ServiceVersions {
 	out := make(map[Name]ServiceVersions, len(s.services))
 	for _, m := range s.services {
 		sv, ok := s.vs.local[m.name]
@@ -559,16 +562,18 @@ func (s *svc) ordered(versions map[Name]ServiceVersions) []ServiceVersions {
 }
 
 // publishVersions publishes service.versions when the versions differ from
-// those last published, when behind was checked aside.
+// those last published, when behind was checked aside. It holds s.vs.mu
+// throughout, so versions read later are never published before ones read
+// earlier; publishing never blocks.
 func (s *svc) publishVersions() {
-	now := s.ordered(s.current())
 	s.vs.mu.Lock()
-	same := sameVersions(now, s.vs.published)
-	if !same {
-		s.vs.published = now
+	defer s.vs.mu.Unlock()
+	now := s.ordered(s.currentLocked())
+	if sameVersions(now, s.vs.published) {
+		return
 	}
-	s.vs.mu.Unlock()
-	if !same && s.publish != nil {
+	s.vs.published = now
+	if s.publish != nil {
 		_ = s.publish(TopicVersions, VersionsEvent{Services: now})
 	}
 }
@@ -588,9 +593,9 @@ func sameVersions(a, b []ServiceVersions) bool {
 // release matches a release's version, such as v0.5.0 or 0.5.0-rc.1.
 var release = regexp.MustCompile(`^v?\d+\.\d+\.\d+(?:[-+].*)?$`)
 
-// coreVersion is a core release's version without its tag's prefix, so
+// CoreVersion is a core release's version without its tag's prefix, so
 // core/v0.5.0, v0.5.0 and 0.5.0 are the same.
-func coreVersion(v string) string {
+func CoreVersion(v string) string {
 	if i := strings.LastIndexByte(v, '/'); i >= 0 {
 		v = v[i+1:]
 	}
@@ -601,7 +606,7 @@ func coreVersion(v string) string {
 // v0.5.0, is stable; a build the release workflow didn't stamp, devel-…,
 // as Atelier.app's dev build bundles, is dev.
 func coreChannel(v string) string {
-	v = coreVersion(v)
+	v = CoreVersion(v)
 	switch {
 	case strings.HasPrefix(v, "devel"):
 		return ChannelDev
@@ -614,7 +619,7 @@ func coreChannel(v string) string {
 // coreDiffers compares two core releases; a devel build, or an unknown
 // version, can't be compared.
 func coreDiffers(running, installed string) *bool {
-	running, installed = coreVersion(running), coreVersion(installed)
+	running, installed = CoreVersion(running), CoreVersion(installed)
 	if !release.MatchString(running) || !release.MatchString(installed) {
 		return nil
 	}

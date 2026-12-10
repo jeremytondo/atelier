@@ -736,3 +736,52 @@ func TestBehindFollowsMiseTools(t *testing.T) {
 		t.Errorf("mise ran %d more times when Rex changed, want once", got-n)
 	}
 }
+
+// TestListDoesNotWaitForMise answers service.list once the first read is
+// done, while mise, which reaches the network, is still being asked about
+// behind; behind arrives later, as a service.versions event.
+func TestListDoesNotWaitForMise(t *testing.T) {
+	home := t.TempDir()
+	linuxHome(t, home, "0.5.0", "1.0.2.3099+3f2a1c9")
+	gate := filepath.Join(home, "mise-gate")
+	writeFile(t, filepath.Join(home, ".local", "bin", "mise"), `#!/bin/sh
+while [ ! -e '`+gate+`' ]; do sleep 0.02; done
+for a; do last=$a; done
+case "$last" in
+http:rex) echo '{"http:rex":{"name":"http:rex","requested":"latest","current":"1.0.2.3099+3f2a1c9","latest":"1.0.2.3120+9b0e4d2"}}' ;;
+*) echo '{}' ;;
+esac
+`, true)
+	e := startHome(t, service.Linux, home, serviceapi.VersionProbes{Rex: running("1.0.2-snapshot.3099")})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := e.c.Subscribe(ctx, []string{serviceapi.TopicVersions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+
+	start := time.Now()
+	rex := versionsOf(t, e)[serviceapi.Rex].Versions
+	if took := time.Since(start); took > 2*time.Second || rex.Running != "1.0.2-snapshot.3099" || rex.Behind != nil {
+		t.Errorf("service.list after %s: rex = %+v, want its versions at once, behind unknown yet", took, rex)
+	}
+
+	writeFile(t, gate, "", false)
+	for {
+		ev, err := stream.Next(ctx)
+		if err != nil {
+			t.Fatalf("waiting for behind: %v", err)
+		}
+		var data serviceapi.VersionsEvent
+		if err := json.Unmarshal(ev.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		if v := data.Services[1].Versions; v.Behind != nil {
+			if !*v.Behind || v.Latest != "1.0.2.3120+9b0e4d2" {
+				t.Errorf("rex = %+v, want behind", v)
+			}
+			break
+		}
+	}
+}

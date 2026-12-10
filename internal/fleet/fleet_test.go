@@ -833,3 +833,36 @@ func TestCallReachesProvider(t *testing.T) {
 		t.Errorf("fleet.call mac.notify = %s, %v", a.raw, a.err)
 	}
 }
+
+// TestStalledLocal answers fleet.status with the peers, and what of this
+// machine could be read, when one of this server's own probes stalls.
+func TestStalledLocal(t *testing.T) {
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	h := newHarnessWith(t, fleet.Timings{
+		Interval: 20 * time.Millisecond, Heartbeat: 50 * time.Millisecond, CallTimeout: 2 * time.Second,
+		MinBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond, LocalTimeout: 300 * time.Millisecond,
+	}, peerOf("ws1", ws1))
+	h.mac.AddCapability("systemd", func(context.Context) bool { return true })
+	rpc.Register(h.mac.Registry(), rpc.Spec{Name: "service.list", Summary: "Stalls.", Safety: rpc.ReadOnly, Capability: "systemd"},
+		func(ctx context.Context, _ struct{}) (struct{}, error) {
+			<-ctx.Done()
+			return struct{}{}, ctx.Err()
+		})
+	h.waitPeer("ws1", online)
+
+	start := time.Now()
+	raw, err := h.call("fleet.status", struct{}{})
+	if took := time.Since(start); err != nil || took > 2*time.Second {
+		t.Fatalf("fleet.status = %v after %s", err, took)
+	}
+	var st fleet.Status
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Peers) != 1 || st.Peers[0].Host != "ws1" {
+		t.Errorf("peers = %+v, want ws1", st.Peers)
+	}
+	if st.Local == nil || st.Local.Host != "mac" || st.Local.HostStatus == nil || st.Local.Services != nil {
+		t.Errorf("local = %+v, want this machine without its services", st.Local)
+	}
+}

@@ -56,8 +56,9 @@ func newFleetStatusCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status [PEER] [--json]",
 		Short: "Show the fleet's cached snapshots, this machine's and every peer's, or one peer's",
-		Long: `Calls fleet.status, which the server answers from memory. Without PEER it
-shows this machine too, first. A second table shows each machine's versions:
+		Long: `Calls fleet.status, which the server answers from memory for peers. Without
+PEER it shows this machine too, first, which the server reads from itself
+on the call. A second table shows each machine's versions:
 the Atelier core, its Atelier OS image, Rex and T3, each with the channel it
 follows, and what its services need (restart, repair or update), as each
 machine's own service.list says. A version or channel that differs from the
@@ -206,7 +207,12 @@ func drift(machines []fleet.Snapshot) map[string]map[string]bool {
 				continue
 			}
 			p := partsOf(s)[name]
-			if p.running != "" {
+			switch {
+			case p.running == "":
+			case name == "core":
+				// core/v0.5.0, v0.5.0 and 0.5.0 are one release.
+				versions[s.Host] = serviceapi.CoreVersion(p.running)
+			default:
 				versions[s.Host] = strings.TrimPrefix(p.running, "v")
 			}
 			if p.channel != "" {

@@ -126,6 +126,14 @@ func TestDrift(t *testing.T) {
 	if len(got) != len(want) || !got["air"]["rex"] || !got["mini"]["rex"] || len(got["air"]) != 1 || len(got["mini"]) != 1 {
 		t.Errorf("drift = %v, want %v", got, want)
 	}
+	// A core's tag, version and mise version are one release.
+	if got := drift([]fleet.Snapshot{
+		machine("ws1", fleet.Online, "core/v0.5.0", "1.0.2", "stable"),
+		machine("ws2", fleet.Online, "v0.5.0", "1.0.2", "stable"),
+		machine("vm4", fleet.Online, "0.5.0", "1.0.2", "stable"),
+	}); len(got) != 0 {
+		t.Errorf("drift between core/v0.5.0, v0.5.0 and 0.5.0 = %v, want none", got)
+	}
 	// Rex stopped on one machine: its installed version, in mise's form,
 	// isn't compared with the others' running ones.
 	stopped := machine("ws2", fleet.Online, "v0.5.0", "", "snapshot")

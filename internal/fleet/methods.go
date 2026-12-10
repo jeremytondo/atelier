@@ -35,7 +35,7 @@ type StatusParams struct {
 // Status is fleet.status's result.
 type Status struct {
 	Peers []Snapshot `json:"peers" doc:"The peers' cached snapshots, sorted by host."`
-	Local *Snapshot  `json:"local,omitempty" doc:"This machine's own snapshot, as this server reads it from itself: endpoint local, with its host.status and service versions. Only when no host is asked for, and once it's been read."`
+	Local *Snapshot  `json:"local,omitempty" doc:"This machine's own snapshot, as this server reads it from itself: endpoint local, with its host.status and service versions. Read from this server on each call, when no host is asked for, within 4 seconds: what isn't read by then is left out, and local is absent if its server.status fails."`
 }
 
 // CallParams is fleet.call's params.
@@ -85,7 +85,7 @@ func (f *manager) register(r *rpc.Registry) {
 		Notes: []string{
 			eventsNote,
 			"services is each managed service's versions and t3's verdict, as the peer's service.list reports them: read when the peer comes online, and replaced by each service.versions event it sends. Nothing is worked out here: needs_restart, behind, channel and the verdict are the peer's own. A peer that reports none, as an older one, has no services.",
-			"local is this machine, read from this server's own server.status, host.status and service.list on each call, with endpoint local. It's left out when a host is asked for, or this server's server.status fails; no event carries it.",
+			fmt.Sprintf("local is this machine, read from this server's own server.status, host.status and service.list on each call, with endpoint local, within %.0f seconds: a part that isn't read by then is left out, and the peers are returned all the same. It's left out when a host is asked for, or this server's server.status fails; no event carries it.", localTimeout.Seconds()),
 			fmt.Sprintf("Each peer is checked every %.0f seconds: its capabilities, api_revision and build metadata are refreshed then, and a change is published as fleet.peer.updated. Its op.event events are followed, but not its op.log lines.", heartbeat.Seconds()),
 			"Compare instance_id to tell when a peer restarted, and api_revision and capabilities to adapt to older or newer peers.",
 			"A peer that's unreachable keeps the last snapshot it had, with last_error saying why it can't be reached now.",

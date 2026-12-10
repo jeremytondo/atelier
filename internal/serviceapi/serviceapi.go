@@ -315,7 +315,7 @@ func (s *svc) register(reg *rpc.Registry) {
 			"needs_restart compares them: core versions without their v; Rex's by release, then by build number when both give one, so mise's 1.0.2.3099+<commit> matches the server's 1.0.2-snapshot.3099; t3's as strings. It's absent when either is unknown, or they can't be compared, such as a devel core, or a Rex preview against its install.",
 			"behind comes from mise outdated (with MISE_USE_VERSIONS_HOST=0) for github:jeremytondo/atelier and http:rex on Linux, each checked when first read, when its installed version changes and hourly, never on a call; a failed check is tried again on the next read, keeping the last answer meanwhile. checked_at says when it was last answered. It's absent when unknown: always on macOS, where Homebrew and Rex.app's own updater would each need their own check, and for t3, which updates itself.",
 			"channel comes from the version: a core vX.Y.Z is stable and a devel build dev; Rex's -preview.N and -snapshot.N suffixes, or none for stable; T3's -nightly suffix. unknown when there's no version to read it from.",
-			"Versions are read in the background when the server starts, every 5 minutes, and after a restart or repair, never by service.list itself: it answers with the last read, waiting up to 10 seconds for the first one just after the server starts (channel is unknown if that isn't done). When they change, the server publishes them as a service.versions event, {services: [{name, versions, verdict?}]}.",
+			"Versions are read in the background when the server starts, every 5 minutes, and after a restart or repair, never by service.list itself: it answers with the last read, waiting up to 5 seconds (less when the caller's deadline is near) for the first one just after the server starts, which is done before mise is asked about behind (channel is unknown if that read isn't done). When they change, the server publishes them as a service.versions event, {services: [{name, versions, verdict?}]}.",
 		},
 		Examples: []rpc.Example{
 			{Title: "On Linux", Params: struct{}{}, Result: List{Services: []Service{
@@ -564,8 +564,11 @@ func (s *svc) repairT3(ctx context.Context, o *op.Op) (any, error) {
 	res.Verdict = Verdict{Status: after.Verdict, Version: after.Version, Detail: after.Line}
 	o.Logf("%s", after.Line)
 	// Read the versions again before ending, so service.list, and the
-	// service.versions event, show the repair as soon as the op does.
-	s.readVersions(rctx)
+	// service.versions event, show the repair as soon as the op does; if
+	// there's no time left for that, the watcher reads them soon.
+	if !s.readVersions(rctx) {
+		s.refreshVersions()
+	}
 	if after.Verdict != t3.ServiceInstalled {
 		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s ran, but T3 still says %q", res.Command, after.Line)
 	}

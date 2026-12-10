@@ -77,6 +77,10 @@ var (
 	// heartbeat. It doesn't bound fleet.call, which the caller's context
 	// does.
 	callTimeout = 10 * time.Second
+	// localTimeout bounds reading this machine's own snapshot for
+	// fleet.status, well under a CLI's default 10s, so a stalled local
+	// probe leaves local partial, never the call failed.
+	localTimeout = 4 * time.Second
 	// minBackoff and maxBackoff bound the wait before reconnecting to a
 	// peer, which doubles after each failure, with jitter.
 	minBackoff = time.Second
@@ -706,7 +710,7 @@ func (f *manager) localSnapshot(ctx context.Context) *Snapshot {
 	if f.callLocal == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	ctx, cancel := context.WithTimeout(ctx, localTimeout)
 	defer cancel()
 	call := func(ctx context.Context, method string, v any) error {
 		raw, err := f.callLocal(ctx, method)
@@ -724,15 +728,23 @@ func (f *manager) localSnapshot(ctx context.Context) *Snapshot {
 	s.InstanceID, s.HostID, s.APIRevision = st.InstanceID, st.HostID, st.APIRevision
 	s.AtelierVersion, s.Commit, s.Dirty = st.AtelierVersion, st.Commit, dirtyOf(st)
 	s.Capabilities = slices.Clone(st.Capabilities)
-	var hs host.Status
-	if call(ctx, "host.status", &hs) == nil {
-		s.HostStatus = &hs
-	}
-	s.Host = localName(s.HostStatus)
-	s.Services, _ = servicesOf(ctx, st, func(ctx context.Context) (serviceapi.List, error) {
-		var l serviceapi.List
-		return l, call(ctx, "service.list", &l)
+	// host.status and service.list may each take a while; neither waits
+	// for the other.
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		var hs host.Status
+		if call(ctx, "host.status", &hs) == nil {
+			s.HostStatus = &hs
+		}
 	})
+	wg.Go(func() {
+		s.Services, _ = servicesOf(ctx, st, func(ctx context.Context) (serviceapi.List, error) {
+			var l serviceapi.List
+			return l, call(ctx, "service.list", &l)
+		})
+	})
+	wg.Wait()
+	s.Host = localName(s.HostStatus)
 	return s
 }
 

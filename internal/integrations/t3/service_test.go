@@ -109,7 +109,8 @@ func TestRepairBinary(t *testing.T) {
 	}
 	// Anything else it names never does: without the launcher, nothing
 	// runs at all.
-	for _, next := range []string{elsewhere, deep, notExec, filepath.Join(versions, "0.1.14", "..", "..", "..", "..", "evil", "t3"), "t3", "relative/runtime/versions/0.1.14/t3"} {
+	missing := filepath.Join(versions, "0.1.99", "t3")
+	for _, next := range []string{elsewhere, deep, notExec, missing, filepath.Join(versions, "0.1.14", "..", "..", "..", "..", "evil", "t3"), "t3", "relative/runtime/versions/0.1.14/t3"} {
 		path, ignored, err := t3.RepairBinary(t3Home, home, next)
 		if path != "" || ignored == "" || !errors.Is(err, t3.ErrNotInstalled) {
 			t.Errorf("RepairBinary(%s) without a launcher = %q %q %v, want nothing to run", next, path, ignored, err)
@@ -122,6 +123,10 @@ func TestRepairBinary(t *testing.T) {
 		if path != launcher || err != nil || (next != "") != (ignored != "") {
 			t.Errorf("RepairBinary(%q) = %q %q %v, want the launcher", next, path, ignored, err)
 		}
+	}
+	// Without runtime/versions, even the build's path isn't run.
+	if path, ignored, err := t3.RepairBinary(filepath.Join(home, "nowhere"), home, build); path != launcher || ignored == "" || err != nil {
+		t.Errorf("RepairBinary without runtime/versions = %q %q %v, want the launcher", path, ignored, err)
 	}
 }
 

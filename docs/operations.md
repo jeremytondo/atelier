@@ -152,7 +152,7 @@ Requires the `systemd` capability on Linux or `launchd` on macOS. System binarie
 ```sh
 atelier service list
 atelier service restart rex          # waits for the op, up to 2m
-atelier service repair t3            # repairs T3's service, as T3 says to; waits up to 2m
+atelier service repair t3            # repairs T3's service, as T3 says to; waits up to 3m
 atelier service logs t3 -n 50 -f     # cancels the op when interrupted
 ```
 
@@ -170,7 +170,7 @@ atelier service logs t3 -n 50 -f     # cancels the op when interrupted
 
 What can't be read is left out, so a missing `needs_restart` or `behind` means unknown, never false: Macs report `behind` as unknown, as Homebrew and `Rex.app`'s updater would each need their own check, and so does T3, which updates itself. For `t3`, `verdict` is T3's own, from `t3 service status`: `installed`, `not_installed`, `needs_repair` (its systemd unit or LaunchAgent still launches an older build than the one T3 runs now, as after T3 updated itself) or `unknown`.
 
-The server reads the versions in the background when it starts, every 5 minutes and after a restart, and publishes them as a `service.versions` event when they change, so the fleet keeps every machine's without polling. `service.list` never reads them itself: it answers with the last read, waiting up to 10 seconds for the first one just after the server starts. A repair reads them again before it ends, so its result and the next `service.list` agree; a restart's result still shows the versions from before it, until the read that follows. `atelier doctor` reports a T3 service that needs repair too.
+The server reads the versions in the background when it starts, every 5 minutes and after a restart, and publishes them as a `service.versions` event when they change, so the fleet keeps every machine's without polling. `service.list` never reads them itself: it answers with the last read, waiting up to 5 seconds (less when the caller's deadline is near) for the first one just after the server starts; that read finishes before mise is first asked about `behind`, which can take a while, so `behind` arrives later, in a `service.versions` event. A repair reads them again before it ends, so its result and the next `service.list` agree; a restart's result still shows the versions from before it, until the read that follows. `atelier doctor` reports a T3 service that needs repair too.
 
 #### Repairing T3's service
 
