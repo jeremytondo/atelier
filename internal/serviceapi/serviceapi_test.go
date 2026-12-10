@@ -395,7 +395,10 @@ func TestRestartSelf(t *testing.T) {
 				e.ts.Stop(t)
 				var snap op.Snapshot
 				testutil.WaitFor(t, 5*time.Second, func() bool {
-					snap, _ = e.ts.Ops().Get(id, false)
+					var err error
+					if snap, err = e.ts.Ops().Get(id, false); err != nil {
+						t.Fatal(err)
+					}
 					return snap.Done()
 				})
 				if snap.State != op.Succeeded {
