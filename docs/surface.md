@@ -25,7 +25,7 @@ API revision: `2` (min supported: `1`) · Namespaces: `13` · Methods: `39`
 
 ## CLI command tree
 
-Persistent root flags (accepted before or after the subcommand): `-H/--host`, `--json`, `--timeout` (default `10s`). Local-only commands, which refuse `-H` with `bad_request` and ignore `$ATELIER_HOST`: `setup`, `os`, `version`, `server`, `doctor`, `skill`.
+Persistent root flags (accepted before or after the subcommand): `-H/--host`, `--json`, `--timeout` (default `10s`). Local-only commands, which refuse a `-H`, or else `$ATELIER_HOST`, other than `local` with `bad_request` (so `-H local` overrides `$ATELIER_HOST`): `setup`, `os`, `version`, `server`, `doctor`, `skill`.
 
 ```text
 atelier                                                                       The Atelier core

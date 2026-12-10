@@ -23,7 +23,7 @@ Every command talks to one server, chosen by `-H`/`--host`, which works before o
 
 `$ATELIER_HOST` sets the target when `-H` isn't given.
 
-`setup`, `os`, `version`, `server`, `doctor` and `skill` work on this machine only: they ignore `$ATELIER_HOST` and refuse `-H` with `bad_request` (2). For another machine's OS or versions, use `atelier -H ws1 api call os.*` or `atelier -H ws1 status`.
+`setup`, `os`, `version`, `server`, `doctor` and `skill` work on this machine only: they fail with `bad_request` (2) when `-H`, or else `$ATELIER_HOST`, names another machine. With `$ATELIER_HOST` set to one, run them here with `-H local` or unset it. For another machine's OS or versions, use `atelier -H ws1 api call os.*` or `atelier -H ws1 status`.
 
 ## Orient first
 

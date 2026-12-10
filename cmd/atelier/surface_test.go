@@ -44,8 +44,8 @@ var namespaceCLI = map[string]string{
 }
 
 // localOnly lists the top-level commands that work on this machine only.
-// They and their subcommands refuse -H/--host and ignore $ATELIER_HOST
-// (TestLocalOnlyRefusesHost). Checked against newRootCmd in
+// They and their subcommands refuse a -H/--host, or else $ATELIER_HOST,
+// that isn't local (TestLocalOnlyRefusesHost, TestLocalOnlyRefusesAtelierHost). Checked against newRootCmd in
 // TestSurfaceInvariants and rendered into docs/surface.md so the doc can't
 // drift from the command tree.
 var localOnly = []string{"setup", "os", "version", "server", "doctor", "skill"}
@@ -257,7 +257,7 @@ func renderSurface(t *testing.T) string {
 	b.WriteString("\n## CLI command tree\n\n")
 	b.WriteString("Persistent root flags (accepted before or after the subcommand): ")
 	b.WriteString(formatPersistentFlags(root))
-	fmt.Fprintf(&b, ". Local-only commands, which refuse `-H` with `bad_request` and ignore `$ATELIER_HOST`: %s.\n\n",
+	fmt.Fprintf(&b, ". Local-only commands, which refuse a `-H`, or else `$ATELIER_HOST`, other than `local` with `bad_request` (so `-H local` overrides `$ATELIER_HOST`): %s.\n\n",
 		formatCodeList(localOnly))
 	b.WriteString("```text\n")
 	b.WriteString(renderCLITree(root))

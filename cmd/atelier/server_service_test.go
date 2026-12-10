@@ -131,7 +131,7 @@ func TestServerServiceCommandErrors(t *testing.T) {
 		exit int
 	}{
 		"-H":                  {[]string{"-H", "ws1", "server", "status"}, 2},
-		"-H after":            {[]string{"server", "install", "-H", "local"}, 2},
+		"-H after":            {[]string{"server", "install", "-H", "ws1"}, 2},
 		"-H run":              {[]string{"server", "run", "-H", "ws1"}, 2},
 		"unknown subcommand":  {[]string{"server", "nope"}, 2},
 		"extra argument":      {[]string{"server", "status", "nope"}, 2},
