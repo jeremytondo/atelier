@@ -145,6 +145,11 @@ struct ServerCheck: Equatable, Codable {
     let process = Process()
     process.executableURL = URL(filePath: program)
     process.arguments = arguments
+    // Doctor checks this Mac's own server: an ATELIER_HOST the shell exports
+    // would make atelier's local-only commands, such as server status, refuse.
+    var environment = ProcessInfo.processInfo.environment
+    environment["ATELIER_HOST"] = nil
+    process.environment = environment
     let output = Pipe()
     let errors = Pipe()
     process.standardOutput = output

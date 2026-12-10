@@ -164,6 +164,7 @@ func TestLocalOnlyRefusesAtelierHost(t *testing.T) {
 				"no -H":       path,
 				"empty after": append(slices.Clone(path), "-H", ""),
 				"empty long":  append([]string{"--host="}, path...),
+				"whitespace":  append(slices.Clone(path), "-H", " "),
 				"json":        append(slices.Clone(path), "--json"),
 				"json empty":  append([]string{"--json", "-H", ""}, path...),
 			} {

@@ -40,10 +40,10 @@ func (g *globalFlags) register(root *cobra.Command) {
 	flags.BoolVar(&g.json, "json", false, "print JSON, and errors as a JSON object on standard error")
 }
 
-// target is the server -H/--host names, or, when it's left out or empty,
-// $ATELIER_HOST.
+// target is the server -H/--host names, or, when it's left out, empty or
+// whitespace, $ATELIER_HOST.
 func (g *globalFlags) target() string {
-	if g.host != "" {
+	if strings.TrimSpace(g.host) != "" {
 		return g.host
 	}
 	return os.Getenv(client.HostEnv)
@@ -65,14 +65,14 @@ func (g *globalFlags) connect(ctx context.Context) (*client.Client, error) {
 // refuseHost is the PersistentPreRunE of each command that works on this
 // machine only, so it and its subcommands fail with bad_request, rather
 // than quietly acting on this machine, when their target, from -H/--host
-// or else $ATELIER_HOST, isn't local (client.IsLocal). An empty -H "" means
-// no -H, as it does for every other command, and -H local overrides an
-// $ATELIER_HOST that names another machine.
+// or else $ATELIER_HOST, isn't local (client.IsLocal). An empty or
+// whitespace -H means no -H, as it does for every other command, and
+// -H local overrides an $ATELIER_HOST that names another machine.
 func (g *globalFlags) refuseHost(cmd *cobra.Command, _ []string) error {
 	switch {
 	case client.IsLocal(g.target()):
 		return nil
-	case g.host != "":
+	case strings.TrimSpace(g.host) != "":
 		return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only; drop -H/--host or pass -H local", cmd.CommandPath()))
 	default:
 		return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only, but $%s is %q; pass -H local to run it here, or unset %s", cmd.CommandPath(), client.HostEnv, os.Getenv(client.HostEnv), client.HostEnv))

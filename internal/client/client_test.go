@@ -107,8 +107,6 @@ func TestResolve(t *testing.T) {
 	}
 }
 
-// TestNewIgnoresProxy reaches a tailnet peer directly, never through
-// $HTTP_PROXY, which would see its plain-HTTP calls.
 func TestIsLocal(t *testing.T) {
 	for host, want := range map[string]bool{
 		"":                          true,
@@ -127,6 +125,8 @@ func TestIsLocal(t *testing.T) {
 	}
 }
 
+// TestNewIgnoresProxy reaches a tailnet peer directly, never through
+// $HTTP_PROXY, which would see its plain-HTTP calls.
 func TestNewIgnoresProxy(t *testing.T) {
 	c := New(Target{Endpoint: "http://ws1.example.ts.net:8443", base: "http://ws1.example.ts.net:8443"})
 	if proxy := c.http.Transport.(*http.Transport).Proxy; proxy != nil {
