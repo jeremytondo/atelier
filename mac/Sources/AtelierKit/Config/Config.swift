@@ -83,6 +83,9 @@ actor ConfigStore {
   /// While a configuration is being put into effect; a second reload then
   /// would interleave with it.
   private var isApplying = false
+  /// Counts the changes announced, so a reader of `changes()` can tell
+  /// whether what it read came before or after the latest one.
+  private(set) var revision = 0
   private var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
 
   init(mac: any Mac, file: URL?) {
@@ -212,7 +215,13 @@ actor ConfigStore {
     announce()
   }
 
+  /// The configuration in effect and the revision it belongs to, read together.
+  func currentRevision() -> (configuration: Configuration, revision: Int) {
+    (current, revision)
+  }
+
   private func announce() {
+    revision += 1
     for listener in listeners.values { listener.yield() }
   }
 }

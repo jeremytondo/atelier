@@ -379,6 +379,23 @@ import Testing
     #expect(!mac.isListening)
   }
 
+  @Test func aChangeAnnouncedBeforeTheMenuOpenedDoesNotCloseIt() async throws {
+    let mac = mac()
+    let atelier = try await start(mac)
+    _ = try await atelier.leader.open()
+    // The startup configuration's announcement, handled only now, as it can
+    // be when the Mac is busy: the menu opened with that configuration.
+    await atelier.leader.session.closeForReload()
+    #expect(await atelier.leader.state() != nil)
+    #expect(mac.isListening)
+    #expect(mac.type("w") == false)
+    _ = await state(atelier) { $0?.title == "Windows" }
+    // A change after the menu opened still closes it.
+    _ = try await atelier.config.reload()
+    #expect(await eventually { await atelier.leader.state() == nil })
+    #expect(!mac.isListening)
+  }
+
   @Test func aWordRevealsTheMenuBeforeItsDelay() async throws {
     let mac = mac()
     let atelier = try await start(mac, config: "[leader]\ndelay = 5\n")
