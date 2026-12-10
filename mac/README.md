@@ -28,7 +28,7 @@ The development app appears in the menu bar. It needs the Accessibility permissi
 
 `atelier-mac --help` lists what the command can ask the running app, one subcommand per request, such as `atelier-mac desktops new` or `atelier-mac windows move by -1`. The two talk over `atelier.sock` in `~/Library/Application Support/Atelier/`, where the app also keeps the window lists between runs. Changing Desktops needs macOS 27.
 
-`atelier-mac doctor` checks the installation and changes nothing; it works with no app running and exits with 1 when something is wrong. It also asks the installed app's own `atelier` whether the server answers, is the build the app carries, and is on the tailnet. `atelier-mac quit` and `atelier-mac restart` end and restart the app once any command in progress is done. `atelier-mac doctor --help` and the others say the rest.
+`atelier-mac doctor` checks the installation and changes nothing; it works with no app running and exits with 1 when something is wrong. It also asks the installed app's own `atelier` whether the server answers, is the build the app carries, and is on the tailnet. `atelier-mac quit` and `atelier-mac restart` end and restart the app once any command in progress is done. An update installed under the running app, as mise's is, needs no restart: the app restarts as it by itself once nothing is running (see [operations](../docs/operations.md#on-a-mac-with-atelierapp)). `atelier-mac doctor --help` and the others say the rest.
 
 ### How the code is laid out
 
