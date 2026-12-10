@@ -27,7 +27,7 @@ Setup writes the role as the top-level `env = ["<role>"]` of `~/.config/mise/mis
 ### What setup does
 
 1. On a Mac, it installs Apple's Command Line Tools, for git. macOS asks first, in a dialog on the Mac's screen, and setup waits until the install finishes. If the dialog is closed, `xcode-select --install` opens it again.
-2. It logs in to GitHub with a device code, or with the token `--token-stdin` reads. gh keeps the login, in the Keychain on a Mac, and git uses it over HTTPS.
+2. It logs in to GitHub with a device code, or with the token `--token-stdin` reads. gh keeps the login, in the Keychain on a Mac, and git uses it over HTTPS. A login that's missing some of [the scopes setup asks for](#github-scopes), such as one made before setup asked for `workflow`, is made again; without someone at a terminal or a token on standard input, setup says how to add them and keeps the login.
 3. It checks that mise is new enough for the role's module: 2026.12.4 on a desktop, 2026.10.21 on a workstation. An older one updates itself with `mise self-update`, since the bootstrap installed it in the home directory; if that fails, setup stops and says so.
 4. It writes the role.
 5. On Linux, it adds the GitHub account's SSH keys when `~/.ssh/authorized_keys` has none, joins the tailnet on bare metal (`tailscale up --qr --operator=<user>`), makes the owner Tailscale's operator once the machine is on the tailnet, turns on linger, so the user's services run without a login session, and sets zsh as the login shell. A Mac is where SSH sessions start, not where they arrive; its Tailscale app joins the tailnet and lets its user change Serve, with no operator; and its LaunchAgent and zsh need nothing.
@@ -41,6 +41,12 @@ Every step is skipped when its result is already there, so a run that failed or 
 Setup changes Serve as root on Linux, since some versions of `tailscaled` let only root point Serve at a socket, and as the user on a Mac. It never takes a port that points somewhere else: it stops and says how to free it. Off the tailnet, as a VM may be, it leaves Tailscale for a later run.
 
 **Why `:8443` has to be free.** A Tailscale Serve rule on `:8443`, which earlier versions set up, takes the port ahead of the server's listener; see [Why not Tailscale Serve](architecture.md#transport--trust).
+
+### GitHub scopes
+
+Setup asks GitHub for `repo read:org gist workflow read:project`: what `gh auth login` asks for, plus `workflow`, so git can push changes under `.github/workflows/`, and `read:project`, for `gh project`. Agents run in bypass-permissions mode on a workstation, so its token is effectively theirs too. Setup leaves out admin and destructive scopes on purpose: `delete_repo`, `admin:org`, `admin:repo_hook`, and `write:packages`, which could replace the published Atelier OS image every machine updates from. Add one by hand when it's needed, with `gh auth refresh -h github.com -s <scope>`.
+
+Each run checks the login's scopes, from the `X-OAuth-Scopes` header of `gh api --include user`, and logs in again, with a device code or the `--token-stdin` token, when any are missing. A broader scope counts, such as `admin:org` for `read:org`. When the scopes can't be checked, because GitHub can't be reached or the token is a fine-grained one with no scopes, setup keeps the login. A token handed over with `--token-stdin` brings the scopes of the machine it came from; setup says which it lacks.
 
 ## Installing the service
 

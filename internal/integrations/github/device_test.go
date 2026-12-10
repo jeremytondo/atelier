@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 )
 
@@ -78,5 +79,48 @@ func TestCodeURI(t *testing.T) {
 	code.VerificationURIComplete = "https://github.com/login/device?user_code=ABCD"
 	if got := code.URI(); got != code.VerificationURIComplete {
 		t.Errorf("URI() = %q", got)
+	}
+}
+
+func TestRequestAsksForScopes(t *testing.T) {
+	var scope string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		scope = r.Form.Get("scope")
+		fmt.Fprint(w, `{"device_code":"dev","user_code":"ABCD-1234"}`)
+	}))
+	defer server.Close()
+	if _, err := (DeviceFlow{BaseURL: server.URL, Client: server.Client()}).Request(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if want := "repo read:org gist workflow read:project"; scope != want {
+		t.Errorf("scope = %q, want %q", scope, want)
+	}
+}
+
+func TestMissing(t *testing.T) {
+	for name, tt := range map[string]struct {
+		granted, want []string
+	}{
+		"gh auth login's":  {[]string{"gist", "read:org", "repo"}, []string{"workflow", "read:project"}},
+		"all of them":      {[]string{"gist", "read:org", "read:project", "repo", "workflow"}, nil},
+		"broader ones":     {[]string{"admin:org", "gist", "project", "repo", "workflow"}, nil},
+		"none":             {nil, Scopes},
+		"a narrower scope": {[]string{"public_repo", "gist", "read:org", "workflow", "read:project"}, []string{"repo"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := Missing(tt.granted); !slices.Equal(got, tt.want) {
+				t.Errorf("Missing(%q) = %q, want %q", tt.granted, got, tt.want)
+			}
+		})
+	}
+}
+
+// The scopes leave out what an agent on a workstation shouldn't hold.
+func TestScopesLeaveOutAdmin(t *testing.T) {
+	for _, scope := range []string{"delete_repo", "admin:org", "admin:repo_hook", "write:packages", "delete:packages"} {
+		if slices.Contains(Scopes, scope) {
+			t.Errorf("Scopes has %q", scope)
+		}
 	}
 }

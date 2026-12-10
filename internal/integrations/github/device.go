@@ -10,16 +10,44 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
 
-// gh's own OAuth app, and the scopes `gh auth login` asks for, so the token is
-// one gh could have made itself.
-const (
-	ClientID = "178c6fc778ccc68e1d6a"
-	Scopes   = "repo read:org gist"
-)
+// ClientID is gh's own OAuth app, so the token is one gh could have made
+// itself.
+const ClientID = "178c6fc778ccc68e1d6a"
+
+// Scopes are the scopes setup asks for: the ones `gh auth login` asks for,
+// plus workflow, so git can push changes to .github/workflows, and
+// read:project, for gh's project commands. Agents run with this token on a
+// workstation, so it leaves out admin and destructive scopes such as
+// delete_repo, admin:org and admin:repo_hook, and write:packages, which could
+// replace the published Atelier OS image every machine updates from. Add
+// those by hand, with `gh auth refresh -s`, when they're needed.
+var Scopes = []string{"repo", "read:org", "gist", "workflow", "read:project"}
+
+// broader are the scopes that include another one, as GitHub grants them.
+var broader = map[string][]string{
+	"read:org":     {"write:org", "admin:org"},
+	"read:project": {"project"},
+}
+
+// Missing returns the Scopes that granted, a token's scopes, doesn't cover.
+func Missing(granted []string) []string {
+	var missing []string
+	for _, want := range Scopes {
+		covered := slices.Contains(granted, want)
+		for _, scope := range broader[want] {
+			covered = covered || slices.Contains(granted, scope)
+		}
+		if !covered {
+			missing = append(missing, want)
+		}
+	}
+	return missing
+}
 
 var (
 	ErrExpired = errors.New("the code expired")
@@ -55,7 +83,7 @@ func (c Code) URI() string {
 // Request asks GitHub for a new device code.
 func (f DeviceFlow) Request(ctx context.Context) (Code, error) {
 	var code Code
-	err := f.post(ctx, "/login/device/code", url.Values{"client_id": {ClientID}, "scope": {Scopes}}, &code)
+	err := f.post(ctx, "/login/device/code", url.Values{"client_id": {ClientID}, "scope": {strings.Join(Scopes, " ")}}, &code)
 	if err != nil {
 		return Code{}, fmt.Errorf("requesting a device code: %w", err)
 	}

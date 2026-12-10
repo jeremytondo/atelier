@@ -49,3 +49,37 @@ func (g GH) SSHKeys(ctx context.Context, login string) ([]string, error) {
 	}
 	return strings.Split(out, "\n"), nil
 }
+
+// Scopes returns the OAuth scopes of gh's login to github.com, from the
+// X-OAuth-Scopes header GitHub answers with. ok is false when there's no such
+// header, as with a fine-grained token, whose permissions aren't scopes.
+func (g GH) Scopes(ctx context.Context) (scopes []string, ok bool, err error) {
+	out, err := command.Output(ctx, g.Path, "api", "--include", "user")
+	if err != nil {
+		return nil, false, err
+	}
+	scopes, ok = ParseScopes(out)
+	return scopes, ok, nil
+}
+
+// ParseScopes reads the X-OAuth-Scopes header from `gh api --include`'s
+// output: a status line and headers, then a blank line and the body.
+func ParseScopes(out string) (scopes []string, ok bool) {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			break
+		}
+		name, value, found := strings.Cut(line, ":")
+		if !found || !strings.EqualFold(strings.TrimSpace(name), "X-OAuth-Scopes") {
+			continue
+		}
+		for _, scope := range strings.Split(value, ",") {
+			if scope = strings.TrimSpace(scope); scope != "" {
+				scopes = append(scopes, scope)
+			}
+		}
+		return scopes, true
+	}
+	return nil, false
+}

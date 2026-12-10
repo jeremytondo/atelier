@@ -26,7 +26,8 @@ import (
 
 // The fakes log each call to $FAKE_DIR/log, and keep their state as files in
 // $FAKE_DIR: gh-installed, core-installed (setup's bootstrap copy of atelier),
-// logged-in (holding the token), gh-keys (the account's SSH keys), zsh,
+// logged-in (holding the token), scopes (its scopes, all of setup's when
+// it's missing), no-scopes (a token without scopes), api-fails, gh-keys (the account's SSH keys), zsh,
 // tailnet, operator (Tailscale's), serve.json (Tailscale Serve's config),
 // serve-fails-PORT (Serve refuses to map PORT), mise-token (the GitHub token
 // mise was given), and on a Mac, clt (the
@@ -73,6 +74,12 @@ case "$1 $2" in
 "auth login") cat >"$FAKE_DIR/logged-in" ;;
 "auth token") cat "$FAKE_DIR/logged-in" ;;
 "api user") echo octo ;;
+"api --include")
+	[ -e "$FAKE_DIR/api-fails" ] && { echo "error connecting to api.github.com" >&2; exit 1; }
+	printf 'HTTP/2.0 200 OK\r\n'
+	[ -e "$FAKE_DIR/no-scopes" ] || printf 'X-Oauth-Scopes: %s\r\n' "$(cat "$FAKE_DIR/scopes" 2>/dev/null || echo 'gist, read:org, read:project, repo, workflow')"
+	printf '\r\n{"login":"octo"}\n'
+	;;
 "api users/octo/keys") [ ! -e "$FAKE_DIR/gh-keys" ] || cat "$FAKE_DIR/gh-keys" ;;
 esac
 `
@@ -367,6 +374,7 @@ var startCalls = []string{
 	"mise ls --installed --json gh",
 	"mise exec gh@2.96.0 -- sh -c command -v \"$0\" gh",
 	"gh auth status --hostname github.com",
+	"gh api --include user",
 	"mise version",
 }
 
@@ -389,6 +397,7 @@ func TestRunWithToken(t *testing.T) {
 		"mise exec gh@2.96.0 -- sh -c command -v \"$0\" gh",
 		"gh auth status --hostname github.com",
 		"gh auth login --hostname github.com --with-token",
+		"gh api --include user",
 		"mise version",
 		"gh api user --jq .login",
 		"gh api users/octo/keys --jq .[].key",
@@ -871,6 +880,148 @@ func TestRunDeviceLogin(t *testing.T) {
 	}
 }
 
+// deviceServer approves every device code with token.
+func deviceServer(t *testing.T, token string) github.DeviceFlow {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login/device/code":
+			fmt.Fprint(w, `{"device_code":"dev","user_code":"ABCD-1234","verification_uri":"https://github.com/login/device","expires_in":60,"interval":0}`)
+		case "/login/oauth/access_token":
+			fmt.Fprint(w, `{"access_token":"`+token+`"}`)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return github.DeviceFlow{BaseURL: server.URL, Client: server.Client()}
+}
+
+// TestRunLogsInAgainForMissingScopes is a machine logged in before setup
+// asked for workflow: running setup again logs in again, with every scope.
+func TestRunLogsInAgainForMissingScopes(t *testing.T) {
+	f := newFixture(t)
+	f.done(t)
+	f.touch(t, filepath.Join(f.dir, "logged-in"), "gho_old\n")
+	f.touch(t, filepath.Join(f.dir, "scopes"), "gist, read:org, repo")
+	f.opts.Interactive = true
+	f.opts.GitHub = deviceServer(t, "gho_new")
+	ui := &fakeUI{}
+
+	if err := Run(context.Background(), f.opts, ui); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := f.read(t, filepath.Join(f.dir, "logged-in")); got != "gho_new\n" {
+		t.Errorf("gh got token %q", got)
+	}
+	want := []string{
+		"==> Log in to GitHub",
+		"gh's login lacks workflow, read:project, so log in again.",
+		"code ABCD-1234 at https://github.com/login/device",
+		"==> Check mise's version",
+	}
+	if diff := cmp.Diff(want, ui.shown[:len(want)]); diff != "" {
+		t.Errorf("shown (-want +got):\n%s", diff)
+	}
+}
+
+// TestRunKeepsALogin covers the logins setup keeps as they are.
+func TestRunKeepsALogin(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		state map[string]string
+		// interactive is false, so a device login would show a code.
+		want []string
+	}{
+		{
+			name:  "all the scopes",
+			state: map[string]string{},
+			want:  []string{"==> Log in to GitHub", "    gh is logged in to github.com", "==> Check mise's version"},
+		},
+		{
+			name:  "broader scopes",
+			state: map[string]string{"scopes": "admin:org, gist, project, repo, workflow"},
+			want:  []string{"==> Log in to GitHub", "    gh is logged in to github.com", "==> Check mise's version"},
+		},
+		{
+			name:  "a fine-grained token",
+			state: map[string]string{"no-scopes": ""},
+			want:  []string{"==> Log in to GitHub", "    gh is logged in to github.com", "==> Check mise's version"},
+		},
+		{
+			name:  "GitHub can't be reached",
+			state: map[string]string{"api-fails": "", "scopes": "repo"},
+			want: []string{
+				"==> Log in to GitHub",
+				"Couldn't check gh's scopes, so the login is kept: gh api --include user: error connecting to api.github.com",
+				"    gh is logged in to github.com",
+				"==> Check mise's version",
+			},
+		},
+		{
+			name:  "no one to approve a new one",
+			state: map[string]string{"scopes": "gist, read:org, repo"},
+			want: []string{
+				"==> Log in to GitHub",
+				"gh's login lacks workflow, read:project. Run setup at a terminal to log in again, or run `gh auth refresh -h github.com -s workflow,read:project`.",
+				"==> Check mise's version",
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.done(t)
+			f.touch(t, filepath.Join(f.dir, "logged-in"), "gho_old\n")
+			for name, content := range tt.state {
+				f.touch(t, filepath.Join(f.dir, name), content)
+			}
+			// A device login would fail the run.
+			f.opts.GitHub = github.DeviceFlow{BaseURL: "http://127.0.0.1:0"}
+			ui := &fakeUI{}
+
+			if err := Run(context.Background(), f.opts, ui); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := f.read(t, filepath.Join(f.dir, "logged-in")); got != "gho_old\n" {
+				t.Errorf("gh got token %q", got)
+			}
+			if diff := cmp.Diff(tt.want, ui.shown[:len(tt.want)]); diff != "" {
+				t.Errorf("shown (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestRunWithTokenMissingScopes hands over a token from a machine logged in
+// before setup asked for workflow: setup logs in with it, and says what it
+// lacks.
+func TestRunWithTokenMissingScopes(t *testing.T) {
+	f := newFixture(t)
+	f.done(t)
+	f.touch(t, filepath.Join(f.dir, "logged-in"), "gho_old\n")
+	f.touch(t, filepath.Join(f.dir, "scopes"), "gist, read:org, read:project, repo")
+	f.opts.TokenStdin = true
+	f.opts.Token = "gho_handed"
+	ui := &fakeUI{}
+
+	if err := Run(context.Background(), f.opts, ui); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := f.read(t, filepath.Join(f.dir, "logged-in")); got != "gho_handed\n" {
+		t.Errorf("gh got token %q", got)
+	}
+	want := []string{
+		"==> Log in to GitHub",
+		"gh's login lacks workflow, so log in again.",
+		"The token lacks workflow. Run `gh auth refresh -h github.com -s workflow` where it came from, then hand it over again.",
+		"==> Check mise's version",
+	}
+	if diff := cmp.Diff(want, ui.shown[:len(want)]); diff != "" {
+		t.Errorf("shown (-want +got):\n%s", diff)
+	}
+}
+
 func TestRunJoinsTailnet(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
@@ -1022,6 +1173,7 @@ func TestRunOnMacOS(t *testing.T) {
 		"xcode-select --print-path",
 		"gh auth status --hostname github.com",
 		"gh auth login --hostname github.com --with-token",
+		"gh api --include user",
 		"mise version",
 		"gh auth token --hostname github.com",
 		"mise bootstrap --adopt jeremytondo/dotfiles --take-remote-all --yes",

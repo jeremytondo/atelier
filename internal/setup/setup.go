@@ -320,16 +320,36 @@ func (s *setup) findGH(ctx context.Context) error {
 	return nil
 }
 
+// logIn logs gh in to GitHub with github.Scopes. A login that's missing some
+// of them, such as one from before setup asked for workflow, is made again;
+// a login whose scopes can't be checked is kept.
 func (s *setup) logIn(ctx context.Context) error {
 	if s.gh.LoggedIn(ctx) {
-		s.ui.Already("gh is logged in to " + gh.Host)
-		return nil
+		missing, ok := s.missingScopes(ctx)
+		if !ok || len(missing) == 0 {
+			s.ui.Already("gh is logged in to " + gh.Host)
+			return nil
+		}
+		if !s.opts.TokenStdin && !s.opts.Interactive {
+			s.ui.Say(fmt.Sprintf("gh's login lacks %s. Run setup at a terminal to log in again, or run `gh auth refresh -h %s -s %s`.",
+				strings.Join(missing, ", "), gh.Host, strings.Join(missing, ",")))
+			return nil
+		}
+		s.ui.Say("gh's login lacks " + strings.Join(missing, ", ") + ", so log in again.")
 	}
 	if s.opts.TokenStdin {
 		if s.opts.Token == "" {
 			return errors.New("no token on standard input")
 		}
-		return s.gh.LogIn(ctx, s.opts.Token)
+		if err := s.gh.LogIn(ctx, s.opts.Token); err != nil {
+			return err
+		}
+		// The token is another machine's, with its scopes.
+		if missing, ok := s.missingScopes(ctx); ok && len(missing) > 0 {
+			s.ui.Say(fmt.Sprintf("The token lacks %s. Run `gh auth refresh -h %s -s %s` where it came from, then hand it over again.",
+				strings.Join(missing, ", "), gh.Host, strings.Join(missing, ",")))
+		}
+		return nil
 	}
 	for {
 		code, err := s.opts.GitHub.Request(ctx)
@@ -352,6 +372,22 @@ func (s *setup) logIn(ctx context.Context) error {
 			return err
 		}
 	}
+}
+
+// missingScopes returns the github.Scopes gh's login lacks. ok is false when
+// they can't be checked: GitHub can't be reached, or the token is a
+// fine-grained one, with no scopes. Setup keeps such a login rather than
+// asking for a new one at every run.
+func (s *setup) missingScopes(ctx context.Context) (missing []string, ok bool) {
+	scopes, ok, err := s.gh.Scopes(ctx)
+	switch {
+	case err != nil:
+		s.ui.Say("Couldn't check gh's scopes, so the login is kept: " + err.Error())
+		return nil, false
+	case !ok:
+		return nil, false
+	}
+	return github.Missing(scopes), true
 }
 
 // addSSHKeys lets the owner in over SSH with their GitHub account's keys,
