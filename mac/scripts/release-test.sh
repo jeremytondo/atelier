@@ -65,6 +65,16 @@ grep -Fxq 'tag=mac/v0.3.0' "$temporary/first-minor-plan" || fail 'stable plan di
 grep -Fxq 'version=1.0.0' "$temporary/first-major-plan" || fail 'first major plan did not start at 1.0.0'
 grep -Fxq 'tag=mac/v1.0.0' "$temporary/first-major-plan" || fail 'first major plan did not use mac/v1.0.0'
 
+# While mac/dev exists without any mac/v* tag, dev planning refuses so
+# CFBundleVersion cannot regress from timestamp builds to commit counts before
+# mac/v0.3.0 is cut.
+git -C "$plan" tag mac/dev
+expect_failure "$plan/mac/scripts/release-plan.sh" dev
+grep -Fq 'mac/v0.3.0' "$temporary/expected-failure.out" || fail 'mac/dev transition guard did not explain mac/v0.3.0'
+"$plan/mac/scripts/release-plan.sh" patch >"$temporary/transition-patch-plan"
+grep -Fxq 'version=0.3.0' "$temporary/transition-patch-plan" || fail 'stable plan was blocked by mac/dev tag'
+git -C "$plan" tag -d mac/dev >/dev/null
+
 for tag in mac/v1.9.0 mac/v1.10.0 mac/v20.0.0-beta.1 mac/v01.20.0 mac/v1.10.1-dev.20260101000000; do
   git -C "$plan" tag "$tag"
 done
@@ -104,6 +114,17 @@ git -C "$core_repo" checkout -q -
   fail 'unmerged core tag affected dev core version'
 git -C "$core_repo" tag -d core/v0.9.0 >/dev/null
 git -C "$core_repo" branch -q -D side
+
+# If HEAD itself carries a lower exact core/v* tag than an ancestor, HEAD's
+# exact tag still wins for dev builds.
+git -C "$core_repo" checkout -q -b exact-lower
+git -C "$core_repo" commit -q --allow-empty -m 'Exact lower tag commit'
+git -C "$core_repo" tag core/v0.3.9
+[[ $("$core_repo/mac/scripts/core-version.sh" dev) == 'v0.3.9' ]] ||
+  fail 'exact core tag on HEAD did not take precedence over ancestor tag'
+git -C "$core_repo" checkout -q -
+git -C "$core_repo" tag -d core/v0.3.9 >/dev/null
+git -C "$core_repo" branch -q -D exact-lower
 
 # Add a direct commit plus a merged branch commit (3 commits total since core/v0.4.1,
 # 5 commits total on HEAD). Both counts use full rev-list (not --first-parent).
@@ -330,6 +351,29 @@ FAKE_CORE_CHECKSUMS_FILE="$core_fixtures/checksums-invalid.txt" \
 # Dev version strings are refused by fetch-core.sh.
 expect_failure "$root/scripts/fetch-core.sh" v0.4.2-dev.8+afc9184 "$temporary/bad/dev-ver"
 
+# Duplicate or symlink atelier members in the archive must be refused.
+mkdir -p "$core_fixtures/dup-a" "$core_fixtures/dup-b" "$core_fixtures/symlink"
+printf '#!/usr/bin/env bash\necho "Atelier Core  v0.4.1"\n' >"$core_fixtures/dup-a/atelier"
+printf '#!/usr/bin/env bash\necho "Atelier Core  v9.9.9"\n' >"$core_fixtures/dup-b/atelier"
+tar -cf "$core_fixtures/dup.tar" -C "$core_fixtures/dup-a" atelier
+tar -rf "$core_fixtures/dup.tar" -C "$core_fixtures/dup-b" atelier
+gzip -c "$core_fixtures/dup.tar" >"$core_fixtures/dup.tar.gz"
+dup_sha=$(sha256_file "$core_fixtures/dup.tar.gz")
+printf '%s  atelier_darwin_arm64.tar.gz\n' "$dup_sha" >"$core_fixtures/checksums-dup-tar.txt"
+FAKE_CORE_ARCHIVE_FILE="$core_fixtures/dup.tar.gz" \
+  FAKE_CORE_CHECKSUMS_FILE="$core_fixtures/checksums-dup-tar.txt" \
+  expect_failure "$root/scripts/fetch-core.sh" v0.4.1 "$temporary/bad/dup-member"
+[[ ! -e $temporary/bad/dup-member ]] || fail 'duplicate archive member left an output file'
+
+ln -s /bin/sh "$core_fixtures/symlink/atelier"
+tar -czf "$core_fixtures/symlink.tar.gz" -C "$core_fixtures/symlink" atelier
+sym_sha=$(sha256_file "$core_fixtures/symlink.tar.gz")
+printf '%s  atelier_darwin_arm64.tar.gz\n' "$sym_sha" >"$core_fixtures/checksums-sym-tar.txt"
+FAKE_CORE_ARCHIVE_FILE="$core_fixtures/symlink.tar.gz" \
+  FAKE_CORE_CHECKSUMS_FILE="$core_fixtures/checksums-sym-tar.txt" \
+  expect_failure "$root/scripts/fetch-core.sh" v0.4.1 "$temporary/bad/sym-member"
+[[ ! -e $temporary/bad/sym-member ]] || fail 'symlink archive member left an output file'
+
 # Notes use actual ancestry, not merge dates or PR titles. Dev notes include
 # Mac and core PRs (excluding OS-only PRs) and state the dev core stamp; stable
 # notes link to the bundled core/vX.Y.Z release and list only Mac-side PRs
@@ -363,6 +407,21 @@ change os/file 'An OS change on a branch'
 git -C "$plan" checkout -q -
 git -C "$plan" merge -q --no-ff os-topic -m 'Merge the OS branch'
 os_merged=$(git -C "$plan" rev-parse HEAD)
+# Divergent parents: a core-only branch and an OS-only branch created BEFORE a
+# Mac commit lands on main, then merged after it. Neither merge changes mac/
+# relative to main (first parent), so stable notes must exclude both and dev
+# notes must exclude the OS-only merge.
+git -C "$plan" checkout -q -b core-divergent "$base"
+change cmd/divergent 'A divergent core change'
+git -C "$plan" checkout -q -b os-divergent "$base"
+change os/divergent 'A divergent OS change'
+git -C "$plan" checkout -q -
+git -C "$plan" checkout -q master 2>/dev/null || git -C "$plan" checkout -q main
+change mac/file 'Mac change before divergent merges'
+git -C "$plan" merge -q --no-ff core-divergent -m 'Merge divergent core branch'
+core_divergent_merged=$(git -C "$plan" rev-parse HEAD)
+git -C "$plan" merge -q --no-ff os-divergent -m 'Merge divergent OS branch'
+os_divergent_merged=$(git -C "$plan" rev-parse HEAD)
 change mac/file 'A change without a PR number'
 head=$(git -C "$plan" rev-parse HEAD)
 {
@@ -376,6 +435,8 @@ head=$(git -C "$plan" rev-parse HEAD)
   printf '%s\t15\tMerged core change\thttps://example.invalid/pull/15\n' "$core_merged"
   printf '%s\t16\tOS change\thttps://example.invalid/pull/16\n' "$os_only"
   printf '%s\t17\tMerged OS change\thttps://example.invalid/pull/17\n' "$os_merged"
+  printf '%s\t19\tDivergent core change\thttps://example.invalid/pull/19\n' "$core_divergent_merged"
+  printf '%s\t20\tDivergent OS change\thttps://example.invalid/pull/20\n' "$os_divergent_merged"
 } >"$FAKE_PULLS"
 
 "$plan/mac/scripts/release-notes.sh" dev v0.4.2-dev.8+afc9184 "$head" "$base" >"$temporary/dev-range-notes"
@@ -388,8 +449,9 @@ grep -Fq -- '- Merged change ([#13](https://example.invalid/pull/13))' "$tempora
 grep -Fq -- '- Mac workflow change ([#18](https://example.invalid/pull/18))' "$temporary/dev-range-notes" || fail 'dev notes missed a Mac workflow PR'
 grep -Fq -- '- Core change ([#14](https://example.invalid/pull/14))' "$temporary/dev-range-notes" || fail 'dev notes missed a bundled core PR'
 grep -Fq -- '- Merged core change ([#15](https://example.invalid/pull/15))' "$temporary/dev-range-notes" || fail 'dev notes missed a merged bundled core PR'
+grep -Fq -- '- Divergent core change ([#19](https://example.invalid/pull/19))' "$temporary/dev-range-notes" || fail 'dev notes missed a divergent core PR'
 ! grep -Eq 'Already released|Another branch' "$temporary/dev-range-notes" || fail 'dev notes included a PR outside the range'
-! grep -Eq 'OS change|Merged OS change' "$temporary/dev-range-notes" || fail 'dev notes included an OS-only PR'
+! grep -Eq 'OS change|Merged OS change|Divergent OS change' "$temporary/dev-range-notes" || fail 'dev notes included an OS-only PR'
 
 "$plan/mac/scripts/release-notes.sh" stable v0.4.1 "$head" "$base" >"$temporary/stable-range-notes"
 # shellcheck disable=SC2016 # markdown inline code
@@ -398,8 +460,8 @@ grep -Fq 'Bundles Atelier Core [`v0.4.1`](https://github.com/jeremytondo/atelier
 grep -Fq -- '- First change ([#10](https://example.invalid/pull/10))' "$temporary/stable-range-notes" || fail 'stable notes missed a Mac PR'
 grep -Fq -- '- Merged change ([#13](https://example.invalid/pull/13))' "$temporary/stable-range-notes" || fail 'stable notes missed a merged Mac PR'
 grep -Fq -- '- Mac workflow change ([#18](https://example.invalid/pull/18))' "$temporary/stable-range-notes" || fail 'stable notes missed a Mac workflow PR'
-! grep -Eq 'Core change|Merged core change' "$temporary/stable-range-notes" || fail 'stable notes included unreleased core PRs'
-! grep -Eq 'OS change|Merged OS change' "$temporary/stable-range-notes" || fail 'stable notes included OS-only PRs'
+! grep -Eq 'Core change|Merged core change|Divergent core change' "$temporary/stable-range-notes" || fail 'stable notes included unreleased core PRs'
+! grep -Eq 'OS change|Merged OS change|Divergent OS change' "$temporary/stable-range-notes" || fail 'stable notes included OS-only PRs'
 ! grep -Eq 'Already released|Another branch' "$temporary/stable-range-notes" || fail 'stable notes included a PR outside the range'
 
 "$plan/mac/scripts/release-notes.sh" stable v0.4.1 "$head" >"$temporary/first-notes"
@@ -423,10 +485,10 @@ printf 'notarized archive fixture\n' >"$dist/$asset"
 sha256=$(sha256_file "$dist/$asset")
 write_release_json() {
   cat >"$dist/release.json" <<JSON
-{"version":"0.3.0","build":"112","core":"$1","asset":"$asset","sha256":"$sha256","notarized":true}
+{"channel":"$1","version":"0.3.0","build":"112","core":"$2","asset":"$asset","sha256":"$sha256","notarized":true}
 JSON
 }
-write_release_json 'v0.4.2-dev.8+afc9184'
+write_release_json dev 'v0.4.2-dev.8+afc9184'
 export FAKE_RELEASE_ARCHIVE="$dist/$asset"
 export FAKE_RELEASE_EXISTS=true FAKE_TAG_EXISTS=true ATELIER_TAP_TOKEN=fixture
 earlier='Atelier-0.3.0-111.zip'
@@ -460,9 +522,20 @@ grep -Fq 'Make the CLI runnable ([#45]' "$FAKE_RELEASE_NOTES" || fail 'published
 export FAKE_STABLE_TAGS=$'mac/v0.0.0\nmac/v0.0.1-dev.123'
 export FAKE_RELEASE_ASSETS="$asset"
 publish dev mac/dev >"$temporary/retry.out"
-grep -Fq 'rev-list --full-history 1111111111111111111111111111111111111111 ^mac/v0.0.0' "$events" ||
+grep -Fq 'rev-list --first-parent 1111111111111111111111111111111111111111 ^mac/v0.0.0' "$events" ||
   fail 'rolling release did not use the stable baseline'
 unset FAKE_STABLE_TAGS
+
+# If the same commit-count asset name is already published with different bytes
+# (for example, re-running dev on the same commit), publication fails closed
+# before touching the tap or deleting any assets.
+printf 'previously published archive bytes\n' >"$temporary/different-published.zip"
+: >"$events"
+FAKE_RELEASE_ARCHIVE="$temporary/different-published.zip" expect_failure publish dev mac/dev
+grep -Fq 'merge a new commit on main' "$temporary/expected-failure.out" ||
+  fail 'same-commit asset collision did not explain why it failed'
+! grep -Eq '^git .* push ' "$events" || fail 'same-commit asset collision touched the tap'
+! grep -Eq '^gh release delete-asset ' "$events" || fail 'same-commit asset collision deleted an asset'
 export FAKE_RELEASE_ASSETS="$earlier"
 
 # Tags that are not the Mac's are refused.
@@ -504,15 +577,20 @@ expect_failure publish dev mac/dev
 ! grep -Eq '^gh release (upload|delete-asset)' "$events" || fail 'unknown release asset was mutated'
 ! grep -Eq '^git .* push ' "$events" || fail 'unknown release asset reached the tap'
 
-# Stable publication refuses a dev core version in release.json before mutating anything.
+# Stable publication refuses a dev manifest (even with an exact vX.Y.Z core
+# version) and refuses a dev core stamp in a stable manifest before mutating anything.
 : >"$events"
 export FAKE_RELEASE_EXISTS=false FAKE_TAG_EXISTS=false FAKE_RELEASE_ASSETS=''
+write_release_json dev 'v0.4.1'
+expect_failure publish stable mac/v0.3.0
+! grep -Eq '^gh release (create|upload|edit|delete)' "$events" || fail 'dev manifest with exact core mutated stable release'
+write_release_json stable 'v0.4.2-dev.8+afc9184'
 expect_failure publish stable mac/v0.3.0
 ! grep -Eq '^gh release (create|upload|edit|delete)' "$events" || fail 'stable release with dev core mutated a release'
 
 # Stable publication uses a fresh versioned release, never the latest one, and
 # links to the bundled core/vX.Y.Z release.
-write_release_json 'v0.4.1'
+write_release_json stable 'v0.4.1'
 : >"$events"
 publish stable mac/v0.3.0 >"$temporary/stable-publish.out"
 grep -Eq '^gh release create mac/v0\.3\.0 .* --title Atelier for Mac 0\.3\.0 --notes-file .* --latest=false --draft$' "$events" ||
@@ -556,15 +634,15 @@ unset FAKE_PUSH_FAIL
 : >"$events"
 export FAKE_STABLE_TAGS=$'mac/v0.0.0\nmac/v0.3.0\nmac/v0.3.0-dev.123\nmac/v00.1.0'
 publish stable mac/v0.3.0 >"$temporary/stable-range.out"
-grep -Fq 'rev-list --full-history 1111111111111111111111111111111111111111 ^mac/v0.0.0' "$events" || fail 'stable range used the wrong tag'
+grep -Fq 'rev-list --first-parent 1111111111111111111111111111111111111111 ^mac/v0.0.0' "$events" || fail 'stable range used the wrong tag'
 
 # Creating a new rolling release uses the same title and notes as updating it.
-write_release_json 'v0.4.2-dev.8+afc9184'
+write_release_json dev 'v0.4.2-dev.8+afc9184'
 : >"$events"
 export FAKE_STABLE_TAGS=mac/v0.0.0
 publish dev mac/dev >"$temporary/first-dev.out"
 grep -Fq -- '--title Atelier for Mac Dev 0.3.0-dev.112 --notes-file' "$events" || fail 'first dev release used the wrong title'
 grep -Fq -- '--prerelease --latest=false' "$events" || fail 'first dev release could become the latest'
-grep -Fq 'rev-list --full-history 1111111111111111111111111111111111111111 ^mac/v0.0.0' "$events" || fail 'first dev did not fall back to stable'
+grep -Fq 'rev-list --first-parent 1111111111111111111111111111111111111111 ^mac/v0.0.0' "$events" || fail 'first dev did not fall back to stable'
 
 echo 'Release behavior tests passed.'

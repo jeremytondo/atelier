@@ -78,6 +78,12 @@ actual=$(sha256_file "$work/$archive")
 [[ $actual == "$expected" ]] ||
   die "SHA-256 mismatch for $archive in $tag: expected $expected, got $actual"
 
+members=$(tar -tzf "$work/$archive") ||
+  die "could not list $archive in $tag"
+matches=$(grep -Fxc 'atelier' <<<"$members" || true)
+[[ $matches -eq 1 ]] ||
+  die "$archive in $tag must contain exactly one atelier member (found $matches)"
+
 mkdir -p "$work/extract"
 tar -xzf "$work/$archive" -C "$work/extract" atelier ||
   die "could not extract atelier from $archive in $tag"

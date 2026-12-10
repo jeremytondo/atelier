@@ -33,7 +33,13 @@ latest=$(grep -E '^mac/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' <<<"
 latest=${latest#mac/v}
 if [[ -z $latest ]]; then
   case $bump in
-    dev | patch | minor) version=$initial ;;
+    dev)
+      if git -C "$repo" rev-parse --verify --quiet refs/tags/mac/dev >/dev/null; then
+        die 'cut the first stable mac/v0.3.0 release before releasing mac/dev again so dev advances to 0.3.1,<count> above existing 0.3.0,<timestamp> installs'
+      fi
+      version=$initial
+      ;;
+    patch | minor) version=$initial ;;
     major) version=1.0.0 ;;
     *) die "expected dev, patch, minor, or major, not $bump" ;;
   esac

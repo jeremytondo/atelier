@@ -42,10 +42,13 @@ trap 'rm -rf "$work"' EXIT
 range=("$head")
 [[ -z $base ]] || range+=("^$base")
 if [[ $channel == stable ]]; then
-  git -C "$repo" rev-list --full-history "${range[@]}" -- \
+  # --first-parent diffs each merge commit against main (its first parent), so
+  # a core-only or OS-only branch created before a Mac commit on main is not
+  # misclassified as touching mac/.
+  git -C "$repo" rev-list --first-parent "${range[@]}" -- \
     mac .github/workflows/mac-check.yml .github/workflows/mac-release.yml >"$work/commits"
 else
-  git -C "$repo" rev-list --full-history "${range[@]}" -- . \
+  git -C "$repo" rev-list --first-parent "${range[@]}" -- . \
     ':!os' ':!.github/workflows/os-release.yml' \
     ':!linux' ':!.github/workflows/linux-release.yml' >"$work/commits"
 fi

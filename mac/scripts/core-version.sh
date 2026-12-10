@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Resolve the bundled Atelier Core version for a Mac build, on the core/v*
 # tag line rather than mac/v*. A full local history is required so commit
-# counts and tags are accurate.
+# counts and tags are accurate. Core releases are cut from main.
 #
 #   stable  highest final SemVer core/vX.Y.Z tag, printed as vX.Y.Z
-#   dev     exact vX.Y.Z when HEAD carries the highest merged core/vX.Y.Z tag;
-#           otherwise v<next-patch>-dev.<count>+<sha> after that tag (or
-#           v0.1.0-dev.<count>+<sha> before any core/v* tag exists)
+#   dev     exact vX.Y.Z when HEAD carries a final core/vX.Y.Z tag; otherwise
+#           v<next-patch>-dev.<count>+<sha> after the highest merged core/vX.Y.Z
+#           tag (or v0.1.0-dev.<count>+<sha> before any core/v* tag exists)
 #
 # usage: mac/scripts/core-version.sh dev|stable
 set -euo pipefail
@@ -32,14 +32,16 @@ case $channel in
     printf '%s\n' "${latest#core/}"
     ;;
   dev)
+    exact_tags=$(git -C "$repo" tag --points-at HEAD --list 'core/v*') || die 'could not list the core tags'
+    exact=$(grep -E "$semver" <<<"$exact_tags" | sort -V | tail -n 1 || true)
+    if [[ -n $exact ]]; then
+      printf '%s\n' "${exact#core/}"
+      exit 0
+    fi
     tags=$(git -C "$repo" tag --merged HEAD --list 'core/v*') || die 'could not list the core tags'
     latest=$(grep -E "$semver" <<<"$tags" | sort -V | tail -n 1 || true)
     if [[ -n $latest ]]; then
       ahead=$(git -C "$repo" rev-list --count "${latest}..HEAD") || die "could not count commits since $latest"
-      if [[ $ahead -eq 0 ]]; then
-        printf '%s\n' "${latest#core/}"
-        exit 0
-      fi
       IFS=. read -r major minor patch <<<"${latest#core/v}"
       next="$major.$minor.$((patch + 1))"
     else

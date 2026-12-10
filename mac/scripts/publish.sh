@@ -58,11 +58,13 @@ sha256_file() {
     sha256sum "$1" | awk '{print tolower($1)}'
   fi
 }
+manifest_channel=$(field channel)
 version=$(field version)
 build=$(field build)
 core=$(field core)
 asset=$(field asset)
 sha256=$(field sha256)
+[[ $manifest_channel == "$channel" ]] || die "release.json was packaged for $manifest_channel, not $channel"
 [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "release.json has an invalid version: $version"
 [[ $build =~ ^[0-9]+$ ]] || die "release.json has an invalid build: $build"
 if [[ $channel == stable ]]; then
@@ -216,7 +218,7 @@ fi
 # What Homebrew will fetch, fetched the way Homebrew will.
 curl --fail --silent --show-error --location --retry 5 --retry-delay 3 --output "$work/$asset" "$url"
 [[ $(sha256_file "$work/$asset") == "$sha256" ]] ||
-  die "what $url serves does not match the archive; the tap was not touched"
+  die "what $url serves does not match the archive (if $asset was already published for this commit, merge a new commit on main before releasing dev again); the tap was not touched"
 
 # The token reaches git through a helper that reads it from the environment,
 # so it is in no command line and in no file of the clone.
