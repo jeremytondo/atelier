@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -54,12 +55,25 @@ func (f *fakeSystemd) Run(_ context.Context, stdout, _ io.Writer, name string, a
 func TestServiceCommands(t *testing.T) {
 	ts := startServer(t)
 	runner := &fakeSystemd{}
-	serviceapi.Register(ts.Server, serviceapi.Config{Platform: service.Linux, Home: t.TempDir(), UID: new(1000), Runner: runner, SelfRestartDelay: time.Hour})
+	notRunning := func(context.Context) (string, error) { return "", errors.New("not running") }
+	serviceapi.Register(ts.Server, serviceapi.Config{
+		Platform: service.Linux, Home: t.TempDir(), UID: new(1000), Runner: runner, SelfRestartDelay: time.Hour,
+		Versions: serviceapi.VersionProbes{Rex: notRunning, T3: notRunning, Build: func() string { return "v0.5.0" }},
+	})
 	host := "unix://" + ts.Socket
 
 	stdout, stderr, code := cli(t, "", "-H", host, "service", "list")
 	if code != 0 || !strings.Contains(stdout, "t3code.service") || !strings.Contains(stdout, "4242") {
 		t.Errorf("service list = %d %q %q", code, stdout, stderr)
+	}
+	// Each service's versions sit beside its state; unknowns show as -.
+	if lines := strings.Split(stdout, "\n"); !strings.Contains(lines[0], "RUNNING") || !strings.Contains(lines[0], "NEEDS") ||
+		!strings.Contains(strings.Join(strings.Fields(lines[1]), " "), "v0.5.0 - stable -") {
+		t.Errorf("service list's versions = %q", stdout)
+	}
+	// Only t3 has a repair; asking for another's runs nothing.
+	if _, stderr, code := cli(t, "", "-H", host, "service", "repair", "rex"); code != exitCode(rpc.CodeRefused) || !strings.Contains(stderr, "only t3") {
+		t.Errorf("service repair rex = %d %q, want refused", code, stderr)
 	}
 	stdout, stderr, code = cli(t, "", "-H", host, "service", "restart", "rex")
 	if code != 0 || stdout != "Restarted rex.service: active (pid 4242)\n" {

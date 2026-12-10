@@ -39,6 +39,9 @@ func machineDoctor(role string) doctor.Config {
 			_, env, err := (&t3.Client{Home: t3.Home(home)}).Environment(ctx)
 			return env, err
 		},
+		T3Service: func(ctx context.Context) (t3.ServiceStatus, error) {
+			return t3.ReadServiceStatus(ctx, t3.Launcher(home))
+		},
 		Tailnet:  tailscale.Joined,
 		Operator: tailscale.Operator,
 		CoreInstalled: func(ctx context.Context) (bool, error) {
