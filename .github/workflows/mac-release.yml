@@ -35,6 +35,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 30
+    outputs:
+      core_version: ${{ steps.plan.outputs.core_version }}
+      core_sha256: ${{ steps.fetch-core.outputs.core_sha256 }}
     defaults:
       run:
         shell: bash
@@ -65,6 +68,44 @@ jobs:
         run: |
           swift test
           scripts/release-test.sh
+      - name: Plan the release
+        id: plan
+        working-directory: mac
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: scripts/release-plan.sh "$BUMP" | tee -a "$GITHUB_OUTPUT"
+      - name: Fetch released core binary
+        id: fetch-core
+        # Fetch and record the binary's SHA-256 before executing it, with
+        # GH_TOKEN scoped only to the fetch step.
+        if: steps.plan.outputs.channel == 'stable'
+        working-directory: mac
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CORE_VERSION: ${{ steps.plan.outputs.core_version }}
+        run: |
+          scripts/fetch-core.sh "$CORE_VERSION" "$RUNNER_TEMP/atelier"
+          core_sha256=$(shasum -a 256 "$RUNNER_TEMP/atelier" | awk '{print tolower($1)}')
+          echo "core_sha256=$core_sha256" >> "$GITHUB_OUTPUT"
+      - name: Verify released core binary
+        # Execute the downloaded core binary only in this credential-free job,
+        # confirm its reported version, and confirm the file was not modified
+        # during execution; package re-checks core_sha256 without running it.
+        if: steps.plan.outputs.channel == 'stable'
+        env:
+          CORE_VERSION: ${{ steps.plan.outputs.core_version }}
+          CORE_SHA256: ${{ steps.fetch-core.outputs.core_sha256 }}
+        run: |
+          core_name=$("$RUNNER_TEMP/atelier" version | awk '/^Atelier Core / {print $3}')
+          [[ $core_name == "$CORE_VERSION" ]] || {
+            echo "::error::bundled atelier reported $core_name, expected $CORE_VERSION"
+            exit 1
+          }
+          after_sha256=$(shasum -a 256 "$RUNNER_TEMP/atelier" | awk '{print tolower($1)}')
+          [[ $after_sha256 == "$CORE_SHA256" ]] || {
+            echo "::error::bundled atelier digest changed during version check"
+            exit 1
+          }
 
   package:
     # The signing credentials live in the mac-release environment, whose GitHub
@@ -84,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # The next stable version is worked out from the mac/ tags.
+          # Full history is required for commit-count builds and mac/v* and core/v* tags.
           fetch-depth: 0
           persist-credentials: false
       - name: Verify HEAD is still main
@@ -108,17 +149,39 @@ jobs:
         env:
           BUMP: ${{ inputs.bump }}
         run: scripts/release-plan.sh "$BUMP" | tee -a "$GITHUB_OUTPUT"
+      - name: Confirm core plan matches check job
+        if: steps.plan.outputs.channel == 'stable'
+        env:
+          PLANNED_CORE: ${{ steps.plan.outputs.core_version }}
+          CHECKED_CORE: ${{ needs.check.outputs.core_version }}
+          CHECKED_SHA256: ${{ needs.check.outputs.core_sha256 }}
+        run: |
+          [[ $PLANNED_CORE == "$CHECKED_CORE" ]] || {
+            echo "::error::core version changed between check ($CHECKED_CORE) and package ($PLANNED_CORE)"
+            exit 1
+          }
+          [[ $CHECKED_SHA256 =~ ^[0-9a-f]{64}$ ]] || {
+            echo "::error::missing verified core SHA-256 from check job"
+            exit 1
+          }
       - name: Build, sign, and notarize
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CHANNEL: ${{ steps.plan.outputs.channel }}
           VERSION: ${{ steps.plan.outputs.version }}
           BUILD: ${{ steps.plan.outputs.build }}
+          VERIFIED_CORE_SHA256: ${{ needs.check.outputs.core_sha256 }}
           ATELIER_DEVELOPER_ID_CERTIFICATE_BASE64: ${{ secrets.ATELIER_DEVELOPER_ID_CERTIFICATE_BASE64 }}
           ATELIER_DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.ATELIER_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
           ATELIER_APP_STORE_CONNECT_KEY_BASE64: ${{ secrets.ATELIER_APP_STORE_CONNECT_KEY_BASE64 }}
           ATELIER_APP_STORE_CONNECT_KEY_ID: ${{ vars.ATELIER_APP_STORE_CONNECT_KEY_ID }}
           ATELIER_APP_STORE_CONNECT_ISSUER_ID: ${{ vars.ATELIER_APP_STORE_CONNECT_ISSUER_ID }}
-        run: scripts/with-signing.sh scripts/package.sh "$CHANNEL" "$VERSION" "$BUILD"
+        run: |
+          args=("$CHANNEL" "$VERSION" "$BUILD")
+          if [[ $CHANNEL == stable ]]; then
+            args+=(--verified-core-sha256 "$VERIFIED_CORE_SHA256")
+          fi
+          scripts/with-signing.sh scripts/package.sh "${args[@]}"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: atelier-mac-release

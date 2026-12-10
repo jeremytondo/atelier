@@ -44,20 +44,41 @@ dry=false
 [[ $channel == dev && $tag != mac/dev ]] && die 'the dev channel is published under the tag mac/dev'
 [[ $channel == stable && ! $tag =~ ^mac/v[0-9]+\.[0-9]+\.[0-9]+$ ]] && die "a stable tag looks like mac/v0.1.0, not $tag"
 
-field() { plutil -extract "$1" raw -o - "$dist/release.json"; }
+field() {
+  if command -v plutil >/dev/null 2>&1; then
+    plutil -extract "$1" raw -o - "$dist/release.json"
+  else
+    jq -er --arg key "$1" 'if has($key) and .[$key] != null then (.[$key] | tostring) else empty end' "$dist/release.json"
+  fi
+}
+sha256_file() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print tolower($1)}'
+  else
+    sha256sum "$1" | awk '{print tolower($1)}'
+  fi
+}
+manifest_channel=$(field channel)
 version=$(field version)
 build=$(field build)
+core=$(field core)
 asset=$(field asset)
 sha256=$(field sha256)
+[[ $manifest_channel == "$channel" ]] || die "release.json was packaged for $manifest_channel, not $channel"
 [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "release.json has an invalid version: $version"
 [[ $build =~ ^[0-9]+$ ]] || die "release.json has an invalid build: $build"
+if [[ $channel == stable ]]; then
+  [[ $core =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "release.json has an invalid stable core version: $core"
+else
+  [[ $core =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-dev\.[1-9][0-9]*\+[0-9a-f]{7,40})?$ ]] || die "release.json has an invalid dev core version: $core"
+fi
 [[ $sha256 =~ ^[0-9a-f]{64}$ ]] || die 'release.json has an invalid sha256'
 [[ $channel == dev || $tag == "mac/v$version" ]] || die "the tag $tag does not name version $version"
 # The cask asks for exactly this name, so any other would publish a cask
 # that points at nothing.
 [[ $asset == "Atelier-$version-$build.zip" ]] || die "the archive is called $asset, not Atelier-$version-$build.zip"
 [[ -f $dist/$asset ]] || die "$dist/$asset is missing"
-[[ $(shasum -a 256 "$dist/$asset" | cut -d ' ' -f 1) == "$sha256" ]] || die 'the archive does not match its recorded checksum'
+[[ $(sha256_file "$dist/$asset") == "$sha256" ]] || die 'the archive does not match its recorded checksum'
 
 # A dry run goes on past what would stop a real one, and says so at the end.
 refused=false
@@ -120,11 +141,11 @@ trap 'rm -rf "$work"' EXIT
 # build's history. Moving the rolling dev tag cannot erase unreleased changes.
 tags=$(git -C "$root" tag --merged "$commit" --list 'mac/v*')
 base=$(grep -E '^mac/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' <<<"$tags" | grep -vxF "$tag" | sort -V | tail -n 1 || true)
-"$root/scripts/release-notes.sh" "$channel" "$commit" "$base" >"$work/notes.md"
+"$root/scripts/release-notes.sh" "$channel" "$core" "$commit" "$base" >"$work/notes.md"
 
 if $dry; then
   $refused && echo 'A real run stops at the warnings above. With those put right, it would do this:'
-  echo "Would publish $asset ($version, build $build) as $channel under $tag, from $commit."
+  echo "Would publish $asset ($version, build $build, core $core) as $channel under $tag, from $commit."
   if $exists; then
     echo "Would add it to the existing release $tag."
   else
@@ -196,8 +217,8 @@ fi
 
 # What Homebrew will fetch, fetched the way Homebrew will.
 curl --fail --silent --show-error --location --retry 5 --retry-delay 3 --output "$work/$asset" "$url"
-[[ $(shasum -a 256 "$work/$asset" | cut -d ' ' -f 1) == "$sha256" ]] ||
-  die "what $url serves does not match the archive; the tap was not touched"
+[[ $(sha256_file "$work/$asset") == "$sha256" ]] ||
+  die "what $url serves does not match the archive (if $asset was already published for this commit, merge a new commit on main before releasing dev again); the tap was not touched"
 
 # The token reaches git through a helper that reads it from the environment,
 # so it is in no command line and in no file of the clone.

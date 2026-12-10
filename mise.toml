@@ -92,7 +92,7 @@ run = "scripts/release-test.sh"
 [tasks."mac:package"]
 description = "Build the signed Atelier.app (with bundled atelier-mac and atelier) into mac/dist, without notarizing or publishing it (needs a Developer ID certificate)"
 dir = "{{config_root}}/mac"
-run = "scripts/package.sh dev 0.0.0 $(date -u +%Y%m%d%H%M%S) --skip-notarization"
+run = 'scripts/package.sh dev 0.0.0 "$(git rev-list --count HEAD)" --skip-notarization'
 
 [tasks."mac:release:dev"]
 description = "Dispatch the Mac release workflow to replace the development build from main"

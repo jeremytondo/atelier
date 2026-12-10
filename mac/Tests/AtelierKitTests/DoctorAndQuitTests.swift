@@ -30,6 +30,7 @@ import Testing
     let report = try await report(Atelier(FakeMac()))
     #expect(report.version == Build.version)
     #expect(report.build == Build.number)
+    #expect(report.core == (Build.core.isEmpty ? nil : Build.core))
     #expect(report.path == "/Applications/Atelier.app")
     #expect(report.hasAccessibility)
     #expect(report.login.status == "notRegistered")
