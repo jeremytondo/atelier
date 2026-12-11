@@ -92,12 +92,15 @@ public struct UpdateStatus: Equatable, Sendable {
 /// another build it restarts as it, the way `atelier-mac restart` does, by
 /// running that app's own: once no command runs, and once the Atelier server
 /// runs no op. Past `OpWait.limit` it leaves a notice and keeps waiting
-/// rather than cut one short. The new app reloads the server, which waits
-/// for ops too; see `ServerAgent`.
+/// rather than cut one short: ops known to run are waited for until they
+/// end or Restart Now. A server that gives no answer is waited for as for
+/// ops, until it has given none for `OpWait.limit` in a row. The new app
+/// reloads the server, which waits for ops too; see `ServerAgent`.
 ///
 /// Only a release, signed by `Build.team` and carrying the server, does
 /// this, and only what that team signed with Developer ID is run, checked
-/// again just before each restart. A development build never restarts by
+/// again just before each restart, and once more in the process started,
+/// before it runs. A development build never restarts by
 /// itself. When Homebrew has quit and reopened the app already, the build
 /// on disk is this one, and there is nothing to do.
 public final class Updates: Sendable {
@@ -109,9 +112,10 @@ public final class Updates: Sendable {
   /// Between looks at the app on disk, so a new one is seen within a minute.
   package static let interval = Duration.seconds(30)
 
-  /// The part of the switch it is in.
+  /// The part of the switch it is in. `unanswered` is the server giving no
+  /// answer, which counts apart from the ops it named.
   private enum Stage: Hashable {
-    case command, ops, restart
+    case command, ops, unanswered, restart
   }
 
   /// Finishing the update to one build; a build seen afresh starts anew.
@@ -119,9 +123,14 @@ public final class Updates: Sendable {
     let build: BundleBuild
     var status: UpdateStatus
     /// Each stage's clock, from the first time the wait entered it, for as
-    /// long as the wait lasts: going back and forth does not reset it.
+    /// long as the wait lasts: going back and forth does not reset it. But
+    /// any answer from the server resets `unanswered`'s, so that it counts
+    /// only a silence unbroken.
     var clocks: [Stage: OpWait] = [:]
     var tries = 0
+    /// The restart under way, by `State.attempts`; nil once it has ended,
+    /// or before the first.
+    var attempt: Int?
     /// Not tried again by itself before then.
     var nextTry: Date?
     /// Restarts that did not start or ended with this app still running. A
@@ -152,6 +161,14 @@ public final class Updates: Sendable {
       status = UpdateStatus(installed: build, phase: phase, isOverdue: late)
       return (late, notify ? status.summary : nil)
     }
+
+    /// The restart `attempt` ended: true when it is the one under way, which
+    /// it no longer is; false for one replaced since.
+    mutating func end(_ attempt: Int) -> Bool {
+      guard self.attempt == attempt else { return false }
+      self.attempt = nil
+      return true
+    }
   }
 
   private struct State {
@@ -160,7 +177,11 @@ public final class Updates: Sendable {
     var checking = false
     var again = false
     /// Restart Now: the server's ops are not waited for, nor the next try.
+    /// Taken back by a refusal: it is for the app as it was when chosen.
     var forced = false
+    /// Restarts started, so that one's end is never taken for another's,
+    /// whichever wait it was for.
+    var attempts = 0
     /// Atelier is quitting: nothing more is run.
     var stopped = false
     var watcher: Task<Void, Never>?
@@ -341,14 +362,21 @@ public final class Updates: Sendable {
       return
     }
     if !state.withLock(\.forced) {
-      switch await ops.ask() {
+      let answer = await ops.ask()
+      if answer != .unknown { heard(disk) }
+      switch answer {
       case .running(let running) where !running.isEmpty:
+        // Waited for until they end, however long: past the limit only a
+        // notice, and Restart Now.
         set(disk, .waitingForOps(running), .ops, at: at)
         return
       case .unknown:
-        // The server is there and cannot say: waited for as for ops, up
-        // to their limit. The new app's reload waits on regardless.
-        guard set(disk, .waitingForOps([]), .ops, at: at, quiet: true) else { return }
+        // The server is there and cannot say: waited for as for ops, until
+        // it has said nothing for their limit in a row. The new app's
+        // reload waits on regardless.
+        guard set(disk, .waitingForOps([]), .unanswered, at: at, quiet: true) == true else {
+          return
+        }
       case .running, .notConnected:
         // None, or no server to have any: restarting the app cuts none short.
         break
@@ -356,37 +384,43 @@ public final class Updates: Sendable {
     }
     // The one check that counts: the app as it is now, just before it runs.
     guard await vet(disk, at: at) else { return }
-    let attempt = state.withLock { state -> Int? in
+    let attempt = state.withLock { state -> (Int, Int)? in
       guard !state.stopped, var wait = state.wait, wait.build == disk else { return nil }
       guard state.forced || wait.tries < Self.tries else { return nil }
       state.forced = false
+      state.attempts += 1
       wait.tries += 1
+      wait.attempt = state.attempts
       wait.nextTry = at.addingTimeInterval(Self.grace * pow(2, Double(wait.tries - 1)))
       state.wait = wait
-      return wait.tries
+      return (state.attempts, wait.tries)
     }
-    guard let attempt else { return }
+    guard let (attempt, tries) = attempt else { return }
     // Started under the lock `stop` takes: after it, never.
     let outcome = spawning.withLock { stopped -> String?? in
       guard !stopped else { return .none }
       log.notice(
-        "Restarting as Atelier \(disk.description, privacy: .public), try \(attempt, privacy: .public)."
+        "Restarting as Atelier \(disk.description, privacy: .public), try \(tries, privacy: .public)."
       )
-      return .some(mac.restartAsAppOnDisk { [self] status in ended(disk, status) })
+      return .some(mac.restartAsAppOnDisk { [self] status in ended(disk, attempt, status) })
     }
     guard case .some(let failure) = outcome else { return }
     if let failure {
       log.error("Could not restart as the installed Atelier: \(failure, privacy: .public)")
-      set(disk, .failed(failure), .restart, at: at, failed: true)
+      set(disk, .failed(failure), .restart, at: at, failed: true) { $0.end(attempt) }
     } else {
-      set(disk, .restarting, .restart, at: at)
+      // Unless it has ended already, as one that exits at once may have:
+      // then its failure stands.
+      set(disk, .restarting, .restart, at: at) { $0.attempt == attempt }
     }
   }
 
-  /// Whether the app on disk is one to run; refused when not.
+  /// Whether the app on disk is one to run; refused when not, which takes
+  /// back Restart Now: a later build is waited for as any is.
   private func vet(_ disk: BundleBuild, at: Date) async -> Bool {
     let problem = await mac.signingProblemOnDisk()
     state.withLock { state in
+      if problem != nil { state.forced = false }
       guard state.wait?.build == disk else { return }
       state.wait?.vetted = problem == nil
     }
@@ -394,34 +428,48 @@ public final class Updates: Sendable {
     return problem == nil
   }
 
-  /// The restart's `atelier-mac` ended. This app is still here to be told,
-  /// so it did not work, whatever it said; unless the app is quitting.
-  private func ended(_ build: BundleBuild, _ status: Int32) {
+  /// The server answered, whatever it said: a silence begins anew.
+  private func heard(_ build: BundleBuild) {
+    state.withLock { state in
+      guard state.wait?.build == build else { return }
+      state.wait?.clocks[.unanswered] = nil
+    }
+  }
+
+  /// The restart `attempt`'s `atelier-mac` ended. This app is still here to
+  /// be told, so it did not work, whatever it said; unless the app is
+  /// quitting. An end that comes after another restart has started is that
+  /// one's no longer, and changes nothing.
+  private func ended(_ build: BundleBuild, _ attempt: Int, _ status: Int32) {
     guard !state.withLock(\.stopped) else { return }
     let why =
       status == 0
       ? "atelier-mac restart ended with this Atelier still running"
       : "atelier-mac restart exited with status \(status)"
+    guard
+      set(build, .failed(why), .restart, at: now(), failed: true, when: { $0.end(attempt) })
+        != nil
+    else { return }
     log.error("\(why, privacy: .public)")
-    set(build, .failed(why), .restart, at: now(), failed: true)
   }
 
-  /// Moves the wait for `build` on to `phase`, if it is still the wait, and
-  /// leaves a notice, once, when its stage becomes overdue, unless `quiet`.
-  /// Whether the stage is overdue.
+  /// Moves the wait for `build` on to `phase`, if it is still the wait and
+  /// `when` holds of it, as it may change it; and leaves a notice, once,
+  /// when its stage becomes overdue, unless `quiet`. Whether the stage is
+  /// overdue; nil when nothing was changed.
   @discardableResult
   private func set(
     _ build: BundleBuild, _ phase: UpdateStatus.Phase, _ stage: Stage?, at: Date,
-    failed: Bool = false, quiet: Bool = false
-  ) -> Bool {
-    let (overdue, notice) = state.withLock { state -> (Bool, String?) in
-      guard var wait = state.wait, wait.build == build else { return (false, nil) }
+    failed: Bool = false, quiet: Bool = false, when: (inout Wait) -> Bool = { _ in true }
+  ) -> Bool? {
+    let changed = state.withLock { state -> (overdue: Bool, notice: String?)? in
+      guard var wait = state.wait, wait.build == build, when(&wait) else { return nil }
       if failed { wait.failures += 1 }
       let result = wait.advance(phase, stage, at: at)
       state.wait = wait
       return result
     }
-    if let notice, !quiet { notices.post(notice) }
-    return overdue
+    if let notice = changed?.notice, !quiet { notices.post(notice) }
+    return changed?.overdue
   }
 }

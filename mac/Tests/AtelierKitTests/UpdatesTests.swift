@@ -397,6 +397,109 @@ import Testing
     #expect(other.status?.phase == .restarting)
   }
 
+  @Test func aRestartThatEndsBeforeItIsReportedStartedStaysFailed() async {
+    let (mac, _, updates, _) = setUp()
+    mac.change {
+      $0.buildOnDisk = installed
+      $0.restartEndsAtOnce = 1
+    }
+    await updates.check()
+    #expect(restarts(mac) == 1)
+    // Not overwritten by the restart's start, which came after its end.
+    #expect(updates.status?.phase == .failed("atelier-mac restart exited with status 1"))
+    #expect(updates.status?.canRestartNow == true)
+  }
+
+  @Test func theEndOfAnEarlierRestartIsNotTakenForTheOneUnderWay() async {
+    let (mac, world, updates, _) = setUp()
+    mac.change { $0.buildOnDisk = installed }
+    await updates.check()
+    world.pass(Updates.grace)
+    await updates.check()
+    #expect(restarts(mac) == 2)
+    #expect(updates.status?.phase == .restarting)
+    // The first one's end, late: the second goes on.
+    mac.restartEnds(1, restart: 0)
+    #expect(updates.status?.phase == .restarting)
+    #expect(updates.status?.isInProgress == true)
+    // Its own end counts, and once only.
+    mac.restartEnds(1, restart: 1)
+    #expect(updates.status?.phase == .failed("atelier-mac restart exited with status 1"))
+    #expect(updates.status?.isInProgress == true)
+    mac.restartEnds(1, restart: 1)
+    #expect(updates.status?.isInProgress == true)
+  }
+
+  @Test func restartNowIsTakenBackWhenTheBuildIsRefused() async {
+    let (mac, world, updates, _) = setUp()
+    mac.change {
+      $0.buildOnDisk = installed
+      $0.signingProblemOnDisk = "its signature does not check out"
+    }
+    world.change { $0.ops = ["op_1 (os.update)"] }
+    await updates.restartNow()
+    #expect(updates.status?.phase == .refused("its signature does not check out"))
+    // A good build after it waits for the ops as any does.
+    mac.change {
+      $0.buildOnDisk = BundleBuild(version: "0.4.2", build: "132")
+      $0.signingProblemOnDisk = nil
+    }
+    await updates.check()
+    #expect(restarts(mac) == 0)
+    #expect(updates.status?.phase == .waitingForOps(["op_1 (os.update)"]))
+  }
+
+  @Test func aRefusedRestartNowDoesNotGetPastTheTriesCap() async {
+    let (mac, world, updates, _) = setUp()
+    mac.change { $0.buildOnDisk = installed }
+    for _ in 0..<Updates.tries {
+      await updates.check()
+      world.pass(Updates.grace * pow(2, Double(Updates.tries)))
+    }
+    #expect(restarts(mac) == Updates.tries)
+    mac.change { $0.signingProblemOnDisk = "its signature does not check out" }
+    await updates.restartNow()
+    #expect(updates.status?.phase == .refused("its signature does not check out"))
+    // Tried as often as it tries by itself: nothing more is read until
+    // Restart Now is chosen again.
+    let checks = count(mac, "check signing on disk")
+    for _ in 0..<3 {
+      world.pass(30)
+      await updates.check()
+    }
+    #expect(count(mac, "check signing on disk") == checks)
+    #expect(restarts(mac) == Updates.tries)
+  }
+
+  @Test func opsKnownToRunAreNeverCutShortByAServerThatThenFallsSilent() async {
+    let (mac, world, updates, _) = setUp()
+    mac.change { $0.buildOnDisk = installed }
+    world.change { $0.ops = ["op_1 (os.update)"] }
+    await updates.check()
+    world.pass(OpWait.limit + 60)
+    await updates.check()
+    #expect(updates.status?.isOverdue == true)
+    // One slow op.list, seconds after the op was known to run.
+    world.pass(10)
+    world.change { $0.ops = nil }
+    await updates.check()
+    #expect(restarts(mac) == 0)
+    // Silent for most of the limit, then an answer: the silence starts over.
+    world.pass(OpWait.limit - 60)
+    await updates.check()
+    #expect(restarts(mac) == 0)
+    world.change { $0.ops = ["op_1 (os.update)"] }
+    await updates.check()
+    world.change { $0.ops = nil }
+    world.pass(120)
+    await updates.check()
+    #expect(restarts(mac) == 0)
+    // Only the limit of silence unbroken lets it go on.
+    world.pass(OpWait.limit)
+    await updates.check()
+    #expect(restarts(mac) == 1)
+  }
+
   @Test func revertingTheUpdateForgetsRestartNow() async {
     let (mac, world, updates, _) = setUp()
     mac.change { $0.buildOnDisk = installed }
@@ -522,40 +625,68 @@ import Testing
   }
 
   @Test func aServerThatDoesNotAnswerIsNotWaitedOnPastItsTimeout() async {
+    let gate = Gate()
+    let flight = ServerOps.Flight()
     let started = ContinuousClock.now
-    let hung: [String]? = await ServerOps.within(.milliseconds(50)) {
-      try? await Task.sleep(for: .seconds(30))
-      return ["op_1 (os.update)"]
+    let hung = await flight.answer(within: .milliseconds(50)) {
+      await gate.pass()
+      return .running(["op_1 (os.update)"])
     }
     #expect(hung == nil)
     #expect(ContinuousClock.now - started < .seconds(5))
-    let prompt: [String]? = await ServerOps.within(.seconds(5)) { [] }
-    #expect(prompt == [])
+    #expect(flight.waiting == 0)
+    gate.open()
+    let prompt = await ServerOps.Flight().answer(within: .seconds(5)) { .running([]) }
+    #expect(prompt == .running([]))
     #expect(ServerOps.timeout == .seconds(10))
+  }
+
+  @Test func askersThatGiveUpOnAHungCallLeaveNothingWaitingBehind() async {
+    let gate = Gate()
+    let flight = ServerOps.Flight()
+    let call: @Sendable () async -> ServerOps.Answer = {
+      await gate.pass()
+      return .running([])
+    }
+    // As a poll every interval while the server never answers.
+    for _ in 0..<20 {
+      #expect(await flight.answer(within: .milliseconds(5), call) == nil)
+    }
+    #expect(flight.waiting == 0)
+    // Still the one call out, which the next asker shares once it ends.
+    #expect(gate.arrived == 1)
+    let next = Task { await flight.answer(within: .seconds(30), call) }
+    #expect(await eventually { flight.waiting == 1 })
+    gate.open()
+    #expect(await next.value == .running([]))
+    #expect(flight.waiting == 0)
   }
 
   @Test func anAskerThatIsCancelledStopsWaitingAtOnce() async {
     let gate = Gate()
+    let flight = ServerOps.Flight()
     let started = ContinuousClock.now
     let asker = Task {
-      await ServerOps.within(.seconds(30)) { () -> [String]? in
+      await flight.answer(within: .seconds(30)) {
         await gate.pass()
-        return ["op_1 (os.update)"]
+        return .running(["op_1 (os.update)"])
       }
     }
     await gate.waitFor()
     asker.cancel()
     #expect(await asker.value == nil)
     #expect(ContinuousClock.now - started < .seconds(5))
-    // Cancelled before it asked at all.
+    #expect(flight.waiting == 0)
+    // Cancelled before it asked at all: nothing asked, nothing waiting.
     let late = Task {
       withUnsafeCurrentTask { $0?.cancel() }
-      return await ServerOps.within(.seconds(30)) { () -> [String]? in
+      return await ServerOps.Flight().answer(within: .seconds(30)) {
         await gate.pass()
-        return []
+        return .running([])
       }
     }
     #expect(await late.value == nil)
+    #expect(gate.arrived == 1)
     gate.open()
   }
 
@@ -566,16 +697,17 @@ import Testing
       await gate.pass()
       return .running(["op_1 (os.update)"])
     }
-    let first = flight.join(call)
+    let first = Task { await flight.join(call) }
     await gate.waitFor()
-    let second = flight.join(call)
+    let second = Task { await flight.join(call) }
+    #expect(await eventually { flight.waiting == 2 })
     #expect(gate.arrived == 1)
     gate.open()
     #expect(await first.value == .running(["op_1 (os.update)"]))
     #expect(await second.value == .running(["op_1 (os.update)"]))
     #expect(gate.arrived == 1)
     // Once it ended, the next ask is a call of its own.
-    #expect(await flight.join(call).value == .running(["op_1 (os.update)"]))
+    #expect(await flight.join(call) == .running(["op_1 (os.update)"]))
     #expect(gate.arrived == 2)
   }
 

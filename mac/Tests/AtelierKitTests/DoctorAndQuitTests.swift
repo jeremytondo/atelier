@@ -72,7 +72,8 @@ import Testing
     let mac = FakeMac.oneDisplay()
     let atelier = Atelier(mac)
     let reply = await atelier.reply(to: Request(name: "quit"))
-    #expect(reply == Reply(ok: true, output: "Atelier is quitting."))
+    // With its process, for the asker to wait for.
+    #expect(reply == Reply(ok: true, output: "Atelier is quitting.", pid: getpid()))
     #expect(mac.requests.isEmpty)
     // Nothing starts once Atelier is leaving.
     let next = await atelier.reply(to: Request(name: "desktops.new"))

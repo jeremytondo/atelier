@@ -12,7 +12,12 @@ extension Atelier {
         ok: false, output: "Atelier has no request \(request.name) that takes those arguments.")
     }
     do {
-      return Reply(ok: true, output: try await answer(command, json: request.json))
+      let output = try await answer(command, json: request.json)
+      // Whoever asked to quit waits for this process to end before opening
+      // the app again.
+      return Reply(
+        ok: true, output: output,
+        pid: command == .quit ? ProcessInfo.processInfo.processIdentifier : nil)
     } catch {
       return Reply(ok: false, output: error.message, busy: error == .busy ? true : nil)
     }
@@ -96,13 +101,8 @@ extension Atelier {
         inProgress: status.isInProgress)
     }
     guard let pending = serverAgent.pendingReload else { return nil }
-    let what =
-      pending.ops.map { "once its ops are done: \($0.joined(separator: ", "))" }
-      ?? "once it can tell that no op is running"
     return AppReport.Update(
-      version: nil, build: nil,
-      summary: "The Atelier server is reloaded as this app's build \(what).",
-      inProgress: !pending.overdue)
+      version: nil, build: nil, summary: pending.summary, inProgress: !pending.isOverdue)
   }
 
   /// For the app, before it ends by any road: the menu's Quit, macOS, or an

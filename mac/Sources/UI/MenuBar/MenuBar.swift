@@ -62,8 +62,12 @@ public final class MenuBar: NSObject, NSMenuDelegate {
         ? "Atelier needs Accessibility permission"
         : troubled ? "Atelier has configuration problems" : "Atelier")
     var items: [NSMenuItem] = missing ? accessibilityItems + [.separator()] : []
+    // The app's own restart first: the new app reloads the server.
     if let update = atelier.updates.status {
       items += UpdateItems.items(update, target: self, restart: #selector(restartNow))
+      items.append(.separator())
+    } else if let reload = atelier.serverAgent.pendingReload {
+      items += UpdateItems.items(reload)
       items.append(.separator())
     }
     items += configItems

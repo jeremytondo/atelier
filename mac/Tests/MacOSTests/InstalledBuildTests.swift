@@ -105,25 +105,59 @@ import Testing
     #expect(InstalledBuild.read(app)?.description == "0.4.1 (131)")
   }
 
+  /// What a stand-in `atelier-mac` is named when it signs itself ad hoc,
+  /// and a requirement that such code meets.
+  private static let helperIdentifier = "com.elevenideas.Atelier.cli"
+  private static let adHoc = #"identifier "com.elevenideas.Atelier.cli""#
+
+  /// Builds a stand-in `atelier-mac` into `app`, signed ad hoc. It writes to
+  /// its own path and ".ran" what it was asked, its pid and process group,
+  /// and every descriptor it has open past the standard three; then exits
+  /// with 3.
+  private func probe(_ app: URL) throws {
+    let source = app.deletingLastPathComponent().appending(path: "probe.c")
+    try """
+      #include <fcntl.h>
+      #include <stdio.h>
+      #include <string.h>
+      #include <unistd.h>
+      int main(int argc, char **argv) {
+        char open_fds[1024] = "";
+        for (int fd = 3; fd < 256; fd++) {
+          if (fcntl(fd, F_GETFD) != -1) {
+            char word[8];
+            snprintf(word, sizeof word, " %d", fd);
+            strlcat(open_fds, word, sizeof open_fds);
+          }
+        }
+        char path[4096];
+        snprintf(path, sizeof path, "%s.ran", argv[0]);
+        FILE *record = fopen(path, "w");
+        if (!record) return 1;
+        fprintf(record, "%s %d %d fds:%s\\n", argc > 1 ? argv[1] : "", getpid(), getpgrp(), open_fds);
+        fclose(record);
+        return 3;
+      }
+      """.write(to: source, atomically: true, encoding: .utf8)
+    let helper = app.appending(path: InstalledBuild.helper).path
+    let (built, status) = Self.run("/usr/bin/cc", ["-o", helper, source.path])
+    try #require(status == 0, "\(built)")
+    let (signed, signStatus) = Self.run(
+      "/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", Self.helperIdentifier, helper])
+    try #require(signStatus == 0, "\(signed)")
+  }
+
+  /// Where the stand-in writes, once it has run.
+  private func record(_ app: URL) -> URL {
+    app.appending(path: InstalledBuild.helper + ".ran")
+  }
+
   @Test func theRestartRunsTheAppsOwnCommandAloneWithNothingOfThisProcessOpen() async throws {
     let app = try bundle()
-    #expect(InstalledBuild.restart(app) { _ in }?.hasSuffix("is not there to run") == true)
-    let record = app.deletingLastPathComponent().appending(path: "ran")
-    // Says what it was asked, its pid and process group, and every
-    // descriptor it has open past the standard three, but 255, which sh
-    // keeps its script on; then exits with 3.
-    try script(
-      app.appending(path: InstalledBuild.helper),
-      """
-      open=""
-      i=3
-      while [ $i -lt 255 ]; do
-        if [ -e /dev/fd/$i ]; then open="$open $i"; fi
-        i=$((i+1))
-      done
-      echo "$1 $$ $(ps -o pgid= -p $$ | tr -d ' ') fds:$open" > '\(record.path)'
-      exit 3
-      """)
+    #expect(
+      InstalledBuild.restart(app, requirement: Self.adHoc) { _ in }?.hasSuffix(
+        "is not there to run") == true)
+    try probe(app)
     // Open here, and not closed on exec: as Atelier's socket was.
     let file = open("/dev/null", O_RDONLY)
     let listener = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -134,12 +168,15 @@ import Testing
     try #require(file > 2 && listener > 2)
     #expect(fcntl(file, F_GETFD) & FD_CLOEXEC == 0)
     let status = Mutex<Int32?>(nil)
-    #expect(InstalledBuild.restart(app) { ended in status.withLock { $0 = ended } } == nil)
+    #expect(
+      InstalledBuild.restart(app, requirement: Self.adHoc) { ended in
+        status.withLock { $0 = ended }
+      } == nil)
     for _ in 0..<500 where status.withLock({ $0 }) == nil {
       try await Task.sleep(for: .milliseconds(10))
     }
     #expect(status.withLock { $0 } == 3)
-    let words = try String(contentsOf: record, encoding: .utf8)
+    let words = try String(contentsOf: record(app), encoding: .utf8)
       .split(whereSeparator: \.isWhitespace).map(String.init)
     try #require(words.count == 4, "\(words)")
     #expect(words[0] == "restart")
@@ -148,6 +185,74 @@ import Testing
     #expect(words[2] != String(getpgrp()))
     // Nothing but its standard descriptors.
     #expect(words[3] == "fds:")
+  }
+
+  @Test func anAtelierMacThatIsNotTheTeamsIsKilledBeforeItRuns() async throws {
+    // As one written over the checked one between the check and the start:
+    // signed, but not by the team.
+    let app = try bundle()
+    try probe(app)
+    let ended = Mutex(false)
+    let failure = InstalledBuild.restart(
+      app, requirement: InstalledBuild.helperRequirement(team: "ABCDE12345")
+    ) { _ in ended.withLock { $0 = true } }
+    #expect(failure?.contains("was stopped before it ran") == true)
+    #expect(failure?.contains("does not check out") == true)
+    // An unsigned script, whatever its interpreter is signed as.
+    try script(
+      app.appending(path: InstalledBuild.helper),
+      "echo ran > '\(record(app).path)'")
+    let scripted = InstalledBuild.restart(app, requirement: Self.adHoc) { _ in
+      ended.withLock { $0 = true }
+    }
+    #expect(scripted?.contains("was stopped before it ran") == true)
+    try await Task.sleep(for: .milliseconds(200))
+    // Neither ran a line, and neither is reported as a restart that ended.
+    #expect(!FileManager.default.fileExists(atPath: record(app).path))
+    #expect(!ended.withLock { $0 })
+  }
+
+  @Test(.enabled(if: developmentIdentity != nil, "needs an Apple Development identity"))
+  func anAtelierMacSignedByTheTeamIsLetRun() async throws {
+    // The requirement as the app holds an update to it, less Developer ID.
+    let identity = try #require(Self.developmentIdentity)
+    let app = try bundle()
+    try probe(app)
+    let (signed, status) = Self.run(
+      "/usr/bin/codesign",
+      [
+        "--force", "--identifier", Self.helperIdentifier, "--sign", identity,
+        app.appending(path: InstalledBuild.helper).path,
+      ])
+    try #require(status == 0, "\(signed)")
+    let (details, _) = Self.run(
+      "/usr/bin/codesign", ["-dv", app.appending(path: InstalledBuild.helper).path])
+    let team = try #require(
+      details.split(separator: "\n").first { $0.hasPrefix("TeamIdentifier=") }
+        .map { String($0.dropFirst("TeamIdentifier=".count)) })
+    let ended = Mutex<Int32?>(nil)
+    #expect(
+      InstalledBuild.restart(
+        app, requirement: InstalledBuild.helperRequirement(team: team, developerID: false)
+      ) { status in ended.withLock { $0 = status } } == nil)
+    for _ in 0..<500 where ended.withLock({ $0 }) == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(ended.withLock { $0 } == 3)
+    #expect(FileManager.default.fileExists(atPath: record(app).path))
+  }
+
+  @Test func onlyWhatTheCodeIsFoundToBeIsKeptAsARefusal() {
+    #expect(InstalledBuild.Problem(errSecCSReqFailed).isRefusal)
+    #expect(InstalledBuild.Problem(errSecCSUnsigned).isRefusal)
+    #expect(InstalledBuild.Problem(errSecCSSignatureFailed).isRefusal)
+    #expect(InstalledBuild.Problem(errSecCSBadResource).isRefusal)
+    // A check that went wrong is made again next time.
+    for status in [errSecCSInternalError, errSecAllocate, errSecIO, errSecCSDBAccess] {
+      let problem = InstalledBuild.Problem(status)
+      #expect(!problem.isRefusal)
+      #expect(problem.text.hasPrefix("its signature could not be checked"))
+    }
   }
 
   @Test func anAppThatIsUnsignedOrSignedAdHocIsRefused() throws {

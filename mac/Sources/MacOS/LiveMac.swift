@@ -50,7 +50,9 @@ package struct LiveMac: Mac {
   }
 
   package func restartAsAppOnDisk(ended: @escaping @Sendable (Int32) -> Void) -> String? {
-    InstalledBuild.restart(Bundle.main.bundleURL, ended: ended)
+    InstalledBuild.restart(
+      Bundle.main.bundleURL, requirement: InstalledBuild.helperRequirement(team: Build.team),
+      ended: ended)
   }
 
   package var loginItemStatus: LoginItemStatus { LoginItem.status }

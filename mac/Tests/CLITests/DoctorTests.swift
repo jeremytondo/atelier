@@ -156,6 +156,39 @@ import Testing
     #expect(stalled.problems[0].contains("atelier-mac restart"))
   }
 
+  @Test(arguments: [
+    Diagnosis.App.notRunning, .unreachable("Atelier did not send a complete reply."),
+  ])
+  func midwayThroughARestartAsThisBuildNeitherAppNorServerIsAProblem(app: Diagnosis.App) {
+    // Between the old app quitting and the new one answering, with the
+    // server still the old build's.
+    let (check, _) = checked(service: service(), status: status("v0.4.1"))
+    let restarting = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching, app: app, server: check,
+      core: core, restartingAs: matching)
+    #expect(restarting.problems.isEmpty)
+    #expect(restarting.text.contains("; Atelier is restarting as \(Build.description)"))
+    #expect(restarting.json.contains("\"restartingAs\" : {"))
+    // The old app still answering, as it quits.
+    let quitting = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching,
+      app: .running(report(build: "older")), server: check, core: core, restartingAs: matching)
+    #expect(quitting.problems.isEmpty)
+    #expect(quitting.text.contains("Restart        under way, as \(Build.description)"))
+    // A restart to another build excuses nothing.
+    let other = InstalledApp(path: "/Applications/Atelier.app", version: "9.9.9", build: "1")
+    let elsewhere = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching, app: app, server: check,
+      core: core, restartingAs: other)
+    #expect(elsewhere.problems.count == 2)
+    // And with none under way, the app's absence is a problem again.
+    let none = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching, app: app, server: check,
+      core: core)
+    #expect(none.problems.count == 2)
+    #expect(!none.json.contains("restartingAs"))
+  }
+
   @Test func theSameBuildRunningFromSomewhereElseIsNotTheInstalledApp() {
     // Builds from a source checkout all call themselves the same thing.
     let elsewhere = AppReport(
@@ -209,7 +242,8 @@ import Testing
       let diagnosis = Diagnosis.make(
         commandPath: "/nowhere/atelier-mac",
         send: { _ throws(SocketError) in try answer.get() },
-        run: { _, _ in .failure(ServerCheck.RunError(reason: "not run in tests")) })
+        run: { _, _ in .failure(ServerCheck.RunError(reason: "not run in tests")) },
+        restartingAs: { nil })
       #expect(diagnosis.app == expected)
     }
   }

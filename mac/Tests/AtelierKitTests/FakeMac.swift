@@ -33,8 +33,11 @@ final class FakeMac: Mac, Sendable {
     var signingProblemOnDisk: String?
     /// Why its `atelier-mac restart` would not start; nil to start it.
     var restartRefusal: String?
-    /// What the last restart started is told when it ends.
-    var restartEnded: (@Sendable (Int32) -> Void)?
+    /// What each restart started is told when it ends, in order.
+    var restartsEnded: [@Sendable (Int32) -> Void] = []
+    /// A restart started ends with this status before it is even reported
+    /// started, as an `atelier-mac` that exits at once may.
+    var restartEndsAtOnce: Int32?
     /// Held at, when set, before the server's agent is reloaded.
     var reloadGate: Gate?
     /// Held at, when set, before the signature on disk is checked.
@@ -232,16 +235,20 @@ final class FakeMac: Mac, Sendable {
   }
 
   func restartAsAppOnDisk(ended: @escaping @Sendable (Int32) -> Void) -> String? {
-    state.withLock { state in
+    let (refusal, atOnce) = state.withLock { state in
       state.requests.append("restart as app on disk")
-      if state.restartRefusal == nil { state.restartEnded = ended }
-      return state.restartRefusal
+      if state.restartRefusal == nil { state.restartsEnded.append(ended) }
+      return (state.restartRefusal, state.restartEndsAtOnce)
     }
+    if refusal == nil, let atOnce { ended(atOnce) }
+    return refusal
   }
 
-  /// The restart last started ends with `status`, this app still running.
-  func restartEnds(_ status: Int32) {
-    state.withLock(\.restartEnded)?(status)
+  /// A restart started ends with `status`, this app still running: the
+  /// last one, or the one with this index.
+  func restartEnds(_ status: Int32, restart index: Int? = nil) {
+    state.withLock { state in index.map { state.restartsEnded[$0] } ?? state.restartsEnded.last }?(
+      status)
   }
 
   var loginItemStatus: LoginItemStatus { state.withLock(\.loginItemStatus) }

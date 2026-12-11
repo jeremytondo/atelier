@@ -251,10 +251,14 @@ public final class ServerAgent: Sendable {
     return running == core ? "Server \(core)" : "Server \(running) running, \(core) included"
   }
 
-  /// While a reload for this build waits: the server's ops it waits for, nil
-  /// while they cannot be known, and whether it has waited past its limit.
-  public var pendingReload: (ops: [String]?, overdue: Bool)? {
-    state.withLock { state in state.wait.map { _ in (state.waitingFor, state.overdue) } }
+  /// While a reload for this build waits, what it waits for, for the menu
+  /// and doctor.
+  public var pendingReload: PendingReload? {
+    state.withLock { state in
+      state.wait.map { _ in
+        PendingReload(ops: state.waitingFor, isOverdue: state.overdue, core: core)
+      }
+    }
   }
 
   private func reload() async {
@@ -275,6 +279,33 @@ public final class ServerAgent: Sendable {
     // A failure is old news once launchd has the agent after all.
     if loaded || status == .requiresApproval { state.withLock { $0.failure = nil } }
     return ServerAgentStatus(status, loaded: loaded, failure: state.withLock(\.failure))
+  }
+}
+
+/// A reload of the server as the build this app carries, waiting for the
+/// server's ops, which it never cuts short.
+public struct PendingReload: Equatable, Sendable {
+  /// The ops it waits for, as "op_id (kind)"; nil while they cannot be known.
+  public let ops: [String]?
+  /// True once it has waited past `OpWait.limit`; it waits on all the same.
+  public let isOverdue: Bool
+  /// The server's version it reloads as, the one this app carries.
+  public let core: String
+
+  package init(ops: [String]?, isOverdue: Bool, core: String) {
+    self.ops = ops
+    self.isOverdue = isOverdue
+    self.core = core
+  }
+
+  /// What it waits for, as a person reads it.
+  public var summary: String {
+    let what =
+      ops.map { "once its ops are done: \($0.joined(separator: ", "))" }
+      ?? "once it can tell that no op is running"
+    guard isOverdue else { return "The Atelier server is reloaded as \(core) \(what)." }
+    return
+      "The Atelier server has waited over \(Int(OpWait.limit / 60)) minutes to be reloaded as \(core), and is reloaded \(what). It waits on rather than cut one short."
   }
 }
 

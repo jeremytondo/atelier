@@ -68,6 +68,24 @@ import Testing
     #expect(items.last?.action == #selector(Target.restart))
   }
 
+  @Test func aServerReloadThatWaitsNamesItsOpsAndSaysWhenItIsOverdue() {
+    let waiting = UpdateItems.items(
+      PendingReload(ops: ["op_1 (os.update)"], isOverdue: false, core: "v0.4.1"))
+    #expect(
+      lines(waiting) == [
+        "Update Installed",
+        "Server v0.4.1 | The Atelier server is reloaded as v0.4.1 once its ops are done: op_1 (os.update).",
+      ])
+    // Nothing to choose: the reload never cuts an op short.
+    #expect(waiting.allSatisfy { !$0.isEnabled || $0.isSectionHeader })
+    let overdue = UpdateItems.items(PendingReload(ops: nil, isOverdue: true, core: "v0.4.1"))
+    #expect(overdue[1].title == "Server v0.4.1, overdue")
+    #expect(
+      overdue[1].subtitle
+        == "The Atelier server has waited over 15 minutes to be reloaded as v0.4.1, and is reloaded once it can tell that no op is running. It waits on rather than cut one short."
+    )
+  }
+
   @Test func theBuildsAreThereToReadOnly() {
     let items = UpdateItems.versions(
       app: "Atelier 0.4.0 (130)", server: "Server v0.4.0 running, v0.4.1 included")

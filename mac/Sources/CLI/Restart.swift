@@ -5,7 +5,8 @@ import Foundation
 /// Quitting and restarting the app from outside it. `atelier-mac restart` is for
 /// an Atelier still running the build from before an update, which
 /// `atelier-mac doctor` points out: it comes back as the installed build, and an
-/// Atelier that was closed stays closed. What these touch is handed in, so they
+/// Atelier that was closed stays closed, as does one that quit by another
+/// road while it was being asked to. What these touch is handed in, so they
 /// can be tried without an app.
 struct Restarting {
   var send: (Request) throws(SocketError) -> Reply
@@ -13,26 +14,46 @@ struct Restarting {
   var installedApp: () -> InstalledApp?
   /// Opens the app at a path. False when macOS would not.
   var open: (String) -> Bool
+  /// Waits for the process with this pid to end, for at most so many
+  /// seconds; false when it was still running then.
+  var waitForExit: (pid_t, Int) -> Bool = { Restarting.waitForExit($0, seconds: $1) }
+  /// Marks a restart to the app as under way, for doctor, until the marker
+  /// is let go; nil when it cannot be.
+  var mark: (InstalledApp) -> AnyObject? = { _ in nil }
   var pause: () -> Void = { usleep(100_000) }
-  /// How many pauses each wait lasts: for a running command, for the app to
-  /// go, and for it to come back.
+  /// How many pauses each wait lasts: for a running command, and for the
+  /// app to come back.
   var patience = 100
+  /// How long, in seconds, an app that agreed to quit is given to end. It
+  /// ends once whatever it was doing is put away, which is quick, but it is
+  /// never cut short, and it must be gone before the installed app can open.
+  var leaving = 600
+
+  /// How asking the app to quit came out.
+  enum Asked: Equatable {
+    /// It agreed, and ends shortly: the process to wait for, when it said.
+    case agreed(pid: pid_t?)
+    /// No Atelier was running.
+    case notRunning
+    /// It was running, and went while busy, without agreeing to this quit:
+    /// another quit, as the person's own, came first.
+    case quitByAnother
+  }
 
   /// Asks the app to quit, asking again while it is only busy with a command,
-  /// which is never cut short. False when no Atelier was running.
-  func askToQuit() throws(Failure) -> Bool {
+  /// which is never cut short.
+  func askToQuit() throws(Failure) -> Asked {
     var wasRunning = false
     for _ in 0..<patience {
       let reply: Reply
       do {
         reply = try send(Request(name: "quit"))
       } catch .notRunning {
-        // Gone between two askings is gone all the same, and it was running.
-        return wasRunning
+        return wasRunning ? .quitByAnother : .notRunning
       } catch {
         throw Failure(message: "Atelier could not be asked to quit: \(error.description)")
       }
-      if reply.ok { return true }
+      if reply.ok { return .agreed(pid: reply.pid) }
       // Anything but busy will not change by asking again: an older Atelier
       // that does not know the request, for one.
       guard reply.busy == true else {
@@ -53,10 +74,20 @@ struct Restarting {
       throw Failure(
         message: "No installed Atelier.app was found to open again, so Atelier was left running.")
     }
-    guard try askToQuit() else { return nothing }
-    guard wait(until: { Diagnosis.App.ask(send) == .notRunning }) else {
-      throw Failure(
-        message: "Atelier was asked to quit and is still running. It was not reopened.")
+    let marker = mark(app)
+    defer { withExtendedLifetime(marker) {} }
+    switch try askToQuit() {
+    case .notRunning: return nothing
+    case .quitByAnother:
+      // Whoever quit it meant it to stay closed.
+      return "Atelier quit by another road while it was being asked to, so it was left closed."
+    case .agreed(let pid):
+      guard hasEnded(pid) else {
+        let later = leaving % 60 == 0 ? "\(leaving / 60) minutes" : "\(leaving) seconds"
+        throw Failure(
+          message:
+            "Atelier agreed to quit and was still running \(later) later. It was not reopened.")
+      }
     }
     guard open(app.path) else {
       throw Failure(
@@ -83,12 +114,63 @@ struct Restarting {
     return "Atelier restarted as build \(app.description)."
   }
 
+  /// Whether the app that agreed to quit has ended, within `leaving`: its
+  /// process, when it said which; otherwise, as from an older app, its
+  /// socket no longer answering.
+  private func hasEnded(_ pid: pid_t?) -> Bool {
+    if let pid { return waitForExit(pid, leaving) }
+    let pauses = leaving * 10
+    for _ in 0..<pauses {
+      if Diagnosis.App.ask(send) == .notRunning { return true }
+      pause()
+    }
+    return Diagnosis.App.ask(send) == .notRunning
+  }
+
   private func wait(until condition: () -> Bool) -> Bool {
     for _ in 0..<patience {
       if condition() { return true }
       pause()
     }
     return condition()
+  }
+
+  /// Waits for any process, not only a child, to end: true once it has, or
+  /// when there is none by that pid; false when it still runs after
+  /// `seconds`.
+  static func waitForExit(_ pid: pid_t, seconds: Int) -> Bool {
+    let deadline = ContinuousClock.now + .seconds(seconds)
+    let queue = kqueue()
+    defer { if queue >= 0 { close(queue) } }
+    if queue >= 0 {
+      var change = kevent(
+        ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD | EV_ONESHOT),
+        fflags: NOTE_EXIT, data: 0, udata: nil)
+      var event = kevent()
+      while true {
+        let left = max(.zero, deadline - ContinuousClock.now).components
+        var timeout = timespec(
+          tv_sec: Int(left.seconds), tv_nsec: Int(left.attoseconds / 1_000_000_000))
+        let count = kevent(queue, &change, 1, &event, 1, &timeout)
+        if count < 0 && errno == EINTR { continue }
+        // Registering fails with ESRCH when it has ended already.
+        if count < 0 { return errno == ESRCH ? true : hasEnded(pid, by: deadline) }
+        if count == 0 { return false }
+        guard event.flags & UInt16(EV_ERROR) != 0 else { return true }
+        return event.data == Int(ESRCH) ? true : hasEnded(pid, by: deadline)
+      }
+    }
+    return hasEnded(pid, by: deadline)
+  }
+
+  /// Without kqueue's word: whether `pid` is gone by `deadline`, asked every
+  /// tenth of a second.
+  private static func hasEnded(_ pid: pid_t, by deadline: ContinuousClock.Instant) -> Bool {
+    while true {
+      if kill(pid, 0) != 0 && errno == ESRCH { return true }
+      guard ContinuousClock.now < deadline else { return false }
+      usleep(100_000)
+    }
   }
 }
 
@@ -105,7 +187,8 @@ extension Restarting {
         guard (try? process.run()) != nil else { return false }
         process.waitUntilExit()
         return process.terminationStatus == 0
-      })
+      },
+      mark: { RestartMarker.hold(for: $0) })
   }
 }
 
@@ -114,7 +197,7 @@ struct Quit: ParsableCommand {
     abstract: "Quit the running app, once any command in progress is done.")
 
   func run() throws {
-    guard try Restarting.live.askToQuit() else {
+    guard try Restarting.live.askToQuit() != .notRunning else {
       throw Failure(message: SocketError.notRunning.description)
     }
     print("Atelier is quitting.")

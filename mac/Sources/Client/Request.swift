@@ -25,11 +25,16 @@ public struct Reply: Codable, Equatable, Sendable {
   /// running, so asking again shortly may well work. Absent otherwise, and
   /// from an app too old to say.
   public var busy: Bool?
+  /// The app's process, in its agreement to quit, so that whoever asked can
+  /// wait for that process to end. Absent otherwise, and from an app too
+  /// old to say.
+  public var pid: Int32?
 
-  public init(ok: Bool, output: String, busy: Bool? = nil) {
+  public init(ok: Bool, output: String, busy: Bool? = nil, pid: Int32? = nil) {
     self.ok = ok
     self.output = output
     self.busy = busy
+    self.pid = pid
   }
 }
 

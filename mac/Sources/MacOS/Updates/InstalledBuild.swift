@@ -66,17 +66,29 @@ enum InstalledBuild {
     return text
   }
 
+  /// What the app's `atelier-mac` must meet: as `requirement`, named
+  /// `identifier.cli`. Checked on disk with the app, and again in the
+  /// process `restart` starts, before it runs.
+  static func helperRequirement(
+    team: String, identifier: String = "com.elevenideas.Atelier", developerID: Bool = true
+  ) -> String {
+    requirement(identifier: "\(identifier).cli", team: team, developerID: developerID)
+  }
+
   /// Refusals already found, by the app's path and what it was checked
   /// against, so a refused app is not read in full again until something
-  /// in it changes. A pass is never kept.
+  /// in it changes. A pass is never kept, nor a check that could not be
+  /// made.
   private static let refusals = Mutex<[String: (Fingerprint, String)]>([:])
 
   /// Nil when the app at `app` is intact, everything in it included, and it
   /// and its `atelier-mac` are signed by `team` as `requirement` says, named
   /// `identifier` and `identifier.cli`; otherwise why not. A copy still being
   /// written fails too, until it is complete: a refusal is kept only when
-  /// nothing in the app changed while it was checked. It reads the whole
-  /// app, so not on the cooperative pool.
+  /// nothing in the app changed while it was checked, and only when the
+  /// code itself is at fault; a check that could not be made, as for want
+  /// of memory or a read that failed, is made afresh next time. It reads the
+  /// whole app, so not on the cooperative pool.
   static func signingProblem(
     _ app: URL, team: String, identifier: String = "com.elevenideas.Atelier",
     developerID: Bool = true
@@ -96,31 +108,79 @@ enum InstalledBuild {
         flags: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate)
       ?? check(
         app.appending(path: helper),
-        requirement(identifier: "\(identifier).cli", team: team, developerID: developerID),
+        helperRequirement(team: team, identifier: identifier, developerID: developerID),
         flags: kSecCSCheckAllArchitectures | kSecCSStrictValidate
-      ).map { "its atelier-mac: \($0)" }
+      ).map { Problem(text: "its atelier-mac: \($0.text)", isRefusal: $0.isRefusal) }
     // Written meanwhile, it is another app: nothing is kept for it.
     let after = Fingerprint(app)
     refusals.withLock {
-      $0[key] = problem.flatMap { before == after ? (before, $0) : nil }
+      $0[key] = problem.flatMap { $0.isRefusal && before == after ? (before, $0.text) : nil }
     }
-    return problem
+    return problem?.text
   }
 
-  private static func check(_ code: URL, _ text: String, flags: UInt32) -> String? {
+  /// Why code is not one to run. A refusal is the code's own fault, and
+  /// holds until it is written again; otherwise the check could not be made.
+  struct Problem {
+    var text: String
+    var isRefusal: Bool
+
+    init(text: String, isRefusal: Bool) {
+      self.text = text
+      self.isRefusal = isRefusal
+    }
+
+    init(_ status: OSStatus) {
+      let message = SecCopyErrorMessageString(status, nil) as String? ?? "error \(status)"
+      isRefusal = Self.refusals.contains(status)
+      text =
+        isRefusal
+        ? "its signature does not check out (\(message))"
+        : "its signature could not be checked (\(message))"
+    }
+
+    /// What the code itself is found to be, as against a check that went
+    /// wrong: unsigned, signed otherwise than required, or not as signed.
+    private static let refusals: Set<OSStatus> = [
+      errSecCSUnsigned, errSecCSSignatureFailed, errSecCSSignatureInvalid,
+      errSecCSSignatureUnsupported, errSecCSSignatureNotVerifiable, errSecCSReqFailed,
+      errSecCSBadResource, errSecCSResourcesNotSealed, errSecCSResourcesNotFound,
+      errSecCSResourcesInvalid, errSecCSResourceRulesInvalid, errSecCSBadNestedCode,
+      errSecCSBadMainExecutable, errSecCSNoMainExecutable, errSecCSBadBundleFormat,
+      errSecCSBadObjectFormat, errSecCSInfoPlistFailed, errSecCSStaticCodeNotFound,
+      errSecCSUnsealedAppRoot, errSecCSUnsealedFrameworkRoot, errSecCSWeakResourceRules,
+      errSecCSWeakResourceEnvelope, errSecCSInvalidSymlink, errSecCSNotAppLike,
+      errSecCSSignatureUntrusted, errSecCSInvalidPlatform, errSecCSHostReject,
+      errSecCSRevokedNotarization,
+    ]
+  }
+
+  private static func check(_ code: URL, _ text: String, flags: UInt32) -> Problem? {
     var staticCode: SecStaticCode?
     var status = SecStaticCodeCreateWithPath(code as CFURL, [], &staticCode)
-    guard status == errSecSuccess, let staticCode else { return describe(status) }
+    guard status == errSecSuccess, let staticCode else { return Problem(status) }
     var requirement: SecRequirement?
     status = SecRequirementCreateWithString(text as CFString, [], &requirement)
-    guard status == errSecSuccess, let requirement else { return describe(status) }
+    guard status == errSecSuccess, let requirement else { return Problem(status) }
     status = SecStaticCodeCheckValidity(staticCode, SecCSFlags(rawValue: flags), requirement)
-    return status == errSecSuccess ? nil : describe(status)
+    return status == errSecSuccess ? nil : Problem(status)
   }
 
-  private static func describe(_ status: OSStatus) -> String {
-    let text = SecCopyErrorMessageString(status, nil) as String? ?? "error \(status)"
-    return "its signature does not check out (\(text))"
+  /// Nil when the process `pid`, as the kernel runs it, is valid code that
+  /// meets `text`; otherwise why not. The kernel's record of what it
+  /// started is checked against the file it came from, so a file replaced
+  /// after the check on disk is caught here.
+  private static func check(running pid: pid_t, _ text: String) -> String? {
+    var code: SecCode?
+    var status = SecCodeCopyGuestWithAttributes(
+      nil, [kSecGuestAttributePid: pid] as CFDictionary, [], &code)
+    guard status == errSecSuccess, let code else { return Problem(status).text }
+    var requirement: SecRequirement?
+    status = SecRequirementCreateWithString(text as CFString, [], &requirement)
+    guard status == errSecSuccess, let requirement else { return Problem(status).text }
+    // Strict, as on disk; the other flags there are for code on disk only.
+    status = SecCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), requirement)
+    return status == errSecSuccess ? nil : Problem(status).text
   }
 
   /// What a refusal was found for: every file and folder in the app, by
@@ -152,7 +212,15 @@ enum InstalledBuild {
   /// /dev/null: a copy of Atelier's socket would keep it answering after
   /// Atelier quit. `ended` is told how it exited, should that be while this
   /// app still runs. Nil when it started, and otherwise why not.
-  static func restart(_ app: URL, ended: @escaping @Sendable (Int32) -> Void) -> String? {
+  ///
+  /// The check on disk is of a path, which may be written again before the
+  /// program at it starts. So the process is started suspended, and the
+  /// code it runs, as the kernel has it, must meet `requirement` before it
+  /// is let run; otherwise it is killed before its first instruction, and
+  /// `ended` is never told.
+  static func restart(
+    _ app: URL, requirement: String, ended: @escaping @Sendable (Int32) -> Void
+  ) -> String? {
     let program = app.appending(path: helper).path
     guard FileManager.default.isExecutableFile(atPath: program) else {
       return "\(program) is not there to run"
@@ -160,13 +228,14 @@ enum InstalledBuild {
     var attributes: posix_spawnattr_t?
     posix_spawnattr_init(&attributes)
     defer { posix_spawnattr_destroy(&attributes) }
-    // A session of its own, no descriptor but those below, every signal
-    // handled by default and none blocked, whatever this app had.
+    // Suspended until checked; a session of its own, no descriptor but
+    // those below, every signal handled by default and none blocked,
+    // whatever this app had.
     posix_spawnattr_setflags(
       &attributes,
       Int16(
-        POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF
-          | POSIX_SPAWN_SETSIGMASK))
+        POSIX_SPAWN_START_SUSPENDED | POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT
+          | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
     var none = sigset_t()
     sigemptyset(&none)
     posix_spawnattr_setsigmask(&attributes, &none)
@@ -189,15 +258,30 @@ enum InstalledBuild {
       return "\(program) did not start: \(String(cString: strerror(status)))"
     }
     let child = pid
+    // Not yet reaped, so the pid is this child's and no other's.
+    if let problem = check(running: child, requirement) {
+      kill(child, SIGKILL)
+      _ = reap(child)
+      return
+        "the atelier-mac it started was not one to run, and was stopped before it ran: \(problem)"
+    }
+    kill(child, SIGCONT)
     DispatchQueue.global().async {
-      var result: Int32 = 0
-      var waited: pid_t
-      repeat { waited = waitpid(child, &result, 0) } while waited == -1 && errno == EINTR
-      guard waited == child else { return }
-      // Exited normally: its status; killed: 128 and the signal, as a shell says.
-      let signal = result & 0x7f
-      ended(signal == 0 ? (result >> 8) & 0xff : 128 + signal)
+      guard let status = reap(child) else { return }
+      ended(status)
     }
     return nil
+  }
+
+  /// Waits for the child `pid` to end; how it ended: its status when it
+  /// exited, and 128 and the signal when it was killed, as a shell says.
+  /// Nil when it could not be waited for.
+  private static func reap(_ pid: pid_t) -> Int32? {
+    var result: Int32 = 0
+    var waited: pid_t
+    repeat { waited = waitpid(pid, &result, 0) } while waited == -1 && errno == EINTR
+    guard waited == pid else { return nil }
+    let signal = result & 0x7f
+    return signal == 0 ? (result >> 8) & 0xff : 128 + signal
   }
 }

@@ -157,6 +157,31 @@ import Testing
     #expect(await iterator.next()?.text == "(none)")
   }
 
+  @Test func opsKnownToRunAndThenNoAnswerPastTheLimitStillMeanNoReload() async throws {
+    // The reload's own wait: an op for longer than the limit, then a server
+    // that cannot say. Overdue for the menu and doctor, and never reloaded.
+    let mac = installedMac(.enabled, loaded: true)
+    let clock = Clock()
+    let agent = ServerAgent(
+      mac: mac, core: core,
+      ops: ServerOps {
+        clock.time.withLock { $0 } < Date(timeIntervalSince1970: 1_000_000 + OpWait.limit + 30)
+          ? ["op_1 (os.update)"] : nil
+      }, waiting: clock.waiting)
+    let reloading = Task { await agent.connected(version: "v0.4.1") }
+    let pauses = Int(2 * OpWait.limit / 10)
+    for _ in 0..<2000 where clock.pauses.withLock({ $0 }) < pauses {
+      try await Task.sleep(for: .milliseconds(1))
+    }
+    #expect(clock.pauses.withLock { $0 } >= pauses)
+    #expect(agent.pendingReload?.ops == nil)
+    #expect(agent.pendingReload?.isOverdue == true)
+    #expect(mac.requests.isEmpty)
+    agent.disconnected()
+    #expect(await reloading.value == false)
+    #expect(mac.requests.isEmpty)
+  }
+
   @Test func aServerThatCannotBeAskedIsNeverReloaded() async throws {
     // As in a reconnect's gap, or a server that does not answer in time:
     // not knowing is no answer, and the agent asks again.
