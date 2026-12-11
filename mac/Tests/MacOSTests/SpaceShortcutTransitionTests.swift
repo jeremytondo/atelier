@@ -23,8 +23,11 @@ import Testing
   }
 
   /// Runs with every press accepted; `showing` is the Spaces after that many.
+  /// The default limit is long: `run` returns as soon as it is done, and a
+  /// stalled test process must not reach the limit first. Runs that should
+  /// time out pass their own short limit.
   private func run(
-    canRetry: Bool = true, timeout: Duration = .seconds(3),
+    canRetry: Bool = true, timeout: Duration = .seconds(60),
     showing: @escaping @Sendable (_ presses: Int) -> [DisplaySpaces]
   ) async -> (result: SpaceDispatch, presses: Int) {
     let presses = Mutex(0)
