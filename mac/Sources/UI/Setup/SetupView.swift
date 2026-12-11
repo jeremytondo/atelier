@@ -49,9 +49,9 @@ struct SetupView: View {
           }
         }
       }
-      if let spaceOrderText = model.spaceOrderText {
+      if let spaceOrder = model.spaceOrder, spaceOrder.rearrangesByUse {
         Section(title: "Space Order", isGood: false) {
-          Text(spaceOrderText)
+          Text([spaceOrder.summary, spaceOrder.advice].compactMap(\.self).joined(separator: " "))
         } actions: {
           Button("Open Desktop & Dock Settings…") { act(.openDesktopAndDockSettings) }
         }

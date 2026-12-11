@@ -29,8 +29,6 @@ public struct SpaceOrderStatus: Equatable, Sendable {
     self.rearrangesByUse = rearrangesByUse
   }
 
-  public var needsAttention: Bool { rearrangesByUse }
-
   public var summary: String {
     rearrangesByUse
       ? "macOS moves a Space whenever one of its windows comes forward, so the order Atelier goes by changes under you."

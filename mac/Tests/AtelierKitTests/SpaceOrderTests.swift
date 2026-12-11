@@ -19,7 +19,6 @@ import Testing
     mac.change { $0.rearrangesSpaces = true }
     let status = SpaceOrder(mac: mac).status()
     #expect(status.rearrangesByUse)
-    #expect(status.needsAttention)
     #expect(
       status.advice
         == "Turn off \"Automatically rearrange Spaces based on most recent use\" under Desktop & Dock in System Settings."
@@ -29,7 +28,6 @@ import Testing
   @Test func spacesKeptInOrderNeedNothing() {
     let status = SpaceOrder(mac: FakeMac()).status()
     #expect(!status.rearrangesByUse)
-    #expect(!status.needsAttention)
     #expect(status.advice == nil)
     #expect(status.summary == "macOS keeps your Spaces in the order you put them.")
   }
@@ -37,11 +35,11 @@ import Testing
   @Test func eachLookReadsMacOSAgain() {
     let mac = FakeMac()
     let order = SpaceOrder(mac: mac)
-    #expect(!order.status().needsAttention)
+    #expect(!order.status().rearrangesByUse)
     mac.change { $0.rearrangesSpaces = true }
-    #expect(order.status().needsAttention)
+    #expect(order.status().rearrangesByUse)
     mac.change { $0.rearrangesSpaces = false }
-    #expect(!order.status().needsAttention)
+    #expect(!order.status().rearrangesByUse)
   }
 
   @Test func settingsOpenAtDesktopAndDock() {

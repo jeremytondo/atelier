@@ -14,17 +14,18 @@ import AppKit
 /// never written either (see `SpaceShortcuts`).
 enum SpaceRearranging {
   static var isOn: Bool {
-    isOn(stored: CFPreferencesCopyAppValue("mru-spaces" as CFString, "com.apple.dock" as CFString))
+    isOn {
+      CFPreferencesGetAppBooleanValue("mru-spaces" as CFString, "com.apple.dock" as CFString, &$0)
+    }
   }
 
-  /// What Dock makes of what is stored: on, unless it says off.
-  static func isOn(stored: Any?) -> Bool {
-    switch stored {
-    case let flag as Bool: flag
-    case let number as NSNumber: number.boolValue
-    case let text as String: (text as NSString).boolValue
-    default: true
-    }
+  /// What Dock makes of a read shaped as `CFPreferencesGetAppBooleanValue`'s:
+  /// on, unless a valid value says off. A key that is absent, or holds what is
+  /// no boolean, leaves Dock at its default, which is on.
+  static func isOn(reading read: (_ valid: inout DarwinBoolean) -> Bool) -> Bool {
+    var valid: DarwinBoolean = false
+    let on = read(&valid)
+    return !valid.boolValue || on
   }
 
   /// Opens Desktop & Dock in System Settings, where the setting is.

@@ -102,11 +102,4 @@ final class SetupModel {
   var rejection: Problem?
   /// Problems with settings of the configuration in effect.
   var problems: [Problem] = []
-
-  /// What the Space Order row says, shown only while macOS rearranges
-  /// Spaces; nil while it keeps them in order.
-  var spaceOrderText: String? {
-    guard let spaceOrder, spaceOrder.needsAttention else { return nil }
-    return [spaceOrder.summary, spaceOrder.advice].compactMap(\.self).joined(separator: " ")
-  }
 }

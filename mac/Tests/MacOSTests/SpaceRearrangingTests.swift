@@ -3,23 +3,23 @@ import Testing
 
 @testable import MacOS
 
-/// What Dock makes of `mru-spaces`, as stored in its preferences.
+/// What Dock makes of `mru-spaces`, as CFPreferences reads it.
 @Suite struct SpaceRearrangingTests {
-  @Test func nothingStoredMeansOn() {
-    #expect(SpaceRearranging.isOn(stored: nil))
+  /// A read that finds `value`, valid as a boolean or not.
+  private func read(_ value: Bool, valid: Bool) -> (inout DarwinBoolean) -> Bool {
+    { found in
+      found = DarwinBoolean(valid)
+      return value
+    }
   }
 
-  @Test(arguments: [true, false])
-  func aStoredValueSaysWhetherItIsOn(on: Bool) {
-    #expect(SpaceRearranging.isOn(stored: on) == on)
-    #expect(SpaceRearranging.isOn(stored: NSNumber(value: on)) == on)
-    // As CFPreferences hands it over.
-    let flag: CFBoolean = on ? kCFBooleanTrue : kCFBooleanFalse
-    #expect(SpaceRearranging.isOn(stored: flag) == on)
-    #expect(SpaceRearranging.isOn(stored: on ? "YES" : "NO") == on)
+  @Test func aValidValueSaysWhetherItIsOn() {
+    #expect(SpaceRearranging.isOn(reading: read(true, valid: true)))
+    #expect(!SpaceRearranging.isOn(reading: read(false, valid: true)))
   }
 
-  @Test func aValueDockCannotReadLeavesItOn() {
-    #expect(SpaceRearranging.isOn(stored: ["not", "a", "flag"]))
+  /// Absent, or no boolean, as `defaults write com.apple.dock mru-spaces on` leaves it.
+  @Test func anythingElseLeavesItOn() {
+    #expect(SpaceRearranging.isOn(reading: read(false, valid: false)))
   }
 }
