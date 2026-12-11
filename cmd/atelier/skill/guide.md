@@ -5,7 +5,7 @@ This guide comes from the `atelier` binary ({{version}}), so it always matches t
 ## Rules
 
 - Never guess a method's params. Run `atelier api describe <method>` first; unknown fields are rejected.
-- Add `--json` to every command whose output you parse. Results go to standard output; errors go to standard error.
+- Add `--json` to every command whose output you parse. Results go to standard output; errors go to standard error. Commands whose output is only plain text, such as `atelier skill show`, refuse `--json` with `bad_request` (exit 2).
 - Branch on the exit code or `error.data.code`, never on message text.
 - Commands never prompt for input, so they can't hang waiting for you. `--timeout` (default `{{default_timeout}}`) bounds connecting and each call.
 - Check a method's `safety` before calling it. `read_only` methods change nothing; `mutating` ones change the machine, so call them only when the user asked for that change.

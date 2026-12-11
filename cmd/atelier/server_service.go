@@ -10,7 +10,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/service"
 	"github.com/jeremytondo/atelier/internal/socket"
 )
@@ -316,8 +315,8 @@ func newServerLogsCmd(g *globalFlags) *cobra.Command {
 --json doesn't apply.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if g.json {
-				return rpc.NewError(rpc.CodeBadRequest, "atelier server logs prints the log as is; --json doesn't apply")
+			if err := g.refuseJSON(cmd, "prints the log as is"); err != nil {
+				return err
 			}
 			m, err := manager(false)
 			if err != nil {

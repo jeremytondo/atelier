@@ -79,6 +79,16 @@ func (g *globalFlags) refuseHost(cmd *cobra.Command, _ []string) error {
 	}
 }
 
+// refuseJSON is the bad_request for --json on cmd, which prints only plain
+// text, as why says, so --json never quietly prints something else; nil
+// without --json. Every command whose output isn't JSON calls it.
+func (g *globalFlags) refuseJSON(cmd *cobra.Command, why string) error {
+	if !g.json {
+		return nil
+	}
+	return rpc.Errorf(rpc.CodeBadRequest, "%s %s; --json doesn't apply", cmd.CommandPath(), why)
+}
+
 // bounded is ctx limited by --timeout.
 func (g *globalFlags) bounded(ctx context.Context) (context.Context, context.CancelFunc) {
 	if g.timeout <= 0 {

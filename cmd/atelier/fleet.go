@@ -29,7 +29,7 @@ them. The server's own machine comes first, marked (this machine), or
 
 These ask the server -H names, this machine's by default. To talk to a peer
 directly instead, use atelier -H <peer> api call.`,
-		RunE: group,
+		RunE: g.group,
 	}
 	cmd.AddCommand(newFleetListCmd(g), newFleetStatusCmd(g), newFleetCallCmd(g))
 	return cmd

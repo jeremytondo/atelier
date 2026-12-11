@@ -72,6 +72,14 @@ development environment.`,
 		Args:          cobra.NoArgs,
 	}
 	g := &globalFlags{}
+	// Without a subcommand, the root shows its help, which isn't JSON. Root
+	// isn't attached, so it reports the refusal through fail itself.
+	root.RunE = func(cmd *cobra.Command, _ []string) error {
+		if err := g.refuseJSON(cmd, "without a subcommand prints its help"); err != nil {
+			return g.fail(cmd, err)
+		}
+		return cmd.Help()
+	}
 	g.register(root)
 	root.AddCommand(newSetupCmd(g))
 	g.attach(root, args, newOSCmd(g), newVersionCmd(g), newServerCmd(g), newStatusCmd(g), newWhoamiCmd(g), newAPICmd(g), newEventsCmd(g), newOpCmd(g), newFleetCmd(g), newServiceCmd(g), newDoctorCmd(g), newSkillCmd(g))

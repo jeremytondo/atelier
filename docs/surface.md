@@ -27,6 +27,8 @@ API revision: `4` (min supported: `1`) · Namespaces: `13` · Methods: `40`
 
 Persistent root flags (accepted before or after the subcommand): `-H/--host`, `--json`, `--timeout` (default `10s`). Local-only commands, which refuse a `-H`, or else `$ATELIER_HOST`, other than `local` with `bad_request` (so `-H local` overrides `$ATELIER_HOST`): `setup`, `server`, `doctor`, `skill`.
 
+Plain-text commands, which refuse `--json` with `bad_request`: `setup`, `server logs`, `skill show`, and every command group, `atelier` included, run without a subcommand.
+
 ```text
 atelier                                                                       The Atelier core
   setup [--role desktop|workstation] [--token-stdin] [--dotfiles OWNER/REPO]  Set up this machine for its owner, and wire the whole stack
@@ -69,9 +71,9 @@ atelier                                                                       Th
   doctor [--json]                                                             Check how this machine's parts of Atelier fit together
   skill                                                                       Show the agent guide, and install it as a skill for coding agents
     show                                                                      Print the agent guide, as Markdown
-    setup [--agent AGENT]...                                                  Install or update the skill for coding agents
+    setup [--agent AGENT]... [--json]                                         Install or update the skill for coding agents
     status [--json]                                                           Show where the skill is installed, and whether it's current
-    remove [--agent AGENT]...                                                 Delete the skill setup installed
+    remove [--agent AGENT]... [--json]                                        Delete the skill setup installed
 ```
 
 ## RPC API

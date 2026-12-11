@@ -50,6 +50,19 @@ var namespaceCLI = map[string]string{
 // drift from the command tree.
 var localOnly = []string{"setup", "server", "doctor", "skill"}
 
+// refusesJSON lists the commands whose output is plain text, so they refuse
+// --json with bad_request rather than print something else
+// (TestPlainTextRefusesJSON). Every command group, and atelier itself, does
+// too when run without a subcommand, since all it prints is its help.
+// Rendered into docs/surface.md.
+var refusesJSON = []string{"setup", "server logs", "skill show"}
+
+// jsonWithoutFlag lists the leaf commands that honor --json without naming
+// it in their usage: they always print JSON, or print nothing on standard
+// output, so --json only makes their errors JSON. Every other leaf command
+// names --json in its usage, or is in refusesJSON.
+var jsonWithoutFlag = []string{"server run", "api call", "fleet call"}
+
 // guideLocalCommands are top-level CLI commands meant for humans setting up or
 // inspecting this machine directly, rather than agents driving the API.
 var guideLocalCommands = map[string]bool{
@@ -125,8 +138,20 @@ func TestSurfaceInvariants(t *testing.T) {
 				if cmd.RunE == nil && cmd.Args == nil {
 					t.Errorf("CLI parent command %q must set RunE (e.g. group) or Args so unknown subcommands aren't silently ignored", cmd.CommandPath())
 				}
-			} else if cmd.Args == nil {
-				t.Errorf("CLI leaf command %q must explicitly set Args", cmd.CommandPath())
+			} else {
+				if cmd.Args == nil {
+					t.Errorf("CLI leaf command %q must explicitly set Args", cmd.CommandPath())
+				}
+				path := strings.TrimPrefix(cmd.CommandPath(), "atelier ")
+				refuses, without := slices.Contains(refusesJSON, path), slices.Contains(jsonWithoutFlag, path)
+				switch names := strings.Contains(cmd.Use, "--json"); {
+				case refuses && (names || without):
+					t.Errorf("CLI command %q refuses --json (refusesJSON), so it can't name --json in its usage or be in jsonWithoutFlag", cmd.CommandPath())
+				case names && without:
+					t.Errorf("CLI command %q names --json in its usage, so drop it from jsonWithoutFlag", cmd.CommandPath())
+				case !refuses && !names && !without:
+					t.Errorf("CLI command %q must name [--json] in its usage, or be listed in refusesJSON or jsonWithoutFlag, so --json is never quietly ignored", cmd.CommandPath())
+				}
 			}
 		}
 		cmd.LocalNonPersistentFlags().VisitAll(func(f *pflag.Flag) {
@@ -257,6 +282,8 @@ func renderSurface(t *testing.T) string {
 	b.WriteString(formatPersistentFlags(root))
 	fmt.Fprintf(&b, ". Local-only commands, which refuse a `-H`, or else `$ATELIER_HOST`, other than `local` with `bad_request` (so `-H local` overrides `$ATELIER_HOST`): %s.\n\n",
 		formatCodeList(localOnly))
+	fmt.Fprintf(&b, "Plain-text commands, which refuse `--json` with `bad_request`: %s, and every command group, `atelier` included, run without a subcommand.\n\n",
+		formatCodeList(refusesJSON))
 	b.WriteString("```text\n")
 	b.WriteString(renderCLITree(root))
 	b.WriteString("```\n")

@@ -201,6 +201,10 @@ func TestLocalOnlyRunsLocally(t *testing.T) {
 			"remote, --host=local":     {ptr("ws1"), append(slices.Clone(path), "--host=local")},
 			"remote, -H local, --json": {ptr("ws1"), append(slices.Clone(path), "-H", "local", "--json")},
 		} {
+			if slices.Contains(tc.args, "--json") && slices.Contains(refusesJSON, strings.Join(path, " ")) {
+				// It refuses --json anyway (TestPlainTextRefusesJSON).
+				continue
+			}
 			t.Run(strings.Join(path, "_")+"/"+name, func(t *testing.T) {
 				t.Setenv(client.HostEnv, "")
 				if tc.env == nil {

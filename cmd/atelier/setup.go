@@ -68,9 +68,21 @@ in with the token and asks nothing:
 
   gh auth token | ssh <host> atelier-setup --token-stdin
 
+Setup talks to a person as it goes, so --json doesn't apply.
+
 docs/operations.md, under "Setting up a machine", has each step.`,
-		Args:              cobra.NoArgs,
-		PersistentPreRunE: g.refuseHost,
+		Args: cobra.NoArgs,
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := g.refuseHost(cmd, args); err != nil {
+				return err
+			}
+			// Setup isn't attached to globalFlags, so it reports its own
+			// errors as plain text; this one goes through fail, as -H's does.
+			if err := g.refuseJSON(cmd, "shows its progress as plain text"); err != nil {
+				return g.fail(cmd, err)
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runSetup(cmd, flags)
 		},
