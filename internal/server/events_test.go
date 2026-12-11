@@ -667,25 +667,26 @@ func TestMatchFilter(t *testing.T) {
 }
 
 // TestWatch delivers the events a process's own code watches, as /ws
-// subscribers get them: those its filters match, in order and numbered,
-// until its context is done, or until it falls behind, never skipping one.
+// subscribers get them: those its filters match, in order, until its
+// context is done, or until it falls behind, never skipping one.
 func TestWatch(t *testing.T) {
 	ts := newTestServer(t, nil)
-	if _, err := ts.Watch(context.Background(), []string{"Not.Valid"}); err == nil {
-		t.Error("Watch with an invalid filter succeeded")
-	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("Watch with an invalid filter didn't panic")
+			}
+		}()
+		ts.Watch(context.Background(), []string{"Not.Valid"})
+	}()
 	ctx, cancel := context.WithCancel(context.Background())
-	events, err := ts.Watch(ctx, []string{"host.*", "op.event"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	events := ts.Watch(ctx, []string{"host.*", "op.event"})
 	for _, topic := range []string{"host.changed", "op.log", "fleet.peer.updated", "op.event"} {
 		publish(t, ts.Server, topic, map[string]string{"topic": topic})
 	}
 	for i, want := range []string{"host.changed", "op.event"} {
 		ev := <-events
-		if ev.Topic != want || ev.Seq != uint64(i+1) || ev.SubscriptionID != "" || ev.Time.IsZero() ||
-			string(ev.Data) != `{"topic":"`+want+`"}` {
+		if ev.Topic != want || ev.SubscriptionID != "" || ev.Time.IsZero() || string(ev.Data) != `{"topic":"`+want+`"}` {
 			t.Errorf("event %d = %+v, want %s", i+1, ev, want)
 		}
 	}
@@ -700,21 +701,24 @@ func TestWatch(t *testing.T) {
 	})
 
 	// One that isn't read is closed once it falls behind, after the events
-	// queued for it, and publishing never blocks on it.
-	behind, err := ts.Watch(context.Background(), []string{"load"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// queued for it, in order, and publishing never blocks on it.
+	behind := ts.Watch(context.Background(), []string{"load"})
 	for n := range wsEventQueue + 10 {
 		publish(t, ts.Server, "load", n)
 	}
 	got := 0
 	for ev := range behind {
-		if got++; ev.Seq != uint64(got) {
-			t.Fatalf("event %d has seq %d", got, ev.Seq)
+		if string(ev.Data) != fmt.Sprint(got) {
+			t.Fatalf("event %d = %s", got+1, ev.Data)
 		}
+		got++
 	}
 	if got != wsEventQueue {
 		t.Errorf("got %d events before the watch closed, want %d", got, wsEventQueue)
+	}
+	ts.bus.mu.Lock()
+	defer ts.bus.mu.Unlock()
+	if len(ts.bus.watchers) != 0 {
+		t.Errorf("%d watchers left", len(ts.bus.watchers))
 	}
 }

@@ -74,8 +74,11 @@ type subscription struct {
 	active bool
 }
 
-func (sub *subscription) matches(topic string) bool {
-	for _, f := range sub.filters {
+func (sub *subscription) matches(topic string) bool { return matchesAny(sub.filters, topic) }
+
+// matchesAny reports whether any of filters matches topic.
+func matchesAny(filters []string, topic string) bool {
+	for _, f := range filters {
 		if matchFilter(f, topic) {
 			return true
 		}
@@ -94,12 +97,12 @@ type bus struct {
 	watchers map[*watcher]struct{}
 }
 
-// watcher is one Watch: its filters, its channel and how many events it
-// was sent.
+// watcher is one Watch: its filters and its channel.
 type watcher struct {
 	filters []string
 	ch      chan rpc.Event
-	seq     uint64
+	// stop unregisters the call that unwatches it when its context ends.
+	stop func() bool
 }
 
 func newBus() *bus {
@@ -111,6 +114,9 @@ func (b *bus) unwatchLocked(w *watcher) {
 	if _, ok := b.watchers[w]; ok {
 		delete(b.watchers, w)
 		close(w.ch)
+		if w.stop != nil {
+			w.stop()
+		}
 	}
 }
 
@@ -201,12 +207,11 @@ func (b *bus) publish(topic string, data json.RawMessage) {
 		}
 	}
 	for w := range b.watchers {
-		if !slices.ContainsFunc(w.filters, func(f string) bool { return matchFilter(f, topic) }) {
+		if !matchesAny(w.filters, topic) {
 			continue
 		}
-		w.seq++
 		select {
-		case w.ch <- rpc.Event{Topic: topic, Seq: w.seq, Time: now, Data: data}:
+		case w.ch <- rpc.Event{Topic: topic, Time: now, Data: data}:
 		default:
 			b.unwatchLocked(w)
 		}
@@ -238,27 +243,30 @@ func (s *Server) Publish(topic string, data any) error {
 // Watch sends the events published on topics that filters match to the
 // channel it returns, in publish order, for what runs in this server's
 // process, such as the fleet following this machine. The events have no
-// subscription_id. As with a /ws subscriber, an event is never skipped: the
-// channel is closed when its receiver falls wsEventQueue events behind, and
-// when ctx is done. A receiver whose channel closed while ctx isn't done
-// watches again, and reads current state first if it needs to catch up.
-// Watch fails only if a filter isn't valid.
-func (s *Server) Watch(ctx context.Context, filters []string) (<-chan rpc.Event, error) {
+// subscription_id or seq: as with a /ws subscriber, an event is never
+// skipped, since the channel is closed when its receiver falls wsEventQueue
+// events behind, and when ctx is done. A receiver whose channel closed
+// while ctx isn't done watches again, and reads current state first if it
+// needs to catch up. An invalid filter is a programmer's error: Watch
+// panics.
+func (s *Server) Watch(ctx context.Context, filters []string) <-chan rpc.Event {
 	for _, f := range filters {
 		if !validFilter(f) {
-			return nil, fmt.Errorf("watch: invalid topic filter %q", f)
+			panic(fmt.Sprintf("server: Watch with an invalid topic filter %q", f))
 		}
 	}
 	w := &watcher{filters: slices.Clone(filters), ch: make(chan rpc.Event, wsEventQueue)}
 	s.bus.mu.Lock()
+	defer s.bus.mu.Unlock()
 	s.bus.watchers[w] = struct{}{}
-	s.bus.mu.Unlock()
-	context.AfterFunc(ctx, func() {
+	// Set under the lock, before an overflow can unwatch it; AfterFunc's
+	// own lock waits for this one if ctx is already done.
+	w.stop = context.AfterFunc(ctx, func() {
 		s.bus.mu.Lock()
 		defer s.bus.mu.Unlock()
 		s.bus.unwatchLocked(w)
 	})
-	return w.ch, nil
+	return w.ch
 }
 
 // SubscribeParams is events.subscribe's params.
