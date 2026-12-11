@@ -47,10 +47,14 @@ public struct FleetPeer: Equatable, Sendable {
   /// From the peer's `host.status`, such as linux and amd64.
   public let os: String?
   public let arch: String?
+  /// Its services' versions, as its `service.list` reports them; empty for
+  /// a peer that reports none, such as an older one.
+  public let services: [FleetService]
 
   package init(
     host: String, state: State, lastSeen: Date? = nil, lastError: String? = nil,
-    atelierVersion: String? = nil, os: String? = nil, arch: String? = nil
+    atelierVersion: String? = nil, os: String? = nil, arch: String? = nil,
+    services: [FleetService] = []
   ) {
     self.host = host
     self.state = state
@@ -59,7 +63,13 @@ public struct FleetPeer: Equatable, Sendable {
     self.atelierVersion = atelierVersion
     self.os = os
     self.arch = arch
+    self.services = services
   }
+
+  /// What the peer's services need, in words, such as "rex needs a restart";
+  /// empty when nothing is known to, or the peer isn't online, since an
+  /// offline peer's services are as they were when it was last seen.
+  public var needs: [String] { state == .online ? services.flatMap(\.needs) : [] }
 
   /// A peer from JSON, or nil when it is not one.
   init?(_ json: JSONValue?) {
@@ -71,10 +81,16 @@ public struct FleetPeer: Equatable, Sendable {
       lastError: Self.string(json?["last_error"]),
       atelierVersion: Self.string(json?["atelier_version"]),
       os: Self.string(json?["host_status"]?["os"]),
-      arch: Self.string(json?["host_status"]?["arch"]))
+      arch: Self.string(json?["host_status"]?["arch"]),
+      services: Self.services(json?["services"]))
   }
 
-  private static func string(_ json: JSONValue?) -> String? {
+  private static func services(_ json: JSONValue?) -> [FleetService] {
+    guard case .array(let list)? = json else { return [] }
+    return list.compactMap { FleetService($0) }
+  }
+
+  static func string(_ json: JSONValue?) -> String? {
     guard case .string(let text)? = json else { return nil }
     return text
   }
@@ -99,6 +115,67 @@ public struct FleetPeer: Equatable, Sendable {
       whole = String(text[..<dot]) + String(text[end...])
     }
     return formatter.date(from: whole)
+  }
+}
+
+/// One service on a peer, as the peer's `service.list` reports its versions:
+/// what runs, what a restart would start, the channel it follows, and
+/// whether it needs a restart, a repair or an update. The peer works these
+/// out; nothing here does.
+public struct FleetService: Equatable, Sendable {
+  /// atelier, rex or t3.
+  public let name: String
+  public let running: String?
+  public let installed: String?
+  /// Such as stable, preview or nightly; nil when unknown.
+  public let channel: String?
+  /// Each nil when the peer can't tell.
+  public let needsRestart: Bool?
+  public let behind: Bool?
+  /// T3's own verdict on its service, such as needs_repair; nil for the
+  /// others.
+  public let verdict: String?
+
+  package init(
+    name: String, running: String? = nil, installed: String? = nil, channel: String? = nil,
+    needsRestart: Bool? = nil, behind: Bool? = nil, verdict: String? = nil
+  ) {
+    self.name = name
+    self.running = running
+    self.installed = installed
+    self.channel = channel
+    self.needsRestart = needsRestart
+    self.behind = behind
+    self.verdict = verdict
+  }
+
+  /// A service from a snapshot's `services`, or nil when it is not one.
+  init?(_ json: JSONValue) {
+    guard case .string(let name)? = json["name"] else { return nil }
+    let versions = json["versions"]
+    let channel = FleetPeer.string(versions?["channel"])
+    self.init(
+      name: name,
+      running: FleetPeer.string(versions?["running"]),
+      installed: FleetPeer.string(versions?["installed"]),
+      channel: channel == "unknown" ? nil : channel,
+      needsRestart: Self.bool(versions?["needs_restart"]),
+      behind: Self.bool(versions?["behind"]),
+      verdict: FleetPeer.string(json["verdict"]?["status"]))
+  }
+
+  private static func bool(_ json: JSONValue?) -> Bool? {
+    guard case .bool(let value)? = json else { return nil }
+    return value
+  }
+
+  /// What it needs, in words: a restart, a repair, an update.
+  public var needs: [String] {
+    var needs: [String] = []
+    if needsRestart == true { needs.append("\(name) needs a restart") }
+    if verdict == "needs_repair" { needs.append("\(name) needs repair") }
+    if behind == true { needs.append("\(name) is behind") }
+    return needs
   }
 }
 

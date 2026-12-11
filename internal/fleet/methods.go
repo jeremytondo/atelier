@@ -35,6 +35,7 @@ type StatusParams struct {
 // Status is fleet.status's result.
 type Status struct {
 	Peers []Snapshot `json:"peers" doc:"The peers' cached snapshots, sorted by host."`
+	Local *Snapshot  `json:"local,omitempty" doc:"This machine's own snapshot, as this server reads it from itself: endpoint local, with its host.status and service versions. Read from this server on each call, when no host is asked for, within 4 seconds: what isn't read by then is left out, and local is absent if its server.status fails."`
 }
 
 // CallParams is fleet.call's params.
@@ -79,10 +80,12 @@ func (f *manager) register(r *rpc.Registry) {
 
 	rpc.Register(r, rpc.Spec{
 		Name:        "fleet.status",
-		Summary:     "Snapshot every peer, or one, from this server's warm cache.",
-		Description: "Each peer's identity (host_id, instance_id), API revision, build metadata (atelier_version, commit, dirty), capabilities, host.status and last event, kept current from the events it pushes. Served from memory in well under a millisecond.",
+		Summary:     "Snapshot this machine and every peer, or one peer; peers come from this server's warm cache.",
+		Description: "Each peer's identity (host_id, instance_id), API revision, build metadata (atelier_version, commit, dirty), capabilities, host.status, services' versions and last event, kept current from the events it pushes and served from memory, and this machine's own snapshot as local, read from this server when asked.",
 		Notes: []string{
 			eventsNote,
+			"services is each managed service's versions and t3's verdict, as the peer's service.list reports them: read when the peer comes online, and replaced by each service.versions event it sends. Nothing is worked out here: needs_restart, behind, channel and the verdict are the peer's own. A peer that reports none, as an older one, has no services.",
+			fmt.Sprintf("local is this machine, read from this server's own server.status, host.status and service.list on each call, with endpoint local, within %.0f seconds: a part that isn't read by then is left out, and the peers are returned all the same. It's left out when a host is asked for, or this server's server.status fails; no event carries it.", localTimeout.Seconds()),
 			fmt.Sprintf("Each peer is checked every %.0f seconds: its capabilities, api_revision and build metadata are refreshed then, and a change is published as fleet.peer.updated. Its op.event events are followed, but not its op.log lines.", heartbeat.Seconds()),
 			"Compare instance_id to tell when a peer restarted, and api_revision and capabilities to adapt to older or newer peers.",
 			"A peer that's unreachable keeps the last snapshot it had, with last_error saying why it can't be reached now.",
@@ -93,12 +96,16 @@ func (f *manager) register(r *rpc.Registry) {
 		},
 		Safety:     rpc.ReadOnly,
 		Capability: capability,
-	}, func(_ context.Context, p StatusParams) (Status, error) {
+	}, func(ctx context.Context, p StatusParams) (Status, error) {
 		snaps, ok := f.snapshots(p.Host)
 		if !ok {
 			return Status{}, rpc.Errorf(rpc.CodeNotFound, "no peer %q in the fleet; see fleet.list", p.Host).WithField("host")
 		}
-		return Status{Peers: snaps}, nil
+		st := Status{Peers: snaps}
+		if p.Host == "" {
+			st.Local = f.localSnapshot(ctx)
+		}
+		return st, nil
 	})
 
 	rpc.Register(r, rpc.Spec{

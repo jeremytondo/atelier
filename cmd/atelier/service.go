@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -18,6 +19,10 @@ import (
 const (
 	// restartWait is how long service restart waits for the restart.
 	restartWait = 2 * time.Minute
+	// repairWait is how long service repair waits for the repair, longer
+	// than its worst case: t3 service status (30s), then t3 service install
+	// and the status after it (2m).
+	repairWait = 3 * time.Minute
 	// cancelWait bounds service logs -f canceling its op.
 	cancelWait = 5 * time.Second
 )
@@ -25,30 +30,34 @@ const (
 func newServiceCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "service",
-		Short: "Show, restart and read the logs of the user services Atelier manages",
+		Short: "Show, restart, repair and read the logs of the user services Atelier manages",
 		Long: `The server manages three user services: atelier (itself), rex and t3, as
 systemd user units on Linux and launchd agents on macOS. These ask the server
--H names, this machine's by default, through service.list, service.restart
-and service.logs.`,
+-H names, this machine's by default, through service.list, service.restart,
+service.repair and service.logs.`,
 		RunE: group,
 	}
-	cmd.AddCommand(newServiceListCmd(g), newServiceRestartCmd(g), newServiceLogsCmd(g))
+	cmd.AddCommand(newServiceListCmd(g), newServiceRestartCmd(g), newServiceRepairCmd(g), newServiceLogsCmd(g))
 	return cmd
 }
 
 func newServiceListCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list [--json]",
-		Short: "List the managed services and their state",
-		Long:  `Calls service.list. --json prints {"services": [...]} as the API returns it.`,
-		Args:  cobra.NoArgs,
+		Short: "List the managed services, their state and versions",
+		Long: `Calls service.list. RUNNING is the version running now, INSTALLED the one a
+restart would start, and NEEDS what the service needs, as the server says:
+restart (they differ), repair (T3 says its service needs it) or update (a
+newer version is out). --json prints {"services": [...]} as the API returns
+it, with unknowns left out.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			list, printed, err := callOrPrint[serviceapi.List](g, cmd, "service.list", nil)
 			if printed || err != nil {
 				return err
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tUNIT\tSTATE\tPID\tSINCE\tERROR")
+			fmt.Fprintln(tw, "NAME\tUNIT\tSTATE\tPID\tSINCE\tRUNNING\tINSTALLED\tCHANNEL\tNEEDS\tERROR")
 			for _, s := range list.Services {
 				pid, since := "", ""
 				if s.PID != 0 {
@@ -57,7 +66,10 @@ func newServiceListCmd(g *globalFlags) *cobra.Command {
 				if !s.Since.IsZero() {
 					since = s.Since.Local().Format(time.DateTime)
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, s.Unit, s.State, pid, since, s.Error)
+				v := s.Versions
+				needs := strings.Join(serviceapi.Needs(v, s.Verdict), ", ")
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, s.Unit, s.State, pid, since,
+					orDash(v.Running), orDash(v.Installed), orDash(v.Channel), orDash(needs), s.Error)
 			}
 			return tw.Flush()
 		},
@@ -114,6 +126,56 @@ ID.`,
 			return g.opEnded(cmd, s, fmt.Sprintf("is still running after %s", restartWait))
 		},
 	}
+}
+
+func newServiceRepairCmd(g *globalFlags) *cobra.Command {
+	return &cobra.Command{
+		Use:   "repair NAME [--json]",
+		Short: "Repair t3's service, as T3's own status says to, and wait for it",
+		Long: `Calls service.repair, then waits for its op, up to 3m, and prints how T3's
+service stands after; with --json, the op as op wait prints it, and the exit
+code says how it ended, as op wait's does. Only t3 has a repair.
+
+When t3 service status says the service needs an update or repair, it runs
+t3 service install with the build T3 names, only from T3's runtime/versions,
+else with ~/.local/bin/t3. That restarts T3's server, which interrupts every
+thread running in it. With -H, it repairs another machine's.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			_, s, err := g.callSnapshot(cmd, 0, "service.repair", serviceapi.RepairParams{Name: serviceapi.Name(args[0])})
+			if err != nil {
+				return err
+			}
+			result, s, err := g.callSnapshot(cmd, repairWait, "op.wait", op.WaitParams{OpID: s.OpID, Timeout: repairWait.String()})
+			if err != nil {
+				return err
+			}
+			if g.json {
+				if err := printJSON(cmd.OutOrStdout(), result); err != nil {
+					return err
+				}
+			} else if s.State == op.Succeeded {
+				var res serviceapi.RepairResult
+				if err := json.Unmarshal(s.Result, &res); err != nil {
+					return rpc.Errorf(rpc.CodeInternal, "decoding service.repair's result: %v", err)
+				}
+				if res.Repaired {
+					fmt.Fprintf(cmd.OutOrStdout(), "Repaired %s with %s: %s\n", res.Name, res.Command, res.Verdict.Detail)
+				} else {
+					fmt.Fprintf(cmd.OutOrStdout(), "Nothing to repair: %s\n", res.Verdict.Detail)
+				}
+			}
+			return g.opEnded(cmd, s, fmt.Sprintf("is still running after %s", repairWait))
+		},
+	}
+}
+
+// orDash is s, or - when it's empty.
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }
 
 func newServiceLogsCmd(g *globalFlags) *cobra.Command {

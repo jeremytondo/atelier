@@ -196,6 +196,22 @@ func TestRunReportsRexAndT3(t *testing.T) {
 	}
 }
 
+// TestRunFindsT3NeedingRepair notes a T3 service that, as T3 says,
+// launches another build than the one running, and says how to repair it,
+// without failing the check.
+func TestRunFindsT3NeedingRepair(t *testing.T) {
+	for verdict, noted := range map[string]bool{t3.ServiceNeedsRepair: true, t3.ServiceInstalled: false, t3.ServiceUnknown: false} {
+		f := newFixture(t)
+		f.cfg.T3Service = func(context.Context) (t3.ServiceStatus, error) {
+			return t3.ServiceStatus{Verdict: verdict}, nil
+		}
+		got := byName(Run(context.Background(), f.cfg))["t3"]
+		if !got.OK || strings.Contains(got.Detail, "atelier service repair t3") != noted {
+			t.Errorf("%s: t3 = %+v", verdict, got)
+		}
+	}
+}
+
 // TestRunFindsCopiesOfAtelier: the first atelier on PATH wins, so on a
 // workstation it must be mise's, and any other copy is reported, whether
 // a shim comes first or not.

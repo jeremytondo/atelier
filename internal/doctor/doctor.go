@@ -53,6 +53,9 @@ type Config struct {
 	Rex func(context.Context) (rex.Version, error)
 	// T3 asks T3 Code's server to describe itself.
 	T3 func(context.Context) (t3.Environment, error)
+	// T3Service asks t3 service status how T3's own service stands; nil
+	// skips it.
+	T3Service func(context.Context) (t3.ServiceStatus, error)
 	// Tailnet reports whether the machine is on the tailnet.
 	Tailnet func(context.Context) (bool, error)
 	// Operator returns Tailscale's operator. It's asked only on Linux.
@@ -341,8 +344,11 @@ func rexWorkstation(ctx context.Context, cfg Config, tn tailnetState) Check {
 	return c
 }
 
-// t3Check asks T3 Code's server to describe itself. T3 updates itself, so
-// this only reports what runs.
+// t3Check asks T3 Code's server to describe itself, and T3 how its service
+// stands. T3 updates itself, so this only reports what runs, and notes a
+// service that launches another build than T3 runs now, which needs
+// repair. That note never fails the check: it's expected after each of
+// T3's own updates, until the service is repaired.
 func t3Check(ctx context.Context, cfg Config) Check {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
@@ -358,6 +364,12 @@ func t3Check(ctx context.Context, cfg Config) Check {
 		c.OK, c.Detail = !expected, "installed, but no T3 Code server is running"
 	default:
 		c.Detail = "doesn't answer as Atelier expects, so t3.* fails: " + err.Error()
+	}
+	if cfg.T3Service == nil || errors.Is(err, t3.ErrNotInstalled) {
+		return c
+	}
+	if st, err := cfg.T3Service(ctx); err == nil && st.Verdict == t3.ServiceNeedsRepair {
+		c.Detail += "; its service needs an update or repair, as t3 service status says: `atelier service repair t3` repairs it, restarting T3's server"
 	}
 	return c
 }

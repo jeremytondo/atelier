@@ -232,7 +232,7 @@ func (s *Server) registerEvents() {
 		Description: "Only over GET /ws. The server then sends a JSON-RPC notification for each matching event: " +
 			`{"jsonrpc":"2.0","method":"event","params":{"subscription_id":"sub_…","topic":"op.event","seq":1,"time":"2026-12-02T15:04:05Z","data":{…}}}.`,
 		Notes: []string{
-			"Filters: an exact topic (op.event), a prefix (fleet.* matches fleet.ready and fleet.peer.updated, but not fleet), or * for everything. Topics are dotted snake_case names; the namespaces are op.* (op.event, op.log), fleet.* (fleet.ready, fleet.peer.added, fleet.peer.updated, fleet.peer.removed, fleet.peer.restarted) and provider.* (provider.registered, provider.unregistered).",
+			"Filters: an exact topic (op.event), a prefix (fleet.* matches fleet.ready and fleet.peer.updated, but not fleet), or * for everything. Topics are dotted snake_case names; the namespaces are op.* (op.event, op.log), fleet.* (fleet.ready, fleet.peer.added, fleet.peer.updated, fleet.peer.removed, fleet.peer.restarted), provider.* (provider.registered, provider.unregistered) and service.versions, published when the managed services' versions change.",
 			"Events arrive in publish order, never before this call's response. seq counts each subscription's events from 1, so a gap means events were missed.",
 			"An event matching several of a connection's subscriptions is sent once for each.",
 			fmt.Sprintf("A client that falls %d events behind is disconnected with close code 1008 (policy violation) rather than skipped silently; reconnect, subscribe again and refetch state.", wsEventQueue),

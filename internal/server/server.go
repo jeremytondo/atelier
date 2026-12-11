@@ -46,7 +46,7 @@ import (
 // APIRevision grows whenever the API gains something a client might depend
 // on; APIMinRevision grows only when something is taken away or changed.
 const (
-	APIRevision    = 2
+	APIRevision    = 3
 	APIMinRevision = 1
 )
 

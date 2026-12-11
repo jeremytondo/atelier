@@ -53,6 +53,21 @@ type fakeRunner struct {
 	// write follow, and block until ctx is done.
 	logLines []string
 	follow   []string
+	// held are calls that wait for their channel to close before
+	// answering.
+	held map[string]chan struct{}
+}
+
+// hold makes call wait until release, or its context is done.
+func (f *fakeRunner) hold(call string) (release func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.held == nil {
+		f.held = map[string]chan struct{}{}
+	}
+	ch := make(chan struct{})
+	f.held[call] = ch
+	return sync.OnceFunc(func() { close(ch) })
 }
 
 type reply struct {
@@ -83,8 +98,18 @@ func (f *fakeRunner) Calls() []string {
 	return slices.Clone(f.calls)
 }
 
-func (f *fakeRunner) Output(_ context.Context, name string, args ...string) (string, error) {
+func (f *fakeRunner) Output(ctx context.Context, name string, args ...string) (string, error) {
 	call := f.record(name, args)
+	f.mu.Lock()
+	held := f.held[call]
+	f.mu.Unlock()
+	if held != nil {
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r, ok := f.replies[call]
@@ -155,6 +180,7 @@ func startWith(t *testing.T, runner *fakeRunner, cfg serviceapi.Config) env {
 	if cfg.T3Home == "" {
 		cfg.T3Home = filepath.Join(home, ".t3")
 	}
+	cfg.Versions = offline(home, cfg.Versions)
 	serviceapi.Register(e.ts.Server, cfg)
 	e.c = testclient.New(t, e.ts)
 	return e
@@ -191,6 +217,24 @@ func wantCode(t *testing.T, e *rpc.Error, code rpc.ErrorCode) {
 }
 
 var platforms = []service.Platform{service.Linux, service.MacOS}
+
+// notRunning stands in for a Rex or T3 Code server that isn't running.
+func notRunning(context.Context) (string, error) { return "", errors.New("not running") }
+
+// offline fills p's unset probes so they never touch the machine's Rex, T3
+// Code or Atelier.app: no server runs, and there's no app.
+func offline(home string, p serviceapi.VersionProbes) serviceapi.VersionProbes {
+	if p.Rex == nil {
+		p.Rex = notRunning
+	}
+	if p.T3 == nil {
+		p.T3 = notRunning
+	}
+	if p.AppPath == "" {
+		p.AppPath = filepath.Join(home, "Applications", "Atelier.app")
+	}
+	return p
+}
 
 func TestList(t *testing.T) {
 	since := time.Date(2026, 11, 29, 6, 55, 24, 0, time.UTC)
@@ -523,7 +567,7 @@ func TestT3Home(t *testing.T) {
 	runner := machine(service.Linux)
 	ts := testserver.Start(t)
 	home := t.TempDir()
-	serviceapi.Register(ts.Server, serviceapi.Config{Platform: service.Linux, Home: home, UID: new(uid), Runner: runner})
+	serviceapi.Register(ts.Server, serviceapi.Config{Platform: service.Linux, Home: home, UID: new(uid), Runner: runner, Versions: offline(home, serviceapi.VersionProbes{})})
 	e := env{ts: ts, c: testclient.New(t, ts), runner: runner, home: home}
 	path := filepath.Join(e.home, ".t3/userdata/logs/boot-service.log")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

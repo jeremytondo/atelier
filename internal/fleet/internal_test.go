@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
+	"github.com/jeremytondo/atelier/internal/serviceapi"
 )
 
 // recorder records what a manager publishes.
@@ -112,7 +114,7 @@ func TestDirtyOfRevision(t *testing.T) {
 	// is omitted from fleet JSON rather than falsely claiming false.
 	f.online(p, server.Status{
 		HostID: "h1", InstanceID: "i1", APIRevision: 1, AtelierVersion: "v0.3.0",
-	}, nil)
+	}, nil, nil, false)
 	if p.snap.Dirty != nil || p.snap.Commit != "" {
 		t.Fatalf("rev 1 snapshot = commit %q dirty %v, want empty and nil", p.snap.Commit, p.snap.Dirty)
 	}
@@ -214,5 +216,36 @@ func TestTopicsSkipFleet(t *testing.T) {
 		if strings.HasPrefix(topic, "fleet") || topic == "*" || topic == "op.*" || topic == op.LogTopic {
 			t.Errorf("topics includes %q, which would echo between peers", topic)
 		}
+	}
+}
+
+// TestServicesOfRetries asks a peer's service.list again only after a
+// failure that may pass, never one that says service.* isn't there.
+func TestServicesOfRetries(t *testing.T) {
+	st := server.Status{APIRevision: versionsRevision}
+	for _, tt := range []struct {
+		err   error
+		retry bool
+	}{
+		{rpc.NewError(rpc.CodeNotSupported, "no systemd"), false},
+		{rpc.NewError(rpc.CodeNotFound, "no such method"), false},
+		{rpc.NewError(rpc.CodeUnavailable, "busy"), true},
+		{rpc.NewError(rpc.CodeTimeout, "slow"), true},
+		{errors.New("connection reset"), true},
+	} {
+		services, retry := servicesOf(context.Background(), st, func(context.Context) (serviceapi.List, error) {
+			return serviceapi.List{}, tt.err
+		})
+		if services != nil || retry != tt.retry {
+			t.Errorf("after %v: %v, retry %v, want retry %v", tt.err, services, retry, tt.retry)
+		}
+	}
+	// An older peer, or an empty list, is final.
+	empty := func(context.Context) (serviceapi.List, error) { return serviceapi.List{}, nil }
+	if s, retry := servicesOf(context.Background(), server.Status{APIRevision: 2}, empty); s != nil || retry {
+		t.Errorf("an older peer = %v, retry %v", s, retry)
+	}
+	if s, retry := servicesOf(context.Background(), st, empty); s != nil || retry {
+		t.Errorf("an empty list = %v, retry %v", s, retry)
 	}
 }

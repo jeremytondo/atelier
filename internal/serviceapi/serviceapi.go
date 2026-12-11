@@ -1,7 +1,9 @@
 // Package serviceapi serves service.*: the user services Atelier manages on
-// this machine, over the API. service.list reads their state;
-// service.restart restarts one as an op; service.logs streams one's log as
-// an op's log lines.
+// this machine, over the API. service.list reads their state and versions;
+// service.restart restarts one as an op; service.repair repairs t3's as an
+// op; service.logs streams one's log as an op's log lines. When the
+// services' versions change, the server publishes them as a service.versions
+// event; see versions.go.
 //
 // Only the services in the table below can be touched, each by its fixed
 // unit or label: a name outside it is not_found, and never reaches
@@ -29,6 +31,7 @@ package serviceapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -93,6 +96,8 @@ type Config struct {
 	// selfRestartWait, for tests.
 	SelfRestartDelay time.Duration
 	SelfRestartWait  time.Duration
+	// Versions read the running services' versions.
+	Versions VersionProbes
 }
 
 // Name is a managed service's name.
@@ -159,6 +164,10 @@ type Service struct {
 	PID     int       `json:"pid,omitempty" doc:"Its main process."`
 	Since   time.Time `json:"since,omitzero" doc:"When it last became active (systemd only)."`
 	Error   string    `json:"error,omitempty" doc:"Why its state couldn't be read, or why it isn't managed on this platform."`
+	// Versions and Verdict sit beside the state, which they don't replace:
+	// rex on macOS is unsupported, yet has versions.
+	Versions Versions `json:"versions" doc:"Its versions: running, installed, whether it needs a restart or is behind, and its channel."`
+	Verdict  *Verdict `json:"verdict,omitempty" doc:"t3's own verdict on its service, from t3 service status; absent for the others."`
 }
 
 // List is service.list's result.
@@ -170,6 +179,19 @@ type List struct {
 type RestartParams struct {
 	Name  Name `json:"name" doc:"atelier, rex or t3."`
 	Force bool `json:"force,omitempty" doc:"Restart atelier even while other ops run, which the restart cuts short. Only for atelier."`
+}
+
+// RepairParams are service.repair's params.
+type RepairParams struct {
+	Name Name `json:"name" doc:"The service to repair: only t3 has a repair."`
+}
+
+// RepairResult is service.repair's op result.
+type RepairResult struct {
+	Name     Name    `json:"name"`
+	Repaired bool    `json:"repaired" doc:"Whether t3 service install ran; false when T3 said its service was already installed."`
+	Command  string  `json:"command,omitempty" doc:"What ran, such as /home/me/.t3/runtime/versions/0.1.14/t3 service install."`
+	Verdict  Verdict `json:"verdict" doc:"T3's verdict once done."`
 }
 
 // LogsParams are service.logs's params.
@@ -205,6 +227,16 @@ type svc struct {
 
 	// probe checks that the service manager answers.
 	probe *probe.Cached
+
+	// What versions.go reads the services' versions with.
+	platform    service.Platform
+	home        string
+	t3Home      string
+	atelierUnit string
+	rexUnit     string
+	probes      VersionProbes
+	publish     func(topic string, data any) error
+	vs          versionState
 }
 
 // Register adds service.*, all needing the platform's service manager's
@@ -232,14 +264,21 @@ func Register(srv *server.Server, cfg Config) {
 	if cfg.SelfRestartWait == 0 {
 		cfg.SelfRestartWait = selfRestartWait
 	}
+	cfg.versionDefaults()
 	s := &svc{
 		ops: srv.Ops(), life: srv.Context(), runner: cfg.Runner,
 		selfDelay: cfg.SelfRestartDelay, selfWait: cfg.SelfRestartWait, follows: map[Name][]string{},
+		platform: cfg.Platform, home: cfg.Home, t3Home: cfg.T3Home, probes: cfg.Versions, publish: srv.Publish,
 	}
+	s.vs.kick, s.vs.firstRead = make(chan struct{}, 1), make(chan struct{})
 	m, err := service.New(service.Config{Platform: cfg.Platform, Home: cfg.Home, UID: *cfg.UID, Runner: cfg.Runner})
 	if err == nil {
 		s.supported = true
 		s.services = table(cfg, m)
+		if cfg.Platform == service.Linux {
+			s.atelierUnit, s.rexUnit = m.UnitPath(), m.RexUnitPath()
+		}
+		srv.Go(s.watch)
 	} else {
 		// Nothing to drive, but the capability is still named after the
 		// platform's service manager.
@@ -261,19 +300,31 @@ func (s *svc) register(reg *rpc.Registry) {
 		return op.Snapshot{OpID: "op_01JE2Y5Q3M8V7K4N6R9T0W1X2Z", Kind: kind, State: op.Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)}
 	}
 	since := time.Date(2026, 11, 29, 12, 55, 24, 0, time.UTC)
-	rex := Service{Name: Rex, Manager: "systemd", Unit: "rex.service", State: "active", Active: true, Detail: "running, enabled", PID: 13257, Since: since}
+	rex := Service{Name: Rex, Manager: "systemd", Unit: "rex.service", State: "active", Active: true, Detail: "running, enabled", PID: 13257, Since: since,
+		Versions: Versions{Running: "1.0.2-snapshot.2714", Installed: "1.0.2.3099+3f2a1c9", NeedsRestart: new(true), Behind: new(false), Channel: "snapshot", CheckedAt: since}}
 	names := "Only atelier, rex and t3 can be named; any other name fails with not_found and touches nothing."
 
 	rpc.Register(reg, rpc.Spec{
 		Name:    "service.list",
-		Summary: "List the user services Atelier manages (atelier, rex, t3) and their state in systemd or launchd.",
+		Summary: "List the user services Atelier manages (atelier, rex, t3), their state in systemd or launchd, and their versions.",
 		Description: "On Linux, they're systemd user units: atelier.service, rex.service and t3code.service. " +
-			"On macOS, they're launchd agents in the user's gui domain: dev.atelier.server and com.t3tools.t3code.service; rex has none there, so it's listed as unsupported.",
+			"On macOS, they're launchd agents in the user's gui domain: dev.atelier.server and com.t3tools.t3code.service; rex has none there, so it's listed as unsupported, though its versions are still read from the server Rex.app runs. " +
+			"Each service's versions sit beside its state: the running one, the installed one a restart would start, whether they differ (needs_restart), whether a newer one is out (behind), and the channel it follows. For t3, verdict is T3's own, from t3 service status.",
+		Notes: []string{
+			"versions.running comes from the running process: this server's build for atelier, Rex's server.version for rex, T3's runtime file and environment descriptor for t3. versions.installed is, on Linux, the mise install the unit's ExecStart links to (atelier and rex) and, on macOS, the core inside Atelier.app (atelier); for t3 it's the t3@<version> t3 service status names. Rex's installed version on macOS isn't read, since Rex.app updates itself.",
+			"needs_restart compares them: core versions without their v; Rex's by release, then by build number when both give one, so mise's 1.0.2.3099+<commit> matches the server's 1.0.2-snapshot.3099; t3's as strings. It's absent when either is unknown, or they can't be compared, such as a devel core, or a Rex preview against its install.",
+			"behind comes from mise outdated (with MISE_USE_VERSIONS_HOST=0) for github:jeremytondo/atelier and http:rex on Linux, each checked when first read, when its installed version changes and hourly, never on a call; a failed check is tried again on the next read, keeping the last answer meanwhile. checked_at says when it was last answered. It's absent when unknown: always on macOS, where Homebrew and Rex.app's own updater would each need their own check, and for t3, which updates itself.",
+			"channel comes from the version: a core vX.Y.Z is stable and a devel build dev; Rex's -preview.N and -snapshot.N suffixes, or none for stable; T3's -nightly suffix. unknown when there's no version to read it from.",
+			"Versions are read in the background when the server starts, every 5 minutes, and after a restart or repair, never by service.list itself: it answers with the last read, waiting up to 5 seconds (less when the caller's deadline is near) for the first one just after the server starts, which is done before mise is asked about behind (channel is unknown if that read isn't done). When they change, the server publishes them as a service.versions event, {services: [{name, versions, verdict?}]}.",
+		},
 		Examples: []rpc.Example{
 			{Title: "On Linux", Params: struct{}{}, Result: List{Services: []Service{
-				{Name: Atelier, Manager: "systemd", Unit: "atelier.service", State: "active", Active: true, Detail: "running, enabled", PID: 2210, Since: since},
+				{Name: Atelier, Manager: "systemd", Unit: "atelier.service", State: "active", Active: true, Detail: "running, enabled", PID: 2210, Since: since,
+					Versions: Versions{Running: "v0.5.0", Installed: "0.5.0", NeedsRestart: new(false), Behind: new(false), Channel: ChannelStable, CheckedAt: since}},
 				rex,
-				{Name: T3, Manager: "systemd", Unit: "t3code.service", State: "failed", Detail: "enabled"},
+				{Name: T3, Manager: "systemd", Unit: "t3code.service", State: "failed", Detail: "enabled",
+					Versions: Versions{Running: "0.1.14-nightly.20261203.5664", Channel: "nightly"},
+					Verdict:  &Verdict{Status: "needs_repair", Detail: "Status: needs an update or repair"}},
 			}}},
 		},
 		Safety:     rpc.ReadOnly,
@@ -281,12 +332,35 @@ func (s *svc) register(reg *rpc.Registry) {
 	}, func(ctx context.Context, _ struct{}) (List, error) {
 		ctx, cancel := context.WithTimeout(ctx, readTimeout)
 		defer cancel()
+		s.awaitFirstRead(ctx)
+		versions := s.current()
 		list := List{Services: make([]Service, len(s.services))}
 		for i, m := range s.services {
-			list.Services[i] = s.state(ctx, m)
+			list.Services[i] = s.state(ctx, m, versions[m.name])
 		}
 		return list, nil
 	})
+
+	rpc.Register(reg, rpc.Spec{
+		Name:    "service.repair",
+		Summary: "Repair t3's service, as T3's own status says to, as an op.",
+		Description: "Runs t3 service status, and when it says the service needs an update or repair, runs `<t3> service install` with the t3 its Next line names, " +
+			"as the dotfiles' workstation hook does. That points T3's systemd unit or launchd agent at the build T3 runs now, and restarts T3's server, which interrupts every thread running in it.",
+		Notes: []string{
+			"Only t3 has a repair: any other managed service is refused, and a name outside the table is not_found.",
+			"The t3 that's run is the one the Next line names only when it's an executable t3 directly in $T3CODE_HOME/runtime/versions/<version>/ (~/.t3 by default); anything else it names is never run, and ~/.local/bin/t3, T3's launcher, runs instead, as the hook falls back to it. The op's log says when that happens.",
+			"Returns the op at once, running. op.wait for it (or atelier service repair t3). " +
+				`It ends with {"name":"t3","repaired":true,"command":"…/t3 service install","verdict":{"status":"installed",…}}; when T3 says the service is installed already, nothing runs and repaired is false. ` +
+				"A service that isn't installed fails with not_found, and isn't installed; one T3 still says needs repair afterwards fails.",
+			"It doesn't run alongside a restart of t3: either fails with unavailable while the other runs. Once t3 service install runs, op.cancel can't stop it.",
+			"From another machine, run it with fleet.call, or atelier -H <peer> service repair t3.",
+		},
+		Examples: []rpc.Example{
+			{Title: "Repair t3", Params: RepairParams{Name: T3}, Result: started("service.repair")},
+		},
+		Safety:     rpc.Mutating,
+		Capability: s.manager,
+	}, s.repair)
 
 	rpc.Register(reg, rpc.Spec{
 		Name:    "service.restart",
@@ -348,9 +422,9 @@ func (s *svc) lookup(name Name) (managed, error) {
 	return m, nil
 }
 
-// state reads m's state, saying why when it can't.
-func (s *svc) state(ctx context.Context, m managed) Service {
-	out := Service{Name: m.name, Manager: s.manager, Unit: m.unit}
+// state reads m's state, saying why when it can't, beside its versions.
+func (s *svc) state(ctx context.Context, m managed, v ServiceVersions) Service {
+	out := Service{Name: m.name, Manager: s.manager, Unit: m.unit, Versions: v.Versions, Verdict: v.Verdict}
 	if m.unsupported != "" {
 		out.State, out.Error = "unsupported", m.unsupported
 		return out
@@ -390,7 +464,7 @@ func (s *svc) restart(ctx context.Context, p RestartParams) (op.Snapshot, error)
 	}
 	// One restart of a service runs at a time, and it checks first, while
 	// that's held.
-	return s.ops.StartExclusive("service.restart", "service.restart:"+string(m.name), func() error {
+	return s.ops.StartExclusive("service.restart", exclusiveKey(m.name), func() error {
 		return s.canRestart(ctx, m, p.Force)
 	}, func(ctx context.Context, o *op.Op) (any, error) {
 		if m.name == Atelier {
@@ -405,8 +479,100 @@ func (s *svc) restart(ctx context.Context, p RestartParams) (op.Snapshot, error)
 		if err := m.ctl.Restart(ctx); err != nil {
 			return nil, err
 		}
-		return s.state(ctx, m), nil
+		// The versions are read again in the background, once the service
+		// has had a moment to come up; the result's are from before.
+		s.refreshVersions()
+		return s.state(ctx, m, s.current()[m.name]), nil
 	})
+}
+
+// exclusiveKey is the op engine's key that one restart or repair of name
+// holds, so they never overlap.
+func exclusiveKey(name Name) string {
+	return "service:" + string(name)
+}
+
+// repairTimeout bounds t3 service install.
+const repairTimeout = 2 * time.Minute
+
+// repair is service.repair: only t3 has a repair, which T3's own status
+// says how to do.
+func (s *svc) repair(_ context.Context, p RepairParams) (op.Snapshot, error) {
+	// A name outside the table is not_found; any other but t3 is refused,
+	// whether or not this platform manages it.
+	m, err := s.lookup(p.Name)
+	if err != nil && (p.Name == T3 || rpc.AsError(err).Data.Code == rpc.CodeNotFound) {
+		return op.Snapshot{}, err
+	}
+	if p.Name != T3 {
+		return op.Snapshot{}, rpc.Errorf(rpc.CodeRefused, "%s has no repair: only t3's service can be repaired; use service.restart", p.Name).WithField("name")
+	}
+	return s.ops.StartExclusive("service.repair", exclusiveKey(m.name), nil, s.repairT3)
+}
+
+// repairT3 asks t3 service status how the service stands and, when it needs
+// repair, runs t3 service install with the build RepairBinary chooses.
+func (s *svc) repairT3(ctx context.Context, o *op.Op) (any, error) {
+	launcher := t3.Launcher(s.home)
+	st, err := t3.ReadServiceStatus(ctx, launcher)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeUnavailable, "can't tell how T3's service stands: %v", err)
+	}
+	o.Logf("%s", st.Line)
+	res := RepairResult{Name: T3, Verdict: Verdict{Status: st.Verdict, Version: st.Version, Detail: st.Line}}
+	switch st.Verdict {
+	case t3.ServiceInstalled:
+		o.Logf("Nothing to repair.")
+		return res, nil
+	case t3.ServiceNotInstalled:
+		return nil, rpc.NewError(rpc.CodeNotFound, "T3's service isn't installed, so there's nothing to repair; t3 service install installs it")
+	case t3.ServiceNeedsRepair:
+	default:
+		return nil, rpc.Errorf(rpc.CodeUnavailable, "t3 service status said %q, which Atelier doesn't read", st.Line)
+	}
+	bin, ignored, err := t3.RepairBinary(s.t3Home, s.home, st.Next)
+	if err != nil {
+		if ignored != "" {
+			o.Logf("%s.", ignored)
+		}
+		return nil, rpc.NewError(rpc.CodeNotFound, err.Error())
+	}
+	if ignored != "" {
+		o.Logf("%s; running %s instead.", ignored, bin)
+	}
+	res.Command = bin + " service install"
+	// t3 service install restarts T3's server; once it runs, it's let
+	// finish, whatever happens to the op.
+	if !o.TrySetUncancelable() {
+		return nil, ctx.Err()
+	}
+	o.Logf("Running %s, which restarts T3's server and interrupts its running threads.", res.Command)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), repairTimeout)
+	defer cancel()
+	stdout, stderr := o.Writer(op.Stdout), o.Writer(op.Stderr)
+	err = service.ExecRunner{}.Run(rctx, stdout, stderr, bin, "service", "install")
+	stdout.Close()
+	stderr.Close()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", res.Command, err)
+	}
+	res.Repaired = true
+	after, err := t3.ReadServiceStatus(rctx, launcher)
+	if err != nil {
+		return nil, fmt.Errorf("%s ran, but how T3's service stands after can't be read: %w", res.Command, err)
+	}
+	res.Verdict = Verdict{Status: after.Verdict, Version: after.Version, Detail: after.Line}
+	o.Logf("%s", after.Line)
+	// Read the versions again before ending, so service.list, and the
+	// service.versions event, show the repair as soon as the op does; if
+	// there's no time left for that, the watcher reads them soon.
+	if !s.readVersions(rctx) {
+		s.refreshVersions()
+	}
+	if after.Verdict != t3.ServiceInstalled {
+		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s ran, but T3 still says %q", res.Command, after.Line)
+	}
+	return res, nil
 }
 
 // canRestart checks that m may be restarted. Restarting starts a service

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/serviceapi"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 	"github.com/jeremytondo/atelier/internal/version"
@@ -39,6 +40,7 @@ func TestMacFixtures(t *testing.T) {
 		return version.Info{Version: "v0.4.0", Commit: "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90", Dirty: true}
 	}
 	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1", Build: ws1Build})
+	withServices(ws1)
 	// Nothing listens at ws2's socket, so it's unreachable.
 	gone := testutil.SocketDir(t)
 	ws2 := fleet.Peer{Host: "ws2", DNSName: "ws2.example.ts.net", Target: "unix://" + filepath.Join(gone, "server.sock")}
@@ -102,7 +104,7 @@ func TestMacFixtures(t *testing.T) {
 	// ws1 goes, and comes back as a new instance.
 	ws1.Stop(t)
 	next(fleet.TopicUpdated, "ws1", unreachable)
-	testserver.StartWith(t, testserver.Options{Dir: ws1.Dir, Hostname: "ws1", Build: ws1Build})
+	withServices(testserver.StartWith(t, testserver.Options{Dir: ws1.Dir, Hostname: "ws1", Build: ws1Build}))
 	events = append(events, next(fleet.TopicRestarted, "ws1", anything), next(fleet.TopicUpdated, "ws1", online))
 	// ws2 leaves.
 	h.src.set(nil, peerOf("ws1", ws1), peerOf("ws3", ws3))
@@ -114,6 +116,10 @@ func TestMacFixtures(t *testing.T) {
 	}
 	for i := range status.Peers {
 		status.Peers[i] = n.snapshot(status.Peers[i])
+	}
+	if status.Local != nil {
+		local := n.snapshot(*status.Local)
+		status.Local = &local
 	}
 	notifications := make([]rpc.EventNotification, len(events))
 	for i, ev := range events {
@@ -147,6 +153,26 @@ func TestMacFixtures(t *testing.T) {
 			t.Errorf("%s differs from what the server sends; go test ./internal/fleet -run TestMacFixtures -update rewrites it\ngot:\n%s\nwant:\n%s", path, got, want)
 		}
 	}
+}
+
+// fixtureServices is what ws1's service.list says: Rex needs a restart and
+// is behind, and T3's service needs repair.
+var fixtureServices = serviceapi.List{Services: []serviceapi.Service{
+	{Name: serviceapi.Atelier, Manager: "systemd", Unit: "atelier.service", State: "active", Active: true,
+		Versions: serviceapi.Versions{Running: "v0.4.0", Installed: "0.4.0", NeedsRestart: new(false), Behind: new(false), Channel: "stable", CheckedAt: time.Date(2026, 12, 2, 19, 0, 0, 0, time.UTC)}},
+	{Name: serviceapi.Rex, Manager: "systemd", Unit: "rex.service", State: "active", Active: true,
+		Versions: serviceapi.Versions{Running: "1.0.2-snapshot.2714", Installed: "1.0.2.3099+3f2a1c9", NeedsRestart: new(true), Behind: new(true), Latest: "1.0.2.3120+9b0e4d2", Channel: "snapshot", CheckedAt: time.Date(2026, 12, 2, 19, 0, 0, 0, time.UTC)}},
+	{Name: serviceapi.T3, Manager: "systemd", Unit: "t3code.service", State: "active", Active: true,
+		Versions: serviceapi.Versions{Running: "0.1.14-nightly.20261203.5664", Channel: "nightly"},
+		Verdict:  &serviceapi.Verdict{Status: "needs_repair", Detail: "Status: needs an update or repair"}},
+}}
+
+// withServices serves fixtureServices as ts's service.list, as a server
+// with systemd does.
+func withServices(ts *testserver.Server) {
+	ts.AddCapability("systemd", func(context.Context) bool { return true })
+	rpc.Register(ts.Registry(), rpc.Spec{Name: "service.list", Summary: "Stand-in.", Safety: rpc.ReadOnly, Capability: "systemd"},
+		func(context.Context, struct{}) (serviceapi.List, error) { return fixtureServices, nil })
 }
 
 // fixtureNormalizer makes what real servers sent repeatable: each ID
@@ -218,4 +244,25 @@ func (n *fixtureNormalizer) event(t *testing.T, ev rpc.Event, seq int) rpc.Event
 	}
 	ev.SubscriptionID, ev.Seq, ev.Time, ev.Data = "sub_fixture", uint64(seq), n.time(ev.Time), raw
 	return ev
+}
+
+// TestServicesFollowEvents keeps a peer's services' versions from its
+// service.list when it comes online, then from each service.versions event
+// it sends, without asking it again.
+func TestServicesFollowEvents(t *testing.T) {
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	withServices(ws1)
+	h := newHarness(t, peerOf("ws1", ws1))
+	h.waitPeer("ws1", func(s fleet.Snapshot) bool {
+		return online(s) && len(s.Services) == 3 && s.Services[2].Verdict != nil && s.Services[2].Verdict.Status == "needs_repair"
+	})
+	repaired := serviceapi.VersionsOf(fixtureServices)
+	repaired[2].Verdict = &serviceapi.Verdict{Status: "installed", Version: "0.1.15"}
+	if err := ws1.Publish(serviceapi.TopicVersions, serviceapi.VersionsEvent{Services: repaired}); err != nil {
+		t.Fatal(err)
+	}
+	h.waitPeer("ws1", func(s fleet.Snapshot) bool {
+		return len(s.Services) == 3 && s.Services[2].Verdict != nil && s.Services[2].Verdict.Status == "installed" &&
+			s.LastEvent != nil && s.LastEvent.Topic == serviceapi.TopicVersions
+	})
 }

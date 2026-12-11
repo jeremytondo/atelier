@@ -6,7 +6,7 @@
       "subscription_id": "sub_fixture",
       "topic": "fleet.peer.added",
       "seq": 1,
-      "time": "2026-12-02T20:00:02.123456789Z",
+      "time": "2026-12-02T20:00:03.123456789Z",
       "data": {
         "host": "ws3",
         "dns_name": "ws3.example.ts.net",
@@ -22,16 +22,16 @@
       "subscription_id": "sub_fixture",
       "topic": "fleet.peer.updated",
       "seq": 2,
-      "time": "2026-12-02T20:00:04.123456789Z",
+      "time": "2026-12-02T20:00:05.123456789Z",
       "data": {
         "host": "ws3",
         "dns_name": "ws3.example.ts.net",
         "endpoint": "unix:///run/ws3/server.sock",
         "status": "online",
-        "instance_id": "00000000-0000-4000-8000-000000000003",
-        "last_seen": "2026-12-02T20:00:03.123456789Z",
-        "host_id": "00000000-0000-4000-8000-000000000004",
-        "api_revision": 2,
+        "instance_id": "00000000-0000-4000-8000-000000000005",
+        "last_seen": "2026-12-02T20:00:04.123456789Z",
+        "host_id": "00000000-0000-4000-8000-000000000006",
+        "api_revision": 3,
         "capabilities": [
           "server",
           "help",
@@ -43,7 +43,7 @@
         "commit": "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90",
         "dirty": true,
         "host_status": {
-          "host_id": "00000000-0000-4000-8000-000000000004",
+          "host_id": "00000000-0000-4000-8000-000000000006",
           "hostname": "ws3",
           "os": "linux",
           "arch": "amd64",
@@ -65,11 +65,11 @@
       "subscription_id": "sub_fixture",
       "topic": "fleet.peer.restarted",
       "seq": 3,
-      "time": "2026-12-02T20:00:05.123456789Z",
+      "time": "2026-12-02T20:00:06.123456789Z",
       "data": {
         "host": "ws1",
         "previous_instance_id": "00000000-0000-4000-8000-000000000001",
-        "instance_id": "00000000-0000-4000-8000-000000000005"
+        "instance_id": "00000000-0000-4000-8000-000000000007"
       }
     }
   },
@@ -80,22 +80,23 @@
       "subscription_id": "sub_fixture",
       "topic": "fleet.peer.updated",
       "seq": 4,
-      "time": "2026-12-02T20:00:08.123456789Z",
+      "time": "2026-12-02T20:00:09.123456789Z",
       "data": {
         "host": "ws1",
         "dns_name": "ws1.example.ts.net",
         "endpoint": "unix:///run/ws1/server.sock",
         "status": "online",
-        "instance_id": "00000000-0000-4000-8000-000000000005",
-        "last_seen": "2026-12-02T20:00:06.123456789Z",
+        "instance_id": "00000000-0000-4000-8000-000000000007",
+        "last_seen": "2026-12-02T20:00:07.123456789Z",
         "host_id": "00000000-0000-4000-8000-000000000002",
-        "api_revision": 2,
+        "api_revision": 3,
         "capabilities": [
           "server",
           "help",
           "host",
           "events",
-          "op"
+          "op",
+          "systemd"
         ],
         "atelier_version": "v0.4.0",
         "commit": "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90",
@@ -113,9 +114,45 @@
             "state": "unavailable"
           }
         },
+        "services": [
+          {
+            "name": "atelier",
+            "versions": {
+              "running": "v0.4.0",
+              "installed": "0.4.0",
+              "needs_restart": false,
+              "behind": false,
+              "channel": "stable",
+              "checked_at": "2026-12-02T19:00:00Z"
+            }
+          },
+          {
+            "name": "rex",
+            "versions": {
+              "running": "1.0.2-snapshot.2714",
+              "installed": "1.0.2.3099+3f2a1c9",
+              "needs_restart": true,
+              "behind": true,
+              "latest": "1.0.2.3120+9b0e4d2",
+              "channel": "snapshot",
+              "checked_at": "2026-12-02T19:00:00Z"
+            }
+          },
+          {
+            "name": "t3",
+            "versions": {
+              "running": "0.1.14-nightly.20261203.5664",
+              "channel": "nightly"
+            },
+            "verdict": {
+              "status": "needs_repair",
+              "detail": "Status: needs an update or repair"
+            }
+          }
+        ],
         "last_event": {
           "topic": "op.event",
-          "time": "2026-12-02T20:00:07.123456789Z",
+          "time": "2026-12-02T20:00:08.123456789Z",
           "data": {
             "op_id": "op_01J",
             "state": "done"
@@ -131,7 +168,7 @@
       "subscription_id": "sub_fixture",
       "topic": "fleet.peer.removed",
       "seq": 5,
-      "time": "2026-12-02T20:00:09.123456789Z",
+      "time": "2026-12-02T20:00:10.123456789Z",
       "data": {
         "host": "ws2",
         "dns_name": "ws2.example.ts.net",

@@ -55,13 +55,15 @@ The local server follows the tailnet's other Atelier servers (the machines its o
 
 ```sh
 atelier fleet list --json                    # peers, and whether the server is connected: status online, connecting or unreachable
-atelier fleet status --json                  # every peer's cached snapshot: host_id, instance_id, capabilities, host_status, last_event
+atelier fleet status --json                  # this machine's (local) and every peer's cached snapshot: host_id, instance_id, capabilities, host_status, services, last_event
 atelier fleet status ws1 --json              # one peer's
 atelier fleet call ws1 host.status           # forward any method through the local server, as api call does
 atelier fleet call ws1 os.update '{"reboot": false}'
 ```
 
-`fleet status` answers from memory, so it's instant even when peers are slow. `fleet call` returns the peer's result, or its error with the matching exit code; it fails with `not_found` (3) for a peer not in the fleet and `unavailable` (7) for one that isn't online. It works only on the local server, never with `-H` to a peer. `atelier events --topic 'fleet.*' --json` streams changes: `fleet.peer.added`, `fleet.peer.updated` and `fleet.peer.removed` carry the peer's snapshot, `fleet.peer.restarted` its old and new `instance_id`, and `fleet.ready`, sent once when `fleet.*` goes live, has no data.
+`fleet status` answers for peers from memory, so it's quick even when peers are slow, and reads this machine's own snapshot (`local`) from its server. `fleet call` returns the peer's result, or its error with the matching exit code; it fails with `not_found` (3) for a peer not in the fleet and `unavailable` (7) for one that isn't online. It works only on the local server, never with `-H` to a peer. `atelier events --topic 'fleet.*' --json` streams changes: `fleet.peer.added`, `fleet.peer.updated` and `fleet.peer.removed` carry the peer's snapshot, `fleet.peer.restarted` its old and new `instance_id`, and `fleet.ready`, sent once when `fleet.*` goes live, has no data.
+
+Each snapshot's `services` is what that machine's `service.list` says of its services' versions (see Services), so `fleet status` shows every machine's core, OS, Rex and T3 versions and channels, what needs a restart, repair or update, and marks with `≠` a running version or channel that differs from the rest of the fleet. An offline machine's needs aren't shown, and it isn't compared. To repair a peer's T3: `atelier fleet call ws1 service.repair '{"name":"t3"}'`, then `fleet call ws1 op.wait` on its `op_id`.
 
 ## Atelier OS
 
@@ -93,12 +95,15 @@ atelier op wait <op_id> --for 15m --json                    # result: upgraded a
 The server manages three user services, `atelier`, `rex` and `t3` (systemd units on Linux, launchd agents on macOS; on a desktop Mac, Rex.app runs its own server, which isn't managed):
 
 ```sh
-atelier service list --json                  # each one's state, active, pid and since
+atelier service list --json                  # each one's state, active, pid and since, and its versions
 atelier service restart rex --json           # restarts it, and waits for the op, as op wait does
+atelier service repair t3 --json             # repairs T3's service, as t3 service status says to, and waits
 atelier service logs t3 -n 100               # its latest lines; -f follows until interrupted
 ```
 
 Only those names work; any other fails with `not_found` (3). `service restart atelier` restarts the server you're talking to: it returns at once, and the server goes away a second later, so reconnect and check that `atelier status --json` shows a new `instance_id`. It's refused (5) when that server doesn't run as the atelier service, and fails with `unavailable` (7), naming them, while other ops run; wait for those, or pass `force` (`atelier api call service.restart '{"name":"atelier","force":true}'`) to cut them short.
+
+Each service's `versions` sit beside its state: `running` (what runs now), `installed` (what a restart would start), `needs_restart` (they differ), `behind` (a newer version is out, from `mise outdated`, Linux only), `latest`, `checked_at` and `channel` (`stable`, `dev`, `preview`, `snapshot`, `nightly`, or `unknown`). A field that can't be known is left out rather than guessed, so a missing `needs_restart` or `behind` means unknown, not false. `rex` on macOS is `unsupported` as a service but still has versions. `t3` also has `verdict`, T3's own: `installed`, `not_installed`, `needs_repair` or `unknown`. `needs_repair` is fixed by `service repair t3`, which restarts T3's server and interrupts its running threads, so ask before running it; any other name is refused (5). The server publishes the versions as a `service.versions` event whenever they change.
 
 ## Rex terminals
 
@@ -135,7 +140,7 @@ atelier events --json                              # every topic
 atelier events --topic 'fleet.*' --topic op.event --json
 ```
 
-`events --json` prints one JSON object per line (NDJSON) as each event arrives, flushed immediately: `{"subscription_id", "topic", "seq", "time", "data"}`. Topics are dotted names; a filter is a topic, a prefix ending in `.*`, or `*`. Only `op.*`, `fleet.*` and `provider.*` events are published today: read mise's, the services', Rex's and T3 Code's state with their methods when you need it. `seq` counts from 1, so a gap means events were missed. The command runs until interrupted (exit 0) or the server ends the stream (exit 7, `unavailable`, unless it closed normally). `--timeout` bounds only connecting and subscribing. Read it from a background process, or bound it with `timeout 30s atelier events --json`.
+`events --json` prints one JSON object per line (NDJSON) as each event arrives, flushed immediately: `{"subscription_id", "topic", "seq", "time", "data"}`. Topics are dotted names; a filter is a topic, a prefix ending in `.*`, or `*`. Only `op.*`, `fleet.*`, `provider.*` and `service.versions` events are published today: read mise's, the services' state, Rex's and T3 Code's with their methods when you need it. `seq` counts from 1, so a gap means events were missed. The command runs until interrupted (exit 0) or the server ends the stream (exit 7, `unavailable`, unless it closed normally). `--timeout` bounds only connecting and subscribing. Read it from a background process, or bound it with `timeout 30s atelier events --json`.
 
 ## Long-running operations
 

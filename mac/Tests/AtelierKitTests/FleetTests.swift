@@ -73,6 +73,16 @@ import Testing
     #expect(peers[1].state == .unreachable)
     #expect(peers[1].lastError?.contains("no such file or directory") == true)
     #expect(peers[1].lastSeen == nil)
+    // ws1's service.list says what its services need; ws2 says nothing.
+    #expect(ws1.services.map(\.name) == ["atelier", "rex", "t3"])
+    #expect(
+      ws1.services[1]
+        == FleetService(
+          name: "rex", running: "1.0.2-snapshot.2714", installed: "1.0.2.3099+3f2a1c9",
+          channel: "snapshot", needsRestart: true, behind: true))
+    #expect(ws1.services[2].verdict == "needs_repair" && ws1.services[2].needsRestart == nil)
+    #expect(ws1.needs == ["rex needs a restart", "rex is behind", "t3 needs repair"])
+    #expect(peers[1].services.isEmpty && peers[1].needs.isEmpty)
 
     #expect(events.allSatisfy { $0.subscriptionID == subscription })
     guard case .added(let added) = events[0].change, case .updated(let online) = events[1].change,
