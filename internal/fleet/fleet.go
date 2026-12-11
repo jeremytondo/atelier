@@ -311,17 +311,21 @@ func (f *manager) run(ctx context.Context) {
 			lastErr = ""
 			// Live before sync publishes, so no one sees a peer's events
 			// while fleet.* still answers not_supported.
-			if f.discovered.CompareAndSwap(false, true) {
+			first := f.discovered.CompareAndSwap(false, true)
+			if first {
 				if err := f.publish(TopicReady, struct{}{}); err != nil {
 					f.log.Warn("fleet: publishing an event", "topic", TopicReady, "err", err)
 				}
-				// This machine is followed only once its fleet is, and
-				// published once it's first read, after fleet.ready.
-				if f.local != nil {
-					f.followers.Go(func() { f.followSelf(ctx) })
-				}
 			}
 			f.sync(ctx, peers)
+			// This machine is followed only once its fleet is, and
+			// published once it's first read, after fleet.ready. It's
+			// followed after the first sync, so the peers found are known
+			// before it's first shown: one with its hostname wins at once,
+			// rather than after this machine was briefly listed in its place.
+			if first && f.local != nil {
+				f.followers.Go(func() { f.followSelf(ctx) })
+			}
 		}
 		select {
 		case <-ctx.Done():
