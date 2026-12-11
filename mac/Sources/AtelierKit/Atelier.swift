@@ -18,6 +18,8 @@ public struct Atelier: Sendable {
   public let login: Login
   /// The Atelier server this app runs from inside itself.
   public let serverAgent: ServerAgent
+  /// Finishing an update installed under the running app.
+  public let updates: Updates
   public let config: Config
   public let quickApps: QuickApps
   public let leader: Leader
@@ -32,9 +34,13 @@ public struct Atelier: Sendable {
   /// `stateFolder` is where the window lists are kept between runs; without
   /// one they are not kept. `configFile` is the user's file; without one the
   /// defaults are all there is. `serverLink` is stopped before quitting.
+  /// `core` is the server's version this build carries, `team` the team
+  /// an update must be signed by, and `serverOps` what the server is
+  /// running, over `serverLink` unless given.
   package init(
     mac: any Mac, stateFolder: URL? = nil, configFile: URL? = nil, patience: Patience = Patience(),
-    serverLink: ServerLink? = nil
+    serverLink: ServerLink? = nil, core: String = Build.core, team: String = Build.team,
+    serverOps: ServerOps? = nil
   ) {
     self.serverLink = serverLink
     fleet = Fleet(link: serverLink)
@@ -46,9 +52,13 @@ public struct Atelier: Sendable {
     desktops = Desktops(workspace: workspace)
     permissions = Permissions(mac: mac)
     login = Login(mac: mac, stateFolder: stateFolder)
-    serverAgent = ServerAgent(mac: mac)
     config = Config(store: store, installation: Task { await store.start() })
     notices = Notices()
+    let ops = serverOps ?? ServerOps(link: serverLink)
+    serverAgent = ServerAgent(mac: mac, core: core, ops: ops, notices: notices)
+    updates = Updates(
+      mac: mac, core: core, team: team, ops: ops, isCommandRunning: { await workspace.isBusy },
+      notices: notices)
     quickApps = QuickApps(workspace: workspace, config: store)
     runner = CommandRunner(
       mac: mac, workspace: workspace, windows: windows, spaces: spaces, desktops: desktops,
@@ -64,6 +74,9 @@ public struct Atelier: Sendable {
       for await chord in mac.hotKeyPresses() { Task { await atelier.pressed(chord) } }
     }
   }
+
+  /// This build, as shown to a person: 0.3.0 (112).
+  public static let build = Build.description
 
   /// Kept as `config-next.toml` rather than `config.toml` so older draft
   /// `config.toml` files are not parsed as this format; do not rename without
@@ -101,6 +114,8 @@ public struct Atelier: Sendable {
     // It waits on macOS and launchd, which app launch must not.
     let serverAgent = atelier.serverAgent
     Task.detached { await serverAgent.begin() }
+    // And only it finishes an update installed under it, by restarting.
+    atelier.updates.start()
     // And only it offers mac.* to the Atelier server, for as long as it runs.
     // The server forgets the namespace and the fleet subscription when a
     // connection ends, so each one registers and subscribes again.
@@ -113,13 +128,13 @@ public struct Atelier: Sendable {
       await provider.answer(method, params)
     } onConnect: { link in
       // A server of another build than the one this app carries, as after an
-      // upgrade that left it running, is reloaded from the app; the
-      // connection ends here, and the next is to the new server.
+      // upgrade that left it running, is reloaded from the app once it runs
+      // no op, which may take a while: the connection goes on meanwhile, and
+      // the next one is to the new server.
       if let status = try? await link.call("server.status"),
-        case .string(let version)? = status["atelier_version"],
-        await atelier.serverAgent.connected(version: version)
+        case .string(let version)? = status["atelier_version"]
       {
-        throw RPCError(.unavailable, "The Atelier server is reloading as this app's build.")
+        serverAgent.follow(version: version)
       }
       do throws(RPCError) {
         _ = try await link.call("provider.register", params: MacProvider.registration)
@@ -136,6 +151,7 @@ public struct Atelier: Sendable {
       atelier.fleet.received(method, params)
     } onDisconnect: {
       atelier.fleet.disconnected()
+      serverAgent.disconnected()
     }
     return atelier
   }

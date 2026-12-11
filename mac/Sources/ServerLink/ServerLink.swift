@@ -160,6 +160,9 @@ public final class ServerLink: Sendable {
 
   private var isStopped: Bool { state.withLock { $0.stopped } }
 
+  /// Whether a connection to the server is up now, for calls to go out on.
+  public var isConnected: Bool { state.withLock { !$0.stopped && $0.connection != nil } }
+
   /// One connection, from dialing to its end. True when `onConnect`
   /// finished, so the next attempt need not wait long.
   private func session(_ handlers: Handlers, reported: inout Bool) -> Bool {
@@ -370,6 +373,9 @@ final class Connection: Sendable {
   static func dial(_ path: String) throws(DialError) -> Connection {
     let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
     guard descriptor >= 0 else { throw DialError.system("socket") }
+    // Not handed to a program the app starts: a copy would keep the
+    // connection, and the app's mac.* with it, alive after the app quit.
+    _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
     // Reads have no time limit after the handshake: the server may have
     // nothing to say for hours. A write that cannot finish in time means the
     // server is stuck.

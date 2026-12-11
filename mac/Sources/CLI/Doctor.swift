@@ -186,7 +186,9 @@ struct ServerCheck: Equatable, Codable {
 
   /// What is wrong, each with what to do about it, when the server should be
   /// `core`, as `Build.core` names it; empty for a build that does not know.
-  func problems(core: String = Build.core) -> [String] {
+  /// While `switching`, the app is on its way to running that server, so
+  /// another is not a problem.
+  func problems(core: String = Build.core, switching: Bool = false) -> [String] {
     guard let service else {
       return [
         "The installed app's atelier could not describe the Atelier server (\(failure ?? "no answer")). Run atelier server status to see more."
@@ -203,7 +205,7 @@ struct ServerCheck: Equatable, Codable {
         "The Atelier server answers at \(service.serverSocket.path), but atelier status could not read it (\(statusFailure)). Run atelier server logs to see why."
       )
     }
-    if let running = serverStatus, !core.isEmpty, running.atelierVersion != core {
+    if let running = serverStatus, !core.isEmpty, running.atelierVersion != core, !switching {
       problems.append(
         "The running Atelier server is \(running.atelierVersion), and this build of Atelier carries \(core). Run atelier-mac restart, which reloads it; give it a few seconds before checking again."
       )
@@ -307,6 +309,9 @@ struct Diagnosis: Equatable {
   /// The bundled Atelier Core version this build carries, as `Build.core`
   /// names it; empty for a build that carries none.
   var core: String = Build.core
+  /// The `atelier-mac restart` under way, as its marker says: the app it
+  /// opens, and how far it has got. Nil when none is under way.
+  var restart: RestartMarker.Record? = nil
 
   /// Where this command really is. Not its first argument, which is only the
   /// name it was run by when the shell found it on the PATH.
@@ -321,8 +326,13 @@ struct Diagnosis: Equatable {
     send: (Request) throws(SocketError) -> Reply = { request throws(SocketError) in
       try request.send()
     },
-    run: ServerCheck.Run = ServerCheck.live
+    run: ServerCheck.Run = ServerCheck.live,
+    restart: () -> RestartMarker.Record? = { RestartMarker.underWay() },
+    pause: () -> Void = { usleep(50_000) }
   ) -> Diagnosis {
+    // Before the server is asked, which is slow: a restart may move on in
+    // between, and what the app and the marker say must be of one moment.
+    let (app, underWay) = ask(send, restart: restart, pause: pause)
     let installed = InstalledApp.find(commandPath: commandPath)
     let agent = FileManager.default.homeDirectoryForCurrentUser
       .appending(path: "Library/LaunchAgents/\(BundledServer.label).plist")
@@ -330,10 +340,40 @@ struct Diagnosis: Equatable {
     let contents = try? String(contentsOf: agent, encoding: .utf8)
     let foreign = contents.map { !$0.contains("Installed by `atelier server install`") } ?? false
     return Diagnosis(
-      commandPath: commandPath, installed: installed, app: App.ask(send),
+      commandPath: commandPath, installed: installed, app: app,
       server: installed.flatMap { ServerCheck.make(app: $0, run: run) },
       installedAgent: FileManager.default.fileExists(atPath: agent.path) ? agent.path : nil,
-      installedAgentIsForeign: foreign)
+      installedAgentIsForeign: foreign, restart: underWay)
+  }
+
+  /// Asks the app, with the restart's marker read just before and just
+  /// after. With no app to ask while a restart was under way, it asks again
+  /// shortly, for up to a second and 20 times: the restart may have moved
+  /// on meanwhile, as when the old app has just ended and its restart has
+  /// not yet said so, or the new one has come up. An app that is there and
+  /// answers is taken with the marker as it was after.
+  static func ask(
+    _ send: (Request) throws(SocketError) -> Reply, restart: () -> RestartMarker.Record?,
+    pause: () -> Void
+  ) -> (App, RestartMarker.Record?) {
+    // By the clock too: an app that does not answer takes the socket's
+    // whole timeout each time.
+    let deadline = ContinuousClock.now + .seconds(1)
+    var before = restart()
+    var app = App.ask(send)
+    var after = restart()
+    for _ in 0..<20 where ContinuousClock.now < deadline {
+      if case .running = app { break }
+      // Neither app is there to ask: no problem only while one is opened.
+      if after?.phase == .opening { break }
+      // No restart under way, before or after: the app is simply not there.
+      if before == nil && after == nil { break }
+      pause()
+      before = after
+      app = App.ask(send)
+      after = restart()
+    }
+    return (app, after)
   }
 
   /// What is wrong, each with what to do about it. Empty when all is well.
@@ -349,6 +389,9 @@ struct Diagnosis: Equatable {
       )
     }
     switch app {
+    case .notRunning where isRestartingAsThisBuild, .unreachable where isRestartingAsThisBuild:
+      // Between the old app and the new: neither is there to ask.
+      break
     case .notRunning:
       problems.append(
         "Atelier is not running, so its checks could not be made. Open Atelier, then run atelier-mac doctor again."
@@ -358,9 +401,11 @@ struct Diagnosis: Equatable {
         "Atelier seems to be running but did not give a report: \(reason) Quit and reopen Atelier, then run atelier-mac doctor again."
       )
     case .running(let report):
-      if report.version != Build.version || report.build != Build.number {
+      if report.version != Build.version || report.build != Build.number, !isSwitchingToThisBuild {
         problems.append(
-          "The running app is build \(report.version) (\(report.build)) and this command is \(Build.description). Run atelier-mac restart to run the installed build."
+          isRestarting(as: .quitting)
+            ? "The running app is build \(report.version) (\(report.build)) and this command is \(Build.description). An atelier-mac restart is under way, waiting for it to quit; run atelier-mac doctor again shortly."
+            : "The running app is build \(report.version) (\(report.build)) and this command is \(Build.description). Run atelier-mac restart to run the installed build."
         )
       }
       // The same build from somewhere else is still not the installed app, as
@@ -397,9 +442,35 @@ struct Diagnosis: Equatable {
             : "\(installedAgent), from an earlier atelier server install, keeps Atelier from running the Atelier server. Run atelier server install, which removes it, then atelier-mac restart."
         )
       }
-      problems += server.problems(core: core)
+      problems += server.problems(core: core, switching: isSwitchingToThisBuild)
     }
     return problems
+  }
+
+  /// The running app's word that it is finishing an update by itself, to
+  /// this command's build, and has not waited past its limit: builds that
+  /// differ meanwhile are expected, and pass. The target is the update's
+  /// version and build, or, when it names none because only the server is
+  /// left to reload, the running app's own.
+  var isSwitchingToThisBuild: Bool {
+    if isRestartingAsThisBuild { return true }
+    guard case .running(let report) = app, let update = report.update, update.inProgress else {
+      return false
+    }
+    let target = (update.version ?? report.version, update.build ?? report.build)
+    return target == (Build.version, Build.number)
+  }
+
+  /// An `atelier-mac restart` is under way, to this command's build, and
+  /// has seen the old app end: it is opening this build, and for a moment
+  /// there is no app, which is no problem. Not while it waits for the old
+  /// app to end, which may hang, and is checked as it is.
+  var isRestartingAsThisBuild: Bool { isRestarting(as: .opening) }
+
+  /// An `atelier-mac restart` to this command's build is under way, at `phase`.
+  private func isRestarting(as phase: RestartMarker.Phase) -> Bool {
+    guard let restart, restart.phase == phase else { return false }
+    return (restart.app.version, restart.app.build) == (Build.version, Build.number)
   }
 
   var text: String {
@@ -411,7 +482,16 @@ struct Diagnosis: Equatable {
     switch app {
     case .running(let report):
       rows += [
-        ("Running app", "\(report.version) (\(report.build))  \(report.path)"),
+        ("Running app", "\(report.version) (\(report.build))  \(report.path)")
+      ]
+      if let update = report.update {
+        rows.append(
+          ("Update", (update.inProgress ? "in progress: " : "stalled: ") + update.summary))
+      }
+      if let restart {
+        rows.append(("Restart", "under way, as \(restart.app.description), \(restart.phase.text)"))
+      }
+      rows += [
         ("Accessibility", report.hasAccessibility ? "granted" : "missing"),
         ("Open at login", report.login.summary),
         ("Server agent", report.server?.summary ?? "none in this build"),
@@ -423,8 +503,14 @@ struct Diagnosis: Equatable {
         ),
       ]
     case .notRunning, .unreachable:
+      let now = app == .notRunning ? "not running" : "not answering"
       rows += [
-        ("Running app", app == .notRunning ? "not running" : "not answering"),
+        (
+          "Running app",
+          restart.map {
+            "\(now); Atelier is restarting as \($0.app.description), \($0.phase.text)"
+          } ?? now
+        ),
         ("Accessibility", unavailable), ("Open at login", unavailable),
         ("Server agent", unavailable), ("Configuration", unavailable),
       ]
@@ -461,6 +547,10 @@ struct Diagnosis: Equatable {
       var installed: InstalledApp?
       /// running, notRunning, or unreachable.
       var app: String
+      /// The app an `atelier-mac restart` under way is opening, when one is,
+      /// and how far it has got: quitting the running app, or opening.
+      var restartingAs: InstalledApp?
+      var restartPhase: String?
       /// Present only when the app is running; the rest could not be checked.
       var running: AppReport?
       /// Present only when the installed app carries the server.
@@ -477,7 +567,9 @@ struct Diagnosis: Equatable {
       Payload(
         command: Payload.Command(version: Build.version, build: Build.number, path: commandPath),
         bundledCore: core.isEmpty ? nil : core,
-        installed: installed, app: state, running: report, server: server, problems: problems))
+        installed: installed, app: state, restartingAs: restart?.app,
+        restartPhase: restart?.phase.rawValue, running: report,
+        server: server, problems: problems))
   }
 }
 

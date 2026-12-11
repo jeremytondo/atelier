@@ -11,7 +11,16 @@ public enum Build {
   /// a `core/v*` tag), `v0.4.2-dev.8+afc9184` in an untagged dev build. Empty
   /// in a build that carries none.
   public static let core = ""
+  /// The team that signs a release, as its certificate's OU names it. An
+  /// update is run only when it is signed by this team; empty in a build
+  /// that is not signed for release, which then never restarts by itself.
+  public static let team = ""
 
   /// As shown to a person: 0.3.0 (112).
-  public static let description = "\(version) (\(number))"
+  public static let description = describe(version: version, build: number)
+
+  /// Any build as shown to a person: 0.3.0 (112).
+  public static func describe(version: String, build: String) -> String {
+    "\(version) (\(build))"
+  }
 }

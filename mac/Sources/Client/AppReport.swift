@@ -47,6 +47,29 @@ public struct AppReport: Codable, Equatable, Sendable {
     }
   }
 
+  /// Finishing an update: the app restarting as the build installed under
+  /// it, or the server waiting to be reloaded as the app's build.
+  public struct Update: Codable, Equatable, Sendable {
+    /// The installed app's version and build it restarts as. Both are nil
+    /// when the app is the installed build already and only the server is
+    /// left to reload as it: then the app's own version and build are the
+    /// target.
+    public var version: String?
+    public var build: String?
+    /// What it is doing or waiting for, in words.
+    public var summary: String
+    /// True while it goes on by itself, so a mismatch of builds is expected
+    /// for now; false once it has waited past its limit or will not go on.
+    public var inProgress: Bool
+
+    public init(version: String?, build: String?, summary: String, inProgress: Bool) {
+      self.version = version
+      self.build = build
+      self.summary = summary
+      self.inProgress = inProgress
+    }
+  }
+
   public var version: String
   public var build: String
   /// The bundled Atelier Core version compiled into the running app, or nil
@@ -61,11 +84,14 @@ public struct AppReport: Codable, Equatable, Sendable {
   public var server: ServerAgent?
   public var configurationFile: String?
   public var configurationProblems: [Problem]
+  /// Nil when no update is being finished, or from a build from before this
+  /// was reported.
+  public var update: Update?
 
   public init(
     version: String, build: String, core: String? = nil, path: String, hasAccessibility: Bool,
     login: Login, server: ServerAgent? = nil, configurationFile: String?,
-    configurationProblems: [Problem]
+    configurationProblems: [Problem], update: Update? = nil
   ) {
     self.version = version
     self.build = build
@@ -76,5 +102,6 @@ public struct AppReport: Codable, Equatable, Sendable {
     self.server = server
     self.configurationFile = configurationFile
     self.configurationProblems = configurationProblems
+    self.update = update
   }
 }

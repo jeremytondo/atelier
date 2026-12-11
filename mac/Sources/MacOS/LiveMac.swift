@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Client
 import DesktopBridge
 
 /// The real Mac.
@@ -40,6 +41,18 @@ package struct LiveMac: Mac {
     RunLoop.main.perform(inModes: [.common]) {
       MainActor.assumeIsolated { NSApp.terminate(nil) }
     }
+  }
+
+  package var buildOnDisk: BundleBuild? { InstalledBuild.read(Bundle.main.bundleURL) }
+
+  package func signingProblemOnDisk() async -> SigningProblem? {
+    await Background.run { InstalledBuild.signingProblem(Bundle.main.bundleURL, team: Build.team) }
+  }
+
+  package func restartAsAppOnDisk(ended: @escaping @Sendable (Int32) -> Void) -> String? {
+    InstalledBuild.restart(
+      Bundle.main.bundleURL, requirement: InstalledBuild.helperRequirement(team: Build.team),
+      ended: ended)
   }
 
   package var loginItemStatus: LoginItemStatus { LoginItem.status }

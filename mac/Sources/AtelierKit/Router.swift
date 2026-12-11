@@ -12,9 +12,21 @@ extension Atelier {
         ok: false, output: "Atelier has no request \(request.name) that takes those arguments.")
     }
     do {
-      return Reply(ok: true, output: try await answer(command, json: request.json))
+      let output = try await answer(command, json: request.json)
+      // Whoever asked to quit waits for this process to end before opening
+      // the app again.
+      return Reply(
+        ok: true, output: output,
+        pid: command == .quit ? ProcessInfo.processInfo.processIdentifier : nil)
     } catch {
-      return Reply(ok: false, output: error.message, busy: error == .busy ? true : nil)
+      // A quit refused says why, for a restart's `atelier-mac`: an Atelier
+      // that goes while quitting already was quit by another road, and one
+      // that goes while only busy has ended by itself. Busy either way, as
+      // an older `atelier-mac` asks again only then.
+      let refusedQuit = command == .quit && (error == .busy || error == .quitting)
+      return Reply(
+        ok: false, output: error.message, busy: error == .busy || refusedQuit ? true : nil,
+        quitting: refusedQuit ? error == .quitting : nil)
     }
   }
 
@@ -62,6 +74,8 @@ extension Atelier {
 
   /// What only the running app can say about itself, for `atelier-mac doctor`.
   func report() async -> AppReport {
+    // So a doctor run just after an update need not wait for the next look.
+    updates.glance()
     let configuration = await config.show()
     let login = login.status()
     let server = serverAgent.status()
@@ -81,14 +95,36 @@ extension Atelier {
       configurationFile: configuration.filePath,
       configurationProblems: configuration.problems.map {
         AppReport.Problem(location: $0.location, message: $0.message)
-      })
+      },
+      update: updateReport)
+  }
+
+  /// The update being finished, if one is: the app's own restart first, and
+  /// otherwise a reload of the server that waits for its ops.
+  private var updateReport: AppReport.Update? {
+    if let status = updates.status {
+      return AppReport.Update(
+        version: status.build.version, build: status.build.build, summary: status.summary,
+        inProgress: status.isInProgress)
+    }
+    guard let pending = serverAgent.pendingReload else { return nil }
+    return AppReport.Update(
+      version: nil, build: nil, summary: pending.summary, inProgress: !pending.isOverdue)
   }
 
   /// For the app, before it ends by any road: the menu's Quit, macOS, or an
   /// update. Returns once no command is running, and none starts after.
   public func prepareToQuit() async {
+    // Closed first, at once: a quit asked for from now on, as by a restart's
+    // `atelier-mac` let run this moment, hears that Atelier is quitting
+    // already, so it never opens Atelier again.
+    await runner.workspace.beginClosing()
+    // Nothing started now may undo the quit, or cut the server's ops short.
+    updates.stop()
+    serverAgent.stop()
     serverLink?.stop()
-    await runner.workspace.closeWhenIdle()
+    await runner.workspace.waitUntilIdle()
+    await runner.workspace.letQuitAskersHear()
   }
 
   /// Runs a command for a key. A query has nothing to show a key, so it is
@@ -127,7 +163,8 @@ struct CommandRunner: Sendable {
   }
 
   /// Takes `close` back: whoever asked Atelier to quit never heard that it
-  /// would, so it stays, and is as it was.
+  /// would, so it stays, and is as it was; unless it is leaving by another
+  /// road meanwhile.
   func reopen() async {
     await workspace.reopen()
   }
