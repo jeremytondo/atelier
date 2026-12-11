@@ -13,23 +13,32 @@ import (
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
 
-// fleetServer runs a local server on mini whose fleet is mini and one peer,
-// ws1, and waits for ws1 to come online.
+// fleetServer runs a local server on mini whose fleet is mini and two
+// peers, air, which sorts before it, and ws1, and waits for them all.
 func fleetServer(t *testing.T) (local, ws1 *testserver.Server) {
 	t.Helper()
 	t.Setenv("ATELIER_HOST", "")
 	t.Setenv("ATELIER_SOCKET", "")
 	local = testserver.StartWith(t, testserver.Options{Hostname: "mini"})
+	air := testserver.StartWith(t, testserver.Options{Hostname: "air"})
 	ws1 = testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
 	fleet.Register(local.Server, fleet.Config{
 		Source: func(context.Context) ([]fleet.Peer, error) {
-			return []fleet.Peer{{Host: "ws1", Target: "unix://" + ws1.Socket}}, nil
+			return []fleet.Peer{{Host: "air", Target: "unix://" + air.Socket}, {Host: "ws1", Target: "unix://" + ws1.Socket}}, nil
 		},
 	})
 	testutil.WaitFor(t, 10*time.Second, func() bool {
 		raw, err := local.Registry().Call(context.Background(), "fleet.list", nil)
 		var list fleet.List
-		return err == nil && json.Unmarshal(raw, &list) == nil && len(list.Peers) == 2 && list.Peers[1].Host == "ws1" && list.Peers[1].Status == fleet.Online
+		if err != nil || json.Unmarshal(raw, &list) != nil || len(list.Peers) != 3 {
+			return false
+		}
+		for _, p := range list.Peers {
+			if p.Status != fleet.Online {
+				return false
+			}
+		}
+		return true
 	})
 	return local, ws1
 }
@@ -38,21 +47,23 @@ func TestFleetCommands(t *testing.T) {
 	local, _ := fleetServer(t)
 	host := "unix://" + local.Socket
 
-	// This machine comes first, marked, though ws1 sorts first.
+	// This machine comes first, marked, though air sorts before it; the
+	// peers follow in order.
 	stdout, stderr, code := cli(t, "", "-H", host, "fleet", "list")
 	lines := strings.Split(stdout, "\n")
-	if code != 0 || len(lines) < 3 || !strings.HasPrefix(lines[0], "HOST") ||
+	if code != 0 || len(lines) < 4 || !strings.HasPrefix(lines[0], "HOST") ||
 		!strings.HasPrefix(lines[1], "mini (this machine)") || !strings.Contains(lines[1], "online") || !strings.Contains(lines[1], "local") ||
-		!strings.HasPrefix(lines[2], "ws1 ") || !strings.Contains(lines[2], "online") {
+		!strings.HasPrefix(lines[2], "air ") || !strings.HasPrefix(lines[3], "ws1 ") || !strings.Contains(lines[3], "online") {
 		t.Errorf("fleet list = %d %q %q", code, stdout, stderr)
 	}
+	// The API sorts by host alone, with this machine flagged.
 	stdout, _, code = cli(t, "", "-H", host, "fleet", "list", "--json")
 	var list fleet.List
 	if code != 0 {
 		t.Fatalf("fleet list --json: exit %d", code)
 	}
 	oneLine(t, stdout, &list)
-	if len(list.Peers) != 2 || list.Peers[0].Host != "mini" || !list.Peers[0].Self || list.Peers[1].Self {
+	if len(list.Peers) != 3 || list.Peers[0].Host != "air" || list.Peers[0].Self || list.Peers[1].Host != "mini" || !list.Peers[1].Self || list.Peers[2].Self {
 		t.Errorf("fleet list --json = %s", stdout)
 	}
 
@@ -66,7 +77,8 @@ func TestFleetCommands(t *testing.T) {
 		t.Errorf("fleet status --json = %s", stdout)
 	}
 	stdout, _, code = cli(t, "", "-H", host, "fleet", "status")
-	if code != 0 || !strings.Contains(stdout, testRole()) || !strings.HasPrefix(strings.Split(stdout, "\n")[1], "mini (this machine)") {
+	if rows := strings.Split(stdout, "\n"); code != 0 || !strings.Contains(stdout, testRole()) || len(rows) < 3 ||
+		!strings.HasPrefix(rows[1], "mini (this machine)") || !strings.HasPrefix(rows[2], "air ") {
 		t.Errorf("fleet status = %d %q", code, stdout)
 	}
 	// This machine, asked for alone, is marked too.
@@ -114,5 +126,31 @@ func TestFleetCommands(t *testing.T) {
 	}
 	if _, _, code = cli(t, "", "-H", host, "fleet", "call", "ws1"); code != exitCode(rpc.CodeBadRequest) {
 		t.Errorf("fleet call without a method = %d, want bad_request", code)
+	}
+}
+
+// TestMemberName marks the server's own machine as this machine only when
+// the server is this machine's, over a local socket; a server -H names on
+// the tailnet is marked as the server.
+func TestMemberName(t *testing.T) {
+	self, peer := fleet.ListEntry{Host: "box", Self: true}, fleet.ListEntry{Host: "air"}
+	for _, tt := range []struct {
+		host, env, self, peer string
+	}{
+		{"", "", "box (this machine)", "air"},
+		{"local", "ws1", "box (this machine)", "air"},
+		{"unix:///run/user/1000/atelier/server.sock", "", "box (this machine)", "air"},
+		{"ws1", "", "box (server)", "air"},
+		{"", "ws1", "box (server)", "air"},
+		{"http://ws1.tailnet.ts.net:8443", "", "box (server)", "air"},
+	} {
+		t.Setenv("ATELIER_HOST", tt.env)
+		g := &globalFlags{host: tt.host}
+		if got := memberName(self, g.remote()); got != tt.self {
+			t.Errorf("-H %q, ATELIER_HOST %q: this machine is %q, want %q", tt.host, tt.env, got, tt.self)
+		}
+		if got := memberName(peer, g.remote()); got != tt.peer {
+			t.Errorf("-H %q, ATELIER_HOST %q: a peer is %q, want %q", tt.host, tt.env, got, tt.peer)
+		}
 	}
 }

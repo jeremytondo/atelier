@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -87,22 +88,36 @@ type harness struct {
 // follow what src finds.
 func newHarness(t *testing.T, peers ...fleet.Peer) *harness {
 	t.Helper()
-	return newHarnessWith(t, fleet.Timings{
-		Interval:    20 * time.Millisecond,
-		Heartbeat:   50 * time.Millisecond,
-		CallTimeout: 2 * time.Second,
-		MinBackoff:  10 * time.Millisecond,
-		MaxBackoff:  50 * time.Millisecond,
-	}, peers...)
+	return newHarnessWith(t, fast, peers...)
+}
+
+// fast are the fleet's timings in most tests.
+var fast = fleet.Timings{
+	Interval:    20 * time.Millisecond,
+	Heartbeat:   50 * time.Millisecond,
+	CallTimeout: 2 * time.Second,
+	MinBackoff:  10 * time.Millisecond,
+	MaxBackoff:  50 * time.Millisecond,
 }
 
 // newHarnessWith is newHarness with the fleet's timings tm.
 func newHarnessWith(t *testing.T, tm fleet.Timings, peers ...fleet.Peer) *harness {
 	t.Helper()
+	return newHarnessFor(t, tm, testserver.Options{Hostname: "mac", Tailscale: tailnet}, nil, peers...)
+}
+
+// newHarnessFor is newHarnessWith with mac started with opts, and setup
+// run on it before it follows its fleet.
+func newHarnessFor(t *testing.T, tm fleet.Timings, opts testserver.Options, setup func(*testserver.Server), peers ...fleet.Peer) *harness {
+	t.Helper()
 	fleet.SetTimings(t, tm)
 	h := &harness{t: t, src: &source{}}
 	h.src.set(nil, peers...)
-	h.mac = testserver.StartWith(t, testserver.Options{Hostname: "mac", Tailscale: tailnet, WhoIs: fromWS1})
+	opts.WhoIs = fromWS1
+	h.mac = testserver.StartWith(t, opts)
+	if setup != nil {
+		setup(h.mac)
+	}
 	target, err := client.Resolve(context.Background(), "unix://"+h.mac.Socket)
 	if err != nil {
 		t.Fatal(err)
@@ -259,6 +274,7 @@ func TestHydration(t *testing.T) {
 
 	// fleet.status is sorted, with this machine among its peers, and
 	// filters by host.
+	h.waitPeer("mac", online)
 	if hosts := hostsOf(h.status()); !slices.Equal(hosts, []string{"mac", "vm1", "ws1"}) {
 		t.Errorf("fleet.status hosts = %v, want [mac vm1 ws1]", hosts)
 	}
@@ -297,14 +313,14 @@ func TestHydration(t *testing.T) {
 		t.Errorf("fleet.list = %s", raw)
 	}
 
-	// This machine was announced first, then the peers as they were found,
-	// then as they came online.
+	// This machine and the peers were announced as they were found, then
+	// the peers as they came online.
 	added := []string{}
 	for len(added) < 3 {
 		s := snapshotOf(t, h.waitEvent(fleet.TopicAdded, func(json.RawMessage) bool { return true }))
 		added = append(added, s.Host)
 	}
-	if added[0] != "mac" || !slices.Contains(added, "ws1") || !slices.Contains(added, "vm1") {
+	if slices.Sort(added); !slices.Equal(added, []string{"mac", "vm1", "ws1"}) {
 		t.Errorf("fleet.peer.added for %v", added)
 	}
 	h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool { return online(snapshotOf(t, d)) })
@@ -546,11 +562,12 @@ func TestNotSupportedUntilDiscovered(t *testing.T) {
 func TestReady(t *testing.T) {
 	h := newHarness(t)
 	h.waitEvent(fleet.TopicReady, func(json.RawMessage) bool { return true })
-	// fleet.* is live by the time fleet.ready is sent, with this machine
-	// and no peers.
-	if snaps := h.status(); len(snaps) != 1 || snaps[0].Host != "mac" || !snaps[0].Self {
-		t.Errorf("fleet.status = %+v, want only this machine", snaps)
+	// fleet.* is live by the time fleet.ready is sent, with no peers, and
+	// this machine once it's read.
+	if snaps := h.status(); len(snaps) > 1 || len(snaps) == 1 && !snaps[0].Self {
+		t.Errorf("fleet.status = %+v, want at most this machine", snaps)
 	}
+	h.waitPeer("mac", online)
 
 	// Only the first discovery publishes it.
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -851,8 +868,8 @@ func TestCallReachesProvider(t *testing.T) {
 }
 
 // TestSelf checks this machine is a member of the fleet with no peers: it's
-// published once as fleet.peer.added, right after fleet.ready, and listed
-// and snapshotted, flagged self, always online, at endpoint local.
+// published as fleet.peer.added after fleet.ready, and listed and
+// snapshotted, flagged self, always online, at endpoint local.
 func TestSelf(t *testing.T) {
 	h := newHarness(t)
 	// The first fleet events are fleet.ready, then this machine.
@@ -903,12 +920,173 @@ func TestSelf(t *testing.T) {
 		t.Fatalf("fleet.status {host: mac} = %s, %v", raw, err)
 	}
 	s := st.Peers[0]
+	// It's read once fleet.* is live, so its capabilities list fleet.
 	if !s.Self || s.HostID != want.HostID || s.APIRevision != want.APIRevision || s.AtelierVersion != want.AtelierVersion ||
-		s.Commit != want.Commit || s.HostStatus == nil || s.HostStatus.Hostname != "mac" {
+		s.Commit != want.Commit || s.HostStatus == nil || s.HostStatus.Hostname != "mac" || !slices.Contains(s.Capabilities, "fleet") {
 		t.Errorf("fleet.status {host: mac} = %s", raw)
 	}
-	// Its capabilities are refreshed once fleet.* is live, to list fleet.
-	h.waitPeer("mac", func(s fleet.Snapshot) bool { return slices.Contains(s.Capabilities, "fleet") })
+}
+
+// TestSelfRenamed follows this machine's name as Tailscale comes up after
+// its server: named after its hostname at first, it takes its MagicDNS
+// name, which peers know it by, and is announced as removed under the old
+// name and added under the new one. A read without a MagicDNS name, as
+// while Tailscale is briefly unreadable, keeps it.
+func TestSelfRenamed(t *testing.T) {
+	var up atomic.Bool
+	probe := func(ctx context.Context) (tailscale.Status, error) {
+		if !up.Load() {
+			return tailscale.Status{BackendState: "Starting"}, nil
+		}
+		st, err := tailnet(ctx)
+		st.Self.DNSName = "mini.example.ts.net."
+		return st, err
+	}
+	h := newHarnessFor(t, fast, testserver.Options{Hostname: "Jeremys-Mac-mini", Tailscale: probe}, nil)
+	if s := h.waitPeer("Jeremys-Mac-mini", online); !s.Self || s.DNSName != "" {
+		t.Errorf("this machine before Tailscale = %+v", s)
+	}
+
+	up.Store(true)
+	gone := snapshotOf(t, h.waitEvent(fleet.TopicRemoved, func(json.RawMessage) bool { return true }))
+	came := snapshotOf(t, h.waitEvent(fleet.TopicAdded, func(d json.RawMessage) bool { return snapshotOf(t, d).Self }))
+	if gone.Host != "Jeremys-Mac-mini" || !gone.Self {
+		t.Errorf("fleet.peer.removed = %+v", gone)
+	}
+	if came.Host != "mini" || came.DNSName != "mini.example.ts.net" || came.HostStatus == nil || came.HostStatus.Tailscale.DNSName != "mini.example.ts.net" {
+		t.Errorf("fleet.peer.added = %+v", came)
+	}
+	if hosts := hostsOf(h.status()); !slices.Equal(hosts, []string{"mini"}) {
+		t.Errorf("fleet.status hosts = %v, want [mini]", hosts)
+	}
+	if _, err := h.call("fleet.status", fleet.StatusParams{Host: "mini"}); err != nil {
+		t.Errorf("fleet.status {host: mini} = %v", err)
+	}
+	if _, err := h.call("fleet.status", fleet.StatusParams{Host: "Jeremys-Mac-mini"}); codeOf(t, err) != rpc.CodeNotFound {
+		t.Errorf("fleet.status under the old name = %v, want not_found", err)
+	}
+	if _, err := h.call("fleet.call", fleet.CallParams{Host: "mini", Method: "server.ping"}); err != nil {
+		t.Errorf("fleet.call mini = %v", err)
+	}
+
+	up.Store(false)
+	if err := h.mac.Publish("host.changed", map[string]string{"why": "tailscale"}); err != nil {
+		t.Fatal(err)
+	}
+	s := snapshotOf(t, h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool {
+		s := snapshotOf(t, d)
+		return s.LastEvent != nil && s.LastEvent.Topic == "host.changed"
+	}))
+	if s.Host != "mini" || s.DNSName != "mini.example.ts.net" || s.HostStatus.Tailscale.State != "starting" {
+		t.Errorf("this machine with Tailscale unreadable = %+v", s)
+	}
+}
+
+// TestSelfNotWaitedFor checks a stalled read of this machine holds up
+// neither fleet.ready nor the peers: this machine is listed only once it's
+// read, and announced once, after fleet.ready.
+func TestSelfNotWaitedFor(t *testing.T) {
+	release := make(chan struct{})
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	h := newHarnessFor(t, fast, testserver.Options{Hostname: "mac", Tailscale: tailnet}, func(mac *testserver.Server) {
+		mac.AddCapability("systemd", func(context.Context) bool { return true })
+		rpc.Register(mac.Registry(), rpc.Spec{Name: "service.list", Summary: "Stalls.", Safety: rpc.ReadOnly, Capability: "systemd"},
+			func(ctx context.Context, _ struct{}) (serviceapi.List, error) {
+				select {
+				case <-release:
+					return fixtureServices, nil
+				case <-ctx.Done():
+					return serviceapi.List{}, ctx.Err()
+				}
+			})
+	}, peerOf("ws1", ws1))
+
+	start := time.Now()
+	h.waitEvent(fleet.TopicReady, func(json.RawMessage) bool { return true })
+	h.waitPeer("ws1", online)
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("fleet.ready and ws1 took %s beside a stalled service.list", took)
+	}
+	if hosts := hostsOf(h.status()); !slices.Equal(hosts, []string{"ws1"}) {
+		t.Errorf("fleet.status while this machine is read = %v, want [ws1]", hosts)
+	}
+
+	close(release)
+	added := snapshotOf(t, h.waitEvent(fleet.TopicAdded, func(d json.RawMessage) bool { return snapshotOf(t, d).Self }))
+	if added.Host != "mac" || len(added.Services) != 3 {
+		t.Errorf("fleet.peer.added for this machine = %+v", added)
+	}
+	// Once only.
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	for {
+		ev, err := h.events.Next(ctx)
+		if err != nil {
+			break
+		}
+		if ev.Topic == fleet.TopicAdded && snapshotOf(t, ev.Data).Self {
+			t.Fatal("this machine was added again")
+		}
+	}
+}
+
+// TestSelfFallsBehind checks this machine recovers from a watch of its
+// server's events that fell behind, read again whole, and keeps its
+// services when that read's service.list fails in a way that may pass.
+func TestSelfFallsBehind(t *testing.T) {
+	gate := make(chan struct{})
+	var stalling atomic.Bool
+	probe := func(ctx context.Context) (tailscale.Status, error) {
+		if stalling.Load() {
+			select {
+			case <-gate:
+			case <-ctx.Done():
+			}
+		}
+		return tailnet(ctx)
+	}
+	var lists atomic.Int32
+	h := newHarnessFor(t, fast, testserver.Options{Hostname: "mac", Tailscale: probe}, func(mac *testserver.Server) {
+		mac.AddCapability("systemd", func(context.Context) bool { return true })
+		rpc.Register(mac.Registry(), rpc.Spec{Name: "service.list", Summary: "Answers once.", Safety: rpc.ReadOnly, Capability: "systemd"},
+			func(context.Context, struct{}) (serviceapi.List, error) {
+				if lists.Add(1) == 1 {
+					return fixtureServices, nil
+				}
+				return serviceapi.List{}, rpc.NewError(rpc.CodeUnavailable, "busy")
+			})
+	})
+	h.waitPeer("mac", func(s fleet.Snapshot) bool { return len(s.Services) == 3 })
+
+	// host.changed holds the fleet in host.status while more events than
+	// the watch holds are published.
+	stalling.Store(true)
+	if err := h.mac.Publish("host.changed", map[string]string{"why": "test"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	for n := range 300 {
+		if err := h.mac.Publish("rex.burst", map[string]int{"n": n}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stalling.Store(false)
+	close(gate)
+
+	// Read again whole, then retried by the heartbeat, its services stay.
+	testutil.WaitFor(t, 10*time.Second, func() bool { return lists.Load() >= 3 })
+	if s := h.waitPeer("mac", online); len(s.Services) != 3 || s.Services[2].Verdict == nil || s.Services[2].Verdict.Status != "needs_repair" {
+		t.Errorf("this machine's services after falling behind = %+v", s.Services)
+	}
+	// And its events are followed again.
+	repaired := serviceapi.VersionsOf(fixtureServices)
+	repaired[2].Verdict = &serviceapi.Verdict{Status: "installed", Version: "0.1.15"}
+	if err := h.mac.Publish(serviceapi.TopicVersions, serviceapi.VersionsEvent{Services: repaired}); err != nil {
+		t.Fatal(err)
+	}
+	h.waitPeer("mac", func(s fleet.Snapshot) bool {
+		return len(s.Services) == 3 && s.Services[2].Verdict != nil && s.Services[2].Verdict.Status == "installed"
+	})
 }
 
 // TestSelfFollowsEvents keeps this machine's snapshot current from the
@@ -916,7 +1094,12 @@ func TestSelf(t *testing.T) {
 // fleet.peer.updated, without following its fleet.* events.
 func TestSelfFollowsEvents(t *testing.T) {
 	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
-	h := newHarness(t, peerOf("ws1", ws1))
+	var image atomic.Value
+	image.Store("v0.2.1")
+	h := newHarnessFor(t, fast, testserver.Options{
+		Hostname: "mac", Tailscale: tailnet,
+		OSImage: func() (string, bool) { return image.Load().(string), true },
+	}, nil, peerOf("ws1", ws1))
 	h.waitPeer("ws1", online)
 	self := func(d json.RawMessage) bool { return snapshotOf(t, d).Self }
 
@@ -945,6 +1128,7 @@ func TestSelfFollowsEvents(t *testing.T) {
 
 	// Its own fleet.* events aren't followed, so they can't loop; a host.*
 	// event after one is the next it sees, with host.status read again.
+	image.Store("v0.3.0")
 	if err := h.mac.Publish("fleet.peer.updated", map[string]string{"host": "loop"}); err != nil {
 		t.Fatal(err)
 	}
@@ -955,8 +1139,8 @@ func TestSelfFollowsEvents(t *testing.T) {
 		s := snapshotOf(t, d)
 		return s.Self && s.LastEvent != nil && s.LastEvent.Topic != serviceapi.TopicVersions
 	}))
-	if s.LastEvent.Topic != "host.changed" || s.HostStatus == nil || s.HostStatus.Hostname != "mac" {
-		t.Errorf("the event after service.versions was %+v, want host.changed", s.LastEvent)
+	if s.LastEvent.Topic != "host.changed" || s.HostStatus == nil || s.HostStatus.OSImageVersion != "v0.3.0" {
+		t.Errorf("the event after service.versions was %+v with %+v, want host.changed with OS image v0.3.0", s.LastEvent, s.HostStatus)
 	}
 	// It stays a member, online, as peers change.
 	h.src.set(nil)
@@ -1005,5 +1189,63 @@ func TestCallSelf(t *testing.T) {
 	defer c.Close()
 	if _, err := c.Call(context.Background(), "fleet.call", json.RawMessage(`{"host":"mac","method":"server.ping"}`)); codeOf(t, err) != rpc.CodeRefused {
 		t.Errorf("fleet.call to this machine over the tailnet listener = %v, want refused", err)
+	}
+}
+
+// TestCallSelfOverWS calls this machine through fleet.call over GET /ws as
+// over POST /rpc, as a peer's call would be: events.subscribe and
+// provider.register refuse it, and the caller's connection gets no
+// subscription.
+func TestCallSelfOverWS(t *testing.T) {
+	h := newHarness(t)
+	h.waitPeer("mac", online)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	local := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "unix", h.mac.Socket)
+	}}}
+	defer local.CloseIdleConnections()
+	conn, _, err := websocket.Dial(ctx, "ws://atelier/ws", &websocket.DialOptions{HTTPClient: local})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	call := func(id int, method string, params any) map[string]json.RawMessage {
+		t.Helper()
+		req, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Write(ctx, websocket.MessageText, req); err != nil {
+			t.Fatal(err)
+		}
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(data, &m); err != nil {
+			t.Fatal(err)
+		}
+		if string(m["id"]) != fmt.Sprint(id) {
+			t.Fatalf("call %d got %s", id, data)
+		}
+		return m
+	}
+	for i, m := range []fleet.CallParams{
+		{Host: "mac", Method: "events.subscribe", Params: json.RawMessage(`{"topics":["*"]}`)},
+		{Host: "mac", Method: "provider.register", Params: json.RawMessage(`{"namespace":"mac","methods":[{"name":"mac.notify","safety":"mutating"}]}`)},
+	} {
+		if r := call(i+1, "fleet.call", m); !bytes.Contains(r["error"], []byte(`"code":"not_supported"`)) {
+			t.Errorf("fleet.call %s over /ws = %s %s, want not_supported", m.Method, r["result"], r["error"])
+		}
+	}
+	// An event published now would come before the next answer, had the
+	// connection subscribed.
+	if err := h.mac.Publish("rex.test", map[string]string{"why": "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := call(3, "server.ping", struct{}{}); r["result"] == nil {
+		t.Errorf("server.ping = %v", r)
 	}
 }

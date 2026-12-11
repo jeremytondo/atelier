@@ -16,16 +16,22 @@ enum FleetItems {
     let menu = NSMenu(title: "Fleet")
     let peers = fleet.sortedPeers
     for peer in peers { menu.addItem(row(peer)) }
-    // With no members, the line says why; with only this Mac, that it has
-    // no peers.
-    if peers.allSatisfy(\.isSelf), peers.isEmpty || fleet.phase == .live {
-      let (title, subtitle) = emptyLine(fleet.phase)
-      let line = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-      line.subtitle = subtitle
-      line.isEnabled = false
-      menu.addItem(line)
+    if peers.isEmpty {
+      // No members: the line says why.
+      menu.addItem(line(emptyLine(fleet.phase)))
+    } else if fleet.phase == .live, peers.allSatisfy(\.isSelf) {
+      // Only this Mac: it has no peers.
+      menu.addItem(line(emptyLine(.live)))
     }
     item.submenu = menu
+    return item
+  }
+
+  /// A line that only shows, with a title and maybe a subtitle.
+  private static func line(_ text: (String, String?)) -> NSMenuItem {
+    let item = NSMenuItem(title: text.0, action: nil, keyEquivalent: "")
+    item.subtitle = text.1
+    item.isEnabled = false
     return item
   }
 

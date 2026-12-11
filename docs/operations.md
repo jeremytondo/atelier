@@ -245,7 +245,7 @@ atelier fleet list
 atelier fleet status                 # this machine and every peer, with their versions
 atelier fleet status ws1 --json
 atelier fleet call ws1 host.status
-atelier fleet call "$(hostname -s)" host.status   # this machine, as atelier api call would
+atelier fleet call mini host.status  # this machine, if it's mini: as atelier api call would
 ```
 
 `fleet list` and `fleet status` show this machine first, marked `(this machine)`, then each peer. Its snapshot is served from memory too, kept current from its own server's events, so a change to its services' versions is published as `fleet.peer.updated`, as a peer's is. `fleet status` adds a second table of each machine's versions: the Atelier core, its Atelier OS image, Rex and T3, each with its channel, and what its services need (`restart`, `repair` or `update`). It only gathers what each machine reports of itself, in `server.status`, `host.status` and `service.list` (see [Versions and drift](#versions-and-drift)). The goal is every machine on the same version of each, on the same channel, so a version or channel that differs from the one most online machines share, or from each other's when no one is shared by most, is marked `≠`. Only running versions are compared: a stopped Rex or T3 shows its installed version, which isn't marked. An offline machine shows its last versions, but neither `≠` nor what its services need, which may have changed since. Core versions compare as strings, without their `v`, so a Mac's and a Linux machine's builds of one release match only when both are stamped releases.

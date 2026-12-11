@@ -67,7 +67,7 @@ func (f *manager) register(r *rpc.Registry) {
 		Commit: "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90", Dirty: new(false),
 	}
 	eventsNote := "Changes to the cache are published as events: fleet.peer.added, fleet.peer.updated and fleet.peer.removed carry the member's full snapshot, as fleet.status returns it; fleet.peer.restarted carries {host, previous_instance_id, instance_id} when a peer's instance_id changes, before the fleet.peer.updated with its new snapshot; fleet.ready is published once, with no data, when fleet.* goes live. Subscribe to fleet.* over GET /ws."
-	selfNote := "This machine is a member too, flagged self, with endpoint local. It's always online, and it's published once as fleet.peer.added when fleet.* goes live, after fleet.ready, even with no peers; it's never removed while the server runs. Its snapshot is read from this server's own server.status, host.status and service.list, then kept current from the events this server publishes, as a peer's is from the events it sends, and each change is published as fleet.peer.updated. fleet.peer.restarted is never published for it: a restart of this server ends every subscriber's connection."
+	selfNote := "This machine is a member too, flagged self, with endpoint local, and always online. Once fleet.* is live, its snapshot is read from this server's own server.status, host.status and service.list, and published as fleet.peer.added, after fleet.ready, even with no peers; until then fleet.list and fleet.status don't list it. It's kept current from the events this server publishes, as a peer's is from the events it sends, and its host.status is read again every heartbeat; each change is published as fleet.peer.updated. Its host is its MagicDNS name's first label, as its peers know it, else its hostname: if that changes, as when Tailscale comes up after the server, it's published as fleet.peer.removed under its old name and fleet.peer.added under its new one. It's never removed otherwise while the server runs, and fleet.peer.restarted is never published for it: a restart of this server ends every subscriber's connection."
 
 	rpc.Register(r, rpc.Spec{
 		Name:        "fleet.list",
@@ -76,7 +76,7 @@ func (f *manager) register(r *rpc.Registry) {
 		Notes: []string{
 			"Answered from memory, without contacting the peers.",
 			fmt.Sprintf("status is online when this server is connected to the peer and following its events, connecting before the first attempt ends, and unreachable after a failed one, with last_error saying why. Unreachable peers are retried with exponential backoff, up to %.0f seconds apart.", maxBackoff.Seconds()),
-			"This machine is always online, with endpoint local; its last_seen is when its snapshot last changed.",
+			"This machine is always online, with endpoint local, and listed once it's first read, just after fleet.* goes live; its last_seen is when its snapshot last changed.",
 		},
 		Examples:   []rpc.Example{{Title: "List the fleet", Params: struct{}{}, Result: List{Peers: []ListEntry{selfEntry, entry}}}},
 		Safety:     rpc.ReadOnly,

@@ -19,7 +19,6 @@ import (
 	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
-	"github.com/jeremytondo/atelier/internal/serviceapi"
 )
 
 // recorder records what a manager publishes.
@@ -233,15 +232,17 @@ func TestServicesOfRetries(t *testing.T) {
 		{rpc.NewError(rpc.CodeTimeout, "slow"), true},
 		{errors.New("connection reset"), true},
 	} {
-		services, retry := servicesOf(context.Background(), st, func(context.Context) (serviceapi.List, error) {
-			return serviceapi.List{}, tt.err
+		services, retry := servicesOf(context.Background(), st, func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+			return nil, tt.err
 		})
 		if services != nil || retry != tt.retry {
 			t.Errorf("after %v: %v, retry %v, want retry %v", tt.err, services, retry, tt.retry)
 		}
 	}
 	// An older peer, or an empty list, is final.
-	empty := func(context.Context) (serviceapi.List, error) { return serviceapi.List{}, nil }
+	empty := func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{"services":[]}`), nil
+	}
 	if s, retry := servicesOf(context.Background(), server.Status{APIRevision: 2}, empty); s != nil || retry {
 		t.Errorf("an older peer = %v, retry %v", s, retry)
 	}

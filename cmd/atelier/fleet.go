@@ -4,12 +4,14 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/serviceapi"
 )
@@ -22,7 +24,8 @@ func newFleetCmd(g *globalFlags) *cobra.Command {
 servers on the tailnet that its owner owns. It keeps a live snapshot of each
 member. list shows the members and whether the server is connected to them,
 status shows their cached snapshots, and call runs any method on one of
-them. The server's own machine comes first, marked (this machine).
+them. The server's own machine comes first, marked (this machine), or
+(server) when -H names another machine's server.
 
 These ask the server -H names, this machine's by default. To talk to a peer
 directly instead, use atelier -H <peer> api call.`,
@@ -37,8 +40,10 @@ func newFleetListCmd(g *globalFlags) *cobra.Command {
 		Use:   "list [--json]",
 		Short: "List the fleet's members and whether the server is connected to each",
 		Long: `Calls fleet.list. The server's own machine comes first, marked
-(this machine). --json prints {"peers": [...]} as the API returns it, with
-the server's own machine flagged "self": true.`,
+(this machine), or (server) when -H names another machine's.
+
+--json prints {"peers": [...]} as the API returns it, with the server's own
+machine flagged "self": true.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			list, printed, err := callOrPrint[fleet.List](g, cmd, "fleet.list", nil)
@@ -47,8 +52,9 @@ the server's own machine flagged "self": true.`,
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			fmt.Fprintln(tw, "HOST\tSTATUS\tLAST SEEN\tENDPOINT\tERROR")
-			for _, p := range selfFirst(list.Peers, func(p fleet.ListEntry) bool { return p.Self }) {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", memberName(p), p.Status, seen(p.LastSeen), p.Endpoint, p.LastError)
+			slices.SortStableFunc(list.Peers, func(a, b fleet.ListEntry) int { return selfFirst(a.Self, b.Self) })
+			for _, p := range list.Peers {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", memberName(p, g.remote()), p.Status, seen(p.LastSeen), p.Endpoint, p.LastError)
 			}
 			return tw.Flush()
 		},
@@ -60,9 +66,9 @@ func newFleetStatusCmd(g *globalFlags) *cobra.Command {
 		Use:   "status [HOST] [--json]",
 		Short: "Show the fleet's cached snapshots, this machine's and every peer's, or one member's",
 		Long: `Calls fleet.status, which the server answers from memory. The server's own
-machine comes first, marked (this machine). A second table shows each
-machine's versions:
-the Atelier core, its Atelier OS image, Rex and T3, each with the channel it
+machine comes first, marked (this machine), or (server) when -H names
+another machine's. A second table shows each machine's versions: the
+Atelier core, its Atelier OS image, Rex and T3, each with the channel it
 follows, and what its services need (restart, repair or update), as each
 machine's own service.list says. A version or channel that differs from the
 rest of the fleet's, among the machines online, is marked ≠: the goal is
@@ -81,8 +87,8 @@ the server's own machine flagged "self": true.`,
 			if printed || err != nil {
 				return err
 			}
-			machines := selfFirst(st.Peers, func(s fleet.Snapshot) bool { return s.Self })
-			name := func(s fleet.Snapshot) string { return memberName(s.ListEntry) }
+			machines := st.Peers
+			slices.SortStableFunc(machines, func(a, b fleet.Snapshot) int { return selfFirst(a.Self, b.Self) })
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			fmt.Fprintln(tw, "HOST\tSTATUS\tROLE\tOS\tATELIER\tAPI\tLAST SEEN\tLAST EVENT")
 			for _, s := range machines {
@@ -97,12 +103,12 @@ the server's own machine flagged "self": true.`,
 				if s.LastEvent != nil {
 					event = s.LastEvent.Topic
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name(s), s.Status, role, osName, s.AtelierVersion, api, seen(s.LastSeen), event)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", memberName(s.ListEntry, g.remote()), s.Status, role, osName, s.AtelierVersion, api, seen(s.LastSeen), event)
 			}
 			if err := tw.Flush(); err != nil {
 				return err
 			}
-			return printVersions(cmd.OutOrStdout(), machines, name)
+			return printVersions(cmd.OutOrStdout(), machines, g.remote())
 		},
 	}
 }
@@ -137,30 +143,36 @@ server forwards: over Tailscale, fleet.call is refused.`,
 	}
 }
 
-// selfFirst is members with the server's own machine, which self reports,
-// moved first, and the rest in the order the server sorted them.
-func selfFirst[T any](members []T, self func(T) bool) []T {
-	out := make([]T, 0, len(members))
-	for _, m := range members {
-		if self(m) {
-			out = append(out, m)
-		}
+// selfFirst orders the server's own machine, the member whose self is
+// set, before its peers.
+func selfFirst(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return -1
 	}
-	for _, m := range members {
-		if !self(m) {
-			out = append(out, m)
-		}
-	}
-	return out
+	return 1
 }
 
-// memberName is a member's host, marked (this machine) for the server's
-// own.
-func memberName(e fleet.ListEntry) string {
-	if e.Self {
-		return e.Host + " (this machine)"
+// memberName is a member's host, marked for the server's own machine:
+// (this machine) when the server is this machine's, or (server) when it's
+// another machine's, which remote reports.
+func memberName(e fleet.ListEntry, remote bool) string {
+	switch {
+	case !e.Self:
+		return e.Host
+	case remote:
+		return e.Host + " (server)"
 	}
-	return e.Host
+	return e.Host + " (this machine)"
+}
+
+// remote reports whether the server the command asks is another machine's,
+// over the tailnet, rather than this machine's, over a local socket.
+func (g *globalFlags) remote() bool {
+	target := strings.TrimSpace(g.target())
+	return !client.IsLocal(target) && !strings.HasPrefix(target, "unix://")
 }
 
 // seen formats a last_seen time, or - if there's none.
@@ -283,7 +295,7 @@ func outliers(values map[string]string) map[string]bool {
 
 // printVersions prints each machine's versions, channels and needs, and
 // marks what differs from the rest of the fleet.
-func printVersions(w io.Writer, machines []fleet.Snapshot, name func(fleet.Snapshot) string) error {
+func printVersions(w io.Writer, machines []fleet.Snapshot, remote bool) error {
 	if len(machines) == 0 {
 		return nil
 	}
@@ -293,7 +305,7 @@ func printVersions(w io.Writer, machines []fleet.Snapshot, name func(fleet.Snaps
 	fmt.Fprintln(tw, "HOST\tCORE\tOS\tREX\tT3\tNEEDS")
 	for _, s := range machines {
 		parts := partsOf(s)
-		cells := []string{name(s)}
+		cells := []string{memberName(s.ListEntry, remote)}
 		for _, part := range versionParts {
 			p := parts[part]
 			cell := orDash(p.version)
