@@ -74,12 +74,12 @@ atelier                                                                       Th
     setup [--agent AGENT]... [--json]                                         Install or update the skill for coding agents
     status [--json]                                                           Show where the skill is installed, and whether it's current
     remove [--agent AGENT]... [--json]                                        Delete the skill setup installed
-  help [command]                                                              Help about any command
   completion                                                                  Generate the autocompletion script for the specified shell
     bash [--no-descriptions]                                                  Generate the autocompletion script for bash
     zsh [--no-descriptions]                                                   Generate the autocompletion script for zsh
     fish [--no-descriptions]                                                  Generate the autocompletion script for fish
     powershell [--no-descriptions]                                            Generate the autocompletion script for powershell
+  help [command]                                                              Help about any command
 ```
 
 ## RPC API

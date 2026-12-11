@@ -94,12 +94,14 @@ development environment.`,
 // and refuse --json, since they print help and shell scripts. The --help
 // flag still shows help, with --json or without: help was asked for.
 func (g *globalFlags) attachBuiltins(root *cobra.Command) {
-	root.InitDefaultHelpCmd()
 	// Completion's scripts go to the writer its command is made with: the
 	// root's, whichever it is once they're written, not os.Stdout now.
 	root.SetOut(rootOut{root})
 	root.InitDefaultCompletionCmd()
 	root.SetOut(nil)
+	// Help goes last, where Cobra puts it again as it runs, so the surface
+	// lists commands in the order atelier --help does.
+	root.InitDefaultHelpCmd()
 	for _, cmd := range root.Commands() {
 		switch cmd.Name() {
 		case "help":
@@ -107,6 +109,8 @@ func (g *globalFlags) attachBuiltins(root *cobra.Command) {
 			cmd.Args = cobra.ArbitraryArgs
 			g.plainText(cmd, "prints help")
 		case "completion":
+			// A group like the others: unknown shells get g.group's hint.
+			cmd.Args = nil
 			cmd.RunE = g.group
 			for _, shell := range cmd.Commands() {
 				g.plainText(shell, "prints a shell script")
