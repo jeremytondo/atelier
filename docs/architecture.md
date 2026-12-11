@@ -108,7 +108,7 @@ These examples illustrate the four core protocol shapes; use [surface.md](surfac
   "result": {
     "atelier_version": "v...",
     "commit": "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90", "dirty": false,
-    "api_revision": 3, "api_min_revision": 1,
+    "api_revision": 4, "api_min_revision": 1,
     "host_id": "4362a220-...", "instance_id": "daabe9a9-...",
     "pid": 13257, "started_at": "2026-12-02T20:00:00Z",
     "capabilities": ["server", "help", "host", "events", "op", "..."],
@@ -188,8 +188,9 @@ The API is symmetric across Mac and Linux, using direct process execution (no PT
 
 1. Every `atelier server` (unless `--fleet=false`) holds one persistent `/ws` over the tailnet to each peer's tailnet listener on `:8443`.
 2. It hydrates each peer's snapshot with `server.status` and `host.status`, folds the peer's events (never `fleet.*`, avoiding echo loops, and never `op.log`) into an in-memory cache, and publishes `fleet.*` (`fleet.ready`, `fleet.peer.*`) locally as the cache changes; other state is [read on demand](operations.md#tools-services-rex-and-t3-code-over-the-api) through `fleet.call`.
-3. `Atelier.app` or the CLI calls `fleet.status` plus `events.subscribe` on `server.sock`.
-4. It gets an instant in-memory snapshot and live NDJSON/UI diffs.
+3. This machine is a member of the same cache, flagged `self`, with endpoint `local`. Once `fleet.*` is live, the server reads its snapshot from its own registry, without holding up `fleet.ready` or the peers, and keeps it current from the events it publishes itself, through an in-process watch on its own bus with the same topic filters, so it never dials its own tailnet listener. It's always online, added after `fleet.ready` once it's read, and renamed, as a removal and an addition, only if its MagicDNS name changes; `fleet.call` to it runs the method on this server, as over `POST /rpc`, for the same local callers.
+4. `Atelier.app` or the CLI calls `fleet.status` plus `events.subscribe` on `server.sock`.
+5. It gets an instant in-memory snapshot of every member and live NDJSON/UI diffs.
 
 **Agent / remote op + wait**
 

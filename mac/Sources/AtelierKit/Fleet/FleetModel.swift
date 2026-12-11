@@ -1,10 +1,10 @@
 import Foundation
 import ServerLink
 
-/// One peer of the fleet, as the Atelier server's `fleet.status` and its
-/// `fleet.peer.*` events carry it: the server's cached snapshot of another
-/// Atelier server on the tailnet. Only what the menu shows is read, and a
-/// field a newer server adds is ignored.
+/// One member of the fleet, as the Atelier server's `fleet.status` and its
+/// `fleet.peer.*` events carry it: the server's cached snapshot of this Mac,
+/// flagged self, or of a peer, another Atelier server on the tailnet. Only
+/// what the menu shows is read, and a field a newer server adds is ignored.
 public struct FleetPeer: Equatable, Sendable {
   /// Whether the server is connected to the peer.
   public enum State: Equatable, Sendable {
@@ -38,6 +38,9 @@ public struct FleetPeer: Equatable, Sendable {
 
   /// The peer's short name, such as ws1, which identifies it in the fleet.
   public let host: String
+  /// Whether it is this Mac, the machine the server runs on, rather than a
+  /// peer. It is always online.
+  public let isSelf: Bool
   public let state: State
   /// When the peer last answered or sent an event.
   public let lastSeen: Date?
@@ -54,9 +57,10 @@ public struct FleetPeer: Equatable, Sendable {
   package init(
     host: String, state: State, lastSeen: Date? = nil, lastError: String? = nil,
     atelierVersion: String? = nil, os: String? = nil, arch: String? = nil,
-    services: [FleetService] = []
+    services: [FleetService] = [], isSelf: Bool = false
   ) {
     self.host = host
+    self.isSelf = isSelf
     self.state = state
     self.lastSeen = lastSeen
     self.lastError = lastError
@@ -82,7 +86,8 @@ public struct FleetPeer: Equatable, Sendable {
       atelierVersion: Self.string(json?["atelier_version"]),
       os: Self.string(json?["host_status"]?["os"]),
       arch: Self.string(json?["host_status"]?["arch"]),
-      services: Self.services(json?["services"]))
+      services: Self.services(json?["services"]),
+      isSelf: json?["self"] == .bool(true))
   }
 
   private static func services(_ json: JSONValue?) -> [FleetService] {
@@ -266,7 +271,7 @@ public struct FleetModel: Equatable, Sendable {
   }
 
   public private(set) var phase = Phase.disconnected
-  /// The peers by host.
+  /// The members by host: this Mac and its peers.
   private(set) var peers: [String: FleetPeer] = [:]
   /// Counts syncs and resets, so the answer to an older one's call is not
   /// taken for the current one's.
@@ -284,9 +289,9 @@ public struct FleetModel: Equatable, Sendable {
     self.peers = Dictionary(peers.map { ($0.host, $0) }, uniquingKeysWith: { $1 })
   }
 
-  /// The peers by host name.
+  /// The members: this Mac first, then the peers by host name.
   public var sortedPeers: [FleetPeer] {
-    peers.values.sorted { $0.host < $1.host }
+    peers.values.sorted { ($0.isSelf ? 0 : 1, $0.host) < ($1.isSelf ? 0 : 1, $1.host) }
   }
 
   /// Disconnected: nothing is known.

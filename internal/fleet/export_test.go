@@ -7,7 +7,7 @@ import (
 
 // Timings are the fleet's timings, for tests to lower.
 type Timings struct {
-	Interval, Heartbeat, CallTimeout, MinBackoff, MaxBackoff, LocalTimeout time.Duration
+	Interval, Heartbeat, CallTimeout, MinBackoff, MaxBackoff time.Duration
 }
 
 // SetTimings sets the fleet's timings that tm sets, for the rest of t,
@@ -18,7 +18,7 @@ func SetTimings(t testing.TB, tm Timings) {
 		set time.Duration
 	}{
 		{&interval, tm.Interval}, {&heartbeat, tm.Heartbeat}, {&callTimeout, tm.CallTimeout},
-		{&minBackoff, tm.MinBackoff}, {&maxBackoff, tm.MaxBackoff}, {&localTimeout, tm.LocalTimeout},
+		{&minBackoff, tm.MinBackoff}, {&maxBackoff, tm.MaxBackoff},
 	} {
 		if s.set > 0 {
 			old := *s.v

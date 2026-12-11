@@ -318,8 +318,8 @@ func TestServerStatus(t *testing.T) {
 	if st.InstanceID == "" || st.InstanceID == st.HostID {
 		t.Errorf("instance_id = %q", st.InstanceID)
 	}
-	if st.APIRevision != 3 || st.APIMinRevision != 1 {
-		t.Errorf("api_revision = %d, api_min_revision = %d; want 3, 1", st.APIRevision, st.APIMinRevision)
+	if st.APIRevision != 4 || st.APIMinRevision != 1 {
+		t.Errorf("api_revision = %d, api_min_revision = %d; want 4, 1", st.APIRevision, st.APIMinRevision)
 	}
 	if st.AtelierVersion != "v0.4.0" || st.Commit != testCommit || st.Dirty || st.PID != os.Getpid() || st.StartedAt.IsZero() {
 		t.Errorf("atelier_version = %q, commit = %q, dirty = %v, pid = %d, started_at = %v", st.AtelierVersion, st.Commit, st.Dirty, st.PID, st.StartedAt)
@@ -365,7 +365,7 @@ func TestServerStatus(t *testing.T) {
 		})
 		_, r := dts.socket.call(t, "server.status", nil, nil)
 		st := result[Status](t, r)
-		if st.Commit != testCommit || !st.Dirty || st.APIRevision != 3 || st.APIMinRevision != 1 {
+		if st.Commit != testCommit || !st.Dirty || st.APIRevision != 4 || st.APIMinRevision != 1 {
 			t.Errorf("dirty server.status = %+v", st)
 		}
 	})

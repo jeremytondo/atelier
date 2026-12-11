@@ -1,17 +1,21 @@
-// Package fleet serves fleet.*: the other Atelier servers on the tailnet,
-// seen from this one.
+// Package fleet serves fleet.*: this machine and the other Atelier servers
+// on the tailnet, its peers, seen from this server.
 //
 // Register follows the peers a Source finds, Tailscale's by default, keeping
 // one connection to each: it hydrates the peer's snapshot with
 // server.status and host.status, then follows its events over /ws and folds
-// them into an in-memory cache. fleet.list and fleet.status answer from that
-// cache, without touching the network, and every change to it is published
-// on the local bus as a fleet.peer.* event. fleet.call forwards any method to
-// a peer, for local callers only.
+// them into an in-memory cache. This machine is a member too, flagged self:
+// its snapshot is read from this server's own registry and kept current from
+// the events this server publishes. fleet.list and fleet.status answer from
+// that cache, without touching the network, and every change to it is
+// published on the local bus as a fleet.peer.* event. fleet.call forwards
+// any method to a peer, or runs it on this server for this machine, for
+// local callers only.
 package fleet
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +23,8 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -74,13 +80,9 @@ var (
 	// changed.
 	heartbeat = 30 * time.Second
 	// callTimeout bounds discovering, connecting, hydrating and each
-	// heartbeat. It doesn't bound fleet.call, which the caller's context
-	// does.
+	// heartbeat, this machine's included. It doesn't bound fleet.call,
+	// which the caller's context does.
 	callTimeout = 10 * time.Second
-	// localTimeout bounds reading this machine's own snapshot for
-	// fleet.status, well under a CLI's default 10s, so a stalled local
-	// probe leaves local partial, never the call failed.
-	localTimeout = 4 * time.Second
 	// minBackoff and maxBackoff bound the wait before reconnecting to a
 	// peer, which doubles after each failure, with jitter.
 	minBackoff = time.Second
@@ -106,14 +108,19 @@ type Peer struct {
 	// Target is how to reach it, as client.Resolve takes it: the http://
 	// URL of its tailnet listener, or unix:///path in tests.
 	Target string
+	// Self marks this machine's own entry, never followed: a Source may
+	// list it to say what its peers call it, by Host and DNSName.
+	Self bool
 }
 
-// Source finds the peers to follow. It's polled every `interval`.
+// Source finds the peers to follow, and may list this machine too, marked
+// Self. It's polled every `interval`.
 type Source func(ctx context.Context) ([]Peer, error)
 
 // tailscaleSource finds the peers on the tailnet that read reports: the
 // online Linux and macOS machines owned by the user who owns this one,
-// reached at their tailnet listeners, on socket.TailnetPort.
+// reached at their tailnet listeners, on socket.TailnetPort; and this
+// machine, by the MagicDNS name they know it by.
 func tailscaleSource(read func(context.Context) (tailscale.Status, error)) Source {
 	return func(ctx context.Context) ([]Peer, error) {
 		st, err := read(ctx)
@@ -126,7 +133,14 @@ func tailscaleSource(read func(context.Context) (tailscale.Status, error)) Sourc
 		if _, ok := st.Owner(); !ok {
 			return nil, errors.New("this machine has no owner on the tailnet, so it has no fleet")
 		}
-		return peersOf(st), nil
+		peers := peersOf(st)
+		if st.Self != nil {
+			dns := strings.TrimSuffix(st.Self.DNSName, ".")
+			if name, _, _ := strings.Cut(dns, "."); name != "" {
+				peers = append(peers, Peer{Host: name, DNSName: dns, Self: true})
+			}
+		}
+		return peers, nil
 	}
 }
 
@@ -197,24 +211,46 @@ type Restarted struct {
 	InstanceID         string `json:"instance_id"`
 }
 
-// manager follows a server's peers.
+// manager follows a server's peers, and this machine.
 type manager struct {
 	source  Source
 	log     *slog.Logger
 	publish func(topic string, data any) error
-	// callLocal calls a method on this server, for fleet.status's local
-	// snapshot; nil when there's none, as in tests of the peers alone.
-	callLocal func(ctx context.Context, method string) (json.RawMessage, error)
+	// local is this server, whose machine is the fleet's own member; nil
+	// in tests of the peers alone, which have none.
+	local *localServer
 
 	// discovered is set once the Source has answered.
 	discovered atomic.Bool
 
-	// mu guards peers and their snapshots. Changes publish their events
-	// while holding it, so the events are in the order of the changes.
+	// mu guards peers, self and their snapshots. Changes publish their
+	// events while holding it, so the events are in the order of the
+	// changes.
 	mu    sync.RWMutex
 	peers map[string]*peer
-	// followers are the peers' goroutines.
+	// self is this machine's snapshot, nil until it's first read, after
+	// fleet.* went live. It's listed only while selfShownLocked.
+	self *Snapshot
+	// selfName is what the Source last said this machine is called, by
+	// its entry marked Self; empty when it said nothing.
+	selfName Peer
+	// retrySelfServices is set while this server's service.list failed in
+	// a way that may pass, so the heartbeat asks again if no services are
+	// known.
+	retrySelfServices bool
+	// followers are the peers' goroutines, and this machine's.
 	followers sync.WaitGroup
+}
+
+// caller calls a method on a server: a peer's client.Call, or this
+// server's registry's Call.
+type caller func(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error)
+
+// localServer is this server, as the fleet reads and follows it.
+type localServer struct {
+	call caller
+	// watch follows the events this server publishes; see server.Watch.
+	watch func(ctx context.Context, filters []string) <-chan rpc.Event
 }
 
 // peer is a peer being followed.
@@ -237,9 +273,7 @@ func Register(srv *server.Server, cfg Config) {
 		cfg.Source = tailscaleSource(tailscale.ReadStatus)
 	}
 	f := newManager(cfg.Source, srv.Publish, srv.Logger())
-	f.callLocal = func(ctx context.Context, method string) (json.RawMessage, error) {
-		return srv.Registry().Call(ctx, method, nil)
-	}
+	f.local = &localServer{call: srv.Registry().Call, watch: srv.Watch}
 	srv.AddCapability(capability, func(context.Context) bool { return f.discovered.Load() })
 	f.register(srv.Registry())
 	srv.Go(f.run)
@@ -251,8 +285,9 @@ func newManager(source Source, publish func(topic string, data any) error, log *
 	return &manager{source: source, log: log, publish: publish, peers: map[string]*peer{}}
 }
 
-// run discovers peers every interval and follows them until ctx is done,
-// then waits for the peers' connections to close.
+// run discovers peers every interval and follows them, and this machine
+// once fleet.* is live, until ctx is done, then waits for the peers'
+// connections, and this machine's watch, to close.
 func (f *manager) run(ctx context.Context) {
 	defer f.followers.Wait()
 	ticker := time.NewTicker(interval)
@@ -276,12 +311,21 @@ func (f *manager) run(ctx context.Context) {
 			lastErr = ""
 			// Live before sync publishes, so no one sees a peer's events
 			// while fleet.* still answers not_supported.
-			if f.discovered.CompareAndSwap(false, true) {
+			first := f.discovered.CompareAndSwap(false, true)
+			if first {
 				if err := f.publish(TopicReady, struct{}{}); err != nil {
 					f.log.Warn("fleet: publishing an event", "topic", TopicReady, "err", err)
 				}
 			}
 			f.sync(ctx, peers)
+			// This machine is followed only once its fleet is, and
+			// published once it's first read, after fleet.ready. It's
+			// followed after the first sync, so the peers found are known
+			// before it's first shown: one with its hostname wins at once,
+			// rather than after this machine was briefly listed in its place.
+			if first && f.local != nil {
+				f.followers.Go(func() { f.followSelf(ctx) })
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -291,14 +335,25 @@ func (f *manager) run(ctx context.Context) {
 	}
 }
 
-// sync follows the peers found and stops following the ones gone. Only run
-// calls it, so f.peers doesn't change between its reading and its locking.
+// sync follows the peers found and stops following the ones gone, and
+// names this machine as the Source's entry marked Self does. Only run calls
+// it, and only it adds or removes peers, so f.peers doesn't change between
+// its reading and its locking.
 func (f *manager) sync(ctx context.Context, found []Peer) {
+	var self Peer
 	want := map[string]Peer{}
 	for _, p := range found {
-		if p.Host != "" {
+		switch {
+		case p.Self:
+			self = p
+		case p.Host != "":
 			want[p.Host] = p
 		}
+	}
+	// This machine is never its own peer. Only the Source's entry for it
+	// excludes one: a peer that just has its hostname stays.
+	if self.Host != "" {
+		delete(want, self.Host)
 	}
 	// Resolve the new peers' targets before locking, so reads of the cache
 	// never wait on it.
@@ -318,6 +373,8 @@ func (f *manager) sync(ctx context.Context, found []Peer) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	shown := f.selfShownLocked()
+	f.selfName = Peer{Host: self.Host, DNSName: self.DNSName}
 	for name, p := range f.peers {
 		if w, ok := want[name]; !ok || w.Target != p.target {
 			f.removeLocked(name, p)
@@ -326,6 +383,12 @@ func (f *manager) sync(ctx context.Context, found []Peer) {
 	for name, r := range resolved {
 		f.addLocked(ctx, want[name], r)
 	}
+	renamed := f.self != nil && f.nameSelfLocked()
+	if renamed {
+		now := time.Now().UTC()
+		f.self.LastSeen = &now
+	}
+	f.showSelfLocked(shown, renamed)
 }
 
 // resolution is a peer's resolved target, or why it didn't resolve.
@@ -430,19 +493,17 @@ func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err erro
 	// Close without the closing handshake, which a peer that went silent
 	// would never answer.
 	defer stream.CloseNow()
-	st, err := callAs[server.Status](setup, p.client, "server.status")
+	st, err := callAs[server.Status](setup, p.client.Call, "server.status")
 	if err != nil {
 		return false, err
 	}
-	hs, err := callAs[host.Status](setup, p.client, "host.status")
+	hs, err := callAs[host.Status](setup, p.client.Call, "host.status")
 	if err != nil {
 		return false, err
 	}
 	// A peer without service.* or its versions, as an older one, still
 	// comes online.
-	services, retry := servicesOf(setup, st, func(ctx context.Context) (serviceapi.List, error) {
-		return callAs[serviceapi.List](ctx, p.client, "service.list")
-	})
+	services, retry := servicesOf(setup, st, p.client.Call)
 	cancelSetup()
 	f.online(p, st, &hs, services, retry)
 
@@ -464,7 +525,7 @@ func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err erro
 		var hs *host.Status
 		if strings.HasPrefix(ev.Topic, "host.") {
 			cctx, cancelCall := context.WithTimeout(sctx, callTimeout)
-			if st, err := callAs[host.Status](cctx, p.client, "host.status"); err == nil {
+			if st, err := callAs[host.Status](cctx, p.client.Call, "host.status"); err == nil {
 				hs = &st
 			}
 			cancelCall()
@@ -489,18 +550,12 @@ func (f *manager) heartbeat(ctx context.Context, end context.CancelCauseFunc, p 
 		cctx, cancel := context.WithTimeout(ctx, callTimeout)
 		err := stream.Ping(cctx)
 		var st server.Status
-		if err == nil {
-			st, err = callAs[server.Status](cctx, p.client, "server.status")
-		}
+		var services []serviceapi.ServiceVersions
 		// Versions missed while hydrating, as the list failed in a way that
 		// may pass, are asked for again.
-		var services []serviceapi.ServiceVersions
-		asked, retry := false, false
-		if err == nil && f.retryingServices(p) {
-			asked = true
-			services, retry = servicesOf(cctx, st, func(ctx context.Context) (serviceapi.List, error) {
-				return callAs[serviceapi.List](ctx, p.client, "service.list")
-			})
+		asked, retry := f.retryingServices(p), false
+		if err == nil {
+			st, services, retry, err = check(cctx, p.client.Call, asked)
 		}
 		cancel()
 		switch {
@@ -516,36 +571,56 @@ func (f *manager) heartbeat(ctx context.Context, end context.CancelCauseFunc, p 
 		f.update(p, func(s *Snapshot) bool {
 			now := time.Now().UTC()
 			s.LastSeen = &now
-			changed := false
 			if asked {
 				p.retryServices = retry
 			}
-			// A service.versions event that came meanwhile is newer.
-			if services != nil && s.Services == nil {
-				s.Services, changed = services, true
-			}
-			dirty := dirtyOf(st)
-			if !changed && s.APIRevision == st.APIRevision && slices.Equal(s.Capabilities, st.Capabilities) &&
-				s.AtelierVersion == st.AtelierVersion && s.Commit == st.Commit && sameBoolPtr(s.Dirty, dirty) {
-				return false // seen, silently: a heartbeat isn't news
-			}
-			s.APIRevision, s.Capabilities, s.AtelierVersion = st.APIRevision, slices.Clone(st.Capabilities), st.AtelierVersion
-			s.Commit, s.Dirty = st.Commit, dirty
-			return true
+			// Seen, silently, if nothing changed: a heartbeat isn't news.
+			return refreshed(s, st, services)
 		})
 	}
 }
 
-// callAs calls method on c without params and decodes its result leniently,
-// as a newer peer may add fields.
-func callAs[T any](ctx context.Context, c *client.Client, method string) (T, error) {
+// refreshed records in s what a heartbeat's server.status says, st, and
+// services if s has none, reporting whether that changed anything: its API
+// revision, capabilities or build metadata.
+func refreshed(s *Snapshot, st server.Status, services []serviceapi.ServiceVersions) bool {
+	changed := false
+	// A service.versions event that came meanwhile is newer.
+	if services != nil && s.Services == nil {
+		s.Services, changed = services, true
+	}
+	dirty := dirtyOf(st)
+	if !changed && s.APIRevision == st.APIRevision && slices.Equal(s.Capabilities, st.Capabilities) &&
+		s.AtelierVersion == st.AtelierVersion && s.Commit == st.Commit && sameBoolPtr(s.Dirty, dirty) {
+		return false
+	}
+	s.APIRevision, s.Capabilities, s.AtelierVersion = st.APIRevision, slices.Clone(st.Capabilities), st.AtelierVersion
+	s.Commit, s.Dirty = st.Commit, dirty
+	return true
+}
+
+// check is a member's heartbeat read: its server.status, and its
+// service.list's versions too when asked, as when they're being retried.
+// It fails only when server.status does; retry says whether to ask for the
+// versions again.
+func check(ctx context.Context, call caller, asked bool) (st server.Status, services []serviceapi.ServiceVersions, retry bool, err error) {
+	st, err = callAs[server.Status](ctx, call, "server.status")
+	if err == nil && asked {
+		services, retry = servicesOf(ctx, st, call)
+	}
+	return st, services, retry, err
+}
+
+// callAs calls method with call without params and decodes its result
+// leniently, as a newer server may add fields.
+func callAs[T any](ctx context.Context, call caller, method string) (T, error) {
 	var v T
-	raw, err := c.Call(ctx, method, nil)
+	raw, err := call(ctx, method, nil)
 	if err != nil {
 		return v, err
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
-		return v, fmt.Errorf("decoding the peer's %s: %w", method, err)
+		return v, fmt.Errorf("decoding the %s answer: %w", method, err)
 	}
 	return v, nil
 }
@@ -563,16 +638,17 @@ func (f *manager) retryingServices(p *peer) bool {
 // versions.
 const versionsRevision = 3
 
-// servicesOf lists a server's services' versions with list, when its
-// server.status says its service.list carries them; nil when it doesn't, as
-// an older server, or the list fails or is empty. It reports whether to
-// try again: only when the list failed in a way that may pass, not when
-// service.* isn't supported, or the server refused or doesn't know it.
-func servicesOf(ctx context.Context, st server.Status, list func(context.Context) (serviceapi.List, error)) (services []serviceapi.ServiceVersions, retry bool) {
+// servicesOf lists a server's services' versions with its service.list,
+// through call, when its server.status, st, says the list carries them;
+// nil when it doesn't, as an older server, or the list fails or is empty.
+// It reports whether to try again: only when the list failed in a way that
+// may pass, not when service.* isn't supported, or the server refused or
+// doesn't know it.
+func servicesOf(ctx context.Context, st server.Status, call caller) (services []serviceapi.ServiceVersions, retry bool) {
 	if st.APIRevision < versionsRevision {
 		return nil, false
 	}
-	l, err := list(ctx)
+	l, err := callAs[serviceapi.List](ctx, call, "service.list")
 	if err != nil {
 		switch rpc.AsError(err).Data.Code {
 		case rpc.CodeNotSupported, rpc.CodeNotFound, rpc.CodeRefused, rpc.CodeBadRequest:
@@ -636,6 +712,13 @@ func (f *manager) unreachable(p *peer, err error) {
 // it, if it was fetched. Data larger than maxEventData is kept as a marker
 // saying how large it was.
 func (f *manager) event(p *peer, ev rpc.Event, hs *host.Status) {
+	f.update(p, eventChange(ev, hs))
+}
+
+// eventChange is the change an event makes to a member's snapshot: it's
+// the last event, and it brings host.status, hs, if that was fetched after
+// it, and the services' versions, if it's service.versions.
+func eventChange(ev rpc.Event, hs *host.Status) func(s *Snapshot) bool {
 	data := ev.Data
 	if len(data) > maxEventData {
 		data = fmt.Appendf(nil, `{"truncated":true,"bytes":%d}`, len(data))
@@ -647,7 +730,7 @@ func (f *manager) event(p *peer, ev rpc.Event, hs *host.Status) {
 			services = v.Services
 		}
 	}
-	f.update(p, func(s *Snapshot) bool {
+	return func(s *Snapshot) bool {
 		now := time.Now().UTC()
 		s.LastSeen = &now
 		s.LastEvent = &Event{Topic: ev.Topic, Time: ev.Time, Data: data}
@@ -658,7 +741,7 @@ func (f *manager) event(p *peer, ev rpc.Event, hs *host.Status) {
 			s.Services = services
 		}
 		return true
-	})
+	}
 }
 
 // dirtyOf returns a pointer to st.Dirty for peers speaking API revision 2 or
@@ -702,79 +785,234 @@ func (s Snapshot) clone() Snapshot {
 	return s
 }
 
-// localSnapshot reads this machine's own snapshot from this server, as a
-// peer's is read: its server.status, host.status and service.list. It's nil
-// when there's no server to ask, or its server.status fails; whatever else
-// fails is left out.
-func (f *manager) localSnapshot(ctx context.Context) *Snapshot {
-	if f.callLocal == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, localTimeout)
-	defer cancel()
-	call := func(ctx context.Context, method string, v any) error {
-		raw, err := f.callLocal(ctx, method)
-		if err != nil {
-			return err
+// followSelf keeps this machine's snapshot current until ctx is done, as a
+// peer's is: it watches this server's events, reads this machine (see
+// readSelf), then folds in each event published on topics, re-reading
+// host.status after a host.* event, and reads it again every heartbeat. A
+// watch that falls behind is started again after a pause, so a burst of
+// events can't keep it reading, and this machine is read again whole.
+func (f *manager) followSelf(ctx context.Context) {
+	ticker := time.NewTicker(heartbeat)
+	defer ticker.Stop()
+	for {
+		wctx, cancel := context.WithCancel(ctx)
+		// Watch before reading, so no event between the two is missed.
+		events := f.local.watch(wctx, topics)
+		f.readSelf(ctx, true)
+		f.followSelfEvents(ctx, events, ticker.C)
+		cancel()
+		if ctx.Err() != nil {
+			return
 		}
-		return json.Unmarshal(raw, v)
+		f.log.Warn("fleet: fell behind this machine's events; reading it again")
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(minBackoff):
+		}
 	}
-	var st server.Status
-	if call(ctx, "server.status", &st) != nil {
-		return nil
+}
+
+// followSelfEvents folds this server's events into this machine's snapshot,
+// and reads it again on each tick, until ctx is done or the watch ends. An
+// event published while it reads waits in the watch, so none is applied
+// out of order.
+func (f *manager) followSelfEvents(ctx context.Context, events <-chan rpc.Event, tick <-chan time.Time) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-events:
+			if !ok {
+				return
+			}
+			var hs *host.Status
+			if strings.HasPrefix(ev.Topic, "host.") {
+				cctx, cancel := context.WithTimeout(ctx, callTimeout)
+				if st, err := callAs[host.Status](cctx, f.local.call, "host.status"); err == nil {
+					hs = &st
+				}
+				cancel()
+			}
+			f.updateSelf(hs, eventChange(ev, nil))
+		case <-tick:
+			f.readSelf(ctx, false)
+		}
 	}
-	now := time.Now().UTC()
-	s := &Snapshot{ListEntry: ListEntry{Endpoint: "local", Status: Online, LastSeen: &now}}
-	s.InstanceID, s.HostID, s.APIRevision = st.InstanceID, st.HostID, st.APIRevision
-	s.AtelierVersion, s.Commit, s.Dirty = st.AtelierVersion, st.Commit, dirtyOf(st)
-	s.Capabilities = slices.Clone(st.Capabilities)
+}
+
+// readSelf reads this machine's snapshot from this server, as a peer's is
+// hydrated and checked: its server.status and host.status, and, when whole
+// or while it failed in a way that may pass, its service.list. A
+// service.list that failed in a way that may pass keeps the services known.
+// If server.status fails, which in this process only a canceled context
+// makes it do, nothing changes, and the next tick reads again.
+func (f *manager) readSelf(ctx context.Context, whole bool) {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	// As for a peer, service.list is retried only while no services are
+	// known.
+	f.mu.RLock()
+	asked := whole || f.self == nil || f.retrySelfServices && f.self.Services == nil
+	f.mu.RUnlock()
 	// host.status and service.list may each take a while; neither waits
 	// for the other.
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		var hs host.Status
-		if call(ctx, "host.status", &hs) == nil {
-			s.HostStatus = &hs
+	var hs *host.Status
+	var reading sync.WaitGroup
+	reading.Go(func() {
+		if v, err := callAs[host.Status](ctx, f.local.call, "host.status"); err == nil {
+			hs = &v
 		}
 	})
-	wg.Go(func() {
-		s.Services, _ = servicesOf(ctx, st, func(ctx context.Context) (serviceapi.List, error) {
-			var l serviceapi.List
-			return l, call(ctx, "service.list", &l)
-		})
+	st, services, retry, err := check(ctx, f.local.call, asked)
+	reading.Wait()
+	if err != nil {
+		f.log.Warn("fleet: can't read this server's server.status", "err", err)
+		return
+	}
+	f.updateSelf(hs, func(s *Snapshot) bool {
+		changed := s.HostID != st.HostID || s.InstanceID != st.InstanceID
+		s.HostID, s.InstanceID = st.HostID, st.InstanceID
+		changed = refreshed(s, st, nil) || changed
+		if asked {
+			f.retrySelfServices = retry
+			if !retry && !reflect.DeepEqual(s.Services, services) {
+				s.Services, changed = services, true
+			}
+		}
+		return changed
 	})
-	wg.Wait()
-	s.Host = localName(s.HostStatus)
-	return s
+}
+
+// updateSelf changes this machine's snapshot with change, and with hs,
+// host.status as just read, if it isn't nil, then publishes what changed
+// (see showSelfLocked). Its last_seen is when it last changed.
+func (f *manager) updateSelf(hs *host.Status, change func(s *Snapshot) bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	shown := f.selfShownLocked()
+	if f.self == nil {
+		f.self = &Snapshot{ListEntry: ListEntry{Host: localName(nil), Endpoint: "local", Status: Online, Self: true}}
+	}
+	s := f.self
+	changed := change(s)
+	if hs != nil {
+		changed = f.setHostLocked(hs) || changed
+	}
+	changed = f.nameSelfLocked() || changed
+	if changed {
+		now := time.Now().UTC()
+		s.LastSeen = &now
+	}
+	f.showSelfLocked(shown, changed)
+}
+
+// selfShownLocked is this machine's snapshot as it's listed, or nil when
+// it isn't: before it's first read, and while a peer has its name and the
+// Source didn't give it. A name taken from host.status alone, such as its
+// hostname, never hides a peer the Source lists, nor makes fleet.call run
+// here what was meant for that peer.
+func (f *manager) selfShownLocked() *Snapshot {
+	if f.self == nil {
+		return nil
+	}
+	if _, clash := f.peers[f.self.Host]; clash && f.selfName.Host == "" {
+		return nil
+	}
+	s := f.self.clone()
+	return &s
+}
+
+// showSelfLocked publishes what changed of this machine since shown, its
+// snapshot as it was listed, or nil if it wasn't: fleet.peer.added when it
+// comes to be listed; fleet.peer.removed when it no longer is; both, for
+// its old snapshot and its new one, when its name changed, as for a peer
+// that left and came back; else fleet.peer.updated, if changed says
+// anything did.
+func (f *manager) showSelfLocked(shown *Snapshot, changed bool) {
+	now := f.selfShownLocked()
+	switch {
+	case shown == nil && now != nil:
+		f.log.Info("fleet: this machine is a member", "host", now.Host)
+		f.publishLocked(TopicAdded, *now)
+	case shown != nil && now == nil:
+		f.publishLocked(TopicRemoved, *shown)
+	case shown == nil:
+	case shown.Host != now.Host:
+		f.log.Info("fleet: this machine's name changed", "was", shown.Host, "host", now.Host)
+		f.publishLocked(TopicRemoved, *shown)
+		f.publishLocked(TopicAdded, *now)
+	case changed:
+		f.publishLocked(TopicUpdated, *now)
+	}
+}
+
+// nameSelfLocked names this machine as the Source did, if it did,
+// reporting whether its name changed.
+func (f *manager) nameSelfLocked() bool {
+	s, n := f.self, f.selfName
+	if n.Host == "" || s.Host == n.Host && s.DNSName == n.DNSName {
+		return false
+	}
+	s.Host, s.DNSName = n.Host, n.DNSName
+	return true
+}
+
+// setHostLocked records host.status, hs, in this machine's snapshot,
+// reporting whether it changed. Unless the Source named this machine, hs
+// names it too: by its MagicDNS name, or else its hostname. A read without
+// a MagicDNS name keeps the one known, as Tailscale may be briefly
+// unreadable.
+func (f *manager) setHostLocked(hs *host.Status) bool {
+	s := f.self
+	name, dns := localName(hs), hs.Tailscale.DNSName
+	switch {
+	case f.selfName.Host != "":
+		name, dns = f.selfName.Host, f.selfName.DNSName
+	case dns == "" && s.DNSName != "":
+		name, dns = s.Host, s.DNSName
+	}
+	changed := s.Host != name || s.DNSName != dns || s.HostStatus == nil || !reflect.DeepEqual(*s.HostStatus, *hs)
+	s.Host, s.DNSName, s.HostStatus = name, dns, hs
+	return changed
 }
 
 // localName is this machine's short name, as peers know it: its MagicDNS
-// name's first label, or else its hostname's.
+// name's first label, else its hostname's, as host.status reports them, or
+// else the OS's hostname, so the member always has one.
 func localName(hs *host.Status) string {
-	if hs == nil {
-		return ""
+	name := ""
+	if hs != nil {
+		name = cmp.Or(hs.Tailscale.DNSName, hs.Hostname)
 	}
-	name := hs.Tailscale.DNSName
 	if name == "" {
-		name = hs.Hostname
+		name, _ = os.Hostname()
 	}
 	short, _, _ := strings.Cut(name, ".")
-	return short
+	return cmp.Or(short, "localhost")
 }
 
-// snapshots returns copies of the cached snapshots of every peer, or of
-// host only if it isn't empty, sorted by host. It never touches the network.
+// snapshots returns copies of the cached snapshots of every member, this
+// machine and its peers, or of host only if it isn't empty, sorted by host.
+// It never touches the network.
 func (f *manager) snapshots(host string) ([]Snapshot, bool) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
+	self := f.selfShownLocked()
 	if host != "" {
+		if self != nil && self.Host == host {
+			return []Snapshot{*self}, true
+		}
 		p, ok := f.peers[host]
 		if !ok {
 			return nil, false
 		}
 		return []Snapshot{p.snap.clone()}, true
 	}
-	snaps := make([]Snapshot, 0, len(f.peers))
+	snaps := make([]Snapshot, 0, len(f.peers)+1)
+	if self != nil {
+		snaps = append(snaps, *self)
+	}
 	for _, p := range f.peers {
 		snaps = append(snaps, p.snap.clone())
 	}
@@ -783,19 +1021,28 @@ func (f *manager) snapshots(host string) ([]Snapshot, bool) {
 }
 
 // call forwards method with params to host and returns its result, or the
-// peer's error unchanged. It fails with not_found for a host that isn't
-// followed and unavailable for one that isn't online.
+// peer's error unchanged. For this machine, it runs method on this server,
+// for the same caller, as a call on server.sock's POST /rpc would. It fails with
+// not_found for a host that isn't a member and unavailable for one that
+// isn't online.
 func (f *manager) call(ctx context.Context, host, method string, params json.RawMessage) (json.RawMessage, error) {
 	f.mu.RLock()
+	shown := f.selfShownLocked()
+	self := shown != nil && shown.Host == host
 	p, ok := f.peers[host]
 	var snap Snapshot
 	if ok {
 		snap = p.snap
 	}
 	f.mu.RUnlock()
+	if self {
+		// As over POST /rpc, so events.subscribe and provider.register
+		// can't take hold of the caller's /ws connection.
+		return f.local.call(server.WithoutWS(ctx), method, params)
+	}
 	switch {
 	case !ok:
-		return nil, rpc.Errorf(rpc.CodeNotFound, "no peer %q in the fleet; see fleet.list", host).WithField("host")
+		return nil, rpc.Errorf(rpc.CodeNotFound, "no member %q in the fleet; see fleet.list", host).WithField("host")
 	case snap.Status != Online:
 		msg := fmt.Sprintf("peer %s is %s", host, snap.Status)
 		if snap.LastError != "" {

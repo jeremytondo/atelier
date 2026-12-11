@@ -36,33 +36,34 @@ func svc(name serviceapi.Name, v serviceapi.Versions, verdict *serviceapi.Verdic
 func TestFleetStatusVersions(t *testing.T) {
 	t.Setenv("ATELIER_HOST", "")
 	local := testserver.StartWith(t, testserver.Options{Hostname: "mini"})
-	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	// air sorts before mini, which fleet status shows first all the same.
+	air := testserver.StartWith(t, testserver.Options{Hostname: "air"})
 	// The mini runs Rex's preview, and its T3 service needs repair.
 	serveList(local, serviceapi.List{Services: []serviceapi.Service{
 		svc(serviceapi.Atelier, serviceapi.Versions{Running: "v0.4.0", Channel: "stable"}, nil),
 		svc(serviceapi.Rex, serviceapi.Versions{Running: "1.0.2-preview.1", Channel: "preview"}, nil),
 		svc(serviceapi.T3, serviceapi.Versions{Running: "0.1.14-nightly.20261203.5664", Channel: "nightly"}, &serviceapi.Verdict{Status: "needs_repair"}),
 	}})
-	// ws1 runs an older Rex snapshot than it has installed, and a newer
+	// air runs an older Rex snapshot than it has installed, and a newer
 	// one is out.
-	serveList(ws1, serviceapi.List{Services: []serviceapi.Service{
+	serveList(air, serviceapi.List{Services: []serviceapi.Service{
 		svc(serviceapi.Atelier, serviceapi.Versions{Running: "v0.4.0", Installed: "0.4.0", NeedsRestart: new(false), Behind: new(false), Channel: "stable"}, nil),
 		svc(serviceapi.Rex, serviceapi.Versions{Running: "1.0.2-snapshot.2714", Installed: "1.0.2.3099+3f2a1c9", NeedsRestart: new(true), Behind: new(true), Channel: "snapshot"}, nil),
 		svc(serviceapi.T3, serviceapi.Versions{Running: "0.1.14-nightly.20261203.5664", Installed: "0.1.14-nightly.20261203.5664", NeedsRestart: new(false), Channel: "nightly"}, &serviceapi.Verdict{Status: "installed"}),
 	}})
 	fleet.Register(local.Server, fleet.Config{
 		Source: func(context.Context) ([]fleet.Peer, error) {
-			return []fleet.Peer{{Host: "ws1", Target: "unix://" + ws1.Socket}}, nil
+			return []fleet.Peer{{Host: "air", Target: "unix://" + air.Socket}}, nil
 		},
 	})
 	var st fleet.Status
 	testutil.WaitFor(t, 10*time.Second, func() bool {
 		raw, err := local.Registry().Call(context.Background(), "fleet.status", nil)
-		return err == nil && json.Unmarshal(raw, &st) == nil && st.Local != nil && st.Local.Services != nil &&
-			len(st.Peers) == 1 && st.Peers[0].Services != nil
+		return err == nil && json.Unmarshal(raw, &st) == nil && len(st.Peers) == 2 &&
+			st.Peers[0].Services != nil && st.Peers[1].Services != nil
 	})
-	if st.Local.Host != "mini" || st.Local.Endpoint != "local" || st.Local.HostStatus == nil {
-		t.Errorf("local = %+v", st.Local)
+	if self := st.Peers[1]; self.Host != "mini" || !self.Self || self.Endpoint != "local" || self.HostStatus == nil {
+		t.Errorf("this machine = %+v", self)
 	}
 
 	host := "unix://" + local.Socket
@@ -85,17 +86,17 @@ func TestFleetStatusVersions(t *testing.T) {
 	if want := "mini (this machine) v0.4.0 (stable) v0.2.1 1.0.2-preview.1 (preview) ≠ 0.1.14-nightly.20261203.5664 (nightly) t3 repair"; mini != want {
 		t.Errorf("mini's versions = %q, want %q", mini, want)
 	}
-	if want := "ws1 v0.4.0 (stable) v0.2.1 1.0.2-snapshot.2714 (snapshot) ≠ 0.1.14-nightly.20261203.5664 (nightly) rex restart, rex update"; peer != want {
-		t.Errorf("ws1's versions = %q, want %q", peer, want)
+	if want := "air v0.4.0 (stable) v0.2.1 1.0.2-snapshot.2714 (snapshot) ≠ 0.1.14-nightly.20261203.5664 (nightly) rex restart, rex update"; peer != want {
+		t.Errorf("air's versions = %q, want %q", peer, want)
 	}
 	if !strings.Contains(stdout, "≠ differs from the rest of the fleet") {
 		t.Errorf("fleet status doesn't say what ≠ means:\n%s", stdout)
 	}
 
 	// One peer, asked for alone, comes without this machine.
-	stdout, _, code = cli(t, "", "-H", host, "--json", "fleet", "status", "ws1")
-	if code != 0 || strings.Contains(stdout, `"local"`) || !strings.Contains(stdout, `"needs_restart":true`) {
-		t.Errorf("fleet status ws1 --json = %d %s", code, stdout)
+	stdout, _, code = cli(t, "", "-H", host, "--json", "fleet", "status", "air")
+	if code != 0 || strings.Contains(stdout, `"self"`) || strings.Contains(stdout, `"mini"`) || !strings.Contains(stdout, `"needs_restart":true`) {
+		t.Errorf("fleet status air --json = %d %s", code, stdout)
 	}
 }
 
@@ -220,7 +221,7 @@ func TestVersionsOffline(t *testing.T) {
 	err := printVersions(&out, []fleet.Snapshot{
 		{ListEntry: fleet.ListEntry{Host: "ws1", Status: fleet.Online}, AtelierVersion: "v0.5.0", Services: needy},
 		{ListEntry: fleet.ListEntry{Host: "old", Status: fleet.Unreachable}, AtelierVersion: "v0.5.0", Services: needy},
-	}, func(s fleet.Snapshot) string { return s.Host })
+	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

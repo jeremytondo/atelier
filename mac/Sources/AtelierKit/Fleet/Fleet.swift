@@ -2,8 +2,8 @@ import Foundation
 import ServerLink
 import Synchronization
 
-/// The fleet, live: the other Atelier servers on the tailnet, as the Atelier
-/// server on this Mac follows them. On each connection to that server it
+/// The fleet, live: this Mac and the other Atelier servers on the tailnet, as
+/// the Atelier server on this Mac follows them. On each connection to that server it
 /// subscribes to `fleet.*` and then loads `fleet.status`, which the server
 /// answers from its cache, and from then on only the server's events change
 /// it. Nothing polls: a new snapshot is asked for only on a new connection,

@@ -5,8 +5,8 @@ import Testing
 @testable import UI
 
 /// The menu's Fleet item in each phase: its summary, its submenu with a line
-/// saying why there are no peers or an item for each, and each peer's
-/// details.
+/// saying why there are no members or an item for each, this Mac first, and
+/// each member's details.
 @MainActor
 @Suite struct FleetItemsTests {
   /// Each item's title, its badge after a bar, and its subtitle after another.
@@ -144,6 +144,73 @@ import Testing
       FleetItems.item(FleetModel(phase: .live, peers: [away])).submenu?.items.first)
     #expect(awayRow.badge?.stringValue == "offline")
     #expect(!lines(awayRow.submenu).contains { $0.hasSuffix("needs repair") })
+  }
+
+  /// This Mac comes first, marked as this Mac, and counts in the summary;
+  /// it is never "last seen".
+  @Test func thisMac() throws {
+    let mini = FleetPeer(
+      host: "mini", state: .online, lastSeen: .now.addingTimeInterval(-60),
+      atelierVersion: "v0.4.0", os: "darwin", arch: "arm64", isSelf: true)
+    let fleet = FleetModel(
+      phase: .live,
+      peers: [
+        FleetPeer(host: "air", state: .unreachable), mini,
+        FleetPeer(host: "ws1", state: .online),
+      ])
+    #expect(summary(fleet) == "Fleet | 2 of 3 online")
+    let menu = FleetItems.item(fleet).submenu
+    #expect(lines(menu) == ["mini (this Mac) | online", "air | offline", "ws1 | online"])
+    #expect(menu?.items.first?.image != nil)
+    #expect(
+      lines(menu?.items.first?.submenu) == [
+        "State: online", "OS: darwin arm64", "Atelier v0.4.0", "-", "Copy Host Name",
+      ])
+    #expect(menu?.items.first?.submenu?.items.last?.representedObject as? String == "mini")
+  }
+
+  /// With no peers, a line under this Mac says so.
+  @Test func thisMacAlone() {
+    let fleet = FleetModel(
+      phase: .live, peers: [FleetPeer(host: "mini", state: .online, isSelf: true)])
+    #expect(summary(fleet) == "Fleet | 1 of 1 online")
+    #expect(
+      lines(FleetItems.item(fleet).submenu) == [
+        "mini (this Mac) | online", "No peers | No other Atelier servers on the tailnet.",
+      ])
+  }
+
+  /// This Mac's own T3 service needing repair marks its row, and the mark
+  /// clears in place once it is repaired.
+  @Test func thisMacNeedsAttention() throws {
+    let needy = FleetPeer(
+      host: "mini", state: .online,
+      services: [
+        FleetService(
+          name: "t3", running: "0.1.14-nightly.20261203.5664", channel: "nightly",
+          verdict: "needs_repair")
+      ], isSelf: true)
+    let ws1 = FleetPeer(host: "ws1", state: .online)
+    let item = FleetItems.item(FleetModel(phase: .live, peers: [ws1, needy]))
+    let row = try #require(item.submenu?.items.first)
+    #expect(lines(item.submenu) == ["mini (this Mac) | online · needs attention", "ws1 | online"])
+    #expect(
+      lines(row.submenu) == [
+        "State: online", "T3 0.1.14-nightly.20261203.5664 (nightly)", "t3 needs repair", "-",
+        "Copy Host Name",
+      ])
+
+    let repaired = FleetPeer(
+      host: "mini", state: .online,
+      services: [
+        FleetService(
+          name: "t3", running: "0.1.15", channel: "nightly", needsRestart: false,
+          verdict: "installed")
+      ], isSelf: true)
+    FleetItems.refresh(item, FleetModel(phase: .live, peers: [ws1, repaired]))
+    #expect(item.submenu?.items.first === row)
+    #expect(row.badge?.stringValue == "online")
+    #expect(!lines(row.submenu).contains("t3 needs repair"))
   }
 
   @Test func longErrorsWrap() {

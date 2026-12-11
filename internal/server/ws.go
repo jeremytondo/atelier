@@ -70,6 +70,16 @@ func wsCallFromContext(ctx context.Context) (*wsCallState, bool) {
 	return wc, ok
 }
 
+// WithoutWS is ctx without the GET /ws connection its call came over, if
+// any, keeping the caller (see CallFromContext), its deadline and values.
+// A method that calls another for its caller, as fleet.call does for this
+// machine, passes it, so the method called acts as it would over POST /rpc:
+// events.subscribe and provider.register refuse it rather than subscribe
+// or register the caller's connection.
+func WithoutWS(ctx context.Context) context.Context {
+	return context.WithValue(ctx, wsCallKey{}, nil)
+}
+
 // send queues a message for the client, reporting false if the connection
 // has ended. It's safe to call from any goroutine, during or after the
 // connection.

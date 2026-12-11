@@ -1,14 +1,50 @@
 {
   "peers": [
     {
-      "host": "ws1",
-      "dns_name": "ws1.example.ts.net",
-      "endpoint": "unix:///run/ws1/server.sock",
+      "host": "mac",
+      "dns_name": "mac.example.ts.net",
+      "self": true,
+      "endpoint": "local",
       "status": "online",
       "instance_id": "00000000-0000-4000-8000-000000000001",
       "last_seen": "2026-12-02T20:00:00.123456789Z",
       "host_id": "00000000-0000-4000-8000-000000000002",
-      "api_revision": 3,
+      "api_revision": 4,
+      "capabilities": [
+        "server",
+        "help",
+        "host",
+        "events",
+        "op",
+        "fleet"
+      ],
+      "atelier_version": "v0.4.0",
+      "dirty": false,
+      "host_status": {
+        "host_id": "00000000-0000-4000-8000-000000000002",
+        "hostname": "mac",
+        "os": "linux",
+        "arch": "amd64",
+        "vm": false,
+        "role": "workstation",
+        "atelier_version": "v0.4.0",
+        "os_image_version": "v0.2.1",
+        "tailscale": {
+          "state": "running",
+          "dns_name": "mac.example.ts.net",
+          "owner": "me@example.com"
+        }
+      }
+    },
+    {
+      "host": "ws1",
+      "dns_name": "ws1.example.ts.net",
+      "endpoint": "unix:///run/ws1/server.sock",
+      "status": "online",
+      "instance_id": "00000000-0000-4000-8000-000000000003",
+      "last_seen": "2026-12-02T20:00:01.123456789Z",
+      "host_id": "00000000-0000-4000-8000-000000000004",
+      "api_revision": 4,
       "capabilities": [
         "server",
         "help",
@@ -21,7 +57,7 @@
       "commit": "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90",
       "dirty": false,
       "host_status": {
-        "host_id": "00000000-0000-4000-8000-000000000002",
+        "host_id": "00000000-0000-4000-8000-000000000004",
         "hostname": "ws1",
         "os": "linux",
         "arch": "amd64",
@@ -71,7 +107,7 @@
       ],
       "last_event": {
         "topic": "op.event",
-        "time": "2026-12-02T20:00:01.123456789Z",
+        "time": "2026-12-02T20:00:02.123456789Z",
         "data": {
           "op_id": "op_01J",
           "state": "done"
@@ -85,39 +121,5 @@
       "status": "unreachable",
       "last_error": "unavailable: can't reach the Atelier server at unix:///run/ws2/server.sock: dial unix /run/ws2/server.sock: connect: no such file or directory; is it running? Check with `atelier server status`, and start it with `atelier server install` (as a service) or `atelier server run`"
     }
-  ],
-  "local": {
-    "host": "mac",
-    "endpoint": "local",
-    "status": "online",
-    "instance_id": "00000000-0000-4000-8000-000000000003",
-    "last_seen": "2026-12-02T20:00:02.123456789Z",
-    "host_id": "00000000-0000-4000-8000-000000000004",
-    "api_revision": 3,
-    "capabilities": [
-      "server",
-      "help",
-      "host",
-      "events",
-      "op",
-      "fleet"
-    ],
-    "atelier_version": "v0.4.0",
-    "dirty": false,
-    "host_status": {
-      "host_id": "00000000-0000-4000-8000-000000000004",
-      "hostname": "mac",
-      "os": "linux",
-      "arch": "amd64",
-      "vm": false,
-      "role": "workstation",
-      "atelier_version": "v0.4.0",
-      "os_image_version": "v0.2.1",
-      "tailscale": {
-        "state": "running",
-        "dns_name": "mac.example.ts.net",
-        "owner": "me@example.com"
-      }
-    }
-  }
+  ]
 }

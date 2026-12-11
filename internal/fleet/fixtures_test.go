@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,9 +28,9 @@ var updateFixtures = flag.Bool("update", false, "rewrite mac/Tests/Fixtures/flee
 var fixtureDir = filepath.Join("..", "..", "mac", "Tests", "Fixtures", "fleet")
 
 // TestMacFixtures checks the app's fleet fixtures are what a real server
-// sends: mac follows real peers, and the test subscribes to fleet.* over
-// /ws, reads fleet.status, then changes the fleet and keeps one event of
-// each kind. IDs, times and temporary paths are made repeatable, and so is
+// sends: mac follows real peers, and itself, and the test subscribes to
+// fleet.* over /ws, reads fleet.status, then changes the fleet and keeps one
+// event of each kind. IDs, times and temporary paths are made repeatable, and so is
 // what depends on the machine the test runs on. go test -run
 // TestMacFixtures -update rewrites them.
 func TestMacFixtures(t *testing.T) {
@@ -51,6 +52,8 @@ func TestMacFixtures(t *testing.T) {
 	}
 	h.waitPeer("ws1", func(s fleet.Snapshot) bool { return online(s) && s.LastEvent != nil })
 	h.waitPeer("ws2", func(s fleet.Snapshot) bool { return s.Status == fleet.Unreachable })
+	// mac's own server.status lists fleet once it's live.
+	h.waitPeer("mac", func(s fleet.Snapshot) bool { return s.Self && slices.Contains(s.Capabilities, "fleet") })
 
 	// As the app does: subscribe, then read the snapshot.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -109,6 +112,11 @@ func TestMacFixtures(t *testing.T) {
 	// ws2 leaves.
 	h.src.set(nil, peerOf("ws1", ws1), peerOf("ws3", ws3))
 	events = append(events, next(fleet.TopicRemoved, "ws2", anything))
+	// mac's own T3 service comes to need repair.
+	if err := h.mac.Publish(serviceapi.TopicVersions, serviceapi.VersionsEvent{Services: serviceapi.VersionsOf(fixtureServices)}); err != nil {
+		t.Fatal(err)
+	}
+	events = append(events, next(fleet.TopicUpdated, "mac", func(s fleet.Snapshot) bool { return s.Self && len(s.Services) == 3 }))
 
 	n := fixtureNormalizer{
 		ids:   map[string]string{},
@@ -116,10 +124,6 @@ func TestMacFixtures(t *testing.T) {
 	}
 	for i := range status.Peers {
 		status.Peers[i] = n.snapshot(status.Peers[i])
-	}
-	if status.Local != nil {
-		local := n.snapshot(*status.Local)
-		status.Local = &local
 	}
 	notifications := make([]rpc.EventNotification, len(events))
 	for i, ev := range events {
@@ -130,7 +134,8 @@ func TestMacFixtures(t *testing.T) {
 		// fleet.status's result, read after subscribing.
 		"status.json": status,
 		// The subscription's events after it, in order: ws3 added, ws3
-		// online, ws1 restarted, ws1's new snapshot, ws2 removed.
+		// online, ws1 restarted, ws1's new snapshot, ws2 removed, and mac's
+		// own snapshot with its T3 service needing repair.
 		"events.json": notifications,
 	} {
 		want, err := json.MarshalIndent(v, "", "  ")
