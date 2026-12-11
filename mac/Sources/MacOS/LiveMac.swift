@@ -65,6 +65,12 @@ package struct LiveMac: Mac {
     LoginItem.openSettings()
   }
 
+  package var rearrangesSpaces: Bool { SpaceRearranging.isOn }
+
+  package func openDesktopAndDockSettings() {
+    SpaceRearranging.openSettings()
+  }
+
   package var serverAgentStatus: LoginItemStatus? { ServerLaunchAgent.status }
 
   package func reloadServerAgent() async -> String? {

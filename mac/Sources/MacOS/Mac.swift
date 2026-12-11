@@ -56,6 +56,13 @@ package protocol Mac: Sendable {
   /// Opens Login Items in System Settings.
   func openLoginItemSettings()
 
+  /// Whether macOS's "Automatically rearrange Spaces based on most recent
+  /// use" is on, as Dock's preferences say now: true when nothing is stored.
+  var rearrangesSpaces: Bool { get }
+
+  /// Opens Desktop & Dock in System Settings.
+  func openDesktopAndDockSettings()
+
   /// What macOS says of the Atelier server's LaunchAgent that this app
   /// carries. Nil when this build carries none, as a development build does
   /// not.

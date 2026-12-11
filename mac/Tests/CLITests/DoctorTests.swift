@@ -57,7 +57,7 @@ import Testing
   @Test(arguments: [Diagnosis.App.notRunning, .unreachable("It did not send a complete reply.")])
   func checksOnlyTheAppCanMakeAreNeverReportedAsPassed(app: Diagnosis.App) {
     let diagnosis = diagnosis(app, installed: matching)
-    for check in ["Accessibility", "Open at login", "Configuration"] {
+    for check in ["Accessibility", "Open at login", "Space order", "Configuration"] {
       #expect(
         diagnosis.text.contains(
           "\(check.padding(toLength: 15, withPad: " ", startingAt: 0))not checked"))
@@ -286,6 +286,27 @@ import Testing
     let removed = diagnosis(.running(report(login: "notRegistered")), installed: matching)
     #expect(removed.problems.isEmpty)
     #expect(removed.text.contains("Open at login  Login summary."))
+  }
+
+  @Test func spacesRearrangedByMacOSAreAProblemSayingHowToTurnItOff() {
+    var rearranged = report()
+    rearranged.spaceOrder = AppReport.SpaceOrder(
+      rearrangesByUse: true, summary: "Spaces move.", advice: "Turn it off.")
+    let diagnosis = diagnosis(.running(rearranged), installed: matching)
+    #expect(diagnosis.problems == ["Spaces move. Turn it off."])
+    #expect(diagnosis.text.contains("Space order    Spaces move."))
+    var kept = report()
+    kept.spaceOrder = AppReport.SpaceOrder(
+      rearrangesByUse: false, summary: "Spaces stay.", advice: nil)
+    let fine = self.diagnosis(.running(kept), installed: matching)
+    #expect(fine.problems.isEmpty)
+    #expect(fine.text.contains("Space order    Spaces stay."))
+  }
+
+  @Test func anAppFromBeforeTheSpaceOrderCheckIsNotAProblemForIt() {
+    let diagnosis = diagnosis(.running(report()), installed: matching)
+    #expect(diagnosis.problems.isEmpty)
+    #expect(diagnosis.text.contains("Space order    not reported by the running app"))
   }
 
   @Test func makeSortsWhatTheSocketSaysIntoTheThreeStates() throws {

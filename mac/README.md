@@ -8,7 +8,7 @@ Atelier requires macOS 27 on Apple silicon at runtime (the casks enforce 27, whi
 
 The installed app runs this Mac's [Atelier server](../docs/operations.md#on-a-mac-with-atelierapp) from inside itself, and the server listens on the tailnet directly. If an older install left a Tailscale Serve rule on `:8443`, `atelier server install` removes it.
 
-Atelier goes by the order of your Spaces, so turn off "Automatically rearrange Spaces based on most recent use" in System Settings, under Desktop & Dock. Left on, macOS moves a Space whenever one of its windows comes forward.
+Atelier goes by the order of your Spaces, which macOS rearranges by most recent use unless that setting is off. `atelier-mac doctor` and Setup say when it's on, and how to turn it off.
 
 ## Build and check
 

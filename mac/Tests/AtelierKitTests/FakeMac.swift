@@ -18,6 +18,8 @@ final class FakeMac: Mac, Sendable {
     var loginRefusal: String?
     /// What a login item that was added becomes: enabled, or awaiting approval.
     var registeredLoginItemStatus = LoginItemStatus.enabled
+    /// Whether "Automatically rearrange Spaces based on most recent use" is on.
+    var rearrangesSpaces = false
     /// What macOS says of the server's agent; nil for a build without one.
     var serverAgentStatus: LoginItemStatus?
     /// Why macOS refuses to register the server's agent; nil to register it.
@@ -278,6 +280,12 @@ final class FakeMac: Mac, Sendable {
 
   func openLoginItemSettings() {
     state.withLock { $0.requests.append("open login item settings") }
+  }
+
+  var rearrangesSpaces: Bool { state.withLock(\.rearrangesSpaces) }
+
+  func openDesktopAndDockSettings() {
+    state.withLock { $0.requests.append("open desktop and dock settings") }
   }
 
   var serverAgentStatus: LoginItemStatus? { state.withLock(\.serverAgentStatus) }

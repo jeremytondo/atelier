@@ -47,6 +47,21 @@ public struct AppReport: Codable, Equatable, Sendable {
     }
   }
 
+  /// Whether macOS keeps the Spaces in the order Atelier goes by.
+  public struct SpaceOrder: Codable, Equatable, Sendable {
+    /// True while "Automatically rearrange Spaces based on most recent use"
+    /// is on, which Atelier requires off.
+    public var rearrangesByUse: Bool
+    public var summary: String
+    public var advice: String?
+
+    public init(rearrangesByUse: Bool, summary: String, advice: String?) {
+      self.rearrangesByUse = rearrangesByUse
+      self.summary = summary
+      self.advice = advice
+    }
+  }
+
   /// Finishing an update: the app restarting as the build installed under
   /// it, or the server waiting to be reloaded as the app's build.
   public struct Update: Codable, Equatable, Sendable {
@@ -82,6 +97,8 @@ public struct AppReport: Codable, Equatable, Sendable {
   /// Nil from a build that carries no server, or one from before this was
   /// reported.
   public var server: ServerAgent?
+  /// Nil from a build from before this was reported.
+  public var spaceOrder: SpaceOrder?
   public var configurationFile: String?
   public var configurationProblems: [Problem]
   /// Nil when no update is being finished, or from a build from before this
@@ -90,7 +107,8 @@ public struct AppReport: Codable, Equatable, Sendable {
 
   public init(
     version: String, build: String, core: String? = nil, path: String, hasAccessibility: Bool,
-    login: Login, server: ServerAgent? = nil, configurationFile: String?,
+    login: Login, server: ServerAgent? = nil, spaceOrder: SpaceOrder? = nil,
+    configurationFile: String?,
     configurationProblems: [Problem], update: Update? = nil
   ) {
     self.version = version
@@ -100,6 +118,7 @@ public struct AppReport: Codable, Equatable, Sendable {
     self.hasAccessibility = hasAccessibility
     self.login = login
     self.server = server
+    self.spaceOrder = spaceOrder
     self.configurationFile = configurationFile
     self.configurationProblems = configurationProblems
     self.update = update

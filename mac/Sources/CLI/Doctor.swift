@@ -424,6 +424,9 @@ struct Diagnosis: Equatable {
         problems.append(
           [report.login.summary, report.login.advice].compactMap(\.self).joined(separator: " "))
       }
+      if let order = report.spaceOrder, order.rearrangesByUse {
+        problems.append([order.summary, order.advice].compactMap(\.self).joined(separator: " "))
+      }
       // The installed plist, below, is the whole story when it is there.
       if let agent = report.server, agent.needsAttention,
         server == nil || installedAgent == nil
@@ -494,6 +497,7 @@ struct Diagnosis: Equatable {
       rows += [
         ("Accessibility", report.hasAccessibility ? "granted" : "missing"),
         ("Open at login", report.login.summary),
+        ("Space order", report.spaceOrder?.summary ?? "not reported by the running app"),
         ("Server agent", report.server?.summary ?? "none in this build"),
         (
           "Configuration",
@@ -512,7 +516,8 @@ struct Diagnosis: Equatable {
           } ?? now
         ),
         ("Accessibility", unavailable), ("Open at login", unavailable),
-        ("Server agent", unavailable), ("Configuration", unavailable),
+        ("Space order", unavailable), ("Server agent", unavailable),
+        ("Configuration", unavailable),
       ]
     }
     rows.append(("Bundled core", core.isEmpty ? "none in this build" : core))
@@ -576,11 +581,12 @@ struct Diagnosis: Equatable {
 struct Doctor: ParsableCommand {
   static let configuration = CommandConfiguration(
     abstract:
-      "Check the installation: builds, permission, open at login, the server, and configuration.",
+      "Check the installation: builds, permission, open at login, Space order, the server, and configuration.",
     discussion: """
       Reports the build of this command, of the installed app, and of the running app, the \
       bundled Atelier Core version, and what the running app says of its Accessibility \
-      permission, open-at-login state, the Atelier server's agent, and configuration problems. \
+      permission, open-at-login state, whether macOS rearranges Spaces by most recent use, the \
+      Atelier server's agent, and configuration problems. \
       When the app is not running those are reported as not checked. It also asks the installed \
       app's own atelier about the Atelier server: whether it answers, whether it matches the \
       bundled Atelier Core version, and whether it listens on the tailnet. \
