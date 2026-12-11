@@ -238,16 +238,17 @@ atelier api call t3.threads '{"active_only":true}'
 
 ## Fleet
 
-`atelier server run` follows the tailnet's other Atelier servers for `fleet.*` (`--fleet=false` turns it off). No separate peer authentication is needed: peers authenticate each other via `tailscale_owner` admission. See `atelier api describe fleet.status` and `fleet.call` (or [surface.md](surface.md)) for polling, backoff, events, and forwarding rules.
+`atelier server run` follows the tailnet's other Atelier servers for `fleet.*` (`--fleet=false` turns it off). The fleet is this machine and those peers: `fleet.list`, `fleet.status`, the `fleet.peer.*` events and `Atelier.app`'s menu all show the same members, with this machine flagged `self`. No separate peer authentication is needed: peers authenticate each other via `tailscale_owner` admission. See `atelier api describe fleet.status` and `fleet.call` (or [surface.md](surface.md)) for polling, backoff, events, and forwarding rules.
 
 ```sh
 atelier fleet list
 atelier fleet status                 # this machine and every peer, with their versions
 atelier fleet status ws1 --json
 atelier fleet call ws1 host.status
+atelier fleet call "$(hostname -s)" host.status   # this machine, as atelier api call would
 ```
 
-`fleet status` shows this machine first, then each peer, and a second table of each one's versions: the Atelier core, its Atelier OS image, Rex and T3, each with its channel, and what its services need (`restart`, `repair` or `update`). It only gathers what each machine reports of itself, in `server.status`, `host.status` and `service.list` (see [Versions and drift](#versions-and-drift)). The goal is every machine on the same version of each, on the same channel, so a version or channel that differs from the one most online machines share, or from each other's when no one is shared by most, is marked `≠`. Only running versions are compared: a stopped Rex or T3 shows its installed version, which isn't marked. An offline machine shows its last versions, but neither `≠` nor what its services need, which may have changed since. Core versions compare as strings, without their `v`, so a Mac's and a Linux machine's builds of one release match only when both are stamped releases.
+`fleet list` and `fleet status` show this machine first, marked `(this machine)`, then each peer. Its snapshot is served from memory too, kept current from its own server's events, so a change to its services' versions is published as `fleet.peer.updated`, as a peer's is. `fleet status` adds a second table of each machine's versions: the Atelier core, its Atelier OS image, Rex and T3, each with its channel, and what its services need (`restart`, `repair` or `update`). It only gathers what each machine reports of itself, in `server.status`, `host.status` and `service.list` (see [Versions and drift](#versions-and-drift)). The goal is every machine on the same version of each, on the same channel, so a version or channel that differs from the one most online machines share, or from each other's when no one is shared by most, is marked `≠`. Only running versions are compared: a stopped Rex or T3 shows its installed version, which isn't marked. An offline machine shows its last versions, but neither `≠` nor what its services need, which may have changed since. Core versions compare as strings, without their `v`, so a Mac's and a Linux machine's builds of one release match only when both are stamped releases.
 
 `Atelier.app` shows the fleet in its menu from the Mac's own server without polling; see [The fleet in the menu](../mac/README.md#the-fleet-in-the-menu).
 

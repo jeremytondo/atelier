@@ -3,7 +3,7 @@
 > Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.
 > Do not edit by hand — run `mise run core:surface` to update.
 
-API revision: `3` (min supported: `1`) · Namespaces: `13` · Methods: `40`
+API revision: `4` (min supported: `1`) · Namespaces: `13` · Methods: `40`
 
 ## Namespace overview
 
@@ -57,10 +57,10 @@ atelier                                                                       Th
     logs OP_ID [-f] [--json]                                                  Print an op's log, or follow it until the op ends
     cancel OP_ID [--json]                                                     Ask an op to stop
     wait OP_ID [--for DURATION] [--json]                                      Wait for an op to end, and exit with a code that says how it ended
-  fleet                                                                       See and call the tailnet's other Atelier servers through this one
-    list [--json]                                                             List the fleet's peers and whether the server is connected to each
-    status [PEER] [--json]                                                    Show the fleet's cached snapshots, this machine's and every peer's, or one peer's
-    call PEER METHOD [JSON | @FILE | -]                                       Call any method on a peer, through the server's connection to it
+  fleet                                                                       See and call the fleet: this machine and the tailnet's other Atelier servers
+    list [--json]                                                             List the fleet's members and whether the server is connected to each
+    status [HOST] [--json]                                                    Show the fleet's cached snapshots, this machine's and every peer's, or one member's
+    call HOST METHOD [JSON | @FILE | -]                                       Call any method on a member of the fleet, through the server
   service                                                                     Show, restart, repair and read the logs of the user services Atelier manages
     list [--json]                                                             List the managed services, their state and versions
     restart NAME [--json]                                                     Restart atelier, rex or t3, and wait for it
@@ -93,9 +93,9 @@ Capability: `fleet` · CLI: `atelier fleet`
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
-| `fleet.call` | `mutating` | `{host: str, method: str, params?: any}` → `any` | Call any method on a peer, through this server's connection to it. |
-| `fleet.list` | `read_only` | `{}` → `{peers[]}` | List the fleet's peers and whether this server is connected to each. |
-| `fleet.status` | `read_only` | `{host?: str}` → `{peers[], local{}?}` | Snapshot this machine and every peer, or one peer; peers come from this server's warm cache. |
+| `fleet.call` | `mutating` | `{host: str, method: str, params?: any}` → `any` | Call any method on a member of the fleet: a peer, through this server's connection to it, or this machine. |
+| `fleet.list` | `read_only` | `{}` → `{peers[]}` | List the fleet's members, this machine and its peers, and whether this server is connected to each. |
+| `fleet.status` | `read_only` | `{host?: str}` → `{peers[]}` | Snapshot every member of the fleet, this machine and its peers, or one member, from this server's warm cache. |
 
 ### `help.*`
 

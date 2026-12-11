@@ -7,8 +7,10 @@ import Testing
 
 /// The fleet from `fleet.status` and `fleet.*` events, read from the JSON in
 /// `Tests/Fixtures/fleet`, which the server's tests take from real servers.
+/// The snapshot there has this machine, mac, flagged self, beside its peers.
 /// The subscription's events there, in order: ws3 added connecting, ws3
-/// online, ws1 restarted, ws1's new snapshot, ws2 removed.
+/// online, ws1 restarted, ws1's new snapshot, ws2 removed, and mac's own
+/// snapshot with its T3 service needing repair.
 @Suite struct FleetTests {
   private static func fixture(_ name: String) throws -> JSONValue {
     let url = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -32,7 +34,7 @@ import Testing
       else { throw FixtureError() }
       return event
     }
-    guard events.count == 5 else { throw FixtureError() }
+    guard events.count == 6 else { throw FixtureError() }
   }
 
   private struct FixtureError: Error {}
@@ -64,15 +66,18 @@ import Testing
 
   @Test func theFixturesDecode() throws {
     let peers = try snapshot
-    #expect(peers.map(\.host) == ["ws1", "ws2"])
-    let ws1 = peers[0]
+    #expect(peers.map(\.host) == ["mac", "ws1", "ws2"])
+    #expect(peers.map(\.isSelf) == [true, false, false])
+    let mac = peers[0]
+    #expect(mac.state == .online && mac.os == "linux" && mac.services.isEmpty && mac.needs.isEmpty)
+    let ws1 = peers[1]
     #expect(ws1.state == .online && ws1.os == "linux" && ws1.arch == "amd64")
     #expect(ws1.atelierVersion == "v0.4.0")
     // Go's nanoseconds are dropped, not a reason to lose the time.
-    #expect(ws1.lastSeen == ISO8601DateFormatter().date(from: "2026-12-02T20:00:00Z"))
-    #expect(peers[1].state == .unreachable)
-    #expect(peers[1].lastError?.contains("no such file or directory") == true)
-    #expect(peers[1].lastSeen == nil)
+    #expect(ws1.lastSeen == ISO8601DateFormatter().date(from: "2026-12-02T20:00:01Z"))
+    #expect(peers[2].state == .unreachable)
+    #expect(peers[2].lastError?.contains("no such file or directory") == true)
+    #expect(peers[2].lastSeen == nil)
     // ws1's service.list says what its services need; ws2 says nothing.
     #expect(ws1.services.map(\.name) == ["atelier", "rex", "t3"])
     #expect(
@@ -82,12 +87,12 @@ import Testing
           channel: "snapshot", needsRestart: true, behind: true))
     #expect(ws1.services[2].verdict == "needs_repair" && ws1.services[2].needsRestart == nil)
     #expect(ws1.needs == ["rex needs a restart", "rex is behind", "t3 needs repair"])
-    #expect(peers[1].services.isEmpty && peers[1].needs.isEmpty)
+    #expect(peers[2].services.isEmpty && peers[2].needs.isEmpty)
 
     #expect(events.allSatisfy { $0.subscriptionID == subscription })
     guard case .added(let added) = events[0].change, case .updated(let online) = events[1].change,
       case .other = events[2].change, case .updated(let restarted) = events[3].change,
-      case .removed(let removed) = events[4].change
+      case .removed(let removed) = events[4].change, case .updated(let ownRepair) = events[5].change
     else {
       Issue.record("unexpected changes: \(events.map(\.change))")
       return
@@ -97,6 +102,9 @@ import Testing
     // fleet.peer.restarted shows nothing; the update after it does.
     #expect(restarted.host == "ws1" && restarted.state == .online)
     #expect(removed.host == "ws2")
+    // This machine's own services' versions arrive as its update.
+    #expect(ownRepair.host == "mac" && ownRepair.isSelf && ownRepair.state == .online)
+    #expect(ownRepair.needs == ["rex needs a restart", "rex is behind", "t3 needs repair"])
   }
 
   @Test func eventsApplyOnTheSnapshotInOrder() throws {
@@ -105,12 +113,13 @@ import Testing
     let loaded = model.load(try snapshot, generation: generation)
     #expect(loaded == .upToDate)
     #expect(model.phase == .live)
-    #expect(hosts(model) == ["ws1", "ws2"])
+    #expect(hosts(model) == ["mac", "ws1", "ws2"])
     for event in events {
       let next = model.apply(event)
       #expect(next == .upToDate)
     }
-    #expect(hosts(model) == ["ws1", "ws3"])
+    #expect(hosts(model) == ["mac", "ws1", "ws3"])
+    #expect(model.peers["mac"]?.needs.contains("t3 needs repair") == true)
     #expect(model.peers["ws3"]?.state == .online)
     guard case .updated(let restarted) = events[3].change else { return }
     #expect(model.peers["ws1"] == restarted)
@@ -127,9 +136,9 @@ import Testing
     nexts.append(model.apply(elsewhere(events[4])))
     #expect(model.peers.isEmpty)
     nexts.append(model.load(try snapshot, generation: generation))
-    #expect(hosts(model) == ["ws1", "ws2", "ws3"])
+    #expect(hosts(model) == ["mac", "ws1", "ws2", "ws3"])
     for event in events.dropFirst(3) { nexts.append(model.apply(event)) }
-    #expect(hosts(model) == ["ws1", "ws3"])
+    #expect(hosts(model) == ["mac", "ws1", "ws3"])
     #expect(nexts.allSatisfy { $0 == .upToDate })
   }
 
@@ -169,7 +178,35 @@ import Testing
     #expect(failed == .resync)
     let loaded = model.load(try snapshot, generation: generation)
     #expect(loaded == .upToDate)
-    #expect(hosts(model) == ["ws1", "ws2"])
+    #expect(hosts(model) == ["mac", "ws1", "ws2"])
+  }
+
+  /// This Mac comes first, whatever its name, and its needs come and go as
+  /// its own updates do.
+  @Test func thisMacComesFirstAndFollowsItsUpdates() throws {
+    let shown = FleetModel(
+      phase: .live,
+      peers: [
+        FleetPeer(host: "ws1", state: .online), FleetPeer(host: "zed", state: .online, isSelf: true),
+        FleetPeer(host: "air", state: .unreachable),
+      ])
+    #expect(hosts(shown) == ["zed", "air", "ws1"])
+
+    var model = FleetModel()
+    let generation = sync(&model)
+    _ = model.load(try snapshot, generation: generation)
+    #expect(model.peers["mac"]?.needs == [])
+    let needsRepair = model.apply(events[5])
+    #expect(needsRepair == .upToDate)
+    #expect(model.peers["mac"]?.needs.contains("t3 needs repair") == true)
+    guard case .updated(let needy) = events[5].change else { return }
+    let repaired = FleetPeer(
+      host: "mac", state: .online, services: needy.services.filter { $0.name != "t3" },
+      isSelf: true)
+    let cleared = model.apply(FleetEvent(subscriptionID: subscription, change: .updated(repaired)))
+    #expect(cleared == .upToDate)
+    #expect(model.peers["mac"]?.needs.contains("t3 needs repair") == false)
+    #expect(model.peers["mac"]?.isSelf == true)
   }
 
   @Test func resetForgetsAndAnOlderSyncsAnswersAreIgnored() throws {

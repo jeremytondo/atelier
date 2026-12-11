@@ -31,7 +31,7 @@
         "instance_id": "00000000-0000-4000-8000-000000000005",
         "last_seen": "2026-12-02T20:00:04.123456789Z",
         "host_id": "00000000-0000-4000-8000-000000000006",
-        "api_revision": 3,
+        "api_revision": 4,
         "capabilities": [
           "server",
           "help",
@@ -68,7 +68,7 @@
       "time": "2026-12-02T20:00:06.123456789Z",
       "data": {
         "host": "ws1",
-        "previous_instance_id": "00000000-0000-4000-8000-000000000001",
+        "previous_instance_id": "00000000-0000-4000-8000-000000000003",
         "instance_id": "00000000-0000-4000-8000-000000000007"
       }
     }
@@ -88,8 +88,8 @@
         "status": "online",
         "instance_id": "00000000-0000-4000-8000-000000000007",
         "last_seen": "2026-12-02T20:00:07.123456789Z",
-        "host_id": "00000000-0000-4000-8000-000000000002",
-        "api_revision": 3,
+        "host_id": "00000000-0000-4000-8000-000000000004",
+        "api_revision": 4,
         "capabilities": [
           "server",
           "help",
@@ -102,7 +102,7 @@
         "commit": "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90",
         "dirty": false,
         "host_status": {
-          "host_id": "00000000-0000-4000-8000-000000000002",
+          "host_id": "00000000-0000-4000-8000-000000000004",
           "hostname": "ws1",
           "os": "linux",
           "arch": "amd64",
@@ -175,6 +175,130 @@
         "endpoint": "unix:///run/ws2/server.sock",
         "status": "unreachable",
         "last_error": "unavailable: can't reach the Atelier server at unix:///run/ws2/server.sock: dial unix /run/ws2/server.sock: connect: no such file or directory; is it running? Check with `atelier server status`, and start it with `atelier server install` (as a service) or `atelier server run`"
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "subscription_id": "sub_fixture",
+      "topic": "fleet.peer.updated",
+      "seq": 6,
+      "time": "2026-12-02T20:00:13.123456789Z",
+      "data": {
+        "host": "mac",
+        "dns_name": "mac.example.ts.net",
+        "self": true,
+        "endpoint": "local",
+        "status": "online",
+        "instance_id": "00000000-0000-4000-8000-000000000001",
+        "last_seen": "2026-12-02T20:00:11.123456789Z",
+        "host_id": "00000000-0000-4000-8000-000000000002",
+        "api_revision": 4,
+        "capabilities": [
+          "server",
+          "help",
+          "host",
+          "events",
+          "op",
+          "fleet"
+        ],
+        "atelier_version": "v0.4.0",
+        "dirty": false,
+        "host_status": {
+          "host_id": "00000000-0000-4000-8000-000000000002",
+          "hostname": "mac",
+          "os": "linux",
+          "arch": "amd64",
+          "vm": false,
+          "role": "workstation",
+          "atelier_version": "v0.4.0",
+          "os_image_version": "v0.2.1",
+          "tailscale": {
+            "state": "running",
+            "dns_name": "mac.example.ts.net",
+            "owner": "me@example.com"
+          }
+        },
+        "services": [
+          {
+            "name": "atelier",
+            "versions": {
+              "running": "v0.4.0",
+              "installed": "0.4.0",
+              "needs_restart": false,
+              "behind": false,
+              "channel": "stable",
+              "checked_at": "2026-12-02T19:00:00Z"
+            }
+          },
+          {
+            "name": "rex",
+            "versions": {
+              "running": "1.0.2-snapshot.2714",
+              "installed": "1.0.2.3099+3f2a1c9",
+              "needs_restart": true,
+              "behind": true,
+              "latest": "1.0.2.3120+9b0e4d2",
+              "channel": "snapshot",
+              "checked_at": "2026-12-02T19:00:00Z"
+            }
+          },
+          {
+            "name": "t3",
+            "versions": {
+              "running": "0.1.14-nightly.20261203.5664",
+              "channel": "nightly"
+            },
+            "verdict": {
+              "status": "needs_repair",
+              "detail": "Status: needs an update or repair"
+            }
+          }
+        ],
+        "last_event": {
+          "topic": "service.versions",
+          "time": "2026-12-02T20:00:12.123456789Z",
+          "data": {
+            "services": [
+              {
+                "name": "atelier",
+                "versions": {
+                  "running": "v0.4.0",
+                  "installed": "0.4.0",
+                  "needs_restart": false,
+                  "behind": false,
+                  "channel": "stable",
+                  "checked_at": "2026-12-02T19:00:00Z"
+                }
+              },
+              {
+                "name": "rex",
+                "versions": {
+                  "running": "1.0.2-snapshot.2714",
+                  "installed": "1.0.2.3099+3f2a1c9",
+                  "needs_restart": true,
+                  "behind": true,
+                  "latest": "1.0.2.3120+9b0e4d2",
+                  "channel": "snapshot",
+                  "checked_at": "2026-12-02T19:00:00Z"
+                }
+              },
+              {
+                "name": "t3",
+                "versions": {
+                  "running": "0.1.14-nightly.20261203.5664",
+                  "channel": "nightly"
+                },
+                "verdict": {
+                  "status": "needs_repair",
+                  "detail": "Status: needs an update or repair"
+                }
+              }
+            ]
+          }
+        }
       }
     }
   }

@@ -58,11 +58,11 @@ func TestFleetStatusVersions(t *testing.T) {
 	var st fleet.Status
 	testutil.WaitFor(t, 10*time.Second, func() bool {
 		raw, err := local.Registry().Call(context.Background(), "fleet.status", nil)
-		return err == nil && json.Unmarshal(raw, &st) == nil && st.Local != nil && st.Local.Services != nil &&
-			len(st.Peers) == 1 && st.Peers[0].Services != nil
+		return err == nil && json.Unmarshal(raw, &st) == nil && len(st.Peers) == 2 &&
+			st.Peers[0].Services != nil && st.Peers[1].Services != nil
 	})
-	if st.Local.Host != "mini" || st.Local.Endpoint != "local" || st.Local.HostStatus == nil {
-		t.Errorf("local = %+v", st.Local)
+	if self := st.Peers[0]; self.Host != "mini" || !self.Self || self.Endpoint != "local" || self.HostStatus == nil {
+		t.Errorf("this machine = %+v", self)
 	}
 
 	host := "unix://" + local.Socket
@@ -94,7 +94,7 @@ func TestFleetStatusVersions(t *testing.T) {
 
 	// One peer, asked for alone, comes without this machine.
 	stdout, _, code = cli(t, "", "-H", host, "--json", "fleet", "status", "ws1")
-	if code != 0 || strings.Contains(stdout, `"local"`) || !strings.Contains(stdout, `"needs_restart":true`) {
+	if code != 0 || strings.Contains(stdout, `"self"`) || strings.Contains(stdout, `"mini"`) || !strings.Contains(stdout, `"needs_restart":true`) {
 		t.Errorf("fleet status ws1 --json = %d %s", code, stdout)
 	}
 }

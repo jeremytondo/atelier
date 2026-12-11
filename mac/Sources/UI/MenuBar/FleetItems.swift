@@ -2,10 +2,11 @@ import AppKit
 import AtelierKit
 
 /// The menu's Fleet item: a summary such as "1 of 4 online", and a submenu
-/// with one item per peer the Atelier server on this Mac follows, or a line
-/// saying why there are none. A peer whose services need a restart, a repair
-/// or an update is marked. Each peer's own submenu has its details and a way
-/// to copy its host name; nothing else does anything.
+/// with one item per member of the fleet the Atelier server on this Mac
+/// follows, this Mac first and marked as this Mac, or a line saying why
+/// there are none. A member whose services need a restart, a repair or an
+/// update is marked, this Mac included. Each member's own submenu has its
+/// details and a way to copy its host name; nothing else does anything.
 @MainActor
 enum FleetItems {
   /// The Fleet item as `fleet` stands.
@@ -14,14 +15,16 @@ enum FleetItems {
     item.badge = NSMenuItemBadge(string: summary(fleet))
     let menu = NSMenu(title: "Fleet")
     let peers = fleet.sortedPeers
-    if peers.isEmpty {
+    for peer in peers { menu.addItem(row(peer)) }
+    // With no members, the line says why; with only this Mac, that it has
+    // no peers.
+    if peers.allSatisfy(\.isSelf), peers.isEmpty || fleet.phase == .live {
       let (title, subtitle) = emptyLine(fleet.phase)
       let line = NSMenuItem(title: title, action: nil, keyEquivalent: "")
       line.subtitle = subtitle
       line.isEnabled = false
       menu.addItem(line)
     }
-    for peer in peers { menu.addItem(row(peer)) }
     item.submenu = menu
     return item
   }
@@ -50,10 +53,10 @@ enum FleetItems {
     }
   }
 
-  /// The peer's name, its dot, and its state in a word; the details, with
-  /// why it can't be reached, are in its submenu.
+  /// The member's name, marked for this Mac, its dot, and its state in a
+  /// word; the details, with why it can't be reached, are in its submenu.
   private static func row(_ peer: FleetPeer) -> NSMenuItem {
-    let row = NSMenuItem(title: peer.host, action: nil, keyEquivalent: "")
+    let row = NSMenuItem(title: name(peer), action: nil, keyEquivalent: "")
     row.badge = NSMenuItemBadge(string: badge(peer))
     row.image = dot(peer.state, attention: !peer.needs.isEmpty)
     // macOS 27 hides menu items' images unless asked; the dot is the state.
@@ -74,6 +77,11 @@ enum FleetItems {
     return row
   }
 
+  /// The member's host name, with "(this Mac)" after this Mac's.
+  static func name(_ peer: FleetPeer) -> String {
+    peer.isSelf ? "\(peer.host) (this Mac)" : peer.host
+  }
+
   /// The peer's state in a word, and whether its services need attention.
   static func badge(_ peer: FleetPeer) -> String {
     peer.needs.isEmpty ? shortState(peer.state) : "\(shortState(peer.state)) · needs attention"
@@ -85,7 +93,8 @@ enum FleetItems {
   }
 
   /// State, platform, version, when last seen, and the last error, each a
-  /// line that only shows. How long ago is as of when the menu opens.
+  /// line that only shows. How long ago is as of when the menu opens. This
+  /// Mac is never seen, only changed, so it has no last seen line.
   private static func details(_ peer: FleetPeer) -> [NSMenuItem] {
     var lines = ["State: \(shortState(peer.state))"]
     let platform = [peer.os, peer.arch].compactMap { $0 }
@@ -98,7 +107,7 @@ enum FleetItems {
       lines.append("\(name) \(version)\(channel)")
     }
     lines.append(contentsOf: peer.needs)
-    if let seen = peer.lastSeen {
+    if let seen = peer.lastSeen, !peer.isSelf {
       let ago = seen.formatted(.relative(presentation: .named, unitsStyle: .abbreviated))
       lines.append("Last seen \(ago)")
     }
