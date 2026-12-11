@@ -136,6 +136,7 @@ import Testing
     #expect(await atelier.reply(to: Request(name: "config.path")) == noFile)
     #expect(await atelier.reply(to: Request(name: "config.path", json: true)) == noFile)
     #expect(await atelier.reply(to: Request(name: "config.init")) == noFile)
+    #expect(await atelier.reply(to: Request(name: "config.init", json: true)) == noFile)
   }
 
   @Test func arrangesByName() async {

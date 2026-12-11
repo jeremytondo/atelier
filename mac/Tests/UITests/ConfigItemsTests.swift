@@ -26,8 +26,8 @@ import Testing
     let copy = items[1]
     #expect(copy.isEnabled)
     #expect(copy.representedObject as? String == file.path)
-    #expect(copy.target === ConfigItems.Actions.shared)
-    #expect(copy.action == #selector(ConfigItems.Actions.copyPath))
+    #expect(copy.target === Clipboard.MenuTarget.shared)
+    #expect(copy.action == #selector(Clipboard.MenuTarget.copyRepresentedString))
   }
 
   @Test func problemsAreOnlyToRead() {
@@ -55,7 +55,7 @@ import Testing
     // A pasteboard of its own, so the test leaves the person's clipboard alone.
     let pasteboard = NSPasteboard.withUniqueName()
     defer { pasteboard.releaseGlobally() }
-    ConfigItems.copy(file.path, to: pasteboard)
+    Clipboard.copy(file.path, to: pasteboard)
     #expect(pasteboard.string(forType: .string) == file.path)
     #expect(!FileManager.default.fileExists(atPath: file.path))
     #expect(!FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path))

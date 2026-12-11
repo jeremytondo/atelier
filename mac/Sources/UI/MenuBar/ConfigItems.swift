@@ -27,27 +27,8 @@ enum ConfigItems {
   /// Shows the path with `~` for the home folder and copies it in full.
   /// Copying only copies: the file need not be there, and is not made.
   static func copyPath(_ file: URL) -> NSMenuItem {
-    let item = NSMenuItem(
-      title: "Copy Configuration Path", action: #selector(Actions.copyPath), keyEquivalent: "")
-    item.target = Actions.shared
-    item.representedObject = file.path
+    let item = Clipboard.item("Copy Configuration Path", copying: file.path)
     item.subtitle = (file.path as NSString).abbreviatingWithTildeInPath
     return item
-  }
-
-  /// Puts `path` on `pasteboard`, in place of what was there.
-  static func copy(_ path: String, to pasteboard: NSPasteboard = .general) {
-    pasteboard.clearContents()
-    pasteboard.setString(path, forType: .string)
-  }
-
-  /// The target of Copy Configuration Path, for as long as the app runs.
-  @MainActor final class Actions: NSObject {
-    static let shared = Actions()
-
-    @objc func copyPath(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String else { return }
-      ConfigItems.copy(path)
-    }
   }
 }

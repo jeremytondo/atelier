@@ -51,7 +51,7 @@ public final class Setup: NSObject, NSWindowDelegate {
             Task { await refresh() }
           case .copyConfigurationPath:
             // Only copies: the file need not be there, and is not made.
-            if let file = atelier.config.file { ConfigItems.copy(file.path) }
+            if let file = atelier.config.file { Clipboard.copy(file.path) }
           case .reloadConfiguration: Task { await atelier.attempt(.configReload) }
           }
         }))

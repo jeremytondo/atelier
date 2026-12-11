@@ -52,10 +52,10 @@ extension Atelier {
       }
       return json ? report.json : "The configuration is valid."
     case .configPath:
-      let file = try config.path()
+      guard let file = config.file else { throw ConfigStore.noFile }
       return json ? encoded(["path": file.path]) : file.path
     case .configInit:
-      let file = try config.path()
+      guard let file = config.file else { throw ConfigStore.noFile }
       let outcome = try await config.initialize()
       if json { return encoded(["outcome": "\(outcome)", "path": file.path]) }
       return outcome == .changed

@@ -103,7 +103,8 @@ import Testing
     #expect(unreachable.items.filter { $0.action != nil }.map(\.title) == ["Copy Host Name"])
     let copy = unreachable.items[4]
     #expect(copy.representedObject as? String == "ws2")
-    #expect(copy.target === FleetItems.Actions.shared)
+    #expect(copy.target === Clipboard.MenuTarget.shared)
+    #expect(copy.action == #selector(Clipboard.MenuTarget.copyRepresentedString))
   }
 
   /// A peer whose services need a restart, a repair or an update is marked,

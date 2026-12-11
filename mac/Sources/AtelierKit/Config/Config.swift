@@ -29,16 +29,10 @@ public struct Config: Sendable {
     return await store.check()
   }
 
-  /// The file Atelier reads, whether or not it is there; nil when this
-  /// Atelier has none.
+  /// The file Atelier reads, whether or not it is there, as `config path`
+  /// prints it; nil when this Atelier has none. Looking never creates or
+  /// changes anything.
   public var file: URL? { store.file }
-
-  /// `config path`: the file Atelier reads, whether or not it is there.
-  /// Looking never creates or changes anything.
-  public func path() throws(AtelierError) -> URL {
-    guard let file = store.file else { throw ConfigStore.noFile }
-    return file
-  }
 
   /// `config init`: writes a commented starting point, and the folders it
   /// goes in, when there is no file. A file already there is left as it is.

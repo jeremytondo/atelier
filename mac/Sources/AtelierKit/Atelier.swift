@@ -84,9 +84,15 @@ public struct Atelier: Sendable {
   static let configFileName = "config-next.toml"
 
   /// The file `ATELIER_CONFIG` names, or the one in `home`'s `.config/atelier`.
+  /// An empty `ATELIER_CONFIG` is no setting, and a leading `~` stands for
+  /// `home`, as launchd, which starts the app, does not expand it.
   static func configFile(environment: [String: String], home: URL) -> URL {
-    environment["ATELIER_CONFIG"].map { URL(filePath: $0) }
-      ?? home.appending(path: ".config/atelier/\(configFileName)")
+    guard let named = environment["ATELIER_CONFIG"], !named.isEmpty else {
+      return home.appending(path: ".config/atelier/\(configFileName)")
+    }
+    if named == "~" { return home }
+    if named.hasPrefix("~/") { return home.appending(path: String(named.dropFirst(2))) }
+    return URL(filePath: named)
   }
 
   /// Atelier on the real Mac, answering the `atelier-mac` command from now on.

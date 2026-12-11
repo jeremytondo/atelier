@@ -208,7 +208,6 @@ import Testing
   @Test func thePathIsTheFileWhetherOrNotItIsThereAndAskingMakesNothing() async throws {
     let atelier = await start()
     #expect(atelier.config.file == file)
-    #expect(try atelier.config.path() == file)
     #expect(!FileManager.default.fileExists(atPath: folder.path))
   }
 
@@ -222,6 +221,12 @@ import Testing
       try JSONDecoder().decode([String: String].self, from: Data(json.output.utf8))
         == ["path": file.path])
     #expect(!FileManager.default.fileExists(atPath: file.path))
+    let created = await atelier.reply(to: Request(name: "config.init", json: true))
+    #expect(created.ok)
+    #expect(
+      try JSONDecoder().decode([String: String].self, from: Data(created.output.utf8))
+        == ["outcome": "changed", "path": file.path])
+    try FileManager.default.removeItem(at: file)
     #expect(
       await atelier.reply(to: Request(name: "config.init"))
         == Reply(ok: true, output: "Wrote a starter configuration to \(file.path)."))
@@ -245,6 +250,14 @@ import Testing
     #expect(
       Atelier.configFile(environment: ["ATELIER_CONFIG": "/tmp/try.toml"], home: home).path
         == "/tmp/try.toml")
+    // Empty is no setting, not the folder Atelier happens to run in.
+    #expect(
+      Atelier.configFile(environment: ["ATELIER_CONFIG": ""], home: home).path
+        == "/Users/someone/.config/atelier/config-next.toml")
+    // launchd does not expand `~`, so Atelier does.
+    #expect(
+      Atelier.configFile(environment: ["ATELIER_CONFIG": "~/x.toml"], home: home).path
+        == "/Users/someone/x.toml")
   }
 
   @Test func checkReadsTheFileWithoutApplyingIt() async throws {
@@ -279,13 +292,10 @@ import Testing
     #expect(reloaded.text.contains("    ↓       windows arrange bottom\n"))
   }
 
-  @Test func withoutAFileThereIsNoPathAndNothingToInit() async {
+  @Test func withoutAFileThereIsNoneAndNothingToInit() async {
     let atelier = Atelier(FakeMac())
     await atelier.config.ready()
     #expect(atelier.config.file == nil)
-    #expect(throws: AtelierError.unsupported("This Atelier has no configuration file.")) {
-      try atelier.config.path()
-    }
     await #expect(throws: AtelierError.unsupported("This Atelier has no configuration file.")) {
       try await atelier.config.initialize()
     }
