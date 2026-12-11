@@ -120,6 +120,8 @@ actor LeaderSession {
   private struct Opening {
     let generation: Int
     let configuration: Configuration
+    /// The configuration's revision, to tell a later change from its own.
+    let revision: Int
     let display: String
     let keys: SharedKeys
     var listener: (any KeyListening)?
@@ -158,8 +160,13 @@ actor LeaderSession {
     }
   }
 
-  private func closeForReload() {
-    guard opening != nil else { return }
+  /// Closes a menu opened before the latest change to the configuration.
+  /// An announcement can be handled after a menu opened with the very
+  /// configuration it announces, such as the one read at startup; that
+  /// menu is current and stays open.
+  func closeForReload() async {
+    let revision = await store.revision
+    guard let opening, opening.revision < revision else { return }
     exit()
   }
 
@@ -191,14 +198,15 @@ actor LeaderSession {
     generation += 1
     let generation = generation
     guard let display = await workspace.keyboardDisplay() else { throw .unavailable }
-    let configuration = await store.current
+    let (configuration, revision) = await store.currentRevision()
     let keys = SharedKeys(Keys(root: configuration.menu, leaderChord: configuration.leader.chord))
     guard let (listener, acts) = try await listen(keys, generation: generation) else {
       return .unchanged
     }
     var opening = Opening(
-      generation: generation, configuration: configuration, display: display.id, keys: keys,
-      listener: listener, acts: acts, isShown: configuration.leader.delay == .zero)
+      generation: generation, configuration: configuration, revision: revision,
+      display: display.id, keys: keys, listener: listener, acts: acts,
+      isShown: configuration.leader.delay == .zero)
     if !opening.isShown {
       opening.delay = Task { [weak self] in
         try? await Task.sleep(for: configuration.leader.delay)
