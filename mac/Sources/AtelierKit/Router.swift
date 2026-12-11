@@ -51,6 +51,16 @@ extension Atelier {
               .joined(separator: "\n"))
       }
       return json ? report.json : "The configuration is valid."
+    case .configPath:
+      let file = try config.path()
+      return json ? encoded(["path": file.path]) : file.path
+    case .configInit:
+      let file = try config.path()
+      let outcome = try await config.initialize()
+      if json { return encoded(["outcome": "\(outcome)", "path": file.path]) }
+      return outcome == .changed
+        ? "Wrote a starter configuration to \(file.path)."
+        : "\(file.path) already exists; it was left unchanged."
     case .configReload:
       let result = try await config.reload()
       return json ? result.json : result.text
@@ -190,7 +200,7 @@ struct CommandRunner: Sendable {
     case .desktopsSelect(let number): return try await desktops.select(number: number)
     case .desktopsDelete: return try await desktops.delete()
     case .quickAppsToggle(let app): return try await quickApps.toggle(app)
-    case .configOpen: return try await config.open()
+    case .configInit: return try await config.initialize()
     case .configReload:
       // From a key there is no reply to read, so problems become a notice.
       let result = try await config.reload()
@@ -200,7 +210,8 @@ struct CommandRunner: Sendable {
         )
       }
       return result.outcome
-    case .windowsList, .spacesList, .quickAppsList, .configShow, .configCheck, .doctor:
+    case .windowsList, .spacesList, .quickAppsList, .configShow, .configCheck, .configPath,
+      .doctor:
       return .unchanged
     }
   }

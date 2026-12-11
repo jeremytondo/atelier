@@ -49,7 +49,9 @@ public final class Setup: NSObject, NSWindowDelegate {
           case .addLoginItem:
             atelier.login.register()
             Task { await refresh() }
-          case .openConfiguration: Task { await atelier.attempt(.configOpen) }
+          case .copyConfigurationPath:
+            // Only copies: the file need not be there, and is not made.
+            if let file = atelier.config.file { ConfigItems.copy(file.path) }
           case .reloadConfiguration: Task { await atelier.attempt(.configReload) }
           }
         }))

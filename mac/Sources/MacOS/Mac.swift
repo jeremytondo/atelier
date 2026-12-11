@@ -140,9 +140,6 @@ package protocol Mac: Sendable {
   /// Every press of a registered shortcut, once per press however long it is held.
   func hotKeyPresses() -> AsyncStream<Chord>
 
-  /// Opens a file in the app the user has for it. False when macOS could not.
-  func open(_ file: URL) -> Bool
-
   /// Starts listening to the keyboard and mouse, consuming what `decide`
   /// says to, until the listener is stopped. `decide` runs at once for each
   /// event, off the main thread, and must be quick. Nil when macOS refuses.

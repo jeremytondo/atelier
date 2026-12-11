@@ -42,7 +42,10 @@ import Testing
     (["config", "show"], Request(name: "config.show")),
     (["config", "show", "--json"], Request(name: "config.show", json: true)),
     (["config", "check"], Request(name: "config.check")),
-    (["config", "open"], Request(name: "config.open")),
+    (["config", "path"], Request(name: "config.path")),
+    (["config", "path", "--json"], Request(name: "config.path", json: true)),
+    (["config", "init"], Request(name: "config.init")),
+    (["config", "init", "--json"], Request(name: "config.init", json: true)),
     (["config", "reload"], Request(name: "config.reload")),
     (["quick-apps", "list"], Request(name: "quick-apps.list")),
     (["quick-apps", "list", "--json"], Request(name: "quick-apps.list", json: true)),
@@ -70,7 +73,8 @@ import Testing
     ["spaces", "select", "1.5"], ["spaces", "move", "by"], ["spaces", "move", "by", "1", "2"],
     ["spaces", "move", "to"], ["spaces", "move", "to", "x"],
     ["windows", "arrange"], ["windows", "arrange", "fill", "center"], ["config", "show", "now"],
-    ["config", "reset"], ["quick-apps", "toggle"], ["quick-apps", "show", "1Password"],
+    ["config", "reset"], ["config", "open"], ["config", "path", "now"], ["config", "init", "x"],
+    ["quick-apps", "toggle"], ["quick-apps", "show", "1Password"],
     ["quit", "now"], ["quit", "--json"], ["doctor", "everything"], ["restart", "--json"],
   ])
   func refusesWhatItDoesNotKnow(words: [String]) {

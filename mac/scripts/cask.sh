@@ -81,7 +81,8 @@ cask "$token" do
     Atelier runs the Atelier server from inside the app, now and at every login.
     Upgrading from a build that used Tailscale Serve? Run \`atelier setup\` once.
     Your configuration and the window lists are kept through upgrades, channel
-    changes, and uninstalling; \`atelier-mac config open\` opens the configuration.
+    changes, and uninstalling; \`atelier-mac config path\` prints where it is, and
+    \`atelier-mac config init\` writes a commented starting point.
     Run \`atelier-mac doctor\` after an upgrade. If Homebrew could not quit Atelier,
     it says the old build is still running, and \`atelier-mac restart\` puts that right.
   EOS

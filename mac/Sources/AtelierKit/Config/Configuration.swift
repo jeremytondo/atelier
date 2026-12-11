@@ -8,6 +8,11 @@ public struct Problem: Hashable, Sendable, Error {
   public let location: String
   public let message: String
 
+  public init(location: String, message: String) {
+    self.location = location
+    self.message = message
+  }
+
   public var text: String { "\(location): \(message)" }
 }
 

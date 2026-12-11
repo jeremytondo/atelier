@@ -47,9 +47,9 @@ Run `atelier-mac config show` for the active bindings.
 
 Atelier starts with built-in bindings and no Quick Apps; `~/.config/atelier/config-next.toml` overrides them (override path with `ATELIER_CONFIG=/path/to/config.toml`).
 
-- **Commands:** `atelier-mac config show` (effective config + validation issues), `atelier-mac config open` (creates a commented starter if missing), `atelier-mac config reload` (or menu bar / `⌃⌥⌘R`; edits do not apply on save).
+- **Commands:** `atelier-mac config show` (effective config + validation issues), `atelier-mac config path` (prints the full path, for `$EDITOR "$(atelier-mac config path)"`), `atelier-mac config init` (writes a commented starter if missing; never overwrites), `atelier-mac config reload` (or menu bar / `⌃⌥⌘R`; edits do not apply on save).
 - **Syntax:** keys join modifiers with `+`, values are CLI commands, and `unbind` removes a binding. Invalid individual settings are skipped and reported; unparseable files keep the previous config active.
-- **Sections:** top-level `theme` (`"light"`, `"dark"`, `"system"`), `[leader]`, `[window-list]`, `[space-list]`, `[keymap.global]`, `[keymap.leader]`, and `[[quick-apps]]`. Run `atelier-mac config open` or `atelier-mac --help` for the full option list.
+- **Sections:** top-level `theme` (`"light"`, `"dark"`, `"system"`), `[leader]`, `[window-list]`, `[space-list]`, `[keymap.global]`, `[keymap.leader]`, and `[[quick-apps]]`. Run `atelier-mac config init` for a commented starter listing every option, or see `atelier-mac --help`.
 
 ```toml
 theme = "dark"

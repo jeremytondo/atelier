@@ -83,15 +83,20 @@ public struct Atelier: Sendable {
   /// an explicit migration.
   static let configFileName = "config-next.toml"
 
+  /// The file `ATELIER_CONFIG` names, or the one in `home`'s `.config/atelier`.
+  static func configFile(environment: [String: String], home: URL) -> URL {
+    environment["ATELIER_CONFIG"].map { URL(filePath: $0) }
+      ?? home.appending(path: ".config/atelier/\(configFileName)")
+  }
+
   /// Atelier on the real Mac, answering the `atelier-mac` command from now on.
   /// Throws `Server.StartError.alreadyRunning` when another Atelier has the job.
   /// `ATELIER_CONFIG` in the environment names another file, for trying a
   /// configuration without touching one's own.
   public static func live() throws -> Atelier {
-    let configFile =
-      ProcessInfo.processInfo.environment["ATELIER_CONFIG"].map { URL(filePath: $0) }
-      ?? FileManager.default.homeDirectoryForCurrentUser.appending(
-        path: ".config/atelier/\(configFileName)")
+    let configFile = Self.configFile(
+      environment: ProcessInfo.processInfo.environment,
+      home: FileManager.default.homeDirectoryForCurrentUser)
     let mac = try LiveMac()
     let link = ServerLink()
     let atelier = Atelier(
