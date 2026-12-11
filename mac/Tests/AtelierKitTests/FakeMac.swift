@@ -29,6 +29,8 @@ final class FakeMac: Mac, Sendable {
     /// The build of the app on disk where this app runs from; nil while it
     /// cannot be read.
     var buildOnDisk: BundleBuild?
+    /// How many times the build on disk has been read, as each look does.
+    var buildOnDiskReads = 0
     /// Why the app on disk is not one to run; nil when it is.
     var signingProblemOnDisk: String?
     /// Why its signature could not be checked; nil when it could. A refusal
@@ -229,7 +231,14 @@ final class FakeMac: Mac, Sendable {
     state.withLock { $0.requests.append("terminate") }
   }
 
-  var buildOnDisk: BundleBuild? { state.withLock(\.buildOnDisk) }
+  var buildOnDisk: BundleBuild? {
+    state.withLock { state in
+      state.buildOnDiskReads += 1
+      return state.buildOnDisk
+    }
+  }
+
+  var buildOnDiskReads: Int { state.withLock(\.buildOnDiskReads) }
 
   func signingProblemOnDisk() async -> SigningProblem? {
     await state.withLock(\.signingGate)?.pass()
@@ -649,6 +658,23 @@ extension Request {
         continuation.resume(with: Result { try send(to: path) })
       }
     }
+  }
+}
+
+/// Runs what is given it on a thread of its own, never on one of Swift's
+/// shared threads: a test that blocks it, as one holding a lock open does,
+/// takes none of those, of which a Mac with three cores has only three, and
+/// other tests may hold them all.
+final class OwnThread: TaskExecutor {
+  private let queue: DispatchQueue
+
+  init(_ label: String) {
+    queue = DispatchQueue(label: label)
+  }
+
+  func enqueue(_ job: consuming ExecutorJob) {
+    let job = UnownedJob(job)
+    queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
   }
 }
 

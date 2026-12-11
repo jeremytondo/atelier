@@ -232,7 +232,9 @@ import Testing
     let (mac, world, updates, _) = setUp(interval: .seconds(3600))
     updates.start()
     defer { updates.stop() }
-    try await Task.sleep(for: .milliseconds(20))
+    // The watcher's first look, taken before the update came, however long
+    // a busy Mac keeps it from starting: never one in among those below.
+    #expect(await eventually { mac.buildOnDiskReads > 0 })
     mac.change { $0.buildOnDisk = installed }
     world.change {
       $0.commandRunning = true

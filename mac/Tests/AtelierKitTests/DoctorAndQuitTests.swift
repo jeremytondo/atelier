@@ -196,26 +196,37 @@ import Testing
     }
     let atelier = Atelier(
       mac: mac, patience: .short, core: "v0.4.1", team: "ABCDE12345", serverOps: ServerOps { [] })
+    // The restart is held open, its thread blocked, until the quit has
+    // closed Atelier; a quit that stopped updates first would wait on it,
+    // and close nothing until it let go. The look, the quit and the watch
+    // for it each run on a thread of their own: none waits for one of
+    // Swift's shared threads, which other tests may hold every one of.
+    let (looking, quitter, watching) = (OwnThread("look"), OwnThread("quit"), OwnThread("watch"))
     let closedFirst = Mutex<Bool?>(nil)
+    let quitting = Mutex<Task<Void, Never>?>(nil)
     mac.change {
       $0.whileRestartStarts = {
-        Task { await atelier.prepareToQuit() }
+        quitting.withLock {
+          $0 = Task(executorPreference: quitter) { await atelier.prepareToQuit() }
+        }
         let seen = DispatchSemaphore(value: 0)
-        let watcher = Task {
-          while !(await atelier.runner.workspace.isClosed) {
+        let watcher = Task(executorPreference: watching) {
+          while !Task.isCancelled, !(await atelier.runner.workspace.isClosed) {
             try? await Task.sleep(for: .milliseconds(1))
           }
           seen.signal()
         }
-        closedFirst.withLock { $0 = seen.wait(timeout: .now() + 1) == .success }
+        // Long, as only a quit that never closes Atelier first waits it out.
+        closedFirst.withLock { $0 = seen.wait(timeout: .now() + 10) == .success }
         watcher.cancel()
       }
     }
-    await atelier.updates.check()
+    await withTaskExecutorPreference(looking) { await atelier.updates.check() }
     #expect(closedFirst.withLock { $0 } == true)
     let reply = await atelier.reply(to: Request(name: "quit"))
     #expect(reply.quitting == true)
     #expect(!reply.ok)
+    await quitting.withLock { $0 }?.value
   }
 
   @Test func aQuitAskerRefusedAsBusyIsGivenAMomentToHearThatAtelierIsQuitting() async throws {
