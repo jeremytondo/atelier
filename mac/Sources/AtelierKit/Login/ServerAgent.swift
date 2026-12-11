@@ -16,19 +16,52 @@ public final class ServerAgent: Sendable {
   private struct State {
     /// Why the last request to macOS came to nothing, if it did.
     var failure: String?
-    /// Whether this run reloaded the agent for a server of another build.
+    /// Whether this run reloaded the agent for a server of another build,
+    /// or is waiting to.
     var reloadedForBuild = false
+    /// The version of the server the app is connected to, while it is.
+    var running: String?
+    /// The wait for the server's ops before a reload, while there is one.
+    var wait: OpWait?
+    /// The ops it waits for; nil while they cannot be known.
+    var waitingFor: [String]?
+    var overdue = false
+    /// Changes with each connection's end, which ends a wait begun before it.
+    var generation = 0
+    /// Atelier is quitting: no reload from now on.
+    var stopped = false
+    var follower: Task<Void, Never>?
+  }
+
+  /// How a reload waits for the server's ops.
+  package struct Waiting: Sendable {
+    /// Between askings.
+    package var interval = Duration.seconds(10)
+    package var now: @Sendable () -> Date = Date.init
+    /// Cancellable: a quit or the connection's end does not wait it out.
+    package var sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+
+    package init() {}
   }
 
   private let mac: any Mac
   /// The server's version this build carries; see `Build.core`.
   private let core: String
+  private let ops: ServerOps
+  private let notices: Notices?
+  private let waiting: Waiting
   private let state = Mutex(State())
   private let log = Logger(subsystem: "com.elevenideas.Atelier", category: "server-agent")
 
-  init(mac: any Mac, core: String = Build.core) {
+  init(
+    mac: any Mac, core: String = Build.core, ops: ServerOps = ServerOps { [] },
+    notices: Notices? = nil, waiting: Waiting = Waiting()
+  ) {
     self.mac = mac
     self.core = core
+    self.ops = ops
+    self.notices = notices
+    self.waiting = waiting
   }
 
   /// For the one running Atelier, as it starts: has launchd load the agent,
@@ -51,22 +84,181 @@ public final class ServerAgent: Sendable {
     }
   }
 
+  /// The app is connected to a server of `version`: `connected`, in a task
+  /// of the agent's own, which the connection's end and `stop` cancel while
+  /// it waits, so the connection does not wait on it. From the
+  /// connection's `onConnect`, which the link cancels before it reports the
+  /// connection's end: so a late call cannot bring back what that end cleared.
+  package func follow(version: String) {
+    guard let generation = attach(version) else { return }
+    let follower = Task { [self] in _ = await connected(version: version, generation: generation) }
+    let previous = state.withLock { state -> Task<Void, Never>? in
+      // Ended meanwhile: this one is not to run at all.
+      guard !state.stopped, state.generation == generation else { return follower }
+      defer { state.follower = follower }
+      return state.follower
+    }
+    previous?.cancel()
+  }
+
   /// The app is connected to a server of `version`. When that is not the
-  /// build this app carries, as after mise replaced the app with both
+  /// build this app carries, as after an update replaced the app with both
   /// running, it reloads the agent, once a run, so the server runs from the
-  /// app as it is now. True when it did.
+  /// app as it is now: once the server is known to run no op, which a
+  /// reload would cut short. An answer it cannot get is no answer, and it
+  /// asks again. Past `OpWait.limit` it leaves a notice and waits on. The
+  /// connection's end, a quit, or cancellation ends the wait with no reload,
+  /// and the next connection decides afresh. Once it has claimed the reload,
+  /// nothing cancels it. True when it reloaded.
   package func connected(version: String) async -> Bool {
+    guard let generation = attach(version) else { return false }
+    return await connected(version: version, generation: generation)
+  }
+
+  /// Notes the connection's server, unless Atelier is quitting or the
+  /// connection has ended already; its generation.
+  private func attach(_ version: String) -> Int? {
+    state.withLock { state in
+      guard !state.stopped, !Task.isCancelled else { return nil }
+      state.running = version
+      return state.generation
+    }
+  }
+
+  private enum Step {
+    case abandon, done, reload
+    case wait(notify: Bool)
+  }
+
+  private func connected(version: String, generation: Int) async -> Bool {
     guard mac.isInstalled, !core.isEmpty, version != core,
       mac.serverAgentStatus == .enabled, !mac.hasInstalledServerAgent
     else { return false }
-    let first = state.withLock { state in
-      defer { state.reloadedForBuild = true }
-      return !state.reloadedForBuild
+    /// Still this wait's to decide: the connection it began on, no quit,
+    /// not cancelled. Asked under the lock, with every change it guards.
+    func live(_ state: State) -> Bool {
+      !Task.isCancelled && !state.stopped && state.generation == generation
     }
-    guard first else { return false }
-    log.notice("Reloading the Atelier server, which is \(version, privacy: .public)")
-    await reload()
-    return true
+    let started = state.withLock { state in
+      guard live(state), !state.reloadedForBuild else { return false }
+      state.reloadedForBuild = true
+      state.wait = OpWait(since: waiting.now())
+      return true
+    }
+    guard started else { return false }
+    while true {
+      let running = await ops.running()
+      let step = state.withLock { state -> Step in
+        guard live(state) else { return .abandon }
+        // Reloaded by someone else meanwhile, as by atelier service restart.
+        if state.running == core {
+          clearWait(&state)
+          return .done
+        }
+        if running?.isEmpty == true {
+          // Claimed: from here nothing cancels it, nor waits on it.
+          clearWait(&state)
+          state.follower = nil
+          return .reload
+        }
+        state.waitingFor = running
+        let (overdue, notify) = state.wait?.step(at: waiting.now()) ?? (false, false)
+        state.overdue = overdue
+        return .wait(notify: notify)
+      }
+      switch step {
+      case .abandon:
+        abandon(generation)
+        return false
+      case .done:
+        return false
+      case .reload:
+        log.notice("Reloading the Atelier server, which is \(version, privacy: .public)")
+        // Apart from this task: cancelling it must not cut the reload's own
+        // pauses between tries short and leave the agent unregistered.
+        await Task.detached { [self] in await reload() }.value
+        return true
+      case .wait(let notify):
+        if notify {
+          let what =
+            running.map { "once its ops are done: \($0.joined(separator: ", "))" }
+            ?? "once it can tell that no op is running"
+          notices?.post(
+            "The Atelier server is \(version), and this Atelier carries \(core). It is reloaded \(what)."
+          )
+        }
+        await waiting.sleep(waiting.interval)
+      }
+    }
+  }
+
+  private func clearWait(_ state: inout State) {
+    state.wait = nil
+    state.waitingFor = nil
+    state.overdue = false
+  }
+
+  /// A wait that ended with no reload, however it ended: the next
+  /// connection decides afresh, unless another connection's wait has taken
+  /// over since.
+  private func abandon(_ generation: Int) {
+    state.withLock { state in
+      guard state.generation == generation, state.wait != nil else { return }
+      state.reloadedForBuild = false
+      clearWait(&state)
+    }
+  }
+
+  /// The connection to the server ended: a wait for its ops ends with it,
+  /// and the next connection decides afresh.
+  package func disconnected() {
+    let follower = state.withLock { state in
+      state.running = nil
+      state.generation += 1
+      return abandonWait(&state)
+    }
+    follower?.cancel()
+  }
+
+  /// Atelier is quitting: no reload from now on.
+  package func stop() {
+    let follower = state.withLock { state in
+      state.stopped = true
+      return abandonWait(&state)
+    }
+    follower?.cancel()
+  }
+
+  /// Ends a wait for the server's ops, if one is under way, and gives the
+  /// task to cancel. A reload already claimed has no wait and no follower,
+  /// so it is let finish: the server stopping is what ends the connection
+  /// then, and an agent left unregistered would leave no server at all.
+  private func abandonWait(_ state: inout State) -> Task<Void, Never>? {
+    guard state.wait != nil else { return nil }
+    state.reloadedForBuild = false
+    clearWait(&state)
+    return state.follower.take()
+  }
+
+  /// The running server's version against the one this build carries, as
+  /// the menu shows it.
+  public var versionText: String {
+    let running = state.withLock(\.running)
+    guard !core.isEmpty else {
+      return running.map { "Server \($0) running, none included" } ?? "No server included"
+    }
+    guard let running else { return "Server \(core) included, not connected" }
+    return running == core ? "Server \(core)" : "Server \(running) running, \(core) included"
+  }
+
+  /// While a reload for this build waits, what it waits for, for the menu
+  /// and doctor.
+  public var pendingReload: PendingReload? {
+    state.withLock { state in
+      state.wait.map { _ in
+        PendingReload(ops: state.waitingFor, isOverdue: state.overdue, core: core)
+      }
+    }
   }
 
   private func reload() async {
@@ -87,6 +279,33 @@ public final class ServerAgent: Sendable {
     // A failure is old news once launchd has the agent after all.
     if loaded || status == .requiresApproval { state.withLock { $0.failure = nil } }
     return ServerAgentStatus(status, loaded: loaded, failure: state.withLock(\.failure))
+  }
+}
+
+/// A reload of the server as the build this app carries, waiting for the
+/// server's ops, which it never cuts short.
+public struct PendingReload: Equatable, Sendable {
+  /// The ops it waits for, as "op_id (kind)"; nil while they cannot be known.
+  public let ops: [String]?
+  /// True once it has waited past `OpWait.limit`; it waits on all the same.
+  public let isOverdue: Bool
+  /// The server's version it reloads as, the one this app carries.
+  public let core: String
+
+  package init(ops: [String]?, isOverdue: Bool, core: String) {
+    self.ops = ops
+    self.isOverdue = isOverdue
+    self.core = core
+  }
+
+  /// What it waits for, as a person reads it.
+  public var summary: String {
+    let what =
+      ops.map { "once its ops are done: \($0.joined(separator: ", "))" }
+      ?? "once it can tell that no op is running"
+    guard isOverdue else { return "The Atelier server is reloaded as \(core) \(what)." }
+    return
+      "The Atelier server has waited over \(Int(OpWait.limit / 60)) minutes to be reloaded as \(core), and is reloaded \(what). It waits on rather than cut one short."
   }
 }
 

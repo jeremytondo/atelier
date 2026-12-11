@@ -320,19 +320,84 @@ func (s *setup) findGH(ctx context.Context) error {
 	return nil
 }
 
+// logIn logs gh in to GitHub with github.Scopes. A login that's missing some
+// of them, such as one from before setup asked for workflow, is made again,
+// keeping the scopes it has. A login whose scopes can't be read is kept, and
+// so is the old login when a new one doesn't finish: setup goes on with it.
 func (s *setup) logIn(ctx context.Context) error {
-	if s.gh.LoggedIn(ctx) {
+	if !s.gh.LoggedIn(ctx) {
+		if s.opts.TokenStdin {
+			return s.logInWithToken(ctx)
+		}
+		return s.deviceLogIn(ctx, github.Scopes)
+	}
+	granted, err := s.scopes(ctx)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, errNoScopes):
+		s.ui.Say("Couldn't read the token's scopes; kept the login.")
+		return nil
+	case err != nil:
+		s.ui.Say("Couldn't check the token's scopes; kept the login: " + err.Error())
+		return nil
+	}
+	missing := github.Missing(granted)
+	if len(missing) == 0 {
 		s.ui.Already("gh is logged in to " + gh.Host)
 		return nil
 	}
-	if s.opts.TokenStdin {
-		if s.opts.Token == "" {
-			return errors.New("no token on standard input")
-		}
-		return s.gh.LogIn(ctx, s.opts.Token)
+	lacks := "gh's login lacks " + strings.Join(missing, ", ")
+	switch {
+	case s.opts.TokenStdin && s.opts.Token == "":
+		s.ui.Say(lacks + ", and there's no token on standard input, so the login is kept. Add them with " + refresh(missing) + ".")
+		return nil
+	case s.opts.TokenStdin:
+		s.ui.Say(lacks + ", so log in with the token.")
+		return s.logInWithToken(ctx)
+	case !s.opts.Interactive:
+		s.ui.Say(lacks + ". Run setup at a terminal to log in again, or add them with " + refresh(missing) + ".")
+		return nil
 	}
+	s.ui.Say(lacks + ", so log in again.")
+	if err := s.deviceLogIn(ctx, github.Keeping(granted)); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		s.ui.Say("The new login didn't finish, so the old one is kept: " + err.Error() + ". Add the missing scopes with " + refresh(missing) + ".")
+	}
+	return nil
+}
+
+// logInWithToken logs in with the token --token-stdin read. The token is
+// another machine's, with its scopes, so setup only says what it lacks.
+func (s *setup) logInWithToken(ctx context.Context) error {
+	if s.opts.Token == "" {
+		return errors.New("no token on standard input")
+	}
+	if err := s.gh.LogIn(ctx, s.opts.Token); err != nil {
+		return err
+	}
+	granted, err := s.scopes(ctx)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, errNoScopes):
+		s.ui.Say("Couldn't read the token's scopes.")
+	case err != nil:
+		s.ui.Say("Couldn't check the token's scopes: " + err.Error())
+	default:
+		if missing := github.Missing(granted); len(missing) > 0 {
+			s.ui.Say("The token lacks " + strings.Join(missing, ", ") + ". Run " + refresh(missing) + " where it came from, then hand it over again.")
+		}
+	}
+	return nil
+}
+
+// deviceLogIn logs in with a device code, for a token with scopes.
+func (s *setup) deviceLogIn(ctx context.Context, scopes []string) error {
 	for {
-		code, err := s.opts.GitHub.Request(ctx)
+		code, err := s.opts.GitHub.Request(ctx, scopes)
 		if err != nil {
 			return err
 		}
@@ -352,6 +417,29 @@ func (s *setup) logIn(ctx context.Context) error {
 			return err
 		}
 	}
+}
+
+// errNoScopes is a token GitHub lists no scopes for: a fine-grained one, whose
+// permissions aren't scopes, sends no X-OAuth-Scopes header, or an empty one.
+// Setup can't tell what it lacks, so it never logs in again for one, which
+// would happen at every run.
+var errNoScopes = errors.New("GitHub lists no scopes for the token")
+
+// scopes returns the scopes of gh's login.
+func (s *setup) scopes(ctx context.Context) ([]string, error) {
+	granted, ok, err := s.gh.Scopes(ctx)
+	switch {
+	case err != nil:
+		return nil, err
+	case !ok || len(granted) == 0:
+		return nil, errNoScopes
+	}
+	return granted, nil
+}
+
+// refresh is the command that adds the missing scopes to gh's login by hand.
+func refresh(missing []string) string {
+	return "`gh auth refresh -h " + gh.Host + " -s " + strings.Join(missing, ",") + "`"
 }
 
 // addSSHKeys lets the owner in over SSH with their GitHub account's keys,

@@ -161,7 +161,8 @@ final class MacProvider: Sendable {
     switch error {
     case .accessibilityRequired: RPCError(.refused, error.message)
     case .unsupported: RPCError(.notSupported, error.message)
-    case .unavailable, .busy, .targetChanged, .failed: RPCError(.unavailable, error.message)
+    case .unavailable, .busy, .quitting, .targetChanged, .failed:
+      RPCError(.unavailable, error.message)
     case .uncertain, .desktopCreated: RPCError(.internal, error.message)
     }
   }

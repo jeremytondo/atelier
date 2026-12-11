@@ -1,9 +1,10 @@
 import AppKit
 import AtelierKit
 
-/// Atelier's menu-bar item and its menu: what is wrong, if anything, with the
-/// means to put it right, reloading or opening the configuration, the fleet's
-/// peers as the Atelier server follows them, and the way to the setup window.
+/// Atelier's menu-bar item and its menu: an update waiting to be finished,
+/// what is wrong, if anything, with the means to put it right, reloading or
+/// opening the configuration, the fleet's peers as the Atelier server follows
+/// them, the way to the setup window, and the builds of the app and server.
 /// The icon says when there is something to read.
 @MainActor
 public final class MenuBar: NSObject, NSMenuDelegate {
@@ -61,12 +62,25 @@ public final class MenuBar: NSObject, NSMenuDelegate {
         ? "Atelier needs Accessibility permission"
         : troubled ? "Atelier has configuration problems" : "Atelier")
     var items: [NSMenuItem] = missing ? accessibilityItems + [.separator()] : []
+    // The app's own restart first: the new app reloads the server.
+    if let update = atelier.updates.status {
+      items += UpdateItems.items(update, target: self, restart: #selector(restartNow))
+      items.append(.separator())
+    } else if let reload = atelier.serverAgent.pendingReload {
+      items += UpdateItems.items(reload)
+      items.append(.separator())
+    }
     items += configItems
     items.append(.separator())
     FleetItems.refresh(fleetItem, atelier.fleet.current)
     items.append(fleetItem)
     items += [
       .separator(), setupItem, .separator(),
+    ]
+    items += UpdateItems.versions(
+      app: "Atelier \(Atelier.build)", server: atelier.serverAgent.versionText)
+    items += [
+      .separator(),
       NSMenuItem(
         title: "Quit Atelier", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
     ]
@@ -117,6 +131,11 @@ public final class MenuBar: NSObject, NSMenuDelegate {
   @objc private func run(_ sender: NSMenuItem) {
     guard let command = sender.representedObject as? Command else { return }
     Task { await atelier.attempt(command) }
+  }
+
+  @objc private func restartNow() {
+    let updates = atelier.updates
+    Task.detached { await updates.restartNow() }
   }
 
   @objc private func openSetup() {

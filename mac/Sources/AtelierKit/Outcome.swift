@@ -13,6 +13,9 @@ public enum AtelierError: Error, Equatable, Sendable {
   /// Another command was still running. This one was dropped, not queued,
   /// since by the time it ran the current Desktop might be another one.
   case busy
+  /// Atelier is quitting already, so it was not asked again: as a quit
+  /// refused for this reason says, apart from busy.
+  case quitting
   /// This Mac's displays or this macOS cannot do it.
   case unsupported(String)
   /// What the command was aimed at changed before it could act. Nothing was done.
@@ -32,6 +35,7 @@ public enum AtelierError: Error, Equatable, Sendable {
       "Atelier needs the Accessibility permission. Open Atelier in the menu bar to grant it."
     case .unavailable: "macOS did not describe its windows and Spaces. Try again."
     case .busy: "Atelier is busy with another command."
+    case .quitting: "Atelier is already quitting."
     case .unsupported(let reason), .targetChanged(let reason), .failed(let reason),
       .uncertain(let reason), .desktopCreated(_, let reason):
       reason

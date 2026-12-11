@@ -27,6 +27,26 @@ package protocol Mac: Sendable {
   /// Ends this app the way its Quit does.
   func terminate()
 
+  /// The build of the app at `appPath` as its Info.plist on disk says now,
+  /// which an update replaces under the running app. Nil while it cannot be
+  /// read.
+  var buildOnDisk: BundleBuild? { get }
+
+  /// Nil when the app at `appPath`, and the `atelier-mac` in it, are intact
+  /// and signed with Developer ID by `Build.team`, the team compiled into this
+  /// app; otherwise why not, and whether that is a refusal or a check that
+  /// could not be made. It reads the whole app, off the cooperative pool.
+  func signingProblemOnDisk() async -> SigningProblem?
+
+  /// Starts the `atelier-mac restart` that the app at `appPath` carries, apart
+  /// from this app, so that it outlives it: it asks this app to quit, once
+  /// any command is done, and opens the app on disk. It runs only once the
+  /// process started is found to be the `atelier-mac` of Atelier's team, as
+  /// the check on disk requires. `ended` is told its exit status, should it
+  /// end while this app still runs. Nil when it started, and otherwise why
+  /// not.
+  func restartAsAppOnDisk(ended: @escaping @Sendable (Int32) -> Void) -> String?
+
   var loginItemStatus: LoginItemStatus { get }
 
   /// Asks macOS to open this app at login. Nil when macOS took the request,

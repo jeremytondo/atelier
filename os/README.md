@@ -158,6 +158,8 @@ gh auth token | ssh <vm> atelier-setup --token-stdin
 
 `--dotfiles OWNER/REPO` adopts another repository instead, for testing.
 
+The VM's login then has the workstation's scopes, admin ones included: setup limits only its own device login. [GitHub scopes](../docs/operations.md#github-scopes) lists the ones setup asks for, and why it leaves out admin ones.
+
 Setup never accepts a token as an argument or an environment variable, and never prints one. The token is stored only in gh's login file, `~/.config/gh/hosts.yml`.
 
 If setup fails or is interrupted, it names the step that failed and leaves you in a plain shell. It starts again at the next interactive login, and skips the steps that already finished. You can also run `atelier-setup`, or `atelier setup`, by hand at any time: on a machine that's set up, it puts back anything that drifted. SSH commands, scp, sftp and remote editors never start it.

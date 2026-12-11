@@ -4,6 +4,11 @@ import Testing
 @testable import MacOS
 
 @Suite struct FullScreenTransitionTests {
+  /// For runs that should end before the deadline: `confirm` returns as soon
+  /// as it is done, and a stalled test process must not reach the deadline
+  /// first. Runs that should time out pass their own short limit.
+  private let unhurried: Duration = .seconds(60)
+
   private let transition = FullScreenTransition(space: 2, display: "Main", origin: 1)
 
   private func display(current: UInt64 = 2) -> DisplaySpaces {
@@ -17,7 +22,7 @@ import Testing
     let result = await transition.confirm(
       displays: { [display()] }, isFocused: { true },
       restoreOrigin: { repairs.withLock { $0 += 1 } },
-      settling: .zero)
+      timeout: unhurried, settling: .zero)
     #expect(repairs.withLock { $0 } == 1)
     #expect(result == .sent)
   }
@@ -49,7 +54,7 @@ import Testing
         Issue.record("A missing destination must not be queried")
         return false
       },
-      restoreOrigin: { repairs.withLock { $0 += 1 } })
+      restoreOrigin: { repairs.withLock { $0 += 1 } }, timeout: unhurried)
     #expect(repairs.withLock { $0 } == 1)
     guard case .uncertain = result else {
       Issue.record("A missing destination must fail")
@@ -104,7 +109,7 @@ import Testing
       },
       isFocused: { focused },
       restoreOrigin: { Issue.record("Must not change focus on another display's visible Space") },
-      timeout: focused ? .seconds(3) : .zero,
+      timeout: focused ? unhurried : .zero,
       settling: .zero)
     switch result {
     case .sent: #expect(focused)
@@ -117,7 +122,7 @@ import Testing
     let result = await FullScreenTransition(space: 2, display: "Main", origin: nil).confirm(
       displays: { [display()] }, isFocused: { true },
       restoreOrigin: { Issue.record("No origin process was saved") },
-      settling: .zero)
+      timeout: unhurried, settling: .zero)
     #expect(result == .sent)
   }
 }
