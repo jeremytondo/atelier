@@ -24,14 +24,20 @@ public struct UpdateStatus: Equatable, Sendable {
     case failed(String)
     /// The app on disk is not one to run, for this reason: not intact, or
     /// not signed with Developer ID by Atelier's team. Nothing is run until
-    /// that changes.
+    /// that changes, which each look checks for.
     case refused(String)
+    /// The app on disk's signature could not be checked, for this reason,
+    /// which says nothing of the app itself, as when the system's trust
+    /// service did not answer. Nothing is run until it is checked, which
+    /// each look tries again, as does Restart Now.
+    case unchecked(String)
   }
 
   let build: BundleBuild
   public let phase: Phase
   /// True once this part of the switch has gone on past `OpWait.limit`, or
-  /// the restart was tried as often as it is tried by itself.
+  /// the restart was tried as often as it is tried by itself, or the
+  /// signature has gone unchecked for `OpWait.limit`.
   public let isOverdue: Bool
 
   package init(installed build: BundleBuild, phase: Phase, isOverdue: Bool = false) {
@@ -53,7 +59,7 @@ public struct UpdateStatus: Equatable, Sendable {
   /// Whether choosing Restart Now does anything.
   public var canRestartNow: Bool {
     switch phase {
-    case .starting, .waitingForCommand, .waitingForOps, .failed: true
+    case .starting, .waitingForCommand, .waitingForOps, .failed, .unchecked: true
     // A restart that never came is offered again, as its summary says.
     case .restarting: isOverdue
     case .refused: false
@@ -82,6 +88,10 @@ public struct UpdateStatus: Equatable, Sendable {
     case .failed(let why): "Atelier could not restart as \(installed): \(why). It tries again."
     case .refused(let why):
       "Atelier \(installed) is installed, and Atelier does not restart as it: \(why)."
+    case .unchecked(let why) where isOverdue:
+      "Atelier \(installed) is installed, and has not restarted as it for too long: \(why). It checks again; Restart Now checks at once."
+    case .unchecked(let why):
+      "Atelier \(installed) is installed, and restarts as it once it is checked: \(why). It checks again shortly."
     }
   }
 }
@@ -100,7 +110,10 @@ public struct UpdateStatus: Equatable, Sendable {
 /// Only a release, signed by `Build.team` and carrying the server, does
 /// this, and only what that team signed with Developer ID is run, checked
 /// again just before each restart, and once more in the process started,
-/// before it runs. A development build never restarts by
+/// before it runs. An app refused, or one whose check could not be made, is
+/// checked again at every look, past the tries and the wait between them,
+/// so the update never sticks on it; a refusal unchanged is not read in
+/// full again. A development build never restarts by
 /// itself. When Homebrew has quit and reopened the app already, the build
 /// on disk is this one, and there is nothing to do.
 public final class Updates: Sendable {
@@ -116,12 +129,19 @@ public final class Updates: Sendable {
   /// answer, which counts apart from the ops it named.
   private enum Stage: Hashable {
     case command, ops, unanswered, restart
+    /// The signature going unchecked, as only an unbroken run of checks
+    /// that could not be made counts.
+    case check
   }
 
   /// Finishing the update to one build; a build seen afresh starts anew.
   private struct Wait {
     let build: BundleBuild
-    var status: UpdateStatus
+    /// Where the switch stands, the signature aside.
+    var progress: UpdateStatus
+    /// Shown in place of `progress` while the app is not vetted: refused,
+    /// or its check could not be made. Nil once it passes.
+    var held: UpdateStatus?
     /// Each stage's clock, from the first time the wait entered it, for as
     /// long as the wait lasts: going back and forth does not reset it. But
     /// any answer from the server resets `unanswered`'s, so that it counts
@@ -136,13 +156,35 @@ public final class Updates: Sendable {
     /// Restarts that did not start or ended with this app still running. A
     /// restart under way in between is no success: the app is still here.
     var failures = 0
-    /// Passed the signing check once, so the menu's word need not read the
-    /// app again; the check just before each restart always does.
+    /// Passed the signing check, so the menu's word need not read the app
+    /// again; the check just before each restart always does. False again
+    /// whenever a check does not pass, so the next look checks again.
     var vetted = false
 
     init(build: BundleBuild) {
       self.build = build
-      status = UpdateStatus(installed: build, phase: .starting)
+      progress = UpdateStatus(installed: build, phase: .starting)
+    }
+
+    var status: UpdateStatus { held ?? progress }
+
+    /// The signing check came out as `problem`: whether it holds the switch
+    /// up, and the notice to leave once a check that cannot be made has
+    /// gone on past `OpWait.limit`.
+    mutating func vetted(_ problem: SigningProblem?, at: Date) -> String? {
+      vetted = problem == nil
+      guard let problem, !problem.isRefusal else {
+        clocks[.check] = nil
+        held = problem.map { UpdateStatus(installed: build, phase: .refused($0.text)) }
+        return nil
+      }
+      var clock = clocks[.check] ?? OpWait(since: at)
+      let (late, notify) = clock.step(at: at)
+      clocks[.check] = clock
+      let status = UpdateStatus(
+        installed: build, phase: .unchecked(problem.text), isOverdue: late || progress.isOverdue)
+      held = status
+      return notify ? status.summary : nil
     }
 
     /// Moves to `phase` in `stage`, stepping that stage's clock: whether it
@@ -158,8 +200,8 @@ public final class Updates: Sendable {
       }
       // A second failure in a row is no longer on its way.
       if case .failed = phase, failures >= 2 { late = true }
-      status = UpdateStatus(installed: build, phase: phase, isOverdue: late)
-      return (late, notify ? status.summary : nil)
+      progress = UpdateStatus(installed: build, phase: phase, isOverdue: late)
+      return (late, notify ? progress.summary : nil)
     }
 
     /// The restart `attempt` ended: true when it is the one under way, which
@@ -176,9 +218,11 @@ public final class Updates: Sendable {
     /// A look is under way, and another was asked for meanwhile.
     var checking = false
     var again = false
-    /// Restart Now: the server's ops are not waited for, nor the next try.
-    /// Taken back by a refusal: it is for the app as it was when chosen.
-    var forced = false
+    /// Restart Now, for the build it was chosen for: the server's ops are
+    /// not waited for, nor the next try. Never for another build, so it is
+    /// taken back when another is seen; and taken back by a refusal, as it
+    /// is for the app as it was when chosen.
+    var forced: BundleBuild?
     /// Restarts started, so that one's end is never taken for another's,
     /// whichever wait it was for.
     var attempts = 0
@@ -261,7 +305,9 @@ public final class Updates: Sendable {
   /// without waiting for the server's ops, which the new app waits for
   /// before it reloads the server.
   public func restartNow() async {
-    state.withLock { $0.forced = true }
+    // The build the menu showed; before any look, the one on disk.
+    let disk = mac.buildOnDisk
+    state.withLock { $0.forced = $0.wait?.build ?? disk }
     await check()
   }
 
@@ -277,9 +323,10 @@ public final class Updates: Sendable {
       guard !state.stopped, state.watcher != nil else { return }
       if disk == running {
         state.wait = nil
-        state.forced = false
+        state.forced = nil
       } else if state.wait?.build != disk {
         state.wait = begin(disk, at: at)
+        if state.forced != disk { state.forced = nil }
       }
     }
   }
@@ -326,34 +373,47 @@ public final class Updates: Sendable {
       // As after Homebrew reopened the app, or the update was put back.
       state.withLock { state in
         state.wait = nil
-        state.forced = false
+        state.forced = nil
       }
       return
     }
     let at = now()
-    let (done, notice, vetted) = state.withLock { state -> (Bool, String?, Bool) in
-      if state.wait?.build != disk { state.wait = begin(disk, at: at) }
+    let (later, notice, vetted) = state.withLock { state -> (Bool, String?, Bool) in
+      if state.wait?.build != disk {
+        state.wait = begin(disk, at: at)
+        // Restart Now is for the build it was chosen for, and no other.
+        if state.forced != disk { state.forced = nil }
+      }
       guard var wait = state.wait else { return (true, nil, false) }
       defer { state.wait = wait }
-      guard !state.forced else { return (false, nil, wait.vetted) }
+      guard state.forced != disk else { return (false, nil, wait.vetted) }
       if let next = wait.nextTry, at < next {
-        // A restart under way is given its time, which still counts.
-        let (_, notice) = wait.advance(wait.status.phase, .restart, at: at)
-        return (true, notice, wait.vetted)
+        // A restart under way is given its time, which still counts; but
+        // not while the app is held up by its signature, which is not the
+        // restart's doing.
+        guard wait.vetted else { return (true, nil, false) }
+        let (_, notice) = wait.advance(wait.progress.phase, .restart, at: at)
+        return (true, notice, true)
       }
       if wait.tries >= Self.tries {
         // Tried as often as it tries by itself: overdue until Restart Now,
-        // with nothing read or run meanwhile.
-        wait.status = UpdateStatus(installed: disk, phase: wait.status.phase, isOverdue: true)
+        // with nothing run meanwhile.
+        wait.progress = UpdateStatus(
+          installed: disk, phase: wait.progress.phase, isOverdue: true)
         return (true, nil, wait.vetted)
       }
       return (false, nil, wait.vetted)
     }
     if let notice { notices.post(notice) }
-    guard !done else { return }
-    // For the menu's word, once: a refusal is kept until the app changes.
+    // An app not vetted is checked at every look, whatever holds the restart
+    // up, so neither a refusal nor a check that could not be made sticks;
+    // a refusal unchanged is not read in full again. Once it passes, it
+    // shows where the switch stands: past the tries, overdue, with Restart
+    // Now, and nothing started by itself.
     if !vetted {
-      guard await vet(disk, at: at) else { return }
+      guard await vet(disk, at: at), !later else { return }
+    } else if later {
+      return
     }
     // Advisory, for the menu's word: the real guard is the restart's own
     // quit, which Atelier refuses as busy while a command runs.
@@ -361,7 +421,7 @@ public final class Updates: Sendable {
       set(disk, .waitingForCommand, .command, at: at)
       return
     }
-    if !state.withLock(\.forced) {
+    if state.withLock({ $0.forced != disk }) {
       let answer = await ops.ask()
       if answer != .unknown { heard(disk) }
       switch answer {
@@ -386,8 +446,8 @@ public final class Updates: Sendable {
     guard await vet(disk, at: at) else { return }
     let attempt = state.withLock { state -> (Int, Int)? in
       guard !state.stopped, var wait = state.wait, wait.build == disk else { return nil }
-      guard state.forced || wait.tries < Self.tries else { return nil }
-      state.forced = false
+      guard state.forced == disk || wait.tries < Self.tries else { return nil }
+      state.forced = nil
       state.attempts += 1
       wait.tries += 1
       wait.attempt = state.attempts
@@ -415,16 +475,19 @@ public final class Updates: Sendable {
     }
   }
 
-  /// Whether the app on disk is one to run; refused when not, which takes
-  /// back Restart Now: a later build is waited for as any is.
+  /// Whether the app on disk is one to run. A refusal takes back Restart
+  /// Now: a build written again is waited for as any is. A check that could
+  /// not be made says nothing of the app, so Restart Now stands, and the
+  /// next look checks again.
   private func vet(_ disk: BundleBuild, at: Date) async -> Bool {
     let problem = await mac.signingProblemOnDisk()
-    state.withLock { state in
-      if problem != nil { state.forced = false }
-      guard state.wait?.build == disk else { return }
-      state.wait?.vetted = problem == nil
+    let notice = state.withLock { state -> String? in
+      guard var wait = state.wait, wait.build == disk else { return nil }
+      defer { state.wait = wait }
+      if problem?.isRefusal == true { state.forced = nil }
+      return wait.vetted(problem, at: at)
     }
-    if let problem { set(disk, .refused(problem), nil, at: at) }
+    if let notice { notices.post(notice) }
     return problem == nil
   }
 

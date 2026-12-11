@@ -31,6 +31,9 @@ final class FakeMac: Mac, Sendable {
     var buildOnDisk: BundleBuild?
     /// Why the app on disk is not one to run; nil when it is.
     var signingProblemOnDisk: String?
+    /// Why its signature could not be checked; nil when it could. A refusal
+    /// above comes first.
+    var signingCheckFailure: String?
     /// Why its `atelier-mac restart` would not start; nil to start it.
     var restartRefusal: String?
     /// What each restart started is told when it ends, in order.
@@ -226,11 +229,12 @@ final class FakeMac: Mac, Sendable {
 
   var buildOnDisk: BundleBuild? { state.withLock(\.buildOnDisk) }
 
-  func signingProblemOnDisk() async -> String? {
+  func signingProblemOnDisk() async -> SigningProblem? {
     await state.withLock(\.signingGate)?.pass()
     return state.withLock { state in
       state.requests.append("check signing on disk")
-      return state.signingProblemOnDisk
+      return state.signingProblemOnDisk.map { SigningProblem(text: $0, isRefusal: true) }
+        ?? state.signingCheckFailure.map { SigningProblem(text: $0, isRefusal: false) }
     }
   }
 

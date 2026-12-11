@@ -243,13 +243,17 @@ import Testing
   }
 
   @Test func onlyWhatTheCodeIsFoundToBeIsKeptAsARefusal() {
-    #expect(InstalledBuild.Problem(errSecCSReqFailed).isRefusal)
-    #expect(InstalledBuild.Problem(errSecCSUnsigned).isRefusal)
-    #expect(InstalledBuild.Problem(errSecCSSignatureFailed).isRefusal)
-    #expect(InstalledBuild.Problem(errSecCSBadResource).isRefusal)
-    // A check that went wrong is made again next time.
-    for status in [errSecCSInternalError, errSecAllocate, errSecIO, errSecCSDBAccess] {
-      let problem = InstalledBuild.Problem(status)
+    #expect(SigningProblem(errSecCSReqFailed).isRefusal)
+    #expect(SigningProblem(errSecCSUnsigned).isRefusal)
+    #expect(SigningProblem(errSecCSSignatureFailed).isRefusal)
+    #expect(SigningProblem(errSecCSBadResource).isRefusal)
+    // A check that went wrong is made again next time, as is a trust
+    // evaluation that may only have failed for a moment.
+    for status in [
+      errSecCSInternalError, errSecAllocate, errSecIO, errSecCSDBAccess,
+      errSecCSSignatureNotVerifiable, errSecCSSignatureUntrusted,
+    ] {
+      let problem = SigningProblem(status)
       #expect(!problem.isRefusal)
       #expect(problem.text.hasPrefix("its signature could not be checked"))
     }
@@ -258,7 +262,8 @@ import Testing
   @Test func anAppThatIsUnsignedOrSignedAdHocIsRefused() throws {
     let app = try app()
     let unsigned = InstalledBuild.signingProblem(app, team: "ABCDE12345")
-    #expect(unsigned?.contains("signature does not check out") == true)
+    #expect(unsigned?.text.contains("signature does not check out") == true)
+    #expect(unsigned?.isRefusal == true)
     Self.run(
       "/usr/bin/codesign",
       [
@@ -269,7 +274,7 @@ import Testing
     try #require(status == 0, "\(output)")
     #expect(InstalledBuild.signingProblem(app, team: "ABCDE12345", developerID: false) != nil)
     // And with no team to check against, nothing is.
-    #expect(InstalledBuild.signingProblem(app, team: "")?.contains("no team") == true)
+    #expect(InstalledBuild.signingProblem(app, team: "")?.text.contains("no team") == true)
   }
 
   @Test(.enabled(if: developmentIdentity != nil, "needs an Apple Development identity"))
@@ -280,10 +285,11 @@ import Testing
     // A release must be Developer ID: an Apple Development signature is
     // not, and it is the requirement that says so, asked first and afresh.
     let notDeveloperID = InstalledBuild.signingProblem(app, team: team)
-    #expect(notDeveloperID?.contains("requirement") == true)
+    #expect(notDeveloperID?.text.contains("requirement") == true)
+    #expect(notDeveloperID?.isRefusal == true)
     // Another team, by the requirement less Developer ID.
     let otherTeam = InstalledBuild.signingProblem(app, team: "ZZZZZ99999", developerID: false)
-    #expect(otherTeam?.contains("requirement") == true)
+    #expect(otherTeam?.text.contains("requirement") == true)
     // Neither refusal is taken for the team's own, on the same app.
     #expect(InstalledBuild.signingProblem(app, team: team, developerID: false) == nil)
     #expect(InstalledBuild.signingProblem(app, team: team) == notDeveloperID)
@@ -291,7 +297,7 @@ import Testing
     let other = try self.app()
     _ = try sign(other, as: identity, helperIdentifier: "com.example.other")
     let problem = InstalledBuild.signingProblem(other, team: team, developerID: false)
-    #expect(problem?.hasPrefix("its atelier-mac:") == true)
+    #expect(problem?.text.hasPrefix("its atelier-mac:") == true)
   }
 
   @Test(.enabled(if: developmentIdentity != nil, "needs an Apple Development identity"))

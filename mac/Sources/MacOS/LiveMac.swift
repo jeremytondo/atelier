@@ -45,7 +45,7 @@ package struct LiveMac: Mac {
 
   package var buildOnDisk: BundleBuild? { InstalledBuild.read(Bundle.main.bundleURL) }
 
-  package func signingProblemOnDisk() async -> String? {
+  package func signingProblemOnDisk() async -> SigningProblem? {
     await Background.run { InstalledBuild.signingProblem(Bundle.main.bundleURL, team: Build.team) }
   }
 

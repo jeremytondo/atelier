@@ -34,8 +34,9 @@ package protocol Mac: Sendable {
 
   /// Nil when the app at `appPath`, and the `atelier-mac` in it, are intact
   /// and signed with Developer ID by `Build.team`, the team compiled into this
-  /// app; otherwise why not. It reads the whole app, off the cooperative pool.
-  func signingProblemOnDisk() async -> String?
+  /// app; otherwise why not, and whether that is a refusal or a check that
+  /// could not be made. It reads the whole app, off the cooperative pool.
+  func signingProblemOnDisk() async -> SigningProblem?
 
   /// Starts the `atelier-mac restart` that the app at `appPath` carries, apart
   /// from this app, so that it outlives it: it asks this app to quit, once

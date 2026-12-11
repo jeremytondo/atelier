@@ -202,8 +202,37 @@ import Testing
     #expect(restarts(mac) == 1)
   }
 
-  @Test func restartNowIsNotLostWhenAnotherBuildIsInstalledMeanwhile() async {
-    let (mac, world, updates, _) = setUp()
+  @Test func restartNowIsForTheBuildItWasChosenForAndNoOther() async {
+    // Chosen behind a command, then another build is installed before the
+    // next look, whole or halfway through its copy: that one waits for the
+    // ops as any does, and is tried as often as any is.
+    for halfway in [false, true] {
+      let (mac, world, updates, _) = setUp()
+      mac.change { $0.buildOnDisk = installed }
+      world.change {
+        $0.commandRunning = true
+        $0.ops = ["op_1 (os.update)"]
+      }
+      await updates.restartNow()
+      #expect(updates.status?.phase == .waitingForCommand)
+      if halfway {
+        mac.change { $0.buildOnDisk = nil }
+        await updates.check()
+      }
+      mac.change { $0.buildOnDisk = BundleBuild(version: "0.4.2", build: "132") }
+      world.change { $0.commandRunning = false }
+      await updates.check()
+      #expect(restarts(mac) == 0)
+      #expect(updates.status?.installed == "0.4.2 (132)")
+      #expect(updates.status?.phase == .waitingForOps(["op_1 (os.update)"]))
+    }
+  }
+
+  @Test func restartNowIsNotCarriedOverByADoctorRunThatSeesAnotherBuild() async throws {
+    let (mac, world, updates, _) = setUp(interval: .seconds(3600))
+    updates.start()
+    defer { updates.stop() }
+    try await Task.sleep(for: .milliseconds(20))
     mac.change { $0.buildOnDisk = installed }
     world.change {
       $0.commandRunning = true
@@ -211,10 +240,12 @@ import Testing
     }
     await updates.restartNow()
     mac.change { $0.buildOnDisk = BundleBuild(version: "0.4.2", build: "132") }
+    updates.glance()
+    #expect(updates.status?.phase == .starting)
     world.change { $0.commandRunning = false }
     await updates.check()
-    #expect(restarts(mac) == 1)
-    #expect(updates.status?.installed == "0.4.2 (132)")
+    #expect(restarts(mac) == 0)
+    #expect(updates.status?.phase == .waitingForOps(["op_1 (os.update)"]))
   }
 
   @Test func noServerToAskHoldsNothingUp() async {
@@ -449,7 +480,7 @@ import Testing
     #expect(updates.status?.phase == .waitingForOps(["op_1 (os.update)"]))
   }
 
-  @Test func aRefusedRestartNowDoesNotGetPastTheTriesCap() async {
+  @Test func aRefusalPastTheTriesCapIsCheckedAgainAndLiftsToRestartNow() async {
     let (mac, world, updates, _) = setUp()
     mac.change { $0.buildOnDisk = installed }
     for _ in 0..<Updates.tries {
@@ -460,15 +491,132 @@ import Testing
     mac.change { $0.signingProblemOnDisk = "its signature does not check out" }
     await updates.restartNow()
     #expect(updates.status?.phase == .refused("its signature does not check out"))
-    // Tried as often as it tries by itself: nothing more is read until
-    // Restart Now is chosen again.
+    #expect(updates.status?.canRestartNow == false)
+    // Past the cap it is still checked at every look, so it never sticks;
+    // a refusal unchanged is not read in full again, which the real check
+    // keeps. Nothing is run by itself.
     let checks = count(mac, "check signing on disk")
     for _ in 0..<3 {
       world.pass(30)
       await updates.check()
     }
-    #expect(count(mac, "check signing on disk") == checks)
+    #expect(count(mac, "check signing on disk") == checks + 3)
     #expect(restarts(mac) == Updates.tries)
+    // As once the copy is complete: overdue, with Restart Now, still not
+    // run by itself.
+    mac.change { $0.signingProblemOnDisk = nil }
+    world.pass(30)
+    await updates.check()
+    #expect(updates.status?.isOverdue == true)
+    #expect(updates.status?.canRestartNow == true)
+    #expect(updates.status?.summary.contains("Choose Restart Now") == true)
+    #expect(restarts(mac) == Updates.tries)
+    await updates.restartNow()
+    #expect(restarts(mac) == Updates.tries + 1)
+  }
+
+  @Test func aRefusalDuringTheWaitBetweenTriesIsCheckedAgainAtOnce() async {
+    let (mac, world, updates, _) = setUp()
+    mac.change { $0.buildOnDisk = installed }
+    await updates.check()
+    #expect(restarts(mac) == 1)
+    // Restart Now meets the app halfway through being written again.
+    world.pass(10)
+    mac.change { $0.signingProblemOnDisk = "its signature does not check out" }
+    await updates.restartNow()
+    #expect(updates.status?.phase == .refused("its signature does not check out"))
+    #expect(restarts(mac) == 1)
+    // Complete well before the first try's grace is up: checked again, and
+    // the restart under way shows again, nothing more started.
+    mac.change { $0.signingProblemOnDisk = nil }
+    world.pass(10)
+    await updates.check()
+    #expect(updates.status?.phase == .restarting)
+    #expect(restarts(mac) == 1)
+    world.pass(Updates.grace)
+    await updates.check()
+    #expect(restarts(mac) == 2)
+  }
+
+  @Test func theRestartsClockDoesNotRunOnWhileTheAppIsRefused() async {
+    let (mac, world, updates, notices) = setUp()
+    mac.change { $0.buildOnDisk = installed }
+    await updates.check()
+    // Restart Now as often as it tries by itself, at once: the last try's
+    // grace is past `OpWait.limit`.
+    for _ in 1..<Updates.tries {
+      world.pass(1)
+      await updates.restartNow()
+    }
+    #expect(restarts(mac) == Updates.tries)
+    let posted = notices.changes()
+    mac.change { $0.signingProblemOnDisk = "its signature does not check out" }
+    await updates.restartNow()
+    world.pass(OpWait.limit)
+    await updates.check()
+    #expect(updates.status?.phase == .refused("its signature does not check out"))
+    // No word that the restart is overdue: it is the refusal that holds it.
+    #expect(await nextNotice(notices, posted) == "(none)")
+  }
+
+  @Test func aCheckThatCouldNotBeMadeIsNotARefusalAndIsMadeAgain() async {
+    let (mac, world, updates, _) = setUp()
+    mac.change {
+      $0.buildOnDisk = installed
+      $0.signingCheckFailure = "its signature could not be checked (trust service)"
+    }
+    await updates.check()
+    #expect(updates.status?.phase == .unchecked("its signature could not be checked (trust service)"))
+    #expect(updates.status?.isInProgress == true)
+    #expect(updates.status?.canRestartNow == true)
+    #expect(updates.status?.summary.contains("checks again") == true)
+    #expect(restarts(mac) == 0)
+    // Made again at the next look, not kept.
+    world.pass(30)
+    await updates.check()
+    #expect(count(mac, "check signing on disk") == 2)
+    #expect(restarts(mac) == 0)
+    mac.change { $0.signingCheckFailure = nil }
+    world.pass(30)
+    await updates.check()
+    #expect(restarts(mac) == 1)
+    #expect(updates.status?.phase == .restarting)
+  }
+
+  @Test func restartNowOutlastsACheckThatCouldNotBeMade() async {
+    let (mac, world, updates, _) = setUp()
+    mac.change {
+      $0.buildOnDisk = installed
+      $0.signingCheckFailure = "its signature could not be checked (trust service)"
+    }
+    world.change { $0.ops = ["op_1 (os.update)"] }
+    await updates.restartNow()
+    #expect(restarts(mac) == 0)
+    #expect(updates.status?.canRestartNow == true)
+    // Checked at the next look, and Restart Now still stands: the ops are
+    // left to the new app.
+    mac.change { $0.signingCheckFailure = nil }
+    await updates.check()
+    #expect(restarts(mac) == 1)
+  }
+
+  @Test func aCheckThatGoesUnmadePastItsLimitIsOverdueOnce() async {
+    let (mac, world, updates, notices) = setUp()
+    let posted = notices.changes()
+    mac.change {
+      $0.buildOnDisk = installed
+      $0.signingCheckFailure = "its signature could not be checked (trust service)"
+    }
+    await updates.check()
+    world.pass(OpWait.limit)
+    await updates.check()
+    #expect(updates.status?.isOverdue == true)
+    #expect(updates.status?.isInProgress == false)
+    #expect(updates.status?.canRestartNow == true)
+    #expect(await nextNotice(notices, posted)?.contains("for too long") == true)
+    world.pass(30)
+    await updates.check()
+    #expect(await nextNotice(notices, posted) == "(none)")
   }
 
   @Test func opsKnownToRunAreNeverCutShortByAServerThatThenFallsSilent() async {

@@ -83,24 +83,27 @@ enum InstalledBuild {
 
   /// Nil when the app at `app` is intact, everything in it included, and it
   /// and its `atelier-mac` are signed by `team` as `requirement` says, named
-  /// `identifier` and `identifier.cli`; otherwise why not. A copy still being
+  /// `identifier` and `identifier.cli`; otherwise why not, and whether that
+  /// is a refusal or a check that could not be made. A copy still being
   /// written fails too, until it is complete: a refusal is kept only when
   /// nothing in the app changed while it was checked, and only when the
   /// code itself is at fault; a check that could not be made, as for want
-  /// of memory or a read that failed, is made afresh next time. It reads the
-  /// whole app, so not on the cooperative pool.
+  /// of memory, a read that failed, or a trust evaluation that did not come
+  /// to an answer, is made afresh next time. It reads the whole app, so not
+  /// on the cooperative pool.
   static func signingProblem(
     _ app: URL, team: String, identifier: String = "com.elevenideas.Atelier",
     developerID: Bool = true
-  ) -> String? {
+  ) -> SigningProblem? {
     guard !team.isEmpty else {
-      return "this Atelier has no team to check the new one against"
+      return SigningProblem(
+        text: "this Atelier has no team to check the new one against", isRefusal: true)
     }
     let key = [app.path, team, identifier, developerID ? "developer-id" : "any"]
       .joined(separator: "\u{0}")
     let before = Fingerprint(app)
     if let (seen, problem) = refusals.withLock({ $0[key] }), seen == before {
-      return problem
+      return SigningProblem(text: problem, isRefusal: true)
     }
     let problem =
       check(
@@ -110,60 +113,24 @@ enum InstalledBuild {
         app.appending(path: helper),
         helperRequirement(team: team, identifier: identifier, developerID: developerID),
         flags: kSecCSCheckAllArchitectures | kSecCSStrictValidate
-      ).map { Problem(text: "its atelier-mac: \($0.text)", isRefusal: $0.isRefusal) }
+      ).map { SigningProblem(text: "its atelier-mac: \($0.text)", isRefusal: $0.isRefusal) }
     // Written meanwhile, it is another app: nothing is kept for it.
     let after = Fingerprint(app)
     refusals.withLock {
       $0[key] = problem.flatMap { $0.isRefusal && before == after ? (before, $0.text) : nil }
     }
-    return problem?.text
+    return problem
   }
 
-  /// Why code is not one to run. A refusal is the code's own fault, and
-  /// holds until it is written again; otherwise the check could not be made.
-  struct Problem {
-    var text: String
-    var isRefusal: Bool
-
-    init(text: String, isRefusal: Bool) {
-      self.text = text
-      self.isRefusal = isRefusal
-    }
-
-    init(_ status: OSStatus) {
-      let message = SecCopyErrorMessageString(status, nil) as String? ?? "error \(status)"
-      isRefusal = Self.refusals.contains(status)
-      text =
-        isRefusal
-        ? "its signature does not check out (\(message))"
-        : "its signature could not be checked (\(message))"
-    }
-
-    /// What the code itself is found to be, as against a check that went
-    /// wrong: unsigned, signed otherwise than required, or not as signed.
-    private static let refusals: Set<OSStatus> = [
-      errSecCSUnsigned, errSecCSSignatureFailed, errSecCSSignatureInvalid,
-      errSecCSSignatureUnsupported, errSecCSSignatureNotVerifiable, errSecCSReqFailed,
-      errSecCSBadResource, errSecCSResourcesNotSealed, errSecCSResourcesNotFound,
-      errSecCSResourcesInvalid, errSecCSResourceRulesInvalid, errSecCSBadNestedCode,
-      errSecCSBadMainExecutable, errSecCSNoMainExecutable, errSecCSBadBundleFormat,
-      errSecCSBadObjectFormat, errSecCSInfoPlistFailed, errSecCSStaticCodeNotFound,
-      errSecCSUnsealedAppRoot, errSecCSUnsealedFrameworkRoot, errSecCSWeakResourceRules,
-      errSecCSWeakResourceEnvelope, errSecCSInvalidSymlink, errSecCSNotAppLike,
-      errSecCSSignatureUntrusted, errSecCSInvalidPlatform, errSecCSHostReject,
-      errSecCSRevokedNotarization,
-    ]
-  }
-
-  private static func check(_ code: URL, _ text: String, flags: UInt32) -> Problem? {
+  private static func check(_ code: URL, _ text: String, flags: UInt32) -> SigningProblem? {
     var staticCode: SecStaticCode?
     var status = SecStaticCodeCreateWithPath(code as CFURL, [], &staticCode)
-    guard status == errSecSuccess, let staticCode else { return Problem(status) }
+    guard status == errSecSuccess, let staticCode else { return SigningProblem(status) }
     var requirement: SecRequirement?
     status = SecRequirementCreateWithString(text as CFString, [], &requirement)
-    guard status == errSecSuccess, let requirement else { return Problem(status) }
+    guard status == errSecSuccess, let requirement else { return SigningProblem(status) }
     status = SecStaticCodeCheckValidity(staticCode, SecCSFlags(rawValue: flags), requirement)
-    return status == errSecSuccess ? nil : Problem(status)
+    return status == errSecSuccess ? nil : SigningProblem(status)
   }
 
   /// Nil when the process `pid`, as the kernel runs it, is valid code that
@@ -174,13 +141,13 @@ enum InstalledBuild {
     var code: SecCode?
     var status = SecCodeCopyGuestWithAttributes(
       nil, [kSecGuestAttributePid: pid] as CFDictionary, [], &code)
-    guard status == errSecSuccess, let code else { return Problem(status).text }
+    guard status == errSecSuccess, let code else { return SigningProblem(status).text }
     var requirement: SecRequirement?
     status = SecRequirementCreateWithString(text as CFString, [], &requirement)
-    guard status == errSecSuccess, let requirement else { return Problem(status).text }
+    guard status == errSecSuccess, let requirement else { return SigningProblem(status).text }
     // Strict, as on disk; the other flags there are for code on disk only.
     status = SecCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), requirement)
-    return status == errSecSuccess ? nil : Problem(status).text
+    return status == errSecSuccess ? nil : SigningProblem(status).text
   }
 
   /// What a refusal was found for: every file and folder in the app, by
@@ -284,4 +251,46 @@ enum InstalledBuild {
     let signal = result & 0x7f
     return signal == 0 ? (result >> 8) & 0xff : 128 + signal
   }
+}
+
+/// Why the app on disk is not run as an update. A refusal is the code's
+/// own fault, and holds until it is written again; otherwise the check
+/// could not be made, and is made again.
+package struct SigningProblem: Equatable, Sendable {
+  package var text: String
+  /// False when the check could not be made, which says nothing of the
+  /// code: nothing is run meanwhile, and it is checked again.
+  package var isRefusal: Bool
+
+  package init(text: String, isRefusal: Bool) {
+    self.text = text
+    self.isRefusal = isRefusal
+  }
+
+  init(_ status: OSStatus) {
+    let message = SecCopyErrorMessageString(status, nil) as String? ?? "error \(status)"
+    isRefusal = Self.refusals.contains(status)
+    text =
+      isRefusal
+      ? "its signature does not check out (\(message))"
+      : "its signature could not be checked (\(message))"
+  }
+
+  /// What the code itself is found to be, as against a check that went
+  /// wrong: unsigned, signed otherwise than required, or not as signed. Not
+  /// `errSecCSSignatureNotVerifiable` or `errSecCSSignatureUntrusted`, which
+  /// a trust evaluation that failed for a moment, as when the system's
+  /// trust service does not answer, gives as well as a chain that never
+  /// checks out: those are checked again, never kept.
+  static let refusals: Set<OSStatus> = [
+    errSecCSUnsigned, errSecCSSignatureFailed, errSecCSSignatureInvalid,
+    errSecCSSignatureUnsupported, errSecCSReqFailed,
+    errSecCSBadResource, errSecCSResourcesNotSealed, errSecCSResourcesNotFound,
+    errSecCSResourcesInvalid, errSecCSResourceRulesInvalid, errSecCSBadNestedCode,
+    errSecCSBadMainExecutable, errSecCSNoMainExecutable, errSecCSBadBundleFormat,
+    errSecCSBadObjectFormat, errSecCSInfoPlistFailed, errSecCSStaticCodeNotFound,
+    errSecCSUnsealedAppRoot, errSecCSUnsealedFrameworkRoot, errSecCSWeakResourceRules,
+    errSecCSWeakResourceEnvelope, errSecCSInvalidSymlink, errSecCSNotAppLike,
+    errSecCSInvalidPlatform, errSecCSHostReject, errSecCSRevokedNotarization,
+  ]
 }
