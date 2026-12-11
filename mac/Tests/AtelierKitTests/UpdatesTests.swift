@@ -109,9 +109,11 @@ import Testing
     #expect(updates.status == nil)
     // Watching, with its first look taken before the update came.
     mac.change { $0.buildOnDisk = running }
+    let reads = mac.buildOnDiskReads
     updates.start()
     defer { updates.stop() }
-    try await Task.sleep(for: .milliseconds(20))
+    // However long a busy Mac keeps the watcher from starting.
+    #expect(await eventually { mac.buildOnDiskReads > reads })
     mac.change { $0.buildOnDisk = installed }
     updates.glance()
     #expect(updates.status?.phase == .starting)
@@ -673,8 +675,7 @@ import Testing
     mac.change { $0.buildOnDisk = installed }
     world.change { $0.commandRunning = true }
     updates.start()
-    try await Task.sleep(for: .milliseconds(30))
-    #expect(updates.status?.phase == .waitingForCommand)
+    #expect(await eventually { updates.status?.phase == .waitingForCommand })
     updates.stop()
     world.change { $0.commandRunning = false }
     try await Task.sleep(for: .milliseconds(50))
@@ -726,7 +727,7 @@ import Testing
     let atelier = Atelier(
       mac: mac, patience: patience, core: core, team: team, serverOps: ServerOps { [] })
     let command = Task { try? await atelier.perform(.spacesSelect(2)) }
-    try await Task.sleep(for: .milliseconds(100))
+    #expect(await eventually { mac.requests.contains { $0.hasPrefix("switch to") } })
     await atelier.updates.check()
     #expect(atelier.updates.status?.phase == .waitingForCommand)
     #expect(restarts(mac) == 0)
