@@ -160,26 +160,31 @@ import Testing
     Diagnosis.App.notRunning, .unreachable("Atelier did not send a complete reply."),
   ])
   func midwayThroughARestartAsThisBuildNeitherAppNorServerIsAProblem(app: Diagnosis.App) {
-    // Between the old app quitting and the new one answering, with the
-    // server still the old build's.
+    // Between the old app ending and the new one answering, with the server
+    // still the old build's.
     let (check, _) = checked(service: service(), status: status("v0.4.1"))
+    let opening = RestartMarker.Record(app: matching, phase: .opening)
     let restarting = Diagnosis(
       commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching, app: app, server: check,
-      core: core, restartingAs: matching)
+      core: core, restart: opening)
     #expect(restarting.problems.isEmpty)
-    #expect(restarting.text.contains("; Atelier is restarting as \(Build.description)"))
+    #expect(
+      restarting.text.contains("; Atelier is restarting as \(Build.description), opening it"))
     #expect(restarting.json.contains("\"restartingAs\" : {"))
-    // The old app still answering, as it quits.
-    let quitting = Diagnosis(
-      commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching,
-      app: .running(report(build: "older")), server: check, core: core, restartingAs: matching)
-    #expect(quitting.problems.isEmpty)
-    #expect(quitting.text.contains("Restart        under way, as \(Build.description)"))
+    #expect(restarting.json.contains("\"restartPhase\" : \"opening\""))
+    // While it waits for the old app to end, an old app that is gone from
+    // its socket or does not answer may be hanging on its way out: that is
+    // no excuse.
+    let waiting = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching, app: app, server: check,
+      core: core, restart: RestartMarker.Record(app: matching, phase: .quitting))
+    #expect(waiting.problems.count == 2)
+    #expect(waiting.text.contains("waiting for the running Atelier to quit"))
     // A restart to another build excuses nothing.
     let other = InstalledApp(path: "/Applications/Atelier.app", version: "9.9.9", build: "1")
     let elsewhere = Diagnosis(
       commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching, app: app, server: check,
-      core: core, restartingAs: other)
+      core: core, restart: RestartMarker.Record(app: other, phase: .opening))
     #expect(elsewhere.problems.count == 2)
     // And with none under way, the app's absence is a problem again.
     let none = Diagnosis(
@@ -187,6 +192,61 @@ import Testing
       core: core)
     #expect(none.problems.count == 2)
     #expect(!none.json.contains("restartingAs"))
+  }
+
+  @Test func theOldAppStillAnsweringAsARestartWaitsForItIsSaidAsSuch() {
+    let (check, _) = checked(service: service(), status: status(core))
+    let quitting = Diagnosis(
+      commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching,
+      app: .running(report(build: "older")), server: check, core: core,
+      restart: RestartMarker.Record(app: matching, phase: .quitting))
+    #expect(quitting.problems.count == 1)
+    #expect(
+      quitting.problems[0].contains("An atelier-mac restart is under way, waiting for it to quit"))
+    let row = "under way, as \(Build.description), waiting for the running Atelier to quit"
+    #expect(quitting.text.contains("Restart        \(row)"))
+  }
+
+  /// `make`'s reading of the app and the restart's marker, as a script of
+  /// what each says in turn; the last repeats.
+  private func asked(
+    app answers: [Result<Reply, SocketError>], marker readings: [RestartMarker.Record?]
+  ) -> (Diagnosis.App, RestartMarker.Record?, asks: Int) {
+    var (answers, readings, asks) = (answers, readings, 0)
+    let (app, marker) = Diagnosis.ask(
+      { _ throws(SocketError) in
+        asks += 1
+        return try (answers.count > 1 ? answers.removeFirst() : answers[0]).get()
+      },
+      restart: { readings.count > 1 ? readings.removeFirst() : readings[0] }, pause: {})
+    return (app, marker, asks)
+  }
+
+  @Test func theMarkerIsReadJustBeforeAndAfterTheAppIsAsked() throws {
+    let json = String(decoding: try JSONEncoder().encode(report()), as: UTF8.self)
+    let running = Result<Reply, SocketError>.success(Reply(ok: true, output: json))
+    let quitting = RestartMarker.Record(app: matching, phase: .quitting)
+    let opening = RestartMarker.Record(app: matching, phase: .opening)
+    // Nothing under way: asked once.
+    var (app, marker, asks) = asked(app: [.failure(.notRunning)], marker: [nil])
+    #expect(app == .notRunning && marker == nil && asks == 1)
+    // The old app gone, its restart not yet saying so: asked again until
+    // it does.
+    (app, marker, asks) = asked(
+      app: [.failure(.notRunning)], marker: [quitting, quitting, quitting, opening])
+    #expect(app == .notRunning && marker == opening)
+    // A restart that finished between the readings: the new app answers
+    // when asked again, not "not running".
+    (app, marker, asks) = asked(app: [.failure(.notRunning), running], marker: [opening, nil])
+    #expect(app == .running(report()) && marker == nil && asks == 2)
+    // One that failed: asked again, and then no excuse.
+    (app, marker, asks) = asked(app: [.failure(.notRunning)], marker: [opening, nil])
+    #expect(app == .notRunning && marker == nil && asks == 2)
+    // An old app that stays gone from its socket, or silent, while its
+    // restart waits for it to end: asked for a while, and then a problem.
+    (app, marker, asks) = asked(app: [.failure(.badReply)], marker: [quitting])
+    #expect(marker == quitting && asks == 21)
+    if case .unreachable = app {} else { Issue.record("not unreachable: \(app)") }
   }
 
   @Test func theSameBuildRunningFromSomewhereElseIsNotTheInstalledApp() {
@@ -243,7 +303,7 @@ import Testing
         commandPath: "/nowhere/atelier-mac",
         send: { _ throws(SocketError) in try answer.get() },
         run: { _, _ in .failure(ServerCheck.RunError(reason: "not run in tests")) },
-        restartingAs: { nil })
+        restart: { nil })
       #expect(diagnosis.app == expected)
     }
   }

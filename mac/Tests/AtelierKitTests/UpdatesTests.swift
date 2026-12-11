@@ -566,7 +566,8 @@ import Testing
       $0.signingCheckFailure = "its signature could not be checked (trust service)"
     }
     await updates.check()
-    #expect(updates.status?.phase == .unchecked("its signature could not be checked (trust service)"))
+    #expect(
+      updates.status?.phase == .unchecked("its signature could not be checked (trust service)"))
     #expect(updates.status?.isInProgress == true)
     #expect(updates.status?.canRestartNow == true)
     #expect(updates.status?.summary.contains("checks again") == true)

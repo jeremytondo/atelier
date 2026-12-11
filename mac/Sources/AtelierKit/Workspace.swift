@@ -53,6 +53,13 @@ actor Workspace {
   private var isRunning = false
   /// Atelier is leaving, and no command may start.
   private(set) var isClosed = false
+  /// Atelier is leaving whatever is asked, as from the menu's Quit or
+  /// macOS: `reopen` does not take it back.
+  private var isLeaving = false
+  /// When a quit was last refused as busy, by an asker that has not yet
+  /// heard that Atelier is quitting: a restart's `atelier-mac`, which asks
+  /// again every tenth of a second.
+  private var quitRefusedAsBusy: ContinuousClock.Instant?
   /// Whoever waits for the running command to finish.
   private var idleWaiters: [CheckedContinuation<Void, Never>] = []
   private var censusesStarted = 0
@@ -218,26 +225,53 @@ actor Workspace {
   var isBusy: Bool { isRunning }
 
   /// Atelier is leaving, so no command may start from now on; one started
-  /// now would be cut short. Busy, changing nothing, while a command runs or
-  /// when Atelier is closed already.
+  /// now would be cut short. Changing nothing, `quitting` when Atelier is
+  /// closed already, and busy while a command runs.
   func close() throws(AtelierError) {
-    guard !isRunning, !isClosed else { throw .busy }
+    guard !isClosed else {
+      quitRefusedAsBusy = nil
+      throw .quitting
+    }
+    guard !isRunning else {
+      quitRefusedAsBusy = .now
+      throw .busy
+    }
     isClosed = true
   }
 
   /// `close`, for a quit that cannot be refused, as from the menu or from
-  /// macOS. No command may start from this moment, so commands that keep
-  /// arriving cannot put the ending off; the one running, which is never cut
-  /// short, is waited for.
-  func closeWhenIdle() async {
+  /// macOS: no command may start from this moment, so commands that keep
+  /// arriving cannot put the ending off, and a quit asked for hears that
+  /// Atelier is quitting. It does not wait; `waitUntilIdle` does.
+  func beginClosing() {
     isClosed = true
+    isLeaving = true
+  }
+
+  /// Returns once the command running, which is never cut short, is done.
+  func waitUntilIdle() async {
     while isRunning {
       await withCheckedContinuation { idleWaiters.append($0) }
     }
   }
 
-  /// Atelier is staying after all, so commands may run again.
+  /// Gives an asker whose quit was refused as busy moments ago, and asks
+  /// again shortly, up to `limit` to hear that Atelier is quitting, before
+  /// it goes. Told only that it was busy, it would take Atelier's going for
+  /// an end while busy, as a crash, and open it again.
+  func letQuitAskersHear(within limit: Duration = .milliseconds(500)) async {
+    let deadline = ContinuousClock.now + limit
+    while let refused = quitRefusedAsBusy, ContinuousClock.now - refused < .seconds(1),
+      ContinuousClock.now < deadline
+    {
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+  }
+
+  /// Atelier is staying after all, so commands may run again; unless it is
+  /// leaving by another road meanwhile.
   func reopen() {
+    guard !isLeaving else { return }
     isClosed = false
   }
 

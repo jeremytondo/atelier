@@ -23,20 +23,33 @@ import Testing
     /// The apps marked as being restarted to, and whether a mark is held.
     let marked = Mutex<[String]>([])
     let held = Mutex(0)
+    /// Each phase the mark moved to, in order, with the requests sent by then.
+    let phases = Mutex<[(RestartMarker.Phase, Int)]>([])
+    /// Another restart holds the marker, at this.
+    let other: RestartMarker.Record??
 
-    init(_ answers: [Result<Reply, SocketError>], ends: Bool = true) {
+    init(
+      _ answers: [Result<Reply, SocketError>], ends: Bool = true,
+      other: RestartMarker.Record?? = nil
+    ) {
       self.answers = Mutex(answers)
       self.ends = ends
+      self.other = other
     }
 
     /// Held while a restart runs; counted, to tell it is let go.
-    final class Mark {
+    final class Mark: RestartMark {
       let world: World
       init(_ world: World) {
         self.world = world
         world.held.withLock { $0 += 1 }
       }
       deinit { world.held.withLock { $0 -= 1 } }
+
+      func move(to phase: RestartMarker.Phase) {
+        let sent = world.requests.count
+        world.phases.withLock { $0.append((phase, sent)) }
+      }
     }
 
     /// The last answer repeats, so a state that lasts needs saying once.
@@ -62,14 +75,16 @@ import Testing
           return self.ends
         },
         mark: { app in
+          if let other = self.other { return .heldByAnother(other) }
           self.marked.withLock { $0.append(app.description) }
-          return Mark(self)
+          return .held(Mark(self))
         }, pause: {}, patience: 5, leaving: leaving)
     }
 
     var requests: [String] { sent.withLock { $0 } }
     var openedApps: [String] { opened.withLock { $0 } }
     var waited: [[Int32]] { waits.withLock { $0 } }
+    var moves: [RestartMarker.Phase] { phases.withLock { $0.map(\.0) } }
   }
 
   private typealias Answer = Result<Reply, SocketError>
@@ -77,7 +92,14 @@ import Testing
   private let agreed = Answer.success(Reply(ok: true, output: "Atelier is quitting."))
   /// As an app that says which process will end.
   private let agreedAs = Answer.success(Reply(ok: true, output: "Atelier is quitting.", pid: 4242))
+  /// As an app too old to say why it is busy.
   private let busy = Answer.success(Reply(ok: false, output: "Busy.", busy: true))
+  /// As an app that says: a command is running.
+  private let commandRunning = Answer.success(
+    Reply(ok: false, output: "Busy.", busy: true, quitting: false))
+  /// As an app that says: it is quitting already.
+  private let quitting = Answer.success(
+    Reply(ok: false, output: "Quitting.", busy: true, quitting: true))
   private let gone = Answer.failure(.notRunning)
 
   /// A running app's answer to `doctor`.
@@ -111,9 +133,52 @@ import Testing
     #expect(world.openedApps == ["/Applications/Atelier.app"])
     // Opened only once the old one had stopped answering.
     #expect(world.requests == ["quit", "doctor", "doctor", "doctor"])
-    // Marked as under way for doctor meanwhile, and let go after.
+    // Marked as under way for doctor meanwhile, and let go after: as
+    // opening only once the old one had stopped answering.
     #expect(world.marked.withLock { $0 } == [Build.description])
+    #expect(world.phases.withLock { $0.map(\.1) } == [3])
+    #expect(world.moves == [.opening])
     #expect(world.held.withLock { $0 } == 0)
+  }
+
+  @Test func theMarkSaysOpeningOnlyOnceTheOldProcessHasEnded() throws {
+    let ended = World([agreedAs, app()])
+    #expect(try ended.restarting().run().hasPrefix("Atelier restarted"))
+    #expect(ended.moves == [.opening])
+    // Still running at the end of the wait: never said to be opening, so
+    // doctor goes on checking the app that hangs.
+    let hung = World([agreedAs], ends: false)
+    #expect(failure { try hung.restarting().run() }?.contains("still running") == true)
+    #expect(hung.moves.isEmpty)
+  }
+
+  @Test func aSecondRestartLeavesTheOneUnderWayToIt() {
+    let record = RestartMarker.Record(app: Self.installed, phase: .quitting)
+    let world = World([agreed, gone, app()], other: .some(record))
+    let message = failure { try world.restarting().run() }
+    #expect(
+      message
+        == "Another atelier-mac restart is under way as \(Build.description), waiting for the running Atelier to quit, so Atelier was left to it. Run atelier-mac doctor to see how it stands."
+    )
+    // The app was not asked anything, so the first restart's quit stands.
+    #expect(world.requests.isEmpty)
+    #expect(world.openedApps.isEmpty)
+    // One that has not yet said what it is at, all the same.
+    let unsaid = World([agreed], other: .some(nil))
+    let unsaidMessage = failure { try unsaid.restarting().run() }
+    #expect(unsaidMessage?.hasPrefix("Another atelier-mac restart is under way, so") == true)
+  }
+
+  @Test func withNoMarkerToBeHadTheRestartGoesOn() throws {
+    let world = World([agreed, gone, app()])
+    var restarting = world.restarting()
+    restarting.mark = { _ in .unavailable }
+    restarting.open = { path in
+      world.opened.withLock { $0.append(path) }
+      return true
+    }
+    #expect(try restarting.run().hasPrefix("Atelier restarted"))
+    #expect(world.openedApps == ["/Applications/Atelier.app"])
   }
 
   @Test func anAppThatSaysWhichProcessEndsIsWaitedForByIt() throws {
@@ -156,11 +221,28 @@ import Testing
 
   @Test func anAtelierQuitByAnotherRoadWhileBusyStaysClosed() throws {
     // As the person's own Quit, which the app finishes before it goes: it
-    // never agreed to this one.
-    let world = World([busy, gone, gone, app()])
+    // never agreed to this one, and said it was quitting.
+    let world = World([commandRunning, quitting, gone, gone, app()])
     #expect(try world.restarting().run().contains("so it was left closed"))
     #expect(world.openedApps.isEmpty)
+    #expect(world.moves.isEmpty)
+    #expect(try World([quitting, commandRunning, gone]).restarting().askToQuit() == .quitByAnother)
+    // An app too old to say why it is busy is taken as quit by another, as
+    // before.
     #expect(try World([busy, busy, gone]).restarting().askToQuit() == .quitByAnother)
+    #expect(try World([busy, gone, app()]).restarting().run().contains("so it was left closed"))
+  }
+
+  @Test func anAtelierThatEndsWhileOnlyBusyIsOpenedAgain() throws {
+    // It said only that a command was running, and then was gone: it ended
+    // by itself, as by a crash, and nobody meant it to stay closed.
+    #expect(
+      try World([commandRunning, commandRunning, gone]).restarting().askToQuit()
+        == .endedWhileBusy)
+    let world = World([commandRunning, gone, app()])
+    #expect(try world.restarting().run() == "Atelier restarted as build \(Build.description).")
+    #expect(world.openedApps == ["/Applications/Atelier.app"])
+    #expect(world.moves == [.opening])
   }
 
   @Test func anAtelierThatWillNotGoIsNotOpenedASecondTime() {
@@ -242,21 +324,90 @@ import Testing
     #expect(ContinuousClock.now - started < .seconds(8))
   }
 
-  @Test func aRestartUnderWayIsMarkedForAsLongAsItIsHeld() throws {
+  private func folder() throws -> URL {
     let folder = FileManager.default.temporaryDirectory.appending(
       path: "atelier-marker-\(UUID().uuidString.prefix(8))")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let path = folder.appending(path: "restart.lock").path
+    return folder
+  }
+
+  private func held(_ taking: RestartMarker.Taking) -> RestartMarker? {
+    if case .held(let marker) = taking { return marker }
+    return nil
+  }
+
+  @Test func aRestartUnderWayIsMarkedForAsLongAsItIsHeld() throws {
+    let path = try folder().appending(path: "restart.lock").path
     #expect(RestartMarker.underWay(at: path) == nil)
-    var marker = RestartMarker.hold(for: Self.installed, at: path)
+    var marker = held(RestartMarker.hold(for: Self.installed, at: path))
     #expect(marker != nil)
-    #expect(RestartMarker.underWay(at: path) == Self.installed)
-    // Another restart meanwhile does not take it.
-    #expect(RestartMarker.hold(for: Self.installed, at: path) == nil)
+    let quitting = RestartMarker.Record(app: Self.installed, phase: .quitting)
+    #expect(RestartMarker.underWay(at: path) == quitting)
+    // Another restart meanwhile does not take it, and is told what holds it.
+    guard case .heldByAnother(let other) = RestartMarker.hold(for: Self.installed, at: path) else {
+      Issue.record("another restart took the marker")
+      return
+    }
+    #expect(other == quitting)
+    // Moved on once the old app has ended.
+    marker?.move(to: .opening)
+    #expect(RestartMarker.underWay(at: path)?.phase == .opening)
     marker = nil
     // The file stays, and says nothing once nobody holds it.
     #expect(FileManager.default.fileExists(atPath: path))
     #expect(RestartMarker.underWay(at: path) == nil)
-    #expect(RestartMarker.hold(for: Self.installed, at: path) != nil)
+    #expect(held(RestartMarker.hold(for: Self.installed, at: path)) != nil)
+  }
+
+  @Test func theMarkerIsNeverEmptiedOrLeftWithAnOlderRecordsTail() throws {
+    let path = try folder().appending(path: "restart.lock").path
+    // A longer record left by an earlier restart.
+    let long = InstalledApp(
+      path: "/Applications/" + String(repeating: "x", count: 300) + "/Atelier.app",
+      version: "9.9.9", build: "999")
+    _ = held(RestartMarker.hold(for: long, at: path))
+    let size = try FileManager.default.attributesOfItem(atPath: path)[.size] as? Int ?? 0
+    let marker = held(RestartMarker.hold(for: Self.installed, at: path))
+    #expect(marker != nil)
+    // Written over in place, padded, never shortened: read whole, it is the
+    // new record, at every step.
+    #expect(try FileManager.default.attributesOfItem(atPath: path)[.size] as? Int == size)
+    #expect(RestartMarker.underWay(at: path)?.app == Self.installed)
+    marker?.move(to: .opening)
+    #expect(RestartMarker.underWay(at: path) == .init(app: Self.installed, phase: .opening))
+    withExtendedLifetime(marker) {}
+  }
+
+  @Test func aMarkerThatIsALinkOrNotAFileIsNeitherFollowedNorTrusted() throws {
+    let folder = try folder()
+    let target = folder.appending(path: "elsewhere")
+    try Data("keep".utf8).write(to: target)
+    let link = folder.appending(path: "restart.lock").path
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target.path)
+    guard case .unavailable = RestartMarker.hold(for: Self.installed, at: link) else {
+      Issue.record("a link was followed")
+      return
+    }
+    #expect(try String(contentsOf: target, encoding: .utf8) == "keep")
+    #expect(RestartMarker.underWay(at: link) == nil)
+    // A folder where the file should be.
+    let notAFile = folder.appending(path: "folder.lock")
+    try FileManager.default.createDirectory(at: notAFile, withIntermediateDirectories: true)
+    guard case .unavailable = RestartMarker.hold(for: Self.installed, at: notAFile.path) else {
+      Issue.record("a folder was taken for the marker")
+      return
+    }
+    // A folder that is a link to one, as one planted where Atelier's is.
+    let linked = folder.appending(path: "linked")
+    try FileManager.default.createSymbolicLink(
+      atPath: linked.path, withDestinationPath: folder.path)
+    guard
+      case .unavailable = RestartMarker.hold(
+        for: Self.installed, at: linked.appending(path: "other.lock").path)
+    else {
+      Issue.record("a linked folder was used")
+      return
+    }
+    #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "other.lock").path))
   }
 }

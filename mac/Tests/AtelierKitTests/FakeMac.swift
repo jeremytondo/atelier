@@ -41,6 +41,8 @@ final class FakeMac: Mac, Sendable {
     /// A restart started ends with this status before it is even reported
     /// started, as an `atelier-mac` that exits at once may.
     var restartEndsAtOnce: Int32?
+    /// Run as a restart is started, while it is being let run.
+    var whileRestartStarts: (@Sendable () -> Void)?
     /// Held at, when set, before the server's agent is reloaded.
     var reloadGate: Gate?
     /// Held at, when set, before the signature on disk is checked.
@@ -239,11 +241,12 @@ final class FakeMac: Mac, Sendable {
   }
 
   func restartAsAppOnDisk(ended: @escaping @Sendable (Int32) -> Void) -> String? {
-    let (refusal, atOnce) = state.withLock { state in
+    let (refusal, atOnce, meanwhile) = state.withLock { state in
       state.requests.append("restart as app on disk")
       if state.restartRefusal == nil { state.restartsEnded.append(ended) }
-      return (state.restartRefusal, state.restartEndsAtOnce)
+      return (state.restartRefusal, state.restartEndsAtOnce, state.whileRestartStarts)
     }
+    meanwhile?()
     if refusal == nil, let atOnce { ended(atOnce) }
     return refusal
   }

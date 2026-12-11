@@ -129,7 +129,10 @@ import Testing
       }
     }
     for await _ in started.stream { break }
-    let quitting = Task { await workspace.closeWhenIdle() }
+    let quitting = Task {
+      await workspace.beginClosing()
+      await workspace.waitUntilIdle()
+    }
     // The quit is waiting on the running command. Let that finish, and try
     // at once to start another: the gate is already shut.
     #expect(await eventually { await workspace.isClosed })
@@ -151,8 +154,100 @@ import Testing
     Task { _ = await atelier.reply(to: Request(name: "desktops.select", arguments: ["2"])) }
     #expect(await eventually { mac.requests == ["switch to 2"] })
     let reply = await atelier.reply(to: Request(name: "quit"))
-    #expect(reply == Reply(ok: false, output: AtelierError.busy.message, busy: true))
+    // Busy, and saying so: not quitting already.
+    #expect(
+      reply == Reply(ok: false, output: AtelierError.busy.message, busy: true, quitting: false))
     #expect(!mac.requests.contains("terminate"))
+  }
+
+  @Test func aQuitAskedForOnceAtelierIsQuittingSaysSo() async {
+    let (mac, atelier) = withACommandThatStaysRunning()
+    let command = Task {
+      await atelier.reply(to: Request(name: "desktops.select", arguments: ["2"]))
+    }
+    #expect(await eventually { mac.requests == ["switch to 2"] })
+    // The person's Quit, waiting on the command: from its first moment, a
+    // quit asked for hears that Atelier is quitting, as busy for an older
+    // `atelier-mac`.
+    let quitting = Task { await atelier.prepareToQuit() }
+    #expect(await eventually { await atelier.runner.workspace.isClosed })
+    let reply = await atelier.reply(to: Request(name: "quit"))
+    #expect(
+      reply
+        == Reply(ok: false, output: AtelierError.quitting.message, busy: true, quitting: true))
+    // Other requests say only busy, as before.
+    let other = await atelier.reply(to: Request(name: "desktops.select", arguments: ["3"]))
+    #expect(other == Reply(ok: false, output: AtelierError.busy.message, busy: true))
+    _ = await command.value
+    await quitting.value
+    // An asker that never heard back does not take that quit back.
+    await atelier.runner.reopen()
+    #expect(await atelier.runner.workspace.isClosed)
+  }
+
+  @Test func aRestartLetRunWhileAtelierBeginsToQuitHearsThatItIsQuitting() async {
+    // The restart's `atelier-mac` is let run under the lock the quit's
+    // stopping of updates waits on: the quit has closed Atelier already, so
+    // its quit cannot be agreed to and then undo the person's.
+    let mac = FakeMac()
+    mac.change {
+      $0.isInstalled = true
+      $0.buildOnDisk = BundleBuild(version: "0.4.1", build: "131")
+    }
+    let atelier = Atelier(
+      mac: mac, patience: .short, core: "v0.4.1", team: "ABCDE12345", serverOps: ServerOps { [] })
+    let closedFirst = Mutex<Bool?>(nil)
+    mac.change {
+      $0.whileRestartStarts = {
+        Task { await atelier.prepareToQuit() }
+        let seen = DispatchSemaphore(value: 0)
+        let watcher = Task {
+          while !(await atelier.runner.workspace.isClosed) {
+            try? await Task.sleep(for: .milliseconds(1))
+          }
+          seen.signal()
+        }
+        closedFirst.withLock { $0 = seen.wait(timeout: .now() + 1) == .success }
+        watcher.cancel()
+      }
+    }
+    await atelier.updates.check()
+    #expect(closedFirst.withLock { $0 } == true)
+    let reply = await atelier.reply(to: Request(name: "quit"))
+    #expect(reply.quitting == true)
+    #expect(!reply.ok)
+  }
+
+  @Test func aQuitAskerRefusedAsBusyIsGivenAMomentToHearThatAtelierIsQuitting() async throws {
+    let workspace = Workspace(mac: FakeMac.oneDisplay(), stateFolder: nil, patience: .short)
+    // Nobody asked: nothing to wait for.
+    var started = ContinuousClock.now
+    await workspace.letQuitAskersHear()
+    #expect(ContinuousClock.now - started < .milliseconds(300))
+    let gate = AsyncStream.makeStream(of: Void.self)
+    let begun = AsyncStream.makeStream(of: Void.self)
+    let running = Task {
+      try await workspace.run { _ throws(AtelierError) in
+        begun.continuation.yield()
+        for await _ in gate.stream { break }
+        return .changed
+      }
+    }
+    for await _ in begun.stream { break }
+    await #expect(throws: AtelierError.busy) { try await workspace.close() }
+    await workspace.beginClosing()
+    gate.continuation.yield()
+    _ = try await running.value
+    await workspace.waitUntilIdle()
+    // Refused as busy and not asked since: waited for, up to a limit.
+    started = ContinuousClock.now
+    await workspace.letQuitAskersHear(within: .milliseconds(300))
+    #expect(ContinuousClock.now - started >= .milliseconds(250))
+    // Once it has heard, at once.
+    await #expect(throws: AtelierError.quitting) { try await workspace.close() }
+    started = ContinuousClock.now
+    await workspace.letQuitAskersHear()
+    #expect(ContinuousClock.now - started < .milliseconds(300))
   }
 
   /// That the hook follows the reply is how `serve` is written, one line after

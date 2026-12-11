@@ -216,7 +216,8 @@ import Testing
 
   @Test(arguments: [
     (AtelierError.accessibilityRequired, RPCError.Code.refused),
-    (.unavailable, .unavailable), (.busy, .unavailable), (.unsupported("x"), .notSupported),
+    (.unavailable, .unavailable), (.busy, .unavailable), (.quitting, .unavailable),
+    (.unsupported("x"), .notSupported),
     (.targetChanged("x"), .unavailable), (.failed("x"), .unavailable),
     (.uncertain("x"), .internal), (.desktopCreated(1, then: "x"), .internal),
   ])

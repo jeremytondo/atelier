@@ -6,8 +6,10 @@ import Foundation
 /// an Atelier still running the build from before an update, which
 /// `atelier-mac doctor` points out: it comes back as the installed build, and an
 /// Atelier that was closed stays closed, as does one that quit by another
-/// road while it was being asked to. What these touch is handed in, so they
-/// can be tried without an app.
+/// road while it was being asked to. One that ended while busy with a
+/// command, without saying it was quitting, as by a crash, is opened again.
+/// One restart runs at a time. What these touch is handed in, so they can
+/// be tried without an app.
 struct Restarting {
   var send: (Request) throws(SocketError) -> Reply
   /// The installed app; nil when there is none.
@@ -17,9 +19,10 @@ struct Restarting {
   /// Waits for the process with this pid to end, for at most so many
   /// seconds; false when it was still running then.
   var waitForExit: (pid_t, Int) -> Bool = { Restarting.waitForExit($0, seconds: $1) }
-  /// Marks a restart to the app as under way, for doctor, until the marker
-  /// is let go; nil when it cannot be.
-  var mark: (InstalledApp) -> AnyObject? = { _ in nil }
+  /// Marks a restart to the app as under way, for doctor and any other
+  /// restart, until the marker is let go: held, held by another restart
+  /// already, or not to be had here.
+  var mark: (InstalledApp) -> Marking = { _ in .unavailable }
   var pause: () -> Void = { usleep(100_000) }
   /// How many pauses each wait lasts: for a running command, and for the
   /// app to come back.
@@ -29,27 +32,45 @@ struct Restarting {
   /// never cut short, and it must be gone before the installed app can open.
   var leaving = 600
 
+  /// How taking the restart's marker came out.
+  enum Marking {
+    case held(any RestartMark)
+    /// Another restart is under way, at this, when it says.
+    case heldByAnother(RestartMarker.Record?)
+    /// There is no marker to be had here, so doctor is not told.
+    case unavailable
+  }
+
   /// How asking the app to quit came out.
   enum Asked: Equatable {
     /// It agreed, and ends shortly: the process to wait for, when it said.
     case agreed(pid: pid_t?)
     /// No Atelier was running.
     case notRunning
-    /// It was running, and went while busy, without agreeing to this quit:
-    /// another quit, as the person's own, came first.
+    /// It was running, and went without agreeing to this quit, having said
+    /// it was quitting: another quit, as the person's own, came first. An
+    /// older app, which does not say why it is busy, is taken this way too.
     case quitByAnother
+    /// It was running, busy with a command, and went without agreeing to
+    /// this quit or saying it was quitting: it ended by itself, as by a
+    /// crash, and is opened again.
+    case endedWhileBusy
   }
 
   /// Asks the app to quit, asking again while it is only busy with a command,
-  /// which is never cut short.
+  /// which is never cut short, or quitting already, until it goes.
   func askToQuit() throws(Failure) -> Asked {
+    // Whether it was refused as busy, and why when it said.
     var wasRunning = false
+    var saidQuitting = false
+    var saidWhy = true
     for _ in 0..<patience {
       let reply: Reply
       do {
         reply = try send(Request(name: "quit"))
       } catch .notRunning {
-        return wasRunning ? .quitByAnother : .notRunning
+        guard wasRunning else { return .notRunning }
+        return saidQuitting || !saidWhy ? .quitByAnother : .endedWhileBusy
       } catch {
         throw Failure(message: "Atelier could not be asked to quit: \(error.description)")
       }
@@ -60,6 +81,8 @@ struct Restarting {
         throw Failure(message: "Atelier would not quit: \(reply.output)")
       }
       wasRunning = true
+      if reply.quitting == true { saidQuitting = true }
+      if reply.quitting == nil { saidWhy = false }
       pause()
     }
     throw Failure(message: "Atelier stayed busy and was not asked to quit. It is still running.")
@@ -74,13 +97,27 @@ struct Restarting {
       throw Failure(
         message: "No installed Atelier.app was found to open again, so Atelier was left running.")
     }
-    let marker = mark(app)
+    let marker: (any RestartMark)?
+    switch mark(app) {
+    case .held(let held): marker = held
+    case .heldByAnother(let other):
+      // Two at once would each take the other's quit for another road's.
+      let which = other.map { " as \($0.app.description), \($0.phase.text)" } ?? ""
+      throw Failure(
+        message:
+          "Another atelier-mac restart is under way\(which), so Atelier was left to it. Run atelier-mac doctor to see how it stands."
+      )
+    case .unavailable: marker = nil
+    }
     defer { withExtendedLifetime(marker) {} }
     switch try askToQuit() {
     case .notRunning: return nothing
     case .quitByAnother:
       // Whoever quit it meant it to stay closed.
       return "Atelier quit by another road while it was being asked to, so it was left closed."
+    case .endedWhileBusy:
+      // Nobody meant it to close: as the restart would have.
+      break
     case .agreed(let pid):
       guard hasEnded(pid) else {
         let later = leaving % 60 == 0 ? "\(leaving / 60) minutes" : "\(leaving) seconds"
@@ -89,6 +126,8 @@ struct Restarting {
             "Atelier agreed to quit and was still running \(later) later. It was not reopened.")
       }
     }
+    // The old app has ended: only now is there no app to ask, as doctor is told.
+    marker?.move(to: .opening)
     guard open(app.path) else {
       throw Failure(
         message: "Atelier quit, but macOS would not open \(app.path). Open it yourself.")
@@ -188,7 +227,13 @@ extension Restarting {
         process.waitUntilExit()
         return process.terminationStatus == 0
       },
-      mark: { RestartMarker.hold(for: $0) })
+      mark: { app in
+        switch RestartMarker.hold(for: app) {
+        case .held(let marker): .held(marker)
+        case .heldByAnother(let other): .heldByAnother(other)
+        case .unavailable: .unavailable
+        }
+      })
   }
 }
 
@@ -197,10 +242,11 @@ struct Quit: ParsableCommand {
     abstract: "Quit the running app, once any command in progress is done.")
 
   func run() throws {
-    guard try Restarting.live.askToQuit() != .notRunning else {
-      throw Failure(message: SocketError.notRunning.description)
+    switch try Restarting.live.askToQuit() {
+    case .notRunning: throw Failure(message: SocketError.notRunning.description)
+    case .endedWhileBusy: print("Atelier ended while a command was running.")
+    case .agreed, .quitByAnother: print("Atelier is quitting.")
     }
-    print("Atelier is quitting.")
   }
 }
 
