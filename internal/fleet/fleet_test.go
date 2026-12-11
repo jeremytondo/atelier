@@ -534,8 +534,9 @@ func TestDiscovery(t *testing.T) {
 		t.Errorf("fleet.status while discovery fails = %v", hosts)
 	}
 
-	// Discovery never makes this machine its own peer.
-	h.src.set(nil, peerOf("ws1", ws1), fleet.Peer{Host: "mac", Target: "unix://" + h.mac.Socket})
+	// Discovery never makes this machine its own peer: an entry marked
+	// Self names it, and isn't followed.
+	h.src.set(nil, peerOf("ws1", ws1), fleet.Peer{Host: "mac", Target: "unix://" + h.mac.Socket, Self: true})
 	time.Sleep(60 * time.Millisecond)
 	if snaps := h.status(); !slices.Equal(hostsOf(snaps), []string{"mac", "ws1"}) || !snaps[0].Self || snaps[0].Endpoint != "local" {
 		t.Errorf("fleet.status with this machine discovered = %+v", snaps)
@@ -982,6 +983,54 @@ func TestSelfRenamed(t *testing.T) {
 	}
 }
 
+// TestSelfNeverShadowsPeer checks a name this machine took from its
+// hostname alone never hides a peer the Source lists by that name: the
+// peer stays listed, and fleet.call reaches it, until the Source names
+// this machine, which is then listed under that name too.
+func TestSelfNeverShadowsPeer(t *testing.T) {
+	starting := func(context.Context) (tailscale.Status, error) {
+		return tailscale.Status{BackendState: "Starting"}, nil
+	}
+	other := testserver.StartWith(t, testserver.Options{Hostname: "atelier"})
+	peer := fleet.Peer{Host: "atelier", Target: "unix://" + other.Socket}
+	h := newHarnessFor(t, fast, testserver.Options{Hostname: "atelier", Tailscale: starting}, nil, peer)
+	callStatus := func(host string) server.Status {
+		t.Helper()
+		raw, err := h.call("fleet.call", fleet.CallParams{Host: host, Method: "server.status"})
+		if err != nil {
+			t.Fatalf("fleet.call %s = %v", host, err)
+		}
+		var st server.Status
+		if err := json.Unmarshal(raw, &st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+
+	h.waitPeer("atelier", online)
+	time.Sleep(100 * time.Millisecond) // this machine is read meanwhile
+	if snaps := h.status(); len(snaps) != 1 || snaps[0].Self || snaps[0].InstanceID != serverStatus(t, other).InstanceID {
+		t.Errorf("fleet.status with this machine named as a peer = %+v", snaps)
+	}
+	if st := callStatus("atelier"); st.InstanceID != serverStatus(t, other).InstanceID {
+		t.Errorf("fleet.call atelier reached %s, want the peer", st.InstanceID)
+	}
+
+	h.src.set(nil, peer, fleet.Peer{Host: "atelier-1", DNSName: "atelier-1.example.ts.net", Self: true})
+	if s := snapshotOf(t, h.waitEvent(fleet.TopicAdded, func(d json.RawMessage) bool { return snapshotOf(t, d).Self })); s.Host != "atelier-1" || s.DNSName != "atelier-1.example.ts.net" {
+		t.Errorf("this machine added as %+v", s)
+	}
+	if snaps := h.status(); !slices.Equal(hostsOf(snaps), []string{"atelier", "atelier-1"}) || snaps[0].Self || !snaps[1].Self {
+		t.Errorf("fleet.status once the Source names this machine = %+v", snaps)
+	}
+	if st := callStatus("atelier"); st.InstanceID != serverStatus(t, other).InstanceID {
+		t.Errorf("fleet.call atelier reached %s, want the peer", st.InstanceID)
+	}
+	if st := callStatus("atelier-1"); st.InstanceID != serverStatus(t, h.mac).InstanceID {
+		t.Errorf("fleet.call atelier-1 reached %s, want this machine", st.InstanceID)
+	}
+}
+
 // TestSelfNotWaitedFor checks a stalled read of this machine holds up
 // neither fleet.ready nor the peers: this machine is listed only once it's
 // read, and announced once, after fleet.ready.
@@ -1073,8 +1122,8 @@ func TestSelfFallsBehind(t *testing.T) {
 	stalling.Store(false)
 	close(gate)
 
-	// Read again whole, then retried by the heartbeat, its services stay.
-	testutil.WaitFor(t, 10*time.Second, func() bool { return lists.Load() >= 3 })
+	// Read again whole, its services stay, though service.list failed.
+	testutil.WaitFor(t, 10*time.Second, func() bool { return lists.Load() >= 2 })
 	if s := h.waitPeer("mac", online); len(s.Services) != 3 || s.Services[2].Verdict == nil || s.Services[2].Verdict.Status != "needs_repair" {
 		t.Errorf("this machine's services after falling behind = %+v", s.Services)
 	}

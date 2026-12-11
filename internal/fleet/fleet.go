@@ -108,14 +108,19 @@ type Peer struct {
 	// Target is how to reach it, as client.Resolve takes it: the http://
 	// URL of its tailnet listener, or unix:///path in tests.
 	Target string
+	// Self marks this machine's own entry, never followed: a Source may
+	// list it to say what its peers call it, by Host and DNSName.
+	Self bool
 }
 
-// Source finds the peers to follow. It's polled every `interval`.
+// Source finds the peers to follow, and may list this machine too, marked
+// Self. It's polled every `interval`.
 type Source func(ctx context.Context) ([]Peer, error)
 
 // tailscaleSource finds the peers on the tailnet that read reports: the
 // online Linux and macOS machines owned by the user who owns this one,
-// reached at their tailnet listeners, on socket.TailnetPort.
+// reached at their tailnet listeners, on socket.TailnetPort; and this
+// machine, by the MagicDNS name they know it by.
 func tailscaleSource(read func(context.Context) (tailscale.Status, error)) Source {
 	return func(ctx context.Context) ([]Peer, error) {
 		st, err := read(ctx)
@@ -128,7 +133,14 @@ func tailscaleSource(read func(context.Context) (tailscale.Status, error)) Sourc
 		if _, ok := st.Owner(); !ok {
 			return nil, errors.New("this machine has no owner on the tailnet, so it has no fleet")
 		}
-		return peersOf(st), nil
+		peers := peersOf(st)
+		if st.Self != nil {
+			dns := strings.TrimSuffix(st.Self.DNSName, ".")
+			if name, _, _ := strings.Cut(dns, "."); name != "" {
+				peers = append(peers, Peer{Host: name, DNSName: dns, Self: true})
+			}
+		}
+		return peers, nil
 	}
 }
 
@@ -217,10 +229,14 @@ type manager struct {
 	mu    sync.RWMutex
 	peers map[string]*peer
 	// self is this machine's snapshot, nil until it's first read, after
-	// fleet.* went live.
+	// fleet.* went live. It's listed only while selfShownLocked.
 	self *Snapshot
+	// selfName is what the Source last said this machine is called, by
+	// its entry marked Self; empty when it said nothing.
+	selfName Peer
 	// retrySelfServices is set while this server's service.list failed in
-	// a way that may pass, so the heartbeat asks again.
+	// a way that may pass, so the heartbeat asks again if no services are
+	// known.
 	retrySelfServices bool
 	// followers are the peers' goroutines, and this machine's.
 	followers sync.WaitGroup
@@ -315,19 +331,25 @@ func (f *manager) run(ctx context.Context) {
 	}
 }
 
-// sync follows the peers found and stops following the ones gone. Only run
-// calls it, so f.peers doesn't change between its reading and its locking.
+// sync follows the peers found and stops following the ones gone, and
+// names this machine as the Source's entry marked Self does. Only run calls
+// it, and only it adds or removes peers, so f.peers doesn't change between
+// its reading and its locking.
 func (f *manager) sync(ctx context.Context, found []Peer) {
-	// This machine is never its own peer. Tailscale's peers never include
-	// it, but another Source's might.
-	f.mu.RLock()
-	self := f.selfHostLocked()
-	f.mu.RUnlock()
+	var self Peer
 	want := map[string]Peer{}
 	for _, p := range found {
-		if p.Host != "" && p.Host != self {
+		switch {
+		case p.Self:
+			self = p
+		case p.Host != "":
 			want[p.Host] = p
 		}
+	}
+	// This machine is never its own peer. Only the Source's entry for it
+	// excludes one: a peer that just has its hostname stays.
+	if self.Host != "" {
+		delete(want, self.Host)
 	}
 	// Resolve the new peers' targets before locking, so reads of the cache
 	// never wait on it.
@@ -347,25 +369,22 @@ func (f *manager) sync(ctx context.Context, found []Peer) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	shown := f.selfShownLocked()
+	f.selfName = Peer{Host: self.Host, DNSName: self.DNSName}
 	for name, p := range f.peers {
 		if w, ok := want[name]; !ok || w.Target != p.target {
 			f.removeLocked(name, p)
 		}
 	}
 	for name, r := range resolved {
-		// Unless it became this machine's name meanwhile.
-		if name != f.selfHostLocked() {
-			f.addLocked(ctx, want[name], r)
-		}
+		f.addLocked(ctx, want[name], r)
 	}
-}
-
-// selfHostLocked is this machine's name, empty until it's first read.
-func (f *manager) selfHostLocked() string {
-	if f.self == nil {
-		return ""
+	renamed := f.self != nil && f.nameSelfLocked()
+	if renamed {
+		now := time.Now().UTC()
+		f.self.LastSeen = &now
 	}
-	return f.self.Host
+	f.showSelfLocked(shown, renamed)
 }
 
 // resolution is a peer's resolved target, or why it didn't resolve.
@@ -827,8 +846,10 @@ func (f *manager) followSelfEvents(ctx context.Context, events <-chan rpc.Event,
 func (f *manager) readSelf(ctx context.Context, whole bool) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
+	// As for a peer, service.list is retried only while no services are
+	// known.
 	f.mu.RLock()
-	asked := whole || f.self == nil || f.retrySelfServices
+	asked := whole || f.self == nil || f.retrySelfServices && f.self.Services == nil
 	f.mu.RUnlock()
 	// host.status and service.list may each take a while; neither waits
 	// for the other.
@@ -860,54 +881,91 @@ func (f *manager) readSelf(ctx context.Context, whole bool) {
 }
 
 // updateSelf changes this machine's snapshot with change, and with hs,
-// host.status as just read, if it isn't nil, then publishes what changed:
-// fleet.peer.added the first time, when it's made; fleet.peer.removed for its old snapshot
-// and fleet.peer.added for its new one when its name changed, as for a peer
-// that left and came back; else fleet.peer.updated, if anything did. Its
-// last_seen is when it last changed.
+// host.status as just read, if it isn't nil, then publishes what changed
+// (see showSelfLocked). Its last_seen is when it last changed.
 func (f *manager) updateSelf(hs *host.Status, change func(s *Snapshot) bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	first := f.self == nil
-	if first {
+	shown := f.selfShownLocked()
+	if f.self == nil {
 		f.self = &Snapshot{ListEntry: ListEntry{Host: localName(nil), Endpoint: "local", Status: Online, Self: true}}
 	}
 	s := f.self
-	before := s.clone()
 	changed := change(s)
 	if hs != nil {
-		changed = setHost(s, hs) || changed
+		changed = f.setHostLocked(hs) || changed
 	}
-	if !changed && !first {
-		return
+	changed = f.nameSelfLocked() || changed
+	if changed {
+		now := time.Now().UTC()
+		s.LastSeen = &now
 	}
-	now := time.Now().UTC()
-	s.LastSeen = &now
-	// A peer of the same name, from a Source other than Tailscale's, is
-	// this machine.
-	if p, ok := f.peers[s.Host]; ok {
-		f.removeLocked(s.Host, p)
+	f.showSelfLocked(shown, changed)
+}
+
+// selfShownLocked is this machine's snapshot as it's listed, or nil when
+// it isn't: before it's first read, and while a peer has its name and the
+// Source didn't give it. A name taken from host.status alone, such as its
+// hostname, never hides a peer the Source lists, nor makes fleet.call run
+// here what was meant for that peer.
+func (f *manager) selfShownLocked() *Snapshot {
+	if f.self == nil {
+		return nil
 	}
+	if _, clash := f.peers[f.self.Host]; clash && f.selfName.Host == "" {
+		return nil
+	}
+	s := f.self.clone()
+	return &s
+}
+
+// showSelfLocked publishes what changed of this machine since shown, its
+// snapshot as it was listed, or nil if it wasn't: fleet.peer.added when it
+// comes to be listed; fleet.peer.removed when it no longer is; both, for
+// its old snapshot and its new one, when its name changed, as for a peer
+// that left and came back; else fleet.peer.updated, if changed says
+// anything did.
+func (f *manager) showSelfLocked(shown *Snapshot, changed bool) {
+	now := f.selfShownLocked()
 	switch {
-	case first:
-		f.log.Info("fleet: this machine is a member", "host", s.Host)
-		f.publishLocked(TopicAdded, *s)
-	case before.Host != s.Host:
-		f.log.Info("fleet: this machine's name changed", "was", before.Host, "host", s.Host)
-		f.publishLocked(TopicRemoved, before)
-		f.publishLocked(TopicAdded, *s)
-	default:
-		f.publishLocked(TopicUpdated, *s)
+	case shown == nil && now != nil:
+		f.log.Info("fleet: this machine is a member", "host", now.Host)
+		f.publishLocked(TopicAdded, *now)
+	case shown != nil && now == nil:
+		f.publishLocked(TopicRemoved, *shown)
+	case shown == nil:
+	case shown.Host != now.Host:
+		f.log.Info("fleet: this machine's name changed", "was", shown.Host, "host", now.Host)
+		f.publishLocked(TopicRemoved, *shown)
+		f.publishLocked(TopicAdded, *now)
+	case changed:
+		f.publishLocked(TopicUpdated, *now)
 	}
 }
 
-// setHost records host.status, hs, in this machine's snapshot s, with the
-// name and MagicDNS name it gives, reporting whether s changed. A read
-// without a MagicDNS name keeps the one known, as Tailscale may be briefly
+// nameSelfLocked names this machine as the Source did, if it did,
+// reporting whether its name changed.
+func (f *manager) nameSelfLocked() bool {
+	s, n := f.self, f.selfName
+	if n.Host == "" || s.Host == n.Host && s.DNSName == n.DNSName {
+		return false
+	}
+	s.Host, s.DNSName = n.Host, n.DNSName
+	return true
+}
+
+// setHostLocked records host.status, hs, in this machine's snapshot,
+// reporting whether it changed. Unless the Source named this machine, hs
+// names it too: by its MagicDNS name, or else its hostname. A read without
+// a MagicDNS name keeps the one known, as Tailscale may be briefly
 // unreadable.
-func setHost(s *Snapshot, hs *host.Status) bool {
+func (f *manager) setHostLocked(hs *host.Status) bool {
+	s := f.self
 	name, dns := localName(hs), hs.Tailscale.DNSName
-	if dns == "" && s.DNSName != "" {
+	switch {
+	case f.selfName.Host != "":
+		name, dns = f.selfName.Host, f.selfName.DNSName
+	case dns == "" && s.DNSName != "":
 		name, dns = s.Host, s.DNSName
 	}
 	changed := s.Host != name || s.DNSName != dns || s.HostStatus == nil || !reflect.DeepEqual(*s.HostStatus, *hs)
@@ -936,9 +994,10 @@ func localName(hs *host.Status) string {
 func (f *manager) snapshots(host string) ([]Snapshot, bool) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
+	self := f.selfShownLocked()
 	if host != "" {
-		if f.self != nil && f.self.Host == host {
-			return []Snapshot{f.self.clone()}, true
+		if self != nil && self.Host == host {
+			return []Snapshot{*self}, true
 		}
 		p, ok := f.peers[host]
 		if !ok {
@@ -947,8 +1006,8 @@ func (f *manager) snapshots(host string) ([]Snapshot, bool) {
 		return []Snapshot{p.snap.clone()}, true
 	}
 	snaps := make([]Snapshot, 0, len(f.peers)+1)
-	if f.self != nil {
-		snaps = append(snaps, f.self.clone())
+	if self != nil {
+		snaps = append(snaps, *self)
 	}
 	for _, p := range f.peers {
 		snaps = append(snaps, p.snap.clone())
@@ -964,7 +1023,8 @@ func (f *manager) snapshots(host string) ([]Snapshot, bool) {
 // isn't online.
 func (f *manager) call(ctx context.Context, host, method string, params json.RawMessage) (json.RawMessage, error) {
 	f.mu.RLock()
-	self := f.self != nil && f.self.Host == host
+	shown := f.selfShownLocked()
+	self := shown != nil && shown.Host == host
 	p, ok := f.peers[host]
 	var snap Snapshot
 	if ok {
