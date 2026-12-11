@@ -89,6 +89,18 @@ func (g *globalFlags) refuseJSON(cmd *cobra.Command, why string) error {
 	return rpc.Errorf(rpc.CodeBadRequest, "%s %s; --json doesn't apply", cmd.CommandPath(), why)
 }
 
+// plainText makes cmd, whose output is plain text, as why says, refuse
+// --json before it runs, reporting it through fail. It's for commands
+// that can't call refuseJSON themselves, or mustn't start at all.
+func (g *globalFlags) plainText(cmd *cobra.Command, why string) {
+	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
+		if err := g.refuseJSON(cmd, why); err != nil {
+			return g.fail(cmd, err)
+		}
+		return nil
+	}
+}
+
 // bounded is ctx limited by --timeout.
 func (g *globalFlags) bounded(ctx context.Context) (context.Context, context.CancelFunc) {
 	if g.timeout <= 0 {

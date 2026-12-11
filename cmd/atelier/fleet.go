@@ -115,7 +115,7 @@ the server's own machine flagged "self": true.`,
 
 func newFleetCallCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "call HOST METHOD [JSON | @FILE | -]",
+		Use:   "call HOST METHOD [JSON | @FILE | -] [--json]",
 		Short: "Call any method on a member of the fleet, through the server",
 		Long: `Calls fleet.call, which forwards METHOD to HOST with params given inline as a
 JSON object, read from @FILE, or read from standard input with -. Without

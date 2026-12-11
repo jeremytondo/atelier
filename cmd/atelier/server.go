@@ -48,7 +48,7 @@ func newServerRunCmd() *cobra.Command {
 	var socketPath, serveSocket string
 	var followFleet, toLog bool
 	cmd := &cobra.Command{
-		Use:   "run [--socket PATH] [--fleet=false] [--log]",
+		Use:   "run [--socket PATH] [--fleet=false] [--log] [--json]",
 		Short: "Run the server in the foreground until interrupted",
 		Long: `Serves the API on two listeners that never share a trust boundary:
 

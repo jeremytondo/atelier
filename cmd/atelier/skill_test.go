@@ -203,3 +203,25 @@ func TestSkillLeavesSymlinksAlone(t *testing.T) {
 		}
 	}
 }
+
+// TestSkillSetupRemoveJSON: skill setup and skill remove print what they
+// did, with --json, as one line of JSON.
+func TestSkillSetupRemoveJSON(t *testing.T) {
+	home := skillHome(t)
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		cmd, state string
+	}{{"setup", skillInstalled}, {"remove", skillMissing}} {
+		stdout, stderr, code := cli(t, "", "skill", step.cmd, "--agent", "claude", "--json")
+		if code != 0 || stderr != "" {
+			t.Fatalf("skill %s --json: exit %d: %s", step.cmd, code, stderr)
+		}
+		var installs []skillInstall
+		oneLine(t, stdout, &installs)
+		if len(installs) != 1 || installs[0].Agent != "claude" || installs[0].State != step.state {
+			t.Errorf("skill %s --json = %s, want claude %s", step.cmd, stdout, step.state)
+		}
+	}
+}

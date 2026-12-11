@@ -27,7 +27,7 @@ API revision: `4` (min supported: `1`) · Namespaces: `13` · Methods: `40`
 
 Persistent root flags (accepted before or after the subcommand): `-H/--host`, `--json`, `--timeout` (default `10s`). Local-only commands, which refuse a `-H`, or else `$ATELIER_HOST`, other than `local` with `bad_request` (so `-H local` overrides `$ATELIER_HOST`): `setup`, `server`, `doctor`, `skill`.
 
-Plain-text commands, which refuse `--json` with `bad_request`: `setup`, `server logs`, `skill show`, and every command group, `atelier` included, run without a subcommand.
+Plain-text commands, which refuse `--json` with `bad_request`: `setup`, `server logs`, `skill show`, `help`, `completion bash`, `completion zsh`, `completion fish`, `completion powershell`, and every command group, `atelier` included, run without a subcommand. The `--help` flag still shows help with `--json`, since help was asked for.
 
 ```text
 atelier                                                                       The Atelier core
@@ -39,7 +39,7 @@ atelier                                                                       Th
     reboot [--json]                                                           Reboot now, into whatever is staged for the next boot
   version [-H HOST] [--json]                                                  Print the versions of the parts of Atelier on this machine, or the one -H names
   server                                                                      Run the Atelier server, which serves the API on this machine, or manage its service
-    run [--socket PATH] [--fleet=false] [--log]                               Run the server in the foreground until interrupted
+    run [--socket PATH] [--fleet=false] [--log] [--json]                      Run the server in the foreground until interrupted
     install [--no-serve] [--json]                                             Run the server as a service, now and at every login
     uninstall [--no-serve] [--json]                                           Stop the service and remove it
     start [--json]                                                            Start the installed service, or the server Atelier.app runs
@@ -51,7 +51,7 @@ atelier                                                                       Th
   api                                                                         Explore and call the server's API
     list [--json]                                                             List the methods the server offers
     describe METHOD [--json]                                                  Describe a method: its params and result schemas, notes and examples
-    call METHOD [JSON | @FILE | -]                                            Call any method and print its result as JSON
+    call METHOD [JSON | @FILE | -] [--json]                                   Call any method and print its result as JSON
   events [--topic FILTER]... [--json]                                         Stream live events from the server until interrupted
   op                                                                          Inspect, wait for and cancel long-running operations
     list [--state STATE] [--json]                                             List the server's running and recently finished ops, newest first
@@ -62,7 +62,7 @@ atelier                                                                       Th
   fleet                                                                       See and call the fleet: this machine and the tailnet's other Atelier servers
     list [--json]                                                             List the fleet's members and whether the server is connected to each
     status [HOST] [--json]                                                    Show the fleet's cached snapshots, this machine's and every peer's, or one member's
-    call HOST METHOD [JSON | @FILE | -]                                       Call any method on a member of the fleet, through the server
+    call HOST METHOD [JSON | @FILE | -] [--json]                              Call any method on a member of the fleet, through the server
   service                                                                     Show, restart, repair and read the logs of the user services Atelier manages
     list [--json]                                                             List the managed services, their state and versions
     restart NAME [--json]                                                     Restart atelier, rex or t3, and wait for it
@@ -74,6 +74,12 @@ atelier                                                                       Th
     setup [--agent AGENT]... [--json]                                         Install or update the skill for coding agents
     status [--json]                                                           Show where the skill is installed, and whether it's current
     remove [--agent AGENT]... [--json]                                        Delete the skill setup installed
+  help [command]                                                              Help about any command
+  completion                                                                  Generate the autocompletion script for the specified shell
+    bash [--no-descriptions]                                                  Generate the autocompletion script for bash
+    zsh [--no-descriptions]                                                   Generate the autocompletion script for zsh
+    fish [--no-descriptions]                                                  Generate the autocompletion script for fish
+    powershell [--no-descriptions]                                            Generate the autocompletion script for powershell
 ```
 
 ## RPC API

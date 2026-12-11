@@ -69,22 +69,59 @@ development environment.`,
 		// Errors surface once, prefixed "atelier:" in main.
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		Args:          cobra.NoArgs,
+		// group rejects an unknown command; with any other Args, or none,
+		// Cobra would reject it first, as plain text.
+		Args: cobra.ArbitraryArgs,
 	}
 	g := &globalFlags{}
-	// Without a subcommand, the root shows its help, which isn't JSON. Root
-	// isn't attached, so it reports the refusal through fail itself.
-	root.RunE = func(cmd *cobra.Command, _ []string) error {
-		if err := g.refuseJSON(cmd, "without a subcommand prints its help"); err != nil {
+	// The root is a group, like the others. It isn't attached, as setup
+	// isn't, so it reports its own errors through fail.
+	root.RunE = func(cmd *cobra.Command, args []string) error {
+		if err := g.group(cmd, args); err != nil {
 			return g.fail(cmd, err)
 		}
-		return cmd.Help()
+		return nil
 	}
 	g.register(root)
 	root.AddCommand(newSetupCmd(g))
 	g.attach(root, args, newOSCmd(g), newVersionCmd(g), newServerCmd(g), newStatusCmd(g), newWhoamiCmd(g), newAPICmd(g), newEventsCmd(g), newOpCmd(g), newFleetCmd(g), newServiceCmd(g), newDoctorCmd(g), newSkillCmd(g))
+	g.attachBuiltins(root)
 	return root
 }
+
+// attachBuiltins makes Cobra's own help and completion commands now,
+// rather than as it runs, so they report errors as attached commands do
+// and refuse --json, since they print help and shell scripts. The --help
+// flag still shows help, with --json or without: help was asked for.
+func (g *globalFlags) attachBuiltins(root *cobra.Command) {
+	root.InitDefaultHelpCmd()
+	// Completion's scripts go to the writer its command is made with: the
+	// root's, whichever it is once they're written, not os.Stdout now.
+	root.SetOut(rootOut{root})
+	root.InitDefaultCompletionCmd()
+	root.SetOut(nil)
+	for _, cmd := range root.Commands() {
+		switch cmd.Name() {
+		case "help":
+			// It takes the path of the command to show help for.
+			cmd.Args = cobra.ArbitraryArgs
+			g.plainText(cmd, "prints help")
+		case "completion":
+			cmd.RunE = g.group
+			for _, shell := range cmd.Commands() {
+				g.plainText(shell, "prints a shell script")
+			}
+		default:
+			continue
+		}
+		g.wrap(cmd)
+	}
+}
+
+// rootOut writes to root's standard output, as it is at the time.
+type rootOut struct{ root *cobra.Command }
+
+func (w rootOut) Write(p []byte) (int, error) { return w.root.OutOrStdout().Write(p) }
 
 // atelierLinux and buildInfo are held in variables so tests can replace the
 // machine's own image and binary build metadata.

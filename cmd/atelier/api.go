@@ -188,7 +188,7 @@ func newAPIDescribeCmd(g *globalFlags) *cobra.Command {
 
 func newAPICallCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "call METHOD [JSON | @FILE | -]",
+		Use:   "call METHOD [JSON | @FILE | -] [--json]",
 		Short: "Call any method and print its result as JSON",
 		Long: `Calls METHOD with params given inline as a JSON object, read from @FILE, or
 read from standard input with -. Without params, it sends {}.
