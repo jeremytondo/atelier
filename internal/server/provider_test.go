@@ -797,7 +797,10 @@ func TestProviderResultExamples(t *testing.T) {
 							t.Errorf("live result = %s, %v, want %s", r.Result, r.Error, tt.reply)
 						}
 					} else {
-						wantCode(t, "invalid live result", r, rpc.CodeInternal)
+						want := rpc.NewError(rpc.CodeInternal, "pad.read: the provider result does not match result_schema")
+						if len(r.Result) != 0 || r.Error == nil || *r.Error != *want {
+							t.Errorf("invalid live result = %s, %v, want only %v", r.Result, r.Error, want)
+						}
 					}
 				})
 			}
