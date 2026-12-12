@@ -200,6 +200,56 @@ func TestUnknownFieldsAreBadRequestsForRawMethods(t *testing.T) {
 	}
 }
 
+func TestConnectionPolicyPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		conn   *Connection
+		reason string
+		code   ErrorCode
+	}{
+		{"no connection", nil, "local_only", CodeRefused},
+		{"peer WebSocket", &Connection{WebSocket: true}, "local_only", CodeRefused},
+		{"local POST", &Connection{Local: true}, "websocket_required", CodeNotSupported},
+		{"local WebSocket", &Connection{Local: true, WebSocket: true}, "capability_unavailable", CodeNotSupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var connection func(context.Context) Connection
+			if tc.conn != nil {
+				connection = func(context.Context) Connection { return *tc.conn }
+			}
+			probes := 0
+			r := NewWithConnection(func(context.Context, string) bool {
+				probes++
+				return false
+			}, connection)
+			const name = "test.restricted"
+			Register(r, Spec{Name: name, Summary: "Restricted.", Safety: Mutating,
+				LocalOnly: true, WebSocketOnly: true, Capability: "test"},
+				func(context.Context, struct{}) (bool, error) {
+					t.Fatal("denied call reached handler")
+					return false, nil
+				})
+			ref := r.StaticCatalog()
+			if probes != 0 || !slices.ContainsFunc(ref.Methods, func(m MethodDefinition) bool {
+				return m.Name == name && m.Access == "local_only" && slices.Equal(m.Transports, []string{"websocket"}) && m.Capability == "test" && m.Safety == Mutating
+			}) {
+				t.Fatal("static catalog must publish requirements without probing capabilities")
+			}
+			doc, ok := r.Describe(t.Context(), name)
+			if !ok || doc.Available || doc.UnavailableReason != tc.reason {
+				t.Errorf("discovery = %+v, want %s", doc, tc.reason)
+			}
+			_, err := r.Call(t.Context(), name, json.RawMessage(`{"unknown":true}`))
+			if err == nil || AsError(err).Data.Code != tc.code {
+				t.Errorf("dispatch = %v, want %s before parameter validation", err, tc.code)
+			}
+			if tc.reason != "capability_unavailable" && probes != 0 {
+				t.Error("probed capability before access or transport check")
+			}
+		})
+	}
+}
+
 // Gate (b): a method whose capability isn't live fails with not_supported,
 // checked against the live set on every call.
 func TestUnmetCapabilityIsNotSupported(t *testing.T) {

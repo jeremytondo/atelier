@@ -107,14 +107,18 @@ type Registry struct {
 // New returns a registry that checks capabilities with hasCapability, which
 // may be nil if no methods need a capability. Calls are in process.
 func New(hasCapability CapabilityFunc) *Registry {
-	return NewWithConnection(hasCapability, func(context.Context) Connection { return Connection{} })
+	return NewWithConnection(hasCapability, nil)
 }
 
 // NewWithConnection is like New for a server that can identify the caller
-// and transport from the request context.
+// and transport from the request context. A nil callback grants neither
+// local nor WebSocket access.
 func NewWithConnection(hasCapability CapabilityFunc, connection func(context.Context) Connection) *Registry {
 	if hasCapability == nil {
 		hasCapability = func(context.Context, string) bool { return false }
+	}
+	if connection == nil {
+		connection = func(context.Context) Connection { return Connection{} }
 	}
 	r := &Registry{hasCapability: hasCapability, connection: connection, methods: map[string]*Method{}}
 	registerHelp(r)
