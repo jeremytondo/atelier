@@ -2,12 +2,13 @@ import AtelierKit
 import SwiftUI
 
 /// The setup page: one section each for Accessibility, opening at login, the
-/// keys, and the configuration, each saying how things stand and offering
+/// keys, and the configuration, and one for the order of Spaces while macOS
+/// rearranges them, each saying how things stand and offering
 /// what can be done about it. System type and colors; the one thing drawn by
 /// hand is `Design`'s keycaps.
 struct SetupView: View {
   enum Action {
-    case openAccessibilitySettings, openLoginSettings, addLoginItem
+    case openAccessibilitySettings, openLoginSettings, addLoginItem, openDesktopAndDockSettings
     case copyConfigurationPath, reloadConfiguration
   }
 
@@ -46,6 +47,13 @@ struct SetupView: View {
           if login.kind == .notRegistered, model.canAddLoginItem {
             Button("Add Atelier to Login Items") { act(.addLoginItem) }
           }
+        }
+      }
+      if let spaceOrder = model.spaceOrder, spaceOrder.rearrangesByUse {
+        Section(title: "Space Order", isGood: false) {
+          Text([spaceOrder.summary, spaceOrder.advice].compactMap(\.self).joined(separator: " "))
+        } actions: {
+          Button("Open Desktop & Dock Settings…") { act(.openDesktopAndDockSettings) }
         }
       }
       Section(title: "Keys", isGood: nil, plainSymbol: "keyboard") {

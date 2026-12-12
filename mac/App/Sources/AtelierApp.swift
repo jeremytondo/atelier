@@ -30,9 +30,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       self.setup = setup
       menuBar = MenuBar(atelier: atelier, showSetup: setup.show)
       hud = HUD(atelier: atelier)
-      // A missing permission should not wait to be discovered, and the menu
+      // A missing requirement should not wait to be discovered, and the menu
       // cannot be opened to say so: at launch its item has no place yet.
-      if atelier.login.isFirstLaunch || !atelier.permissions.hasAccessibility { setup.show() }
+      if atelier.needsSetupAtLaunch { setup.show() }
     } catch Server.StartError.alreadyRunning {
       log.notice("Another Atelier is already running; leaving it in charge.")
       NSApp.terminate(nil)

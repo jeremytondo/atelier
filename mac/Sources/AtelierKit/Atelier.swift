@@ -16,6 +16,8 @@ public struct Atelier: Sendable {
   public let holds: Holds
   public let permissions: Permissions
   public let login: Login
+  /// Whether macOS keeps the Spaces in the order Atelier goes by.
+  public let spaceOrder: SpaceOrder
   /// The Atelier server this app runs from inside itself.
   public let serverAgent: ServerAgent
   /// Finishing an update installed under the running app.
@@ -52,6 +54,7 @@ public struct Atelier: Sendable {
     desktops = Desktops(workspace: workspace)
     permissions = Permissions(mac: mac)
     login = Login(mac: mac, stateFolder: stateFolder)
+    spaceOrder = SpaceOrder(mac: mac)
     config = Config(store: store, installation: Task { await store.start() })
     notices = Notices()
     let ops = serverOps ?? ServerOps(link: serverLink)
@@ -180,5 +183,15 @@ public struct Atelier: Sendable {
     } catch {
       notices.post(error.message)
     }
+  }
+}
+
+extension Atelier {
+  /// Whether the setup window opens by itself at launch: on the installed
+  /// app's first launch, and while something Atelier requires of macOS is
+  /// missing, which nothing else would say at launch. An item the user took
+  /// out of Login Items is their choice, and waits for Setup to be opened.
+  public var needsSetupAtLaunch: Bool {
+    login.isFirstLaunch || !permissions.hasAccessibility || spaceOrder.status().rearrangesByUse
   }
 }

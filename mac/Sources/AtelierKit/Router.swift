@@ -89,6 +89,7 @@ extension Atelier {
     let configuration = await config.show()
     let login = login.status()
     let server = serverAgent.status()
+    let order = spaceOrder.status()
     return AppReport(
       version: Build.version, build: Build.number,
       core: Build.core.isEmpty ? nil : Build.core,
@@ -102,6 +103,8 @@ extension Atelier {
           status: $0.kind.rawValue, needsAttention: $0.needsAttention, summary: $0.summary,
           advice: $0.advice)
       },
+      spaceOrder: AppReport.SpaceOrder(
+        rearrangesByUse: order.rearrangesByUse, summary: order.summary, advice: order.advice),
       configurationFile: configuration.filePath,
       configurationProblems: configuration.problems.map {
         AppReport.Problem(location: $0.location, message: $0.message)
