@@ -155,19 +155,23 @@ setup installs a small skill for Claude Code (~/.claude/skills/atelier) and
 Codex (~/.codex/skills/atelier) that tells the agent to run atelier skill show,
 so upgrading atelier updates what agents know. status shows where it's
 installed, and remove deletes what setup installed.`,
-		RunE:              group,
+		RunE:              g.group,
 		PersistentPreRunE: g.refuseHost,
 	}
-	cmd.AddCommand(newSkillShowCmd(), newSkillSetupCmd(g), newSkillStatusCmd(g), newSkillRemoveCmd(g))
+	cmd.AddCommand(newSkillShowCmd(g), newSkillSetupCmd(g), newSkillStatusCmd(g), newSkillRemoveCmd(g))
 	return cmd
 }
 
-func newSkillShowCmd() *cobra.Command {
+func newSkillShowCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "show",
 		Short: "Print the agent guide, as Markdown",
+		Long:  `Prints the agent guide, as Markdown, so --json doesn't apply.`,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := g.refuseJSON(cmd, "prints the guide as Markdown"); err != nil {
+				return err
+			}
 			_, err := io.WriteString(cmd.OutOrStdout(), guide())
 			return err
 		},
@@ -205,7 +209,7 @@ func selectAgents(ids []string) ([]skillAgent, error) {
 func newSkillSetupCmd(g *globalFlags) *cobra.Command {
 	var ids []string
 	cmd := &cobra.Command{
-		Use:   "setup [--agent AGENT]...",
+		Use:   "setup [--agent AGENT]... [--json]",
 		Short: "Install or update the skill for coding agents",
 		Long: `Installs the skill for every agent whose home directory exists (~/.claude,
 ~/.codex, or $CLAUDE_CONFIG_DIR and $CODEX_HOME), or for those --agent names.
@@ -281,7 +285,7 @@ older atelier installed it; run atelier skill setup), missing, or unmanaged
 func newSkillRemoveCmd(g *globalFlags) *cobra.Command {
 	var ids []string
 	cmd := &cobra.Command{
-		Use:   "remove [--agent AGENT]...",
+		Use:   "remove [--agent AGENT]... [--json]",
 		Short: "Delete the skill setup installed",
 		Long:  `Deletes the SKILL.md atelier skill setup installed, for every agent or those --agent names. Anything else is left alone.`,
 		Args:  cobra.NoArgs,

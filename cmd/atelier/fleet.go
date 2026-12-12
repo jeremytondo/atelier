@@ -29,7 +29,7 @@ them. The server's own machine comes first, marked (this machine), or
 
 These ask the server -H names, this machine's by default. To talk to a peer
 directly instead, use atelier -H <peer> api call.`,
-		RunE: group,
+		RunE: g.group,
 	}
 	cmd.AddCommand(newFleetListCmd(g), newFleetStatusCmd(g), newFleetCallCmd(g))
 	return cmd
@@ -115,7 +115,7 @@ the server's own machine flagged "self": true.`,
 
 func newFleetCallCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "call HOST METHOD [JSON | @FILE | -]",
+		Use:   "call HOST METHOD [JSON | @FILE | -] [--json]",
 		Short: "Call any method on a member of the fleet, through the server",
 		Long: `Calls fleet.call, which forwards METHOD to HOST with params given inline as a
 JSON object, read from @FILE, or read from standard input with -. Without

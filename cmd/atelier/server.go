@@ -28,7 +28,7 @@ func newServerCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "server",
 		Short: "Run the Atelier server, which serves the API on this machine, or manage its service",
-		RunE:  group,
+		RunE:  g.group,
 		// The server and its service are always this machine's.
 		PersistentPreRunE: g.refuseHost,
 	}
@@ -48,7 +48,7 @@ func newServerRunCmd() *cobra.Command {
 	var socketPath, serveSocket string
 	var followFleet, toLog bool
 	cmd := &cobra.Command{
-		Use:   "run [--socket PATH] [--fleet=false] [--log]",
+		Use:   "run [--socket PATH] [--fleet=false] [--log] [--json]",
 		Short: "Run the server in the foreground until interrupted",
 		Long: `Serves the API on two listeners that never share a trust boundary:
 

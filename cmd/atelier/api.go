@@ -104,17 +104,20 @@ func newAPICmd(g *globalFlags) *cobra.Command {
 		Short: "Explore and call the server's API",
 		Long: `The server describes its own API. list shows every method, describe shows one
 method's params and result schemas and examples, and call calls any method.`,
-		RunE: group,
+		RunE: g.group,
 	}
 	cmd.AddCommand(newAPIListCmd(g), newAPIDescribeCmd(g), newAPICallCmd(g))
 	return cmd
 }
 
 // group runs a command that only groups subcommands: it shows its help, and
-// rejects an unknown subcommand rather than ignoring it.
-func group(cmd *cobra.Command, args []string) error {
+// rejects an unknown subcommand, and --json, rather than ignoring them.
+func (g *globalFlags) group(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 {
 		return rpc.Errorf(rpc.CodeBadRequest, "unknown command %q for %q; see %s --help", args[0], cmd.CommandPath(), cmd.CommandPath())
+	}
+	if err := g.refuseJSON(cmd, "without a subcommand prints its help"); err != nil {
+		return err
 	}
 	return cmd.Help()
 }
@@ -185,7 +188,7 @@ func newAPIDescribeCmd(g *globalFlags) *cobra.Command {
 
 func newAPICallCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "call METHOD [JSON | @FILE | -]",
+		Use:   "call METHOD [JSON | @FILE | -] [--json]",
 		Short: "Call any method and print its result as JSON",
 		Long: `Calls METHOD with params given inline as a JSON object, read from @FILE, or
 read from standard input with -. Without params, it sends {}.

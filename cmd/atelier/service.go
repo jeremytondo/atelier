@@ -35,7 +35,7 @@ func newServiceCmd(g *globalFlags) *cobra.Command {
 systemd user units on Linux and launchd agents on macOS. These ask the server
 -H names, this machine's by default, through service.list, service.restart,
 service.repair and service.logs.`,
-		RunE: group,
+		RunE: g.group,
 	}
 	cmd.AddCommand(newServiceListCmd(g), newServiceRestartCmd(g), newServiceRepairCmd(g), newServiceLogsCmd(g))
 	return cmd

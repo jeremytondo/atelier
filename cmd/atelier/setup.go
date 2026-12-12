@@ -68,6 +68,8 @@ in with the token and asks nothing:
 
   gh auth token | ssh <host> atelier-setup --token-stdin
 
+Setup talks to a person as it goes, so --json doesn't apply.
+
 docs/operations.md, under "Setting up a machine", has each step.`,
 		Args:              cobra.NoArgs,
 		PersistentPreRunE: g.refuseHost,
@@ -75,6 +77,9 @@ docs/operations.md, under "Setting up a machine", has each step.`,
 			return runSetup(cmd, flags)
 		},
 	}
+	// Setup isn't attached to globalFlags, so it reports its own errors as
+	// plain text; this one goes through fail, as -H's does.
+	g.plainText(cmd, "shows its progress as plain text")
 	cmd.Flags().StringVar(&flags.role, "role", "", "the machine's `role`: desktop (a Mac) or workstation (Linux)")
 	cmd.Flags().StringVar(&flags.dotfiles, "dotfiles", setup.DefaultDotfiles, "the GitHub `OWNER/REPO` to adopt the dotfiles from, for testing")
 	cmd.Flags().BoolVar(&flags.tokenStdin, "token-stdin", false, "log in with a gh token read from standard input, rather than by scanning a QR code")

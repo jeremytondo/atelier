@@ -50,11 +50,25 @@ var namespaceCLI = map[string]string{
 // drift from the command tree.
 var localOnly = []string{"setup", "server", "doctor", "skill"}
 
+// refusesJSON lists the leaf commands whose output is plain text, so they
+// refuse --json with bad_request rather than print something else
+// (TestPlainTextRefusesJSON). Every other leaf command names [--json] in its
+// usage. Every command group, and atelier itself, refuses it too when run
+// without a subcommand, since all it prints is its help. Rendered into
+// docs/surface.md.
+var refusesJSON = []string{
+	"setup", "server logs", "skill show",
+	"help", "completion bash", "completion zsh", "completion fish", "completion powershell",
+}
+
 // guideLocalCommands are top-level CLI commands meant for humans setting up or
-// inspecting this machine directly, rather than agents driving the API.
+// inspecting this machine directly, rather than agents driving the API, and
+// Cobra's own help and completion.
 var guideLocalCommands = map[string]bool{
-	"setup":  true,
-	"doctor": true,
+	"setup":      true,
+	"doctor":     true,
+	"help":       true,
+	"completion": true,
 }
 
 func TestSurface(t *testing.T) {
@@ -123,10 +137,19 @@ func TestSurfaceInvariants(t *testing.T) {
 		if !isRoot {
 			if cmd.HasSubCommands() {
 				if cmd.RunE == nil && cmd.Args == nil {
-					t.Errorf("CLI parent command %q must set RunE (e.g. group) or Args so unknown subcommands aren't silently ignored", cmd.CommandPath())
+					t.Errorf("CLI parent command %q must set RunE (e.g. g.group) or Args so unknown subcommands aren't silently ignored", cmd.CommandPath())
 				}
-			} else if cmd.Args == nil {
-				t.Errorf("CLI leaf command %q must explicitly set Args", cmd.CommandPath())
+			} else {
+				if cmd.Args == nil {
+					t.Errorf("CLI leaf command %q must explicitly set Args", cmd.CommandPath())
+				}
+				refuses := slices.Contains(refusesJSON, strings.TrimPrefix(cmd.CommandPath(), "atelier "))
+				switch names := strings.Contains(cmd.Use, "[--json]"); {
+				case refuses && names:
+					t.Errorf("CLI command %q refuses --json (refusesJSON), so it can't name [--json] in its usage", cmd.CommandPath())
+				case !refuses && !names:
+					t.Errorf("CLI command %q must name [--json] in its usage, or be listed in refusesJSON, so --json is never quietly ignored", cmd.CommandPath())
+				}
 			}
 		}
 		cmd.LocalNonPersistentFlags().VisitAll(func(f *pflag.Flag) {
@@ -145,6 +168,14 @@ func TestSurfaceInvariants(t *testing.T) {
 		}
 	}
 	checkCmd(root, true)
+
+	// Every refusesJSON entry is a real leaf command.
+	for _, path := range refusesJSON {
+		cmd, _, err := root.Find(strings.Fields(path))
+		if err != nil || cmd == root || cmd.CommandPath() != "atelier "+path || cmd.HasSubCommands() {
+			t.Errorf("refusesJSON names %q, which isn't a leaf command", path)
+		}
+	}
 
 	// Verify local-only command lists name real top-level commands, and any
 	// top-level command not attached to globalFlags is accounted for.
@@ -257,6 +288,8 @@ func renderSurface(t *testing.T) string {
 	b.WriteString(formatPersistentFlags(root))
 	fmt.Fprintf(&b, ". Local-only commands, which refuse a `-H`, or else `$ATELIER_HOST`, other than `local` with `bad_request` (so `-H local` overrides `$ATELIER_HOST`): %s.\n\n",
 		formatCodeList(localOnly))
+	fmt.Fprintf(&b, "Plain-text commands, which refuse `--json` with `bad_request`: %s, and every command group, `atelier` included, run without a subcommand. The `--help` flag still shows help with `--json`, since help was asked for.\n\n",
+		formatCodeList(refusesJSON))
 	b.WriteString("```text\n")
 	b.WriteString(renderCLITree(root))
 	b.WriteString("```\n")

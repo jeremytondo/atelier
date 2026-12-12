@@ -26,7 +26,7 @@ func newOpCmd(g *globalFlags) *cobra.Command {
 op_id at once. wait waits for an op to end, with a deterministic exit code;
 logs prints or follows its output; get describes it; list lists the server's
 ops; and cancel stops one.`,
-		RunE: group,
+		RunE: g.group,
 	}
 	cmd.AddCommand(newOpListCmd(g), newOpGetCmd(g), newOpLogsCmd(g), newOpCancelCmd(g), newOpWaitCmd(g))
 	return cmd
