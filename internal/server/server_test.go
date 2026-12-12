@@ -825,13 +825,15 @@ func TestDiscoveryAndDispatch(t *testing.T) {
 			}
 			all := call("help.all", nil)
 			catalog := result[rpc.Catalog](t, all)
+			var markdown string
 			if !tt.ws {
 				_, body := c.do(t, http.MethodGet, "/api/help", nil, nil)
 				if !bytes.Equal(bytes.TrimSpace(body), all.Result) {
 					t.Error("/api/help differs from POST help.all")
 				}
 				_, body = c.do(t, http.MethodGet, "/llms.txt", nil, nil)
-				if string(body) != rpc.RenderMarkdown(catalog) || !bytes.Contains(body, []byte("atelier events")) {
+				markdown = string(body)
+				if markdown != rpc.RenderMarkdown(catalog) || !strings.Contains(markdown, "atelier events") {
 					t.Error("/llms.txt should render POST help.all and suggest atelier events")
 				}
 			}
@@ -839,7 +841,7 @@ func TestDiscoveryAndDispatch(t *testing.T) {
 				name, access, transports, reason string
 				params                           any
 			}{
-				{"server.ping", "admitted", "post,websocket", "", nil},
+				{"server.ping", "admitted", "post, websocket", "", nil},
 				{"events.subscribe", "admitted", "websocket", tt.events, SubscribeParams{Topics: []string{"test.*"}}},
 				{"test.restricted", "local_only", "websocket", tt.provider, nil},
 				{"provider.register", "local_only", "websocket", tt.provider, json.RawMessage(macParams)},
@@ -850,8 +852,28 @@ func TestDiscoveryAndDispatch(t *testing.T) {
 				if i < 0 || !cmp.Equal(catalog.Methods[i], doc) {
 					t.Errorf("help.all and help.method disagree for %s", method.name)
 				}
-				if doc.Access != method.access || strings.Join(doc.Transports, ",") != method.transports || doc.UnavailableReason != method.reason || doc.Available != (method.reason == "") {
+				if doc.Access != method.access || strings.Join(doc.Transports, ", ") != method.transports || doc.UnavailableReason != method.reason || doc.Available != (method.reason == "") {
 					t.Errorf("discovery of %s = %+v", method.name, doc)
+				}
+				if !tt.ws {
+					_, rest, ok := strings.Cut(markdown, "\n### "+method.name+"\n")
+					if !ok {
+						t.Fatalf("/llms.txt lacks a section for %s", method.name)
+					}
+					section, _, _ := strings.Cut(rest, "\n### ")
+					available := "- Available: true"
+					if method.reason != "" {
+						available = "- Available: false (`" + method.reason + "`)"
+					}
+					for _, line := range []string{
+						"- Access: `" + method.access + "`",
+						"- Transports: " + method.transports,
+						available,
+					} {
+						if !strings.Contains(section, "\n"+line+"\n") {
+							t.Errorf("/llms.txt section for %s lacks %q", method.name, line)
+						}
+					}
 				}
 				r := call(method.name, method.params)
 				switch method.reason {

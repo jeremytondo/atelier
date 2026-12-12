@@ -197,8 +197,7 @@ func New(cfg Config) (*Server, error) {
 		}
 	})
 	s.reg = rpc.NewWithConnection(s.hasCapability, func(ctx context.Context) rpc.Connection {
-		_, ws := wsCallFromContext(ctx)
-		return rpc.Connection{Local: isLocal(ctx), WebSocket: ws}
+		return rpc.Connection{Local: isLocal(ctx), WebSocket: wsCallFromContext(ctx) != nil}
 	})
 	s.register()
 	s.registerEvents()

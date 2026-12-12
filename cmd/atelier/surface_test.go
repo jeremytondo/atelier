@@ -81,6 +81,22 @@ func TestSurface(t *testing.T) {
 	}
 }
 
+func TestSurfaceAccess(t *testing.T) {
+	surface := renderSurface(t)
+	for _, row := range []string{
+		"| All other methods | `admitted` | `post`, `websocket` |",
+		"| `events.subscribe` | `admitted` | `websocket` |",
+		"| `events.unsubscribe` | `admitted` | `websocket` |",
+		"| `fleet.call` | `local_only` | `post`, `websocket` |",
+		"| `provider.register` | `local_only` | `websocket` |",
+		"| `provider.unregister` | `local_only` | `websocket` |",
+	} {
+		if !strings.Contains(surface, "\n"+row+"\n") {
+			t.Errorf("missing access row %q", row)
+		}
+	}
+}
+
 func TestSurfaceInvariants(t *testing.T) {
 	catalog := fullCatalog(t)
 	seenNS := map[string]bool{}
@@ -298,16 +314,27 @@ func renderSurface(t *testing.T) string {
 	b.WriteString("Check live availability with `atelier api list` or `GET /api/help` for `post` (POST /rpc), or call `help.all` on a `websocket` (GET /ws) for that session. ")
 	b.WriteString("Dispatch checks access, transport and live capability again. Runtime checks such as Mac Accessibility permission can still fail.\n")
 
+	b.WriteString("\n| Method | Access | Transports |\n")
+	b.WriteString("| --- | --- | --- |\n")
+	defaultTransports := []string{"post", "websocket"}
+	for _, m := range catalog.Methods {
+		if m.Access == "admitted" && slices.Equal(m.Transports, defaultTransports) {
+			continue
+		}
+		fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n", m.Name, m.Access, formatCodeList(m.Transports))
+	}
+	fmt.Fprintf(&b, "| All other methods | `admitted` | %s |\n", formatCodeList(defaultTransports))
+
 	for _, ns := range namespaces {
 		methods := byNS[ns]
 		fmt.Fprintf(&b, "\n### `%s.*`\n\n", ns)
 		fmt.Fprintf(&b, "Capability: %s · CLI: %s\n\n", namespaceCapability(methods), namespaceCLI[ns])
-		b.WriteString("| Method | Safety | Access | Transports | Params → Result | Summary |\n")
-		b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
+		b.WriteString("| Method | Safety | Params → Result | Summary |\n")
+		b.WriteString("| --- | --- | --- | --- |\n")
 		for _, m := range methods {
 			sig := fmt.Sprintf("`%s` → `%s`", compactParams(m.Params), compactResult(m.Result))
-			fmt.Fprintf(&b, "| `%s` | `%s` | `%s` | %s | %s | %s |\n",
-				m.Name, m.Safety, m.Access, formatCodeList(m.Transports), escapeTable(sig), escapeTable(m.Summary))
+			fmt.Fprintf(&b, "| `%s` | `%s` | %s | %s |\n",
+				m.Name, m.Safety, escapeTable(sig), escapeTable(m.Summary))
 		}
 	}
 

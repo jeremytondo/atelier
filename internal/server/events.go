@@ -311,7 +311,7 @@ func (s *Server) registerEvents() {
 		Capability:    capEvents,
 		WebSocketOnly: true,
 	}, func(ctx context.Context, p SubscribeParams) (Subscription, error) {
-		wc, _ := wsCallFromContext(ctx)
+		wc := wsCallFromContext(ctx)
 		switch {
 		case len(p.Topics) == 0:
 			return Subscription{}, rpc.NewError(rpc.CodeBadRequest, "topics must name at least one topic filter").WithField("topics")
@@ -342,7 +342,7 @@ func (s *Server) registerEvents() {
 		Capability:    capEvents,
 		WebSocketOnly: true,
 	}, func(ctx context.Context, p UnsubscribeParams) (Unsubscribed, error) {
-		wc, _ := wsCallFromContext(ctx)
+		wc := wsCallFromContext(ctx)
 		if !s.bus.unsubscribe(wc.conn, p.SubscriptionID) {
 			return Unsubscribed{}, rpc.Errorf(rpc.CodeNotFound, "this connection has no subscription %q", p.SubscriptionID).WithField("subscription_id")
 		}

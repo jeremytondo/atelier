@@ -193,7 +193,7 @@ func (s *Server) registerProviders() {
 		LocalOnly:     true,
 		WebSocketOnly: true,
 	}, func(ctx context.Context, p UnregisterParams) (Unregistered, error) {
-		wc, _ := wsCallFromContext(ctx)
+		wc := wsCallFromContext(ctx)
 		s.provMu.Lock()
 		defer s.provMu.Unlock()
 		prov := wc.conn.provider.Load()
@@ -263,7 +263,7 @@ func buildProvidedMethods(p RegisterParams) ([]rpc.Method, []string, error) {
 }
 
 func (s *Server) providerRegister(ctx context.Context, p RegisterParams) (Registered, error) {
-	wc, _ := wsCallFromContext(ctx)
+	wc := wsCallFromContext(ctx)
 	ns := p.Namespace
 	methods, names, buildErr := buildProvidedMethods(p)
 	if buildErr != nil {

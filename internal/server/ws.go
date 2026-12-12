@@ -65,9 +65,9 @@ type wsCallState struct {
 
 type wsCallKey struct{}
 
-func wsCallFromContext(ctx context.Context) (*wsCallState, bool) {
-	wc, ok := ctx.Value(wsCallKey{}).(*wsCallState)
-	return wc, ok
+func wsCallFromContext(ctx context.Context) *wsCallState {
+	wc, _ := ctx.Value(wsCallKey{}).(*wsCallState)
+	return wc
 }
 
 // WithoutWS is ctx without the GET /ws connection its call came over, if
