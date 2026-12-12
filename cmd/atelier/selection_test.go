@@ -75,7 +75,7 @@ func TestServerSelection(t *testing.T) {
 		{"stale with blank environment", " ", remote, []string{"whoami"}, 2, "ATELIER_HOST", 0, 0},
 		{"empty selector", "", "", []string{"whoami", "--server="}, 2, "--server", 0, 0},
 		{"empty with peer default", remote, "", []string{"-S", "", "whoami"}, 2, "-S local", 0, 0},
-		{"whitespace with peer default", remote, "", []string{"whoami", "--server", " \t", "--json"}, 2, "bad_request", 0, 0},
+		{"whitespace with peer default", remote, "", []string{"whoami", "--server", " \t", "--json"}, 2, "--server cannot be blank", 0, 0},
 		{"help with stale default", "", remote, []string{"help", "whoami"}, 0, "--server", 0, 0},
 		{"completion with stale default", "", remote, []string{"completion", "bash"}, 0, "bash completion", 0, 0},
 		{"shell completion", "", remote, []string{"__complete", "who"}, 0, "whoami", 0, 0},
@@ -110,7 +110,11 @@ func TestServerSelection(t *testing.T) {
 					out = got.Error.Message
 				}
 			}
-			if other != "" || !strings.Contains(out, tc.want) {
+			wantOther := ""
+			if tc.args[0] == "__complete" || tc.args[0] == "__completeNoDesc" {
+				wantOther = "Completion ended with directive: ShellCompDirectiveNoFileComp\n"
+			}
+			if other != wantOther || !strings.Contains(out, tc.want) {
 				t.Errorf("atelier %v: stdout %q, stderr %q, want %q", tc.args, stdout, stderr.String(), tc.want)
 			}
 			if local.Load() != tc.here || peer.Load() != tc.mini {
