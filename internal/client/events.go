@@ -29,12 +29,12 @@ func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error
 		if resp != nil {
 			// The server refused the upgrade, and says why in the body.
 			data, _ := io.ReadAll(resp.Body)
-			if r, ok := decodeResponse(data, nil, resp.StatusCode); ok && r.Error != nil {
+			if r, ok := decodeEnvelope(data).response(nil, resp.StatusCode); ok && r.Error != nil {
 				return nil, r.Error
 			}
 			return nil, rpc.Errorf(rpc.CodeUnavailable, "%s refused the WebSocket upgrade with HTTP %d", c.target.Endpoint, resp.StatusCode)
 		}
-		return nil, c.unreachable(ctx, err)
+		return nil, c.transportError(ctx, err, false)
 	}
 	conn.SetReadLimit(c.limit)
 	s := &Stream{conn: conn, endpoint: c.target.Endpoint}
@@ -45,28 +45,27 @@ func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error
 	req, _ := json.Marshal(rpc.Request{JSONRPC: "2.0", ID: id, Method: "events.subscribe", Params: params})
 	if err := conn.Write(ctx, websocket.MessageText, req); err != nil {
 		conn.CloseNow()
-		return nil, c.unreachable(ctx, err)
+		return nil, c.transportError(ctx, err, false)
 	}
-	// The response comes before any event.
+	// Only events after the response belong to this subscription.
 	for {
 		typ, data, err := conn.Read(ctx)
 		if err != nil {
 			conn.CloseNow()
 			if ctx.Err() != nil {
-				return nil, c.unreachable(ctx, err)
+				return nil, c.transportError(ctx, err, true)
 			}
 			if err := s.ended(err); !errors.Is(err, io.EOF) {
 				return nil, err
 			}
 			return nil, rpc.Errorf(rpc.CodeUnavailable, "%s closed the connection before answering events.subscribe", c.target.Endpoint)
 		}
-		r, ok := decodeResponse(data, id, 0)
+		fields := decodeEnvelope(data)
+		if typ == websocket.MessageText && fields.isNotification() {
+			continue
+		}
+		r, ok := fields.response(id, 0)
 		if typ != websocket.MessageText || !ok {
-			// A notification is not an answer. There are no other calls
-			// outstanding on this dedicated connection.
-			if typ == websocket.MessageText && isNotification(data) {
-				continue
-			}
 			conn.CloseNow()
 			return nil, c.invalidReply("WebSocket")
 		}
@@ -86,11 +85,9 @@ func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error
 	}
 }
 
-func isNotification(data []byte) bool {
-	var fields map[string]json.RawMessage
+func (fields envelope) isNotification() bool {
 	var method string
-	return json.Unmarshal(data, &fields) == nil && string(fields["jsonrpc"]) == `"2.0"` &&
-		fields["id"] == nil && fields["result"] == nil && fields["error"] == nil &&
+	return fields["id"] == nil && fields["result"] == nil && fields["error"] == nil &&
 		json.Unmarshal(fields["method"], &method) == nil && method != ""
 }
 

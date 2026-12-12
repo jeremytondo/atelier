@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -187,5 +189,91 @@ func TestConcurrentCallsRejectSwappedIDs(t *testing.T) {
 		if err := <-done; err == nil || !strings.Contains(err.Error(), "may have") {
 			t.Errorf("swapped response = %v", err)
 		}
+	}
+}
+
+func TestLostMutationReply(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want rpc.ErrorCode
+	}{
+		{"EOF before headers", rpc.CodeUnavailable},
+		{"timeout before headers", rpc.CodeTimeout},
+		{"timeout during body", rpc.CodeTimeout},
+		{"cancel after send", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer cancel()
+			var calls atomic.Int32
+			c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
+				var req rpc.Request
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Method != "fake.mutate" {
+					t.Errorf("request = %v, %v", req, err)
+					return
+				}
+				calls.Add(1)
+				switch tc.name {
+				case "EOF before headers":
+					panic(http.ErrAbortHandler)
+				case "timeout during body":
+					io.WriteString(w, `{"jsonrpc":"2.0","id":`)
+					w.(http.Flusher).Flush()
+				case "cancel after send":
+					cancel()
+				}
+				<-r.Context().Done()
+			})
+			_, err := c.Call(ctx, "fake.mutate", nil)
+			if calls.Load() != 1 {
+				t.Errorf("got %d mutations, want one", calls.Load())
+			}
+			if tc.want == "" {
+				if err != context.Canceled {
+					t.Errorf("canceled call = %v", err)
+				}
+				return
+			}
+			var e *rpc.Error
+			if !errors.As(err, &e) || e.Data.Code != tc.want || !strings.Contains(e.Message, "may have") {
+				t.Errorf("got %v, want %s with uncertain outcome", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSubscribeSkipsNotificationBeforeReply(t *testing.T) {
+	c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		if _, _, err := conn.Read(r.Context()); err != nil {
+			t.Error(err)
+			return
+		}
+		for _, msg := range []string{
+			`{"jsonrpc":"2\u002e0","method":"event","params":{"topic":"early"}}`,
+			`{"jsonrpc":"2.0","id":1,"result":{"subscription_id":"sub_1"}}`,
+			`{"jsonrpc":"2.0","method":"event","params":{"subscription_id":"sub_1","topic":"ready"}}`,
+		} {
+			if err := conn.Write(r.Context(), websocket.MessageText, []byte(msg)); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	stream, err := c.Subscribe(ctx(t), []string{"*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.CloseNow()
+	if stream.SubscriptionID != "sub_1" {
+		t.Errorf("subscription = %q", stream.SubscriptionID)
+	}
+	if event, err := stream.Next(ctx(t)); err != nil || event.Topic != "ready" {
+		t.Errorf("next event = %v, %v", event, err)
 	}
 }

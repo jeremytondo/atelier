@@ -16,6 +16,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"os"
@@ -239,6 +240,12 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "encoding the request: %v", err)
 	}
+	// Even a failed write may have reached the server. A failure to
+	// connect comes before WroteRequest and leaves no such uncertainty.
+	var sent atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(httptrace.WroteRequestInfo) { sent.Store(true) },
+	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.target.base+"/rpc", bytes.NewReader(body))
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
@@ -246,20 +253,17 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, c.unreachable(ctx, err)
+		return nil, c.transportError(ctx, err, sent.Load())
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, c.limit+1))
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, c.unreachable(ctx, err)
-		}
-		return nil, rpc.Errorf(rpc.CodeUnavailable, "reading %s's answer to %s: %v; the request may have taken effect", c.target.Endpoint, method, err)
+		return nil, c.transportError(ctx, err, true)
 	}
 	if int64(len(data)) > c.limit {
 		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s answered %s with more than %d bytes; the request may have taken effect", c.target.Endpoint, method, c.limit)
 	}
-	r, ok := decodeResponse(data, id, resp.StatusCode)
+	r, ok := decodeEnvelope(data).response(id, resp.StatusCode)
 	if !ok {
 		return nil, c.invalidReply(fmt.Sprintf("HTTP %d", resp.StatusCode))
 	}
@@ -273,18 +277,25 @@ func (c *Client) id() json.RawMessage {
 	return json.RawMessage(fmt.Sprint(c.nextID.Add(1)))
 }
 
-// decodeResponse checks the envelope separately from the method's result.
 // Match keys exactly and distinguish an absent field from an explicit null.
-// New fields from a newer server are fine, but a request cannot be a reply.
-func decodeResponse(data []byte, id json.RawMessage, status int) (rpc.Response, bool) {
-	var fields map[string]json.RawMessage
+type envelope map[string]json.RawMessage
+
+func decodeEnvelope(data []byte) envelope {
+	var fields envelope
 	var version string
-	if json.Unmarshal(data, &fields) != nil || json.Unmarshal(fields["jsonrpc"], &version) != nil ||
-		version != "2.0" || fields["method"] != nil || fields["id"] == nil ||
-		(fields["result"] == nil) == (fields["error"] == nil) {
+	if json.Unmarshal(data, &fields) != nil || json.Unmarshal(fields["jsonrpc"], &version) != nil || version != "2.0" {
+		return nil
+	}
+	return fields
+}
+
+// Check the response separately from the method's result. New fields from
+// a newer server are fine, but a request cannot be a reply.
+func (fields envelope) response(id json.RawMessage, status int) (rpc.Response, bool) {
+	if fields["method"] != nil || fields["id"] == nil || (fields["result"] == nil) == (fields["error"] == nil) {
 		return rpc.Response{}, false
 	}
-	r := rpc.Response{JSONRPC: version, ID: fields["id"], Result: fields["result"]}
+	r := rpc.Response{JSONRPC: "2.0", ID: fields["id"], Result: fields["result"]}
 	if raw := fields["error"]; raw != nil {
 		r.Error = decodeError(raw)
 		if r.Error == nil {
@@ -326,20 +337,27 @@ func (c *Client) invalidReply(transport string) error {
 	return rpc.Errorf(rpc.CodeUnavailable, "%s returned an invalid or mismatched JSON-RPC response over %s; the request may have taken effect", c.target.Endpoint, transport)
 }
 
-// unreachable turns a failure to reach the server into an *rpc.Error:
-// timeout if ctx's deadline passed, unavailable otherwise. A canceled ctx
-// returns its error as is.
-func (c *Client) unreachable(ctx context.Context, err error) error {
+// transportError reports timeouts and other connection failures, warning
+// when the request could have reached the server. A canceled ctx returns
+// its error as is.
+func (c *Client) transportError(ctx context.Context, err error, sent bool) error {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return ctx.Err()
 	}
+	var warning string
+	if sent {
+		warning = "; the request may have taken effect"
+	}
 	var netErr net.Error
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout() {
-		return rpc.Errorf(rpc.CodeTimeout, "%s didn't answer in time", c.target.Endpoint)
+		return rpc.Errorf(rpc.CodeTimeout, "%s didn't answer in time%s", c.target.Endpoint, warning)
 	}
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		err = urlErr.Err
+	}
+	if sent {
+		return rpc.Errorf(rpc.CodeUnavailable, "reading the reply from %s: %v%s", c.target.Endpoint, err, warning)
 	}
 	msg := fmt.Sprintf("can't reach the Atelier server at %s: %v", c.target.Endpoint, err)
 	if c.target.Socket != "" && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
