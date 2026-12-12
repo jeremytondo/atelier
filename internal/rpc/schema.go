@@ -226,7 +226,8 @@ func (s *Schema) validate(data []byte) *Error {
 		}
 		return NewError(CodeBadRequest, "invalid JSON: unexpected data after the value")
 	}
-	v, err := readValue(dec, nil)
+	var path bytes.Buffer
+	v, err := readValue(dec, &path)
 	if err != nil {
 		return err
 	}
@@ -234,9 +235,10 @@ func (s *Schema) validate(data []byte) *Error {
 }
 
 // readValue consumes one value of syntactically valid JSON. Token unescapes
-// object keys before comparison. Build the path in a buffer so deeply nested
-// opaque values don't require copying every prefix.
-func readValue(dec *json.Decoder, path []byte) (any, *Error) {
+// object keys before comparison. Truncate the shared buffer after each child
+// so siblings reuse its capacity even when a child grew it.
+func readValue(dec *json.Decoder, path *bytes.Buffer) (any, *Error) {
+	base := path.Len()
 	token, _ := dec.Token()
 	switch token {
 	case json.Delim('{'):
@@ -244,15 +246,16 @@ func readValue(dec *json.Decoder, path []byte) (any, *Error) {
 		for dec.More() {
 			key, _ := dec.Token()
 			k := key.(string)
-			field := path
-			if len(field) != 0 {
-				field = append(field, '.')
+			if base != 0 {
+				path.WriteByte('.')
 			}
-			field = append(field, k...)
+			path.WriteString(k)
 			if _, seen := obj[k]; seen {
-				return nil, Errorf(CodeBadRequest, "duplicate field %q", field).WithField(string(field))
+				field := path.String()
+				return nil, Errorf(CodeBadRequest, "duplicate field %q", field).WithField(field)
 			}
-			value, err := readValue(dec, field)
+			value, err := readValue(dec, path)
+			path.Truncate(base)
 			if err != nil {
 				return nil, err
 			}
@@ -263,8 +266,11 @@ func readValue(dec *json.Decoder, path []byte) (any, *Error) {
 	case json.Delim('['):
 		var items []any
 		for dec.More() {
-			field := strconv.AppendInt(append(path, '['), int64(len(items)), 10)
-			value, err := readValue(dec, append(field, ']'))
+			path.WriteByte('[')
+			path.WriteString(strconv.Itoa(len(items)))
+			path.WriteByte(']')
+			value, err := readValue(dec, path)
+			path.Truncate(base)
 			if err != nil {
 				return nil, err
 			}

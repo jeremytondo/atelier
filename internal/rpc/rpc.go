@@ -299,9 +299,16 @@ func parseRequest(body []byte) (*Request, *Error) {
 		if dst == nil {
 			return nil, invalid("duplicate field %q", name).WithField(name)
 		}
-		if err := dec.Decode(dst); err != nil {
-			// Only jsonrpc and method have a type at this stage.
-			return nil, invalid("field %q must be a string", name).WithField(name)
+		if str, ok := dst.(*string); ok {
+			// Decode into a string would silently accept null as the zero value.
+			token, _ := dec.Token()
+			value, ok := token.(string)
+			if !ok {
+				return nil, invalid("field %q must be a string", name).WithField(name)
+			}
+			*str = value
+		} else if err := dec.Decode(dst); err != nil {
+			return nil, invalid("invalid field %q: %v", name, err).WithField(name)
 		}
 		fields[name] = nil
 	}

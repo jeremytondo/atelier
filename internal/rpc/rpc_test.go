@@ -509,6 +509,13 @@ func TestErrors(t *testing.T) {
 		"a canceled context":      {`{"jsonrpc":"2.0","id":1,"method":"test.fail","params":{"code":"canceled"}}`, -32003, CodeUnavailable, "", "canceled"},
 		"a plain error":           {`{"jsonrpc":"2.0","id":1,"method":"test.fail","params":{"code":"plain"}}`, -32603, CodeInternal, "", "disk on fire"},
 		"a typed nil error":       {`{"jsonrpc":"2.0","id":1,"method":"test.fail","params":{"code":"nil"}}`, -32603, CodeInternal, "", "nil *rpc.Error"},
+		"duplicate id":            {`{"jsonrpc":"2.0","id":1,"id":2,"method":"help.all"}`, -32600, CodeBadRequest, "id", `duplicate field "id"`},
+		"duplicate method":        {`{"jsonrpc":"2.0","id":1,"method":"help.all","method":"os.update"}`, -32600, CodeBadRequest, "method", `duplicate field "method"`},
+		"duplicate jsonrpc":       {`{"jsonrpc":"1.0","jsonrpc":"2.0","id":1,"method":"help.all"}`, -32600, CodeBadRequest, "jsonrpc", `duplicate field "jsonrpc"`},
+		"null method":             {`{"jsonrpc":"2.0","id":1,"method":null}`, -32600, CodeBadRequest, "method", `field "method" must be a string`},
+		"null jsonrpc":            {`{"jsonrpc":null,"id":1,"method":"help.all"}`, -32600, CodeBadRequest, "jsonrpc", `field "jsonrpc" must be a string`},
+		"nonstring method":        {`{"jsonrpc":"2.0","id":1,"method":{}}`, -32600, CodeBadRequest, "method", `field "method" must be a string`},
+		"nonstring jsonrpc":       {`{"jsonrpc":2,"id":1,"method":"help.all"}`, -32600, CodeBadRequest, "jsonrpc", `field "jsonrpc" must be a string`},
 		"duplicate params":        {`{"jsonrpc":"2.0","id":1,"method":"os.update","params":{},"p\u0061rams":{}}`, -32600, CodeBadRequest, "params", `duplicate field "params"`},
 		"a miscased envelope key": {`{"JSONRPC":"2.0","jsonrpc":"2.0","id":1,"method":"help.all"}`, -32600, CodeBadRequest, "JSONRPC", `unknown field "JSONRPC"`},
 		"a miscased method key":   {`{"jsonrpc":"2.0","id":1,"Method":"help.all"}`, -32600, CodeBadRequest, "Method", `unknown field "Method"`},
@@ -523,6 +530,23 @@ func TestErrors(t *testing.T) {
 			}
 			if !strings.Contains(e.Message, tt.message) {
 				t.Errorf("message = %q, want it to contain %q", e.Message, tt.message)
+			}
+		})
+	}
+}
+
+// A long key can fill the path buffer exactly. Visiting siblings should
+// reuse any growth instead of copying that prefix once per array element.
+func BenchmarkWideParams(b *testing.B) {
+	s := &Schema{Type: "object"}
+	for _, width := range []int{1, 64} {
+		b.Run(fmt.Sprintf("items=%d", width), func(b *testing.B) {
+			data := []byte(`{"` + strings.Repeat("k", 1024) + `":[` + strings.Repeat("0,", width-1) + `0]}`)
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := s.validate(data); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}
