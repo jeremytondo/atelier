@@ -30,8 +30,8 @@ import (
 	"github.com/jeremytondo/atelier/internal/socket"
 )
 
-// HostEnv names the target when -H/--host isn't given.
-const HostEnv = "ATELIER_HOST"
+// ServerEnv names the target when -S/--server isn't given.
+const ServerEnv = "ATELIER_SERVER"
 
 // maxResponse bounds a response body or WebSocket message the client reads,
 // unless SetReadLimit says otherwise.
@@ -57,7 +57,7 @@ var portNumber = regexp.MustCompile(`^[0-9]{1,5}$`)
 // statusTimeout bounds reading Tailscale's status to resolve a host.
 const statusTimeout = 3 * time.Second
 
-// Resolve turns a -H/--host value into a target:
+// Resolve turns a -S/--server value into a target:
 //
 //   - "" or "local": this machine's server.sock, at socket.DefaultPath
 //     (which honors ATELIER_SOCKET)
@@ -71,14 +71,14 @@ const statusTimeout = 3 * time.Second
 //     is.
 //   - an https:// or http:// URL: that URL, as is
 //
-// Its errors are *rpc.Error: bad_request for a malformed host, and
+// Its errors are *rpc.Error: bad_request for a malformed server address, and
 // unavailable when Tailscale's status, which a short name needs, can't be
 // read.
 func Resolve(ctx context.Context, host string) (Target, error) {
 	return resolve(ctx, host, tailscale.ReadStatus)
 }
 
-// IsLocal reports whether host, a -H/--host or $ATELIER_HOST value, names
+// IsLocal reports whether host, a -S/--server or $ATELIER_SERVER value, names
 // this machine's server over its local socket: it's empty, only
 // whitespace, or local.
 func IsLocal(host string) bool {
@@ -98,23 +98,23 @@ func resolve(ctx context.Context, host string, status func(context.Context) (tai
 	case strings.HasPrefix(host, "unix://"):
 		path := strings.TrimPrefix(host, "unix://")
 		if !strings.HasPrefix(path, "/") {
-			return Target{}, rpc.Errorf(rpc.CodeBadRequest, "host %q: a unix:// target needs an absolute path, as in unix:///run/user/1000/atelier/server.sock", host)
+			return Target{}, rpc.Errorf(rpc.CodeBadRequest, "server %q: a unix:// target needs an absolute path, as in unix:///run/user/1000/atelier/server.sock", host)
 		}
 		return socketTarget(path), nil
 	case strings.Contains(host, "://"):
 		u, err := url.Parse(host)
 		if err != nil {
-			return Target{}, rpc.Errorf(rpc.CodeBadRequest, "host %q: %v", host, err)
+			return Target{}, rpc.Errorf(rpc.CodeBadRequest, "server %q: %v", host, err)
 		}
 		if u.Scheme != "https" && u.Scheme != "http" || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-			return Target{}, badHost(host)
+			return Target{}, badServer(host)
 		}
 		base := strings.TrimRight(u.String(), "/")
 		return Target{Endpoint: base, base: base}, nil
 	default:
 		name, port, ok := splitPeer(host)
 		if !ok {
-			return Target{}, badHost(host)
+			return Target{}, badServer(host)
 		}
 		name, err := magicDNSName(ctx, name, status)
 		if err != nil {
@@ -125,8 +125,8 @@ func resolve(ctx context.Context, host string, status func(context.Context) (tai
 	}
 }
 
-func badHost(host string) error {
-	return rpc.Errorf(rpc.CodeBadRequest, "host %q: use local, unix:///path, a tailnet host name such as ws1, or an http:// URL", host)
+func badServer(host string) error {
+	return rpc.Errorf(rpc.CodeBadRequest, "server %q: use local, unix:///path, a tailnet host name such as ws1, or an http:// URL", host)
 }
 
 // splitPeer checks a host name or IP address, with an optional port, and

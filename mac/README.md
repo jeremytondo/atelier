@@ -87,7 +87,7 @@ When it starts, the one running `Atelier.app` connects to the [Atelier server](.
 
 ```sh
 atelier api call mac.notify '{"title":"Test"}'          # on this Mac
-atelier -H <mac> api call mac.notify '{"title":"Test"}' # from a peer
+atelier -S <mac> api call mac.notify '{"title":"Test"}' # from a peer
 atelier status --json                                   # "mac" is in capabilities while the app runs
 ```
 

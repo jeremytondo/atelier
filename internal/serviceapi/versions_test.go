@@ -319,10 +319,11 @@ func TestVersionsMac(t *testing.T) {
 	home := t.TempDir()
 	calls := fakeMise(t, home)
 	app := filepath.Join(home, "Applications", "Atelier.app")
-	// The bundled core is asked of itself, even when $ATELIER_HOST names
+	// The bundled core is asked of itself, even when the environment names
 	// another machine.
+	t.Setenv("ATELIER_SERVER", "mini")
 	t.Setenv("ATELIER_HOST", "ws1")
-	writeFile(t, filepath.Join(app, "Contents", "Helpers", "atelier"), "#!/bin/sh\n[ -z \"$ATELIER_HOST\" ] && [ \"$*\" = 'version --json' ] && echo '{\"atelier_version\":\"v0.4.9\",\"dirty\":false}'\n", true)
+	writeFile(t, filepath.Join(app, "Contents", "Helpers", "atelier"), "#!/bin/sh\n[ -z \"$ATELIER_SERVER$ATELIER_HOST\" ] && [ \"$*\" = 'version --json' ] && echo '{\"atelier_version\":\"v0.4.9\",\"dirty\":false}'\n", true)
 	newFakeT3(t, home, needsRepairT3)
 	e := startHome(t, service.MacOS, home, serviceapi.VersionProbes{
 		Rex: running("1.0.2-preview.1"), T3: running("0.1.14-nightly.20261203.5664"), AppPath: app,

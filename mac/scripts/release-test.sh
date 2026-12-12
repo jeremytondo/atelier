@@ -294,7 +294,8 @@ core_fixtures="$temporary/core-fixtures"
 mkdir -p "$core_fixtures/bin"
 cat >"$core_fixtures/bin/atelier" <<'CORE_BIN'
 #!/usr/bin/env bash
-echo 'Atelier Core  v0.4.1'
+[[ $* == 'version --json' ]] || exit 1
+echo '{"atelier_version":"v0.4.1","dirty":false}'
 CORE_BIN
 chmod 755 "$core_fixtures/bin/atelier"
 tar -czf "$core_fixtures/atelier_darwin_arm64.tar.gz" -C "$core_fixtures/bin" atelier
@@ -315,7 +316,7 @@ export FAKE_CORE_CHECKSUMS_FILE="$core_fixtures/checksums.txt"
 fetched="$temporary/fetched/atelier"
 "$root/scripts/fetch-core.sh" v0.4.1 "$fetched"
 [[ -x $fetched ]] || fail 'fetch-core.sh did not produce an executable atelier binary'
-[[ $("$fetched" version | awk '/^Atelier Core / {print $3}') == 'v0.4.1' ]] ||
+[[ $("$fetched" version --json) == '{"atelier_version":"v0.4.1","dirty":false}' ]] ||
   fail 'fetched atelier binary did not report v0.4.1'
 
 # Missing, draft, prerelease, or incomplete core releases must fail loudly.
@@ -353,8 +354,8 @@ expect_failure "$root/scripts/fetch-core.sh" v0.4.2-dev.8+afc9184 "$temporary/ba
 
 # Duplicate or symlink atelier members in the archive must be refused.
 mkdir -p "$core_fixtures/dup-a" "$core_fixtures/dup-b" "$core_fixtures/symlink"
-printf '#!/usr/bin/env bash\necho "Atelier Core  v0.4.1"\n' >"$core_fixtures/dup-a/atelier"
-printf '#!/usr/bin/env bash\necho "Atelier Core  v9.9.9"\n' >"$core_fixtures/dup-b/atelier"
+printf '#!/usr/bin/env bash\necho "Atelier CLI  v0.4.1"\n' >"$core_fixtures/dup-a/atelier"
+printf '#!/usr/bin/env bash\necho "Atelier CLI  v9.9.9"\n' >"$core_fixtures/dup-b/atelier"
 tar -cf "$core_fixtures/dup.tar" -C "$core_fixtures/dup-a" atelier
 tar -rf "$core_fixtures/dup.tar" -C "$core_fixtures/dup-b" atelier
 gzip -c "$core_fixtures/dup.tar" >"$core_fixtures/dup.tar.gz"

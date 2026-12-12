@@ -133,6 +133,7 @@ func TestRenderSystemdUnit(t *testing.T) {
 		"\n" +
 		"[Service]\n" +
 		"Type=simple\n" +
+		"UnsetEnvironment=ATELIER_SERVER ATELIER_HOST\n" +
 		"ExecStart=/usr/local/bin/atelier server run --socket /run/user/1000/atelier/server.sock\n" +
 		"Restart=on-failure\n" +
 		"RestartSec=2\n" +
@@ -226,6 +227,10 @@ func TestRenderLaunchdPlist(t *testing.T) {
 	</array>
 	<key>EnvironmentVariables</key>
 	<dict>
+		<key>ATELIER_SERVER</key>
+		<string>local</string>
+		<key>ATELIER_HOST</key>
+		<string></string>
 		<key>PATH</key>
 		<string>/Users/A &amp; B/.local/bin:/Users/A &amp; B/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 	</dict>

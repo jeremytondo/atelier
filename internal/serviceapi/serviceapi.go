@@ -353,7 +353,7 @@ func (s *svc) register(reg *rpc.Registry) {
 				`It ends with {"name":"t3","repaired":true,"command":"…/t3 service install","verdict":{"status":"installed",…}}; when T3 says the service is installed already, nothing runs and repaired is false. ` +
 				"A service that isn't installed fails with not_found, and isn't installed; one T3 still says needs repair afterwards fails.",
 			"It doesn't run alongside a restart of t3: either fails with unavailable while the other runs. Once t3 service install runs, op.cancel can't stop it.",
-			"From another machine, run it with fleet.call, or atelier -H <peer> service repair t3.",
+			"From another machine, run it with fleet.call, or atelier -S <peer> service repair t3.",
 		},
 		Examples: []rpc.Example{
 			{Title: "Repair t3", Params: RepairParams{Name: T3}, Result: started("service.repair")},

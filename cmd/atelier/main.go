@@ -63,9 +63,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 func newRootCmd(args []string) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "atelier",
-		Short: "The Atelier core",
-		Long: `The Atelier core sets up and manages the machines of an Atelier
-development environment.`,
+		Short: "The Atelier CLI and server",
+		Long: `The Atelier CLI manages machines through their Atelier servers.
+Select one server with -S or --server before or after the command.
+The default is $ATELIER_SERVER, then local. Use -S local to override it.
+Use fleet to inspect several machines through the selected server.`,
 		// Errors surface once, prefixed "atelier:" in main.
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -146,12 +148,12 @@ type versions struct {
 
 func newVersionCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "version [-H HOST] [--json]",
-		Short: "Print the versions of the parts of Atelier on this machine, or the one -H names",
-		Long: `Prints the Atelier Core version, its commit and the Atelier OS image version.
-On this machine it reads them itself, so it works without a running server.
-On another machine, which -H or else $ATELIER_HOST names, it asks that
-machine's server, with server.status and host.status.`,
+		Use:   "version [-S SERVER] [--json]",
+		Short: "Show the local CLI build or the selected server build",
+		Long: `For local, print the Atelier CLI build without contacting a server.
+For any other selection, query the Atelier server for its build.
+Include the commit and Atelier OS image version when available.
+Use atelier -S local status to check the running local server.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			v, err := g.versions(cmd)
@@ -161,7 +163,11 @@ machine's server, with server.status and host.status.`,
 			if g.json {
 				return printValue(cmd.OutOrStdout(), v)
 			}
-			rows := [][2]string{{"Atelier Core", v.AtelierVersion}}
+			label := "Atelier CLI"
+			if !client.IsLocal(g.server) {
+				label = "Atelier server"
+			}
+			rows := [][2]string{{label, v.AtelierVersion}}
 			if v.Commit != "" {
 				rows = append(rows, [2]string{"Commit", formatCommit(v.Commit, v.Dirty)})
 			}
@@ -177,7 +183,7 @@ machine's server, with server.status and host.status.`,
 // versions reads the target's versions: this machine's from this binary
 // and its image, without a server, or another machine's from its server.
 func (g *globalFlags) versions(cmd *cobra.Command) (versions, error) {
-	if client.IsLocal(g.target()) {
+	if client.IsLocal(g.server) {
 		info := buildInfo()
 		v := versions{AtelierVersion: info.Version, Commit: info.Commit, Dirty: info.Dirty}
 		if image, ok := atelierLinux(); ok {

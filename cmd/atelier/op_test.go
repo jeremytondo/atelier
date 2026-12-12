@@ -72,7 +72,7 @@ func opServer(t *testing.T) (*testserver.Server, <-chan string) {
 func startOp(t *testing.T, ts *testserver.Server, p stepsParams) string {
 	t.Helper()
 	params, _ := json.Marshal(p)
-	stdout, stderr, code := cli(t, "", "-H", "unix://"+ts.Socket, "api", "call", "test.steps", string(params))
+	stdout, stderr, code := cli(t, "", "-S", "unix://"+ts.Socket, "api", "call", "test.steps", string(params))
 	if code != 0 {
 		t.Fatalf("starting test.steps: exit %d: %s", code, stderr)
 	}
@@ -88,7 +88,7 @@ func TestOpWaitSucceeds(t *testing.T) {
 	ts, _ := opServer(t)
 	host := "unix://" + ts.Socket
 	id := startOp(t, ts, stepsParams{Steps: 3, DelayMS: 20})
-	stdout, stderr, code := cli(t, "", "-H", host, "op", "wait", id, "--for", "10s", "--json")
+	stdout, stderr, code := cli(t, "", "-S", host, "op", "wait", id, "--for", "10s", "--json")
 	if code != 0 || stderr != "" {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
@@ -102,7 +102,7 @@ func TestOpWaitSucceeds(t *testing.T) {
 	// on top of --for.
 	id = startOp(t, ts, stepsParams{Steps: 4, DelayMS: 150})
 	start := time.Now()
-	stdout, stderr, code = cli(t, "", "-H", host, "--timeout", "200ms", "op", "wait", id, "--for", "10s", "--json")
+	stdout, stderr, code = cli(t, "", "-S", host, "--timeout", "200ms", "op", "wait", id, "--for", "10s", "--json")
 	if code != 0 {
 		t.Fatalf("waiting longer than --timeout: exit %d: %s", code, stderr)
 	}
@@ -119,7 +119,7 @@ func TestOpWaitTimeoutAndCancel(t *testing.T) {
 
 	// --for passes: exit 10, with the running op on stdout.
 	start := time.Now()
-	stdout, stderr, code := cli(t, "", "-H", host, "op", "wait", id, "--for", "100ms", "--json")
+	stdout, stderr, code := cli(t, "", "-S", host, "op", "wait", id, "--for", "100ms", "--json")
 	if code != 10 || stderr != "" {
 		t.Fatalf("exit %d, stderr %q; want 10 and nothing", code, stderr)
 	}
@@ -134,13 +134,13 @@ func TestOpWaitTimeoutAndCancel(t *testing.T) {
 	if !strings.Contains(stdout, `"done":false`) {
 		t.Errorf("op wait doesn't say done false: %s", stdout)
 	}
-	_, stderr, code = cli(t, "", "-H", host, "op", "wait", id, "--for", "0s")
+	_, stderr, code = cli(t, "", "-S", host, "op", "wait", id, "--for", "0s")
 	if code != 10 || stderr != "atelier: op "+id+" is still running after --for 0s\n" {
 		t.Errorf("--for 0s without --json: exit %d, stderr %q", code, stderr)
 	}
 
 	// op cancel stops the job.
-	stdout, stderr, code = cli(t, "", "-H", host, "op", "cancel", id, "--json")
+	stdout, stderr, code = cli(t, "", "-S", host, "op", "cancel", id, "--json")
 	if code != 0 {
 		t.Fatalf("op cancel: exit %d: %s", code, stderr)
 	}
@@ -157,7 +157,7 @@ func TestOpWaitTimeoutAndCancel(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the job's ctx wasn't canceled")
 	}
-	stdout, stderr, code = cli(t, "", "-H", host, "op", "wait", id, "--json")
+	stdout, stderr, code = cli(t, "", "-S", host, "op", "wait", id, "--json")
 	if code != 9 || stderr != "" {
 		t.Errorf("waiting for a canceled op: exit %d, stderr %q", code, stderr)
 	}
@@ -166,7 +166,7 @@ func TestOpWaitTimeoutAndCancel(t *testing.T) {
 		t.Errorf("op wait = %s", stdout)
 	}
 	// Canceling again changes nothing.
-	stdout, _, code = cli(t, "", "-H", host, "op", "cancel", id)
+	stdout, _, code = cli(t, "", "-S", host, "op", "cancel", id)
 	if code != 0 || !strings.Contains(stdout, "State      canceled\n") {
 		t.Errorf("canceling again: exit %d:\n%s", code, stdout)
 	}
@@ -176,7 +176,7 @@ func TestOpWaitFails(t *testing.T) {
 	ts, _ := opServer(t)
 	host := "unix://" + ts.Socket
 	id := startOp(t, ts, stepsParams{Steps: 3, DelayMS: 10, Fail: true})
-	stdout, stderr, code := cli(t, "", "-H", host, "op", "wait", id, "--for", "10s", "--json")
+	stdout, stderr, code := cli(t, "", "-S", host, "op", "wait", id, "--for", "10s", "--json")
 	if code != 8 || stderr != "" {
 		t.Fatalf("exit %d, stderr %q; want 8", code, stderr)
 	}
@@ -185,7 +185,7 @@ func TestOpWaitFails(t *testing.T) {
 	if !w.Done || w.State != op.Failed || w.Error == nil || w.Error.Code != rpc.CodeRefused || w.Error.Message != "step 2 broke" || w.Result != nil {
 		t.Errorf("op wait = %s", stdout)
 	}
-	_, stderr, code = cli(t, "", "-H", host, "op", "wait", id)
+	_, stderr, code = cli(t, "", "-S", host, "op", "wait", id)
 	if code != 8 || stderr != "atelier: op "+id+" failed: refused: step 2 broke\n" {
 		t.Errorf("without --json: exit %d, stderr %q", code, stderr)
 	}
@@ -209,7 +209,7 @@ func TestOpWaitConnectTimeout(t *testing.T) {
 	}()
 	// Connecting gets --timeout, not --for on top of it.
 	start := time.Now()
-	stdout, stderr, code := cli(t, "", "-H", "https://"+ln.Addr().String(), "--timeout", "200ms", "op", "wait", "op_x", "--for", "1m")
+	stdout, stderr, code := cli(t, "", "-S", "https://"+ln.Addr().String(), "--timeout", "200ms", "op", "wait", "op_x", "--for", "1m")
 	if code != 6 || stdout != "" || !strings.Contains(stderr, "didn't answer in time") {
 		t.Errorf("exit %d, stdout %q, stderr %q; want 6, a timeout", code, stdout, stderr)
 	}
@@ -238,7 +238,7 @@ func TestOpErrors(t *testing.T) {
 		"unknown sub":    {[]string{"op", "nope"}, 2, "unknown command"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			stdout, stderr, code := cli(t, "", append([]string{"-H", host}, tt.args...)...)
+			stdout, stderr, code := cli(t, "", append([]string{"-S", host}, tt.args...)...)
 			if code != tt.code || stdout != "" || !strings.Contains(stderr, tt.want) {
 				t.Errorf("exit %d, stdout %q, stderr %q; want %d and %q", code, stdout, stderr, tt.code, tt.want)
 			}
@@ -250,11 +250,11 @@ func TestOpGetListLogs(t *testing.T) {
 	ts, _ := opServer(t)
 	host := "unix://" + ts.Socket
 	id := startOp(t, ts, stepsParams{Steps: 3})
-	if _, _, code := cli(t, "", "-H", host, "op", "wait", id, "--json"); code != 0 {
+	if _, _, code := cli(t, "", "-S", host, "op", "wait", id, "--json"); code != 0 {
 		t.Fatalf("op wait: exit %d", code)
 	}
 
-	stdout, stderr, code := cli(t, "", "-H", host, "op", "get", id, "--json")
+	stdout, stderr, code := cli(t, "", "-S", host, "op", "get", id, "--json")
 	if code != 0 {
 		t.Fatalf("op get: exit %d: %s", code, stderr)
 	}
@@ -263,33 +263,33 @@ func TestOpGetListLogs(t *testing.T) {
 	if s.State != op.Succeeded || s.Logs != nil {
 		t.Errorf("op get = %s", stdout)
 	}
-	stdout, _, code = cli(t, "", "-H", host, "op", "get", id, "--logs")
+	stdout, _, code = cli(t, "", "-S", host, "op", "get", id, "--logs")
 	for _, want := range []string{"Op ID      " + id + "\n", "State      succeeded\n", "Progress   step 3 of 3 (100%)\n", `Result     {"steps":3}` + "\n", "\nstep 1\nstep 2\nstep 3\n"} {
 		if code != 0 || !strings.Contains(stdout, want) {
 			t.Errorf("op get --logs doesn't say %q:\n%s", want, stdout)
 		}
 	}
 
-	stdout, _, code = cli(t, "", "-H", host, "op", "list", "--state", "succeeded", "--json")
+	stdout, _, code = cli(t, "", "-S", host, "op", "list", "--state", "succeeded", "--json")
 	var list op.List
 	oneLine(t, stdout, &list)
 	if code != 0 || len(list.Ops) != 1 || list.Ops[0].OpID != id {
 		t.Errorf("op list --json = %s", stdout)
 	}
-	stdout, _, _ = cli(t, "", "-H", host, "op", "list", "--state", "running")
+	stdout, _, _ = cli(t, "", "-S", host, "op", "list", "--state", "running")
 	if stdout != "OP_ID  KIND  STATE  STARTED\n" {
 		t.Errorf("op list --state running:\n%s", stdout)
 	}
-	stdout, _, _ = cli(t, "", "-H", host, "op", "list")
+	stdout, _, _ = cli(t, "", "-S", host, "op", "list")
 	if !strings.Contains(stdout, id+"  test.steps  succeeded  ") {
 		t.Errorf("op list:\n%s", stdout)
 	}
 
-	stdout, _, code = cli(t, "", "-H", host, "op", "logs", id)
+	stdout, _, code = cli(t, "", "-S", host, "op", "logs", id)
 	if code != 0 || stdout != "step 1\nstep 2\nstep 3\n" {
 		t.Errorf("op logs: exit %d:\n%s", code, stdout)
 	}
-	stdout, _, code = cli(t, "", "-H", host, "op", "logs", id, "--json")
+	stdout, _, code = cli(t, "", "-S", host, "op", "logs", id, "--json")
 	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
 	if code != 0 || len(lines) != 3 {
 		t.Fatalf("op logs --json: exit %d:\n%s", code, stdout)
@@ -306,7 +306,7 @@ func TestOpLogsFollow(t *testing.T) {
 
 	// Following from the start, while the op runs: each line once, in order.
 	id := startOp(t, ts, stepsParams{Steps: 6, DelayMS: 30})
-	stdout, stderr, code := cli(t, "", "-H", host, "op", "logs", id, "-f", "--json")
+	stdout, stderr, code := cli(t, "", "-S", host, "op", "logs", id, "-f", "--json")
 	if code != 0 || stderr != "" {
 		t.Fatalf("op logs -f: exit %d: %s", code, stderr)
 	}
@@ -323,12 +323,12 @@ func TestOpLogsFollow(t *testing.T) {
 
 	// Following a failed op exits as op wait would.
 	id = startOp(t, ts, stepsParams{Steps: 3, DelayMS: 20, Fail: true})
-	stdout, stderr, code = cli(t, "", "-H", host, "op", "logs", id, "-f")
+	stdout, stderr, code = cli(t, "", "-S", host, "op", "logs", id, "-f")
 	if code != 8 || stdout != "step 1\nstep 2\nsomething broke\n" || stderr != "atelier: op "+id+" failed: refused: step 2 broke\n" {
 		t.Errorf("following a failing op: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	// Following an op that has ended prints its log and exits at once.
-	stdout, _, code = cli(t, "", "-H", host, "op", "logs", id, "-f", "--json")
+	stdout, _, code = cli(t, "", "-S", host, "op", "logs", id, "-f", "--json")
 	if code != 8 || strings.Count(stdout, "\n") != 3 {
 		t.Errorf("following an ended op: exit %d:\n%s", code, stdout)
 	}
@@ -345,7 +345,7 @@ func TestOpEventsNDJSON(t *testing.T) {
 	var stderr lockedBuffer
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, []string{"events", "-H", host, "--topic", "op.*", "--json"}, strings.NewReader(""), pw, &stderr)
+		done <- run(ctx, []string{"events", "-S", host, "--topic", "op.*", "--json"}, strings.NewReader(""), pw, &stderr)
 		pw.Close()
 	}()
 	// The op ticks until canceled, so its events reach the stream whenever
@@ -390,7 +390,7 @@ func TestOpEventsNDJSON(t *testing.T) {
 		}
 	}
 
-	if _, stderr, code := cli(t, "", "-H", host, "op", "cancel", id); code != 0 {
+	if _, stderr, code := cli(t, "", "-S", host, "op", "cancel", id); code != 0 {
 		t.Fatalf("op cancel: exit %d: %s", code, stderr)
 	}
 	for {

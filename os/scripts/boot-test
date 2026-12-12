@@ -165,15 +165,15 @@ if [ -n "${BOOT_TEST_DOTFILES-}" ]; then
     fi
     check "setup is recorded as done" "$(vm 'test -e ~/.local/state/atelier/setup-done && echo yes')" yes
     check "the login shell" "$(vm getent passwd "$user" | cut -d: -f7)" /usr/bin/zsh
-    atelier=$(vm .local/bin/mise exec -- atelier version 2>/dev/null || true)
+    atelier=$(vm .local/bin/mise exec -- env -u ATELIER_SERVER -u ATELIER_HOST atelier version --json 2>/dev/null || true)
     printf '%s\n' "$atelier" | sed 's/^/      /'
-    core=$(awk '/^Atelier Core / {print $3}' <<<"$atelier")
+    core=$(jq -r .atelier_version <<<"$atelier")
     check "atelier version runs from the dotfiles' tools" "$([[ $core =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && echo ok)" ok
     if [[ $qcow2 =~ atelier-os-(.+)\.qcow2$ ]]; then
-        check "atelier version names the image" "$(awk '/^Atelier OS / {print $3}' <<<"$atelier")" "${BASH_REMATCH[1]}"
+        check "atelier version names the image" "$(jq -r .os_image_version <<<"$atelier")" "${BASH_REMATCH[1]}"
     fi
     # atelier os reads bootc's own status, through sudo.
-    os=$(vm .local/bin/mise exec -- atelier os 2>/dev/null || true)
+    os=$(vm .local/bin/mise exec -- env -u ATELIER_SERVER -u ATELIER_HOST atelier os 2>/dev/null || true)
     printf '%s\n' "$os" | sed 's/^/      /'
     check "atelier os follows stable" "$(awk '$1 == "Channel" {print $2}' <<<"$os")" stable
     if [[ $qcow2 =~ atelier-os-(.+)\.qcow2$ ]]; then

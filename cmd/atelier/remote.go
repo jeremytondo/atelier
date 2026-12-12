@@ -10,6 +10,7 @@ import (
 	"net/http/httptrace"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -25,7 +26,7 @@ import (
 // globalFlags are the root's persistent flags, which work before or after
 // any subcommand.
 type globalFlags struct {
-	host    string
+	server  string
 	timeout time.Duration
 	json    bool
 }
@@ -34,49 +35,52 @@ type globalFlags struct {
 const defaultTimeout = 10 * time.Second
 
 func (g *globalFlags) register(root *cobra.Command) {
+	root.PersistentPreRunE = g.selectServer
 	flags := root.PersistentFlags()
-	flags.StringVarP(&g.host, "host", "H", "", "the server to talk to: local, unix:///path, a tailnet host such as ws1, or an http:// URL (default $"+client.HostEnv+", else local)")
+	flags.StringVarP(&g.server, "server", "S", "", "select one server by name, IP, HTTP(S) URL, unix:///path or local (default $"+client.ServerEnv+", else local)")
 	flags.DurationVar(&g.timeout, "timeout", defaultTimeout, "how long connecting and each call may take; 0 waits forever")
 	flags.BoolVar(&g.json, "json", false, "print JSON, and errors as a JSON object on standard error")
 }
 
-// target is the server -H/--host names, or, when it's left out, empty or
-// whitespace, $ATELIER_HOST.
-func (g *globalFlags) target() string {
-	if strings.TrimSpace(g.host) != "" {
-		return g.host
+// localOnly names the commands that always act on this machine, including
+// all their subcommands. The generated reference uses the same list.
+var localOnly = []string{"setup", "server", "doctor", "skill"}
+
+// selectServer runs after flag parsing and before any command can act,
+// including commands such as os that can bypass the server entirely.
+func (g *globalFlags) selectServer(cmd *cobra.Command, _ []string) error {
+	g.server = strings.TrimSpace(g.server)
+	explicit := g.server != ""
+	if !explicit {
+		g.server = strings.TrimSpace(os.Getenv(client.ServerEnv))
+		if g.server == "" && strings.TrimSpace(os.Getenv("ATELIER_HOST")) != "" {
+			return g.fail(cmd, rpc.NewError(rpc.CodeBadRequest, "ATELIER_HOST is obsolete. Set ATELIER_SERVER instead, unset ATELIER_HOST or pass -S local to run here"))
+		}
 	}
-	return os.Getenv(client.HostEnv)
+	top := cmd
+	for top.HasParent() && top.Parent().HasParent() {
+		top = top.Parent()
+	}
+	if client.IsLocal(g.server) || !slices.Contains(localOnly, top.Name()) {
+		return nil
+	}
+	if explicit {
+		return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only; drop -S/--server or pass -S local", cmd.CommandPath()))
+	}
+	return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only, but $%s is %q; pass -S local to run it here, or unset %s", cmd.CommandPath(), client.ServerEnv, g.server, client.ServerEnv))
 }
 
-// connect returns a client for the target -H/--host, or ATELIER_HOST,
+// connect returns a client for the target -S/--server, or ATELIER_SERVER,
 // names. ctx (from bounded) limits resolving the target.
 func (g *globalFlags) connect(ctx context.Context) (*client.Client, error) {
 	if g.timeout < 0 {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "--timeout %s is negative; use 0 to wait forever", g.timeout)
 	}
-	target, err := client.Resolve(ctx, g.target())
+	target, err := client.Resolve(ctx, g.server)
 	if err != nil {
 		return nil, err
 	}
 	return client.New(target), nil
-}
-
-// refuseHost is the PersistentPreRunE of each command that works on this
-// machine only, so it and its subcommands fail with bad_request, rather
-// than quietly acting on this machine, when their target, from -H/--host
-// or else $ATELIER_HOST, isn't local (client.IsLocal). An empty or
-// whitespace -H means no -H, as it does for every other command, and
-// -H local overrides an $ATELIER_HOST that names another machine.
-func (g *globalFlags) refuseHost(cmd *cobra.Command, _ []string) error {
-	switch {
-	case client.IsLocal(g.target()):
-		return nil
-	case strings.TrimSpace(g.host) != "":
-		return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only; drop -H/--host or pass -H local", cmd.CommandPath()))
-	default:
-		return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only, but $%s is %q; pass -H local to run it here, or unset %s", cmd.CommandPath(), client.HostEnv, os.Getenv(client.HostEnv), client.HostEnv))
-	}
 }
 
 // refuseJSON is the bad_request for --json on cmd, which prints only plain

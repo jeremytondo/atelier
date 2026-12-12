@@ -130,9 +130,9 @@ func TestServerServiceCommandErrors(t *testing.T) {
 		args []string
 		exit int
 	}{
-		"-H":                  {[]string{"-H", "ws1", "server", "status"}, 2},
-		"-H after":            {[]string{"server", "install", "-H", "ws1"}, 2},
-		"-H run":              {[]string{"server", "run", "-H", "ws1"}, 2},
+		"-S":                  {[]string{"-S", "ws1", "server", "status"}, 2},
+		"-S after":            {[]string{"server", "install", "-S", "ws1"}, 2},
+		"-S run":              {[]string{"server", "run", "-S", "ws1"}, 2},
 		"unknown subcommand":  {[]string{"server", "nope"}, 2},
 		"extra argument":      {[]string{"server", "status", "nope"}, 2},
 		"logs --json":         {[]string{"server", "logs", "--json"}, 2},
@@ -236,7 +236,7 @@ func TestServerCommandsWithoutRuntimeDir(t *testing.T) {
 	}
 	t.Setenv("XDG_RUNTIME_DIR", "")
 	t.Setenv("ATELIER_SOCKET", "")
-	t.Setenv("ATELIER_HOST", "")
+	t.Setenv("ATELIER_SERVER", "")
 	for _, args := range [][]string{{"status", "--json"}, {"server", "status", "--json"}, {"server", "run", "--json"}} {
 		_, stderr, code := cli(t, "", args...)
 		var report struct{ Error *rpc.Error }

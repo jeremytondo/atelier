@@ -17,7 +17,7 @@ import (
 // peers, air, which sorts before it, and ws1, and waits for them all.
 func fleetServer(t *testing.T) (local, ws1 *testserver.Server) {
 	t.Helper()
-	t.Setenv("ATELIER_HOST", "")
+	t.Setenv("ATELIER_SERVER", "")
 	t.Setenv("ATELIER_SOCKET", "")
 	local = testserver.StartWith(t, testserver.Options{Hostname: "mini"})
 	air := testserver.StartWith(t, testserver.Options{Hostname: "air"})
@@ -49,7 +49,7 @@ func TestFleetCommands(t *testing.T) {
 
 	// This machine comes first, marked, though air sorts before it; the
 	// peers follow in order.
-	stdout, stderr, code := cli(t, "", "-H", host, "fleet", "list")
+	stdout, stderr, code := cli(t, "", "-S", host, "fleet", "list")
 	lines := strings.Split(stdout, "\n")
 	if code != 0 || len(lines) < 4 || !strings.HasPrefix(lines[0], "HOST") ||
 		!strings.HasPrefix(lines[1], "mini (this machine)") || !strings.Contains(lines[1], "online") || !strings.Contains(lines[1], "local") ||
@@ -57,7 +57,7 @@ func TestFleetCommands(t *testing.T) {
 		t.Errorf("fleet list = %d %q %q", code, stdout, stderr)
 	}
 	// The API sorts by host alone, with this machine flagged.
-	stdout, _, code = cli(t, "", "-H", host, "fleet", "list", "--json")
+	stdout, _, code = cli(t, "", "-S", host, "fleet", "list", "--json")
 	var list fleet.List
 	if code != 0 {
 		t.Fatalf("fleet list --json: exit %d", code)
@@ -67,7 +67,7 @@ func TestFleetCommands(t *testing.T) {
 		t.Errorf("fleet list --json = %s", stdout)
 	}
 
-	stdout, stderr, code = cli(t, "", "-H", host, "fleet", "status", "ws1", "--json")
+	stdout, stderr, code = cli(t, "", "-S", host, "fleet", "status", "ws1", "--json")
 	var st fleet.Status
 	if code != 0 {
 		t.Fatalf("fleet status --json: exit %d: %s", code, stderr)
@@ -76,21 +76,21 @@ func TestFleetCommands(t *testing.T) {
 	if len(st.Peers) != 1 || st.Peers[0].Host != "ws1" || st.Peers[0].HostStatus == nil || st.Peers[0].HostStatus.Hostname != "ws1" {
 		t.Errorf("fleet status --json = %s", stdout)
 	}
-	stdout, _, code = cli(t, "", "-H", host, "fleet", "status")
+	stdout, _, code = cli(t, "", "-S", host, "fleet", "status")
 	if rows := strings.Split(stdout, "\n"); code != 0 || !strings.Contains(stdout, testRole()) || len(rows) < 3 ||
 		!strings.HasPrefix(rows[1], "mini (this machine)") || !strings.HasPrefix(rows[2], "air ") {
 		t.Errorf("fleet status = %d %q", code, stdout)
 	}
 	// This machine, asked for alone, is marked too.
-	stdout, _, code = cli(t, "", "-H", host, "fleet", "status", "mini")
+	stdout, _, code = cli(t, "", "-S", host, "fleet", "status", "mini")
 	if rows := strings.Split(stdout, "\n"); code != 0 || len(rows) < 3 || !strings.HasPrefix(rows[1], "mini (this machine)") || strings.Contains(stdout, "ws1") {
 		t.Errorf("fleet status mini = %d %q", code, stdout)
 	}
-	if _, stderr, code = cli(t, "", "-H", host, "fleet", "status", "nope"); code != exitCode(rpc.CodeNotFound) {
+	if _, stderr, code = cli(t, "", "-S", host, "fleet", "status", "nope"); code != exitCode(rpc.CodeNotFound) {
 		t.Errorf("fleet status nope = %d %q, want not_found", code, stderr)
 	}
 
-	stdout, stderr, code = cli(t, "", "-H", host, "fleet", "call", "ws1", "server.whoami")
+	stdout, stderr, code = cli(t, "", "-S", host, "fleet", "call", "ws1", "server.whoami")
 	var who struct {
 		Host string `json:"host"`
 	}
@@ -103,7 +103,7 @@ func TestFleetCommands(t *testing.T) {
 	}
 	// Called through the fleet, this machine answers as atelier api call
 	// would.
-	stdout, stderr, code = cli(t, "", "-H", host, "fleet", "call", "mini", "server.whoami")
+	stdout, stderr, code = cli(t, "", "-S", host, "fleet", "call", "mini", "server.whoami")
 	if code != 0 {
 		t.Fatalf("fleet call mini: exit %d: %s", code, stderr)
 	}
@@ -111,26 +111,26 @@ func TestFleetCommands(t *testing.T) {
 	if who.Host != "mini" {
 		t.Errorf("fleet call mini server.whoami = %s", stdout)
 	}
-	if _, stderr, code = cli(t, "", "-H", host, "fleet", "call", "mini", "fleet.call", `{"host":"ws1","method":"server.ping"}`); code != exitCode(rpc.CodeRefused) {
+	if _, stderr, code = cli(t, "", "-S", host, "fleet", "call", "mini", "fleet.call", `{"host":"ws1","method":"server.ping"}`); code != exitCode(rpc.CodeRefused) {
 		t.Errorf("fleet call mini fleet.call = %d %q, want refused", code, stderr)
 	}
-	stdout, _, code = cli(t, `{"method": "server.ping"}`, "-H", host, "fleet", "call", "ws1", "help.method", "-")
+	stdout, _, code = cli(t, `{"method": "server.ping"}`, "-S", host, "fleet", "call", "ws1", "help.method", "-")
 	if code != 0 || !strings.Contains(stdout, `"name":"server.ping"`) {
 		t.Errorf("fleet call with params on stdin = %d %q", code, stdout)
 	}
 
 	// The peer's error exits with its code.
-	_, stderr, code = cli(t, "", "-H", host, "--json", "fleet", "call", "ws1", "server.ping", `{"x": 1}`)
+	_, stderr, code = cli(t, "", "-S", host, "--json", "fleet", "call", "ws1", "server.ping", `{"x": 1}`)
 	if code != exitCode(rpc.CodeBadRequest) || !strings.Contains(stderr, `"field":"x"`) {
 		t.Errorf("fleet call with a bad param = %d %q", code, stderr)
 	}
-	if _, _, code = cli(t, "", "-H", host, "fleet", "call", "ws1"); code != exitCode(rpc.CodeBadRequest) {
+	if _, _, code = cli(t, "", "-S", host, "fleet", "call", "ws1"); code != exitCode(rpc.CodeBadRequest) {
 		t.Errorf("fleet call without a method = %d, want bad_request", code)
 	}
 }
 
 // TestMemberName marks the server's own machine as this machine only when
-// the server is this machine's, over a local socket; a server -H names on
+// the server is this machine's, over a local socket; a server -S names on
 // the tailnet is marked as the server.
 func TestMemberName(t *testing.T) {
 	self, peer := fleet.ListEntry{Host: "box", Self: true}, fleet.ListEntry{Host: "air"}
@@ -144,13 +144,16 @@ func TestMemberName(t *testing.T) {
 		{"", "ws1", "box (server)", "air"},
 		{"http://ws1.tailnet.ts.net:8443", "", "box (server)", "air"},
 	} {
-		t.Setenv("ATELIER_HOST", tt.env)
-		g := &globalFlags{host: tt.host}
+		t.Setenv("ATELIER_SERVER", tt.env)
+		g := &globalFlags{server: tt.host}
+		if err := g.selectServer(newRootCmd(nil), nil); err != nil {
+			t.Fatal(err)
+		}
 		if got := memberName(self, g.remote()); got != tt.self {
-			t.Errorf("-H %q, ATELIER_HOST %q: this machine is %q, want %q", tt.host, tt.env, got, tt.self)
+			t.Errorf("-S %q, ATELIER_SERVER %q: this machine is %q, want %q", tt.host, tt.env, got, tt.self)
 		}
 		if got := memberName(peer, g.remote()); got != tt.peer {
-			t.Errorf("-H %q, ATELIER_HOST %q: a peer is %q, want %q", tt.host, tt.env, got, tt.peer)
+			t.Errorf("-S %q, ATELIER_SERVER %q: a peer is %q, want %q", tt.host, tt.env, got, tt.peer)
 		}
 	}
 }

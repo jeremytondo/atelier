@@ -74,8 +74,7 @@ Tailscale Serve's :7297 on a Linux workstation. It exits 1 when something
 needs fixing; atelier setup fixes most of it.
 
 --json prints {"role", "checks": [{"name", "ok", "detail"}]}.`,
-		Args:              cobra.NoArgs,
-		PersistentPreRunE: g.refuseHost,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			home, _ := os.UserHomeDir()
 			role := setup.RecordedRole(home)

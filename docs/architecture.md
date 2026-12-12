@@ -2,7 +2,7 @@
 
 ## Topology and ownership
 
-Every machine runs the same Go server for its user. The Mac is a control center because `Atelier.app` presents the fleet. It has no special authority. A CLI or agent on any machine can reach its local server or call a peer directly with `-H`. Linux machines keep working when the Mac is offline.
+Every machine runs the same Go server for its user. The Mac is a control center because `Atelier.app` presents the fleet. It has no special authority. A CLI or agent on any machine can reach its local server or call a peer directly with `-S`. Linux machines keep working when the Mac is offline.
 
 - **Mac.** The released app bundles the CLI and server together and registers its LaunchAgent with macOS. The server can outlive the app. Before automatically restarting into an update, the app checks the replacement app and helper against its own Developer ID team. Native actions belong to the app and disappear from the API when it disconnects.
 - **Linux.** The bootc image owns the base system. The user's mise installation supplies the core, so updating the image and updating the server are independent. systemd runs Atelier and Rex as user services.
@@ -35,6 +35,6 @@ Start server-backed capabilities as RPC methods reachable through `atelier api c
 - It needs controls for streaming or waiting, such as `-f` or `op wait`.
 - It must work locally without a running server.
 
-Use the registry for validation, schemas and discovery. Reject unknown fields. Clients should check the target's API revision and live capabilities, use `host_id` for persistent identity and `instance_id` to detect server restarts. Respect `-H` and `ATELIER_HOST` when choosing a target. Keep automation predictable with JSON results or NDJSON streams where supported, stable error codes and bounded waits for long-running operations.
+Use the registry for validation, schemas and discovery. Reject unknown fields. Clients should check the target's API revision and live capabilities, use `host_id` for persistent identity and `instance_id` to detect server restarts. Choose one server in order of precedence with `-S`/`--server`, `ATELIER_SERVER`, then `local`. A connection failure must never redirect a command to a different server. Keep automation predictable with JSON results or NDJSON streams where supported, stable error codes and bounded waits for long-running operations.
 
 See the [generated API and CLI reference](surface.md) for this checkout. Run `atelier api describe METHOD` to check what a particular server supports.

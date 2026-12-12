@@ -35,20 +35,13 @@ var namespaceCLI = map[string]string{
 	"mac":      "`atelier api call` (separate `atelier-mac` CLI on Mac)",
 	"mise":     "`atelier api call`",
 	"op":       "`atelier op`",
-	"os":       "`atelier os` (this machine through bootc, or `-H` through `os.*`)",
+	"os":       "`atelier os` (`local` through bootc, other servers through `os.*`)",
 	"provider": "local `/ws` only (providers like `Atelier.app`)",
 	"rex":      "`atelier api call`",
 	"server":   "`atelier status`, `atelier whoami`",
 	"service":  "`atelier service`",
 	"t3":       "`atelier api call`",
 }
-
-// localOnly lists the top-level commands that work on this machine only.
-// They and their subcommands refuse a -H/--host, or else $ATELIER_HOST,
-// that isn't local (TestLocalOnlyRefusesHost, TestLocalOnlyRefusesAtelierHost). Checked against newRootCmd in
-// TestSurfaceInvariants and rendered into docs/surface.md so the doc can't
-// drift from the command tree.
-var localOnly = []string{"setup", "server", "doctor", "skill"}
 
 // refusesJSON lists the leaf commands whose output is plain text, so they
 // refuse --json with bad_request rather than print something else
@@ -192,7 +185,7 @@ func TestSurfaceInvariants(t *testing.T) {
 	}
 	for name, sub := range topCmds {
 		if sub.Annotations[apiErrors] == "" && !slices.Contains(localOnly, name) {
-			t.Errorf("top-level command %q isn't attached to globalFlags; if it works on this machine only, set PersistentPreRunE: g.refuseHost and add it to localOnly", name)
+			t.Errorf("top-level command %q isn't attached to globalFlags; if it works on this machine only, add it to localOnly", name)
 		}
 	}
 
@@ -203,7 +196,7 @@ func TestSurfaceInvariants(t *testing.T) {
 		if sub.Hidden || guideLocalCommands[sub.Name()] {
 			continue
 		}
-		cmdRe := regexp.MustCompile(`\batelier\s+(?:-H\s+\S+\s+)?` + regexp.QuoteMeta(sub.Name()) + `\b`)
+		cmdRe := regexp.MustCompile(`\batelier\s+(?:-S\s+\S+\s+)?` + regexp.QuoteMeta(sub.Name()) + `\b`)
 		if !cmdRe.MatchString(text) {
 			t.Errorf("top-level command %q isn't mentioned in cmd/atelier/skill/guide.md (document it there or add it to guideLocalCommands)", sub.Name())
 		}
@@ -286,7 +279,8 @@ func renderSurface(t *testing.T) string {
 	b.WriteString("\n## CLI command tree\n\n")
 	b.WriteString("Persistent root flags (accepted before or after the subcommand): ")
 	b.WriteString(formatPersistentFlags(root))
-	fmt.Fprintf(&b, ". Local-only commands, which refuse a `-H`, or else `$ATELIER_HOST`, other than `local` with `bad_request` (so `-H local` overrides `$ATELIER_HOST`): %s.\n\n",
+	b.WriteString(". Choose one server with `-S` or `--server`. Without a flag the CLI uses `$ATELIER_SERVER`, then `local`. A failed connection never falls back to local.\n\n")
+	fmt.Fprintf(&b, "Use `-S local` to override a configured peer. These commands reject any other selection with `bad_request`: %s.\n\n",
 		formatCodeList(localOnly))
 	fmt.Fprintf(&b, "Plain-text commands, which refuse `--json` with `bad_request`: %s, and every command group, `atelier` included, run without a subcommand. The `--help` flag still shows help with `--json`, since help was asked for.\n\n",
 		formatCodeList(refusesJSON))
@@ -296,7 +290,7 @@ func renderSurface(t *testing.T) string {
 
 	// 3. API methods by namespace.
 	b.WriteString("\n## RPC API\n\n")
-	b.WriteString("Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-H <host>`). ")
+	b.WriteString("Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-S <host>`). ")
 	b.WriteString("All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. ")
 	b.WriteString("`op` denotes an async `op.Snapshot` (wait with `op.wait` or `atelier op wait`). ")
 	b.WriteString("Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.\n")

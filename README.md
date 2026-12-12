@@ -8,15 +8,18 @@ Atelier connects a Mac, Linux workstations and VMs into one development environm
 
 The Go binary contains both the CLI and the per-user server. [Atelier for Mac](mac/README.md) bundles it with the native app. [Atelier OS](os/README.md) installs it through mise at first login. Personal dotfiles live in a separate repository.
 
-After setup, check the local server and then a peer (replace `ws1` with its tailnet name).
+Select one server with `-S` or `--server` before or after the command. The CLI uses `ATELIER_SERVER` when you omit the flag and defaults to `local` when neither is set. A failed connection never falls back to another server.
 
 ```sh
-atelier doctor
-atelier fleet status
-atelier -H ws1 whoami --json
+atelier -S local doctor
+atelier -S local fleet status
+atelier -S mini whoami --json
+atelier whoami --server mini --json
 ```
 
-Use `atelier --help` for commands, `atelier api describe METHOD` for a method's schema and examples, and `atelier skill show` for the agent guide bundled with your version.
+Replace `mini` with a peer’s tailnet name. `atelier -S local version` shows the CLI build, and `atelier -S local status` shows the running server build.
+
+Use `atelier --help` for commands, `atelier api describe METHOD` for a method's schema and examples, and `atelier -S local skill show` for the agent guide bundled with your version.
 
 ## Development
 

@@ -375,9 +375,10 @@ func (s *svc) atelierInstalled(ctx context.Context) string {
 	ctx, cancel := context.WithTimeout(ctx, probeVersionTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, core, "version", "--json")
-	// version --json describes the machine $ATELIER_HOST names, if it's
-	// set; this one's bundled core is asked of itself.
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "ATELIER_HOST=") })
+	// Inspect the bundled CLI itself. It may predate --server.
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "ATELIER_SERVER=") || strings.HasPrefix(kv, "ATELIER_HOST=")
+	})
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
