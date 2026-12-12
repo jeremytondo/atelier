@@ -925,6 +925,27 @@ func TestParseSchema(t *testing.T) {
 	}
 }
 
+func TestOneSidedIntegerBounds(t *testing.T) {
+	const below, above = "-9223372036854775809", "9223372036854775808"
+	for _, tt := range []struct{ schema, edge, allowed, rejected string }{
+		{`{"type":"integer","minimum":-9223372036854775808}`, "-9223372036854775808", above, below},
+		{`{"type":"integer","maximum":9223372036854775807}`, "9223372036854775807", below, above},
+	} {
+		s, err := ParseSchema([]byte(tt.schema))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range []string{tt.edge, tt.allowed} {
+			if err := s.validate([]byte(value)); err != nil {
+				t.Errorf("%s rejected %s: %v", tt.schema, value, err)
+			}
+		}
+		if err := s.validate([]byte(tt.rejected)); err == nil || err.Data.Code != CodeBadRequest {
+			t.Errorf("%s with %s: got %v, want bad_request", tt.schema, tt.rejected, err)
+		}
+	}
+}
+
 func TestUnsupportedConstraintNamesTheKeyword(t *testing.T) {
 	for keyword, schema := range map[string]string{
 		"pattern": `{"type":"string","pattern":"x"}`,
