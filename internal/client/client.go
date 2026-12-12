@@ -264,7 +264,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s answered %s with more than %d bytes; the request may have taken effect", c.target.Endpoint, method, c.limit)
 	}
 	r, ok := decodeEnvelope(data).response(id, resp.StatusCode)
-	if !ok {
+	if !ok || (r.Error == nil && resp.StatusCode/100 != 2) {
 		return nil, c.invalidReply(fmt.Sprintf("HTTP %d", resp.StatusCode))
 	}
 	if r.Error != nil {

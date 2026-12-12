@@ -77,8 +77,8 @@ func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error
 			SubscriptionID string `json:"subscription_id"`
 		}
 		if err := json.Unmarshal(r.Result, &sub); err != nil {
-			s.Close()
-			return nil, rpc.Errorf(rpc.CodeUnavailable, "%s answered events.subscribe with %s", c.target.Endpoint, r.Result)
+			conn.CloseNow()
+			return nil, rpc.Errorf(rpc.CodeUnavailable, "couldn't decode %s's events.subscribe result", c.target.Endpoint)
 		}
 		s.SubscriptionID = sub.SubscriptionID
 		return s, nil

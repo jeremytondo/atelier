@@ -149,11 +149,16 @@ import Testing
       defer { peer.close() }
       let first = try peer.receive()
       let second = try peer.receive()
+      try peer.sendText(Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8))
+      try peer.send(["jsonrpc": "2.0", "id": true, "result": "stray"])
       try peer.send(["jsonrpc": "2.0", "id": 99, "result": "stray"])
       try peer.send(["jsonrpc": "2.0", "id": "1", "result": "stray"])
       try peer.send(["jsonrpc": "2.0", "result": "stray"])
       try peer.send(["jsonrpc": "2.0", "id": .null, "result": "stray"])
       try peer.send(["jsonrpc": "2.0", "id": .null, "error": ["code": -32600, "message": "bad"]])
+      try peer.send(["jsonrpc": "2.0", "id": .null, "error": ["code": -32001, "message": "no"]])
+      try peer.send(["jsonrpc": "2.0", "method": ""])
+      try peer.send(["jsonrpc": "2.0", "id": 1, "method": ""])
       try peer.send(["jsonrpc": "2.0", "method": "event"])
       try peer.send(["jsonrpc": "2.0", "id": "fwd_1", "method": "reverse"])
       let answer = try peer.receive()
@@ -355,9 +360,13 @@ final class Peer {
     try send(["jsonrpc": "2.0", "id": id, "result": result])
   }
 
-  /// One unmasked text frame, as a server sends.
   func send(_ message: JSONValue) throws {
-    let payload = [UInt8](message.encoded)
+    try sendText(message.encoded)
+  }
+
+  /// One unmasked text frame, as a server sends.
+  func sendText(_ data: Data) throws {
+    let payload = [UInt8](data)
     var frame: [UInt8] = [0x81]
     if payload.count < 126 {
       frame.append(UInt8(payload.count))

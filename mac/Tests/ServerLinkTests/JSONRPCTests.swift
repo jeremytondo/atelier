@@ -33,11 +33,32 @@ import Testing
       RPCMessage(Data(#"{"jsonrpc":"2.0","id":1,"result":{"registered":true}}"#.utf8))
         == .response(id: 1, outcome: .success(["registered": true])))
     #expect(RPCMessage(Data(#"{"id":1,"result":{}}"#.utf8)) == .invalidResponse(id: 1))
-    #expect(
-      RPCMessage(Data(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"bad"}}"#.utf8))
-        == .response(id: .null, outcome: .failure(RPCError(.internal, "bad"))))
     #expect(RPCMessage(Data("not json".utf8)) == nil)
     #expect(RPCMessage(Data("[1]".utf8)) == nil)
+  }
+
+  @Test(arguments: [-32700, -32600])
+  func protocolErrorsNeedNoData(_ code: Int) {
+    for id in [JSONValue.null, 1] {
+      let message: JSONValue = [
+        "jsonrpc": "2.0", "id": id, "error": ["code": .int(code), "message": "bad"],
+      ]
+      #expect(RPCMessage(message.encoded) == .response(id: id, outcome: .failure(RPCError(.badRequest, "bad"))))
+    }
+  }
+
+  @Test(arguments: [
+    #"{"jsonrpc":"2.0","id":null,"error":{"code":-32602,"message":"bad","data":{"code":"bad_request"}}}"#,
+    #"{"jsonrpc":"2.0","id":true,"result":1}"#,
+    #"{"jsonrpc":"2.0","id":{},"result":1}"#,
+    #"{"jsonrpc":"2.0","id":[],"error":{"code":-32600,"message":"bad"}}"#,
+    #"{"jsonrpc":"2.0","id":1.5,"result":1}"#,
+    #"{"jsonrpc":"2.0","id":null,"method":"event"}"#,
+    #"{"jsonrpc":"2.0","method":""}"#,
+    #"{"jsonrpc":"2.0","id":"fwd_1","method":""}"#,
+  ])
+  func invalidMessagesAreIgnored(_ text: String) {
+    #expect(RPCMessage(Data(text.utf8)) == nil)
   }
 
   @Test func answersCarryTheCallsID() throws {

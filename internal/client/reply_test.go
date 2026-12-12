@@ -277,3 +277,73 @@ func TestSubscribeSkipsNotificationBeforeReply(t *testing.T) {
 		t.Errorf("next event = %v, %v", event, err)
 	}
 }
+
+func TestHTTPFailureCannotReturnAResult(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		reply  string
+		want   rpc.ErrorCode
+	}{
+		{http.StatusTemporaryRedirect, `{"jsonrpc":"2.0","id":1,"result":true}`, rpc.CodeUnavailable},
+		{http.StatusBadGateway, `{"jsonrpc":"2.0","id":1,"result":null}`, rpc.CodeUnavailable},
+		{http.StatusBadRequest, `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"bad"}}`, rpc.CodeBadRequest},
+		{http.StatusForbidden, `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"no","data":{"code":"refused"}}}`, rpc.CodeRefused},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.reply)
+			})
+			got, err := c.Call(ctx(t), "fake.mutate", nil)
+			var e *rpc.Error
+			if got != nil || !errors.As(err, &e) || e.Data.Code != tc.want {
+				t.Errorf("got %s, %v, want %s", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSubscribeRejectsInvalidMessages(t *testing.T) {
+	const valid = `{"jsonrpc":"2.0","id":1,"result":{"subscription_id":"sub_1"}}`
+	for _, tc := range []struct {
+		name    string
+		typ     websocket.MessageType
+		message string
+	}{
+		{"binary reply", websocket.MessageBinary, valid},
+		{"wrong version", websocket.MessageText, `{"jsonrpc":"1.0","method":"event"}`},
+		{"empty method", websocket.MessageText, `{"jsonrpc":"2.0","method":""}`},
+		{"explicit null id", websocket.MessageText, `{"jsonrpc":"2.0","id":null,"method":"event"}`},
+		{"undecodable result", websocket.MessageText, `{"jsonrpc":"2.0","id":1,"result":"private payload"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.CloseNow()
+				if _, _, err := conn.Read(r.Context()); err != nil {
+					t.Error(err)
+					return
+				}
+				if err := conn.Write(r.Context(), tc.typ, []byte(tc.message)); err != nil {
+					t.Error(err)
+					return
+				}
+				// Skipping the invalid message would make Subscribe succeed.
+				conn.Write(r.Context(), websocket.MessageText, []byte(valid))
+			})
+			stream, err := c.Subscribe(ctx(t), []string{"*"})
+			if stream != nil {
+				stream.CloseNow()
+				t.Fatal("accepted an invalid subscription reply")
+			}
+			var e *rpc.Error
+			if !errors.As(err, &e) || e.Data.Code != rpc.CodeUnavailable || strings.Contains(e.Message, "private payload") {
+				t.Errorf("unexpected error: %v", err)
+			}
+		})
+	}
+}

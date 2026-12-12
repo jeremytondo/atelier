@@ -99,13 +99,15 @@ public struct RPCError: Error, Equatable, Sendable {
     self.field = field
   }
 
-  /// The error object of an answer to one of the link's own calls. A code
-  /// in `data.code` the link does not know is `internal`.
-  init?(response error: JSONValue) {
-    guard case .int? = error["code"], case .string(let message)? = error["message"] else {
+  /// Parse and invalid-request errors can precede identification of the
+  /// request. They need neither a request ID nor Atelier's readable code.
+  init?(response error: JSONValue, nullID: Bool = false) {
+    guard case .int(let number)? = error["code"], case .string(let message)? = error["message"] else {
       return nil
     }
-    var code = Code.internal
+    let protocolError = number == -32700 || number == -32600
+    guard !nullID || protocolError else { return nil }
+    var code: Code = protocolError ? .badRequest : .internal
     if case .string(let name)? = error["data"]?["code"], let known = Code(rawValue: name) {
       code = known
     }
@@ -138,23 +140,31 @@ enum RPCMessage: Equatable {
     guard case .object(let object)? = try? JSONValue(parsing: data) else { return nil }
     let result = object["result"]
     let error = object["error"]
-    if object["jsonrpc"] == "2.0", case .string(let method)? = object["method"],
-      result == nil, error == nil
-    {
-      guard let id = object["id"], id != .null else {
+    if object["method"] != nil, result == nil, error == nil {
+      // A reverse call shares no ID space with our own calls. Even a
+      // malformed one cannot be an answer to a pending request.
+      guard object["jsonrpc"] == "2.0", case .string(let method)? = object["method"],
+        !method.isEmpty
+      else { return nil }
+      guard let id = object["id"] else {
         self = .notification(method: method, params: object["params"])
         return
       }
+      guard id != .null else { return nil }
       self = .request(id: id, method: method, params: object["params"])
       return
     }
     guard let id = object["id"] else { return nil }
+    switch id {
+    case .int, .string, .null: break
+    default: return nil
+    }
     if object["jsonrpc"] == "2.0", object["method"] == nil {
       if let result, error == nil, id != .null {
         self = .response(id: id, outcome: .success(result))
         return
       }
-      if result == nil, let error, let failure = RPCError(response: error) {
+      if result == nil, let error, let failure = RPCError(response: error, nullID: id == .null) {
         self = .response(id: id, outcome: .failure(failure))
         return
       }
