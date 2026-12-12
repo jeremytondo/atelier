@@ -29,10 +29,10 @@ func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error
 		if resp != nil {
 			// The server refused the upgrade, and says why in the body.
 			data, _ := io.ReadAll(resp.Body)
-			if r, ok := decodeResponse(data); ok && r.Error != nil {
+			if r, ok := decodeResponse(data, nil, resp.StatusCode); ok && r.Error != nil {
 				return nil, r.Error
 			}
-			return nil, c.notRPC(resp.StatusCode, data)
+			return nil, rpc.Errorf(rpc.CodeUnavailable, "%s refused the WebSocket upgrade with HTTP %d", c.target.Endpoint, resp.StatusCode)
 		}
 		return nil, c.unreachable(ctx, err)
 	}
@@ -49,7 +49,7 @@ func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error
 	}
 	// The response comes before any event.
 	for {
-		_, data, err := conn.Read(ctx)
+		typ, data, err := conn.Read(ctx)
 		if err != nil {
 			conn.CloseNow()
 			if ctx.Err() != nil {
@@ -60,12 +60,18 @@ func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error
 			}
 			return nil, rpc.Errorf(rpc.CodeUnavailable, "%s closed the connection before answering events.subscribe", c.target.Endpoint)
 		}
-		r, ok := decodeResponse(data)
-		if !ok || string(r.ID) != string(id) {
-			continue
+		r, ok := decodeResponse(data, id, 0)
+		if typ != websocket.MessageText || !ok {
+			// A notification is not an answer. There are no other calls
+			// outstanding on this dedicated connection.
+			if typ == websocket.MessageText && isNotification(data) {
+				continue
+			}
+			conn.CloseNow()
+			return nil, c.invalidReply("WebSocket")
 		}
 		if r.Error != nil {
-			s.Close()
+			conn.CloseNow()
 			return nil, r.Error
 		}
 		var sub struct {
@@ -78,6 +84,14 @@ func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error
 		s.SubscriptionID = sub.SubscriptionID
 		return s, nil
 	}
+}
+
+func isNotification(data []byte) bool {
+	var fields map[string]json.RawMessage
+	var method string
+	return json.Unmarshal(data, &fields) == nil && string(fields["jsonrpc"]) == `"2.0"` &&
+		fields["id"] == nil && fields["result"] == nil && fields["error"] == nil &&
+		json.Unmarshal(fields["method"], &method) == nil && method != ""
 }
 
 // Next waits for the next event. It returns io.EOF when the server closes

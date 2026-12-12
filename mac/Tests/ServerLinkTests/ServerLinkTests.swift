@@ -86,6 +86,101 @@ import Testing
     await #expect(throws: RPCError.self) { try await link.call("server.ping") }
   }
 
+  @Test(.timeLimit(.minutes(1)), arguments: [
+    ["jsonrpc": "1.0", "id": 1, "result": true] as JSONValue,
+    ["jsonrpc": "2.0", "id": 1],
+    ["jsonrpc": "2.0", "id": 1, "result": true, "error": .null],
+    ["jsonrpc": "2.0", "id": 1, "result": .null, "error": ["code": -1, "message": "no"]],
+    ["jsonrpc": "2.0", "id": 1, "error": [:]],
+    ["jsonrpc": "2.0", "id": 1, "error": ["code": -1]],
+    ["jsonrpc": "2.0", "id": 1, "error": ["code": .null, "message": "no"]],
+    ["jsonrpc": "2.0", "id": 1, "method": "reverse", "result": true],
+  ])
+  func malformedReplyLeavesAMutationUncertain(_ reply: JSONValue) async throws {
+    let server = try FakeServer()
+    defer { server.close() }
+    let link = ServerLink(path: server.path)
+    let (ready, signal) = AsyncStream.makeStream(of: Void.self)
+    link.start(
+      answer: { _, _ in
+        Issue.record("A reply was dispatched as a reverse call")
+        return .success(.null)
+      },
+      onConnect: { _ in signal.yield(()) })
+    defer { link.stop() }
+    async let requests = onThread { () throws -> [JSONValue] in
+      let peer = try server.accept()
+      defer { peer.close() }
+      let change = try peer.receive()
+      try peer.send(reply)
+      // A second answer cannot turn the rejected reply into success.
+      try peer.answer(change, with: true)
+      let next = try peer.receive()
+      try peer.answer(next, with: .null)
+      return [change, next]
+    }
+    var connected = ready.makeAsyncIterator()
+    _ = await connected.next()
+    do throws(RPCError) {
+      _ = try await link.call("fake.mutate")
+      Issue.record("Accepted a malformed response")
+    } catch {
+      #expect(error.code == .unavailable)
+      #expect(error.message.contains("may have"))
+    }
+    #expect(try await link.call("check") == .null)
+    let seen = try await requests
+    #expect(seen.map { $0["method"] } == ["fake.mutate", "check"])
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func concurrentRepliesOnlyReachTheirCallers() async throws {
+    let server = try FakeServer()
+    defer { server.close() }
+    let link = ServerLink(path: server.path)
+    let (events, signal) = AsyncStream.makeStream(of: String.self)
+    link.start(
+      answer: { method, _ in .success(.string(method)) },
+      onConnect: { _ in signal.yield("ready") },
+      onNotification: { method, _ in signal.yield(method) })
+    defer { link.stop() }
+    async let reverse = onThread { () throws -> JSONValue in
+      let peer = try server.accept()
+      defer { peer.close() }
+      let first = try peer.receive()
+      let second = try peer.receive()
+      try peer.send(["jsonrpc": "2.0", "id": 99, "result": "stray"])
+      try peer.send(["jsonrpc": "2.0", "id": "1", "result": "stray"])
+      try peer.send(["jsonrpc": "2.0", "result": "stray"])
+      try peer.send(["jsonrpc": "2.0", "id": .null, "result": "stray"])
+      try peer.send(["jsonrpc": "2.0", "id": .null, "error": ["code": -32600, "message": "bad"]])
+      try peer.send(["jsonrpc": "2.0", "method": "event"])
+      try peer.send(["jsonrpc": "2.0", "id": "fwd_1", "method": "reverse"])
+      let answer = try peer.receive()
+      try peer.answer(second, with: try #require(second["method"]))
+      try peer.answer(second, with: "duplicate")
+      try peer.answer(first, with: try #require(first["method"]))
+      let denied = try peer.receive()
+      let id = try #require(denied["id"])
+      try peer.send([
+        "jsonrpc": "2.0", "id": id,
+        "error": ["code": -32001, "message": "no", "data": ["code": "refused"]],
+      ])
+      return answer
+    }
+    var received = events.makeAsyncIterator()
+    #expect(await received.next() == "ready")
+    async let a = link.call("a")
+    async let b = link.call("b")
+    let answers = try await [a, b]
+    #expect(answers == ["a", "b"])
+    #expect(await received.next() == "event")
+    await #expect(throws: RPCError(.refused, "no")) { try await link.call("denied") }
+    let answer = try await reverse
+    #expect(answer["id"] == "fwd_1")
+    #expect(answer["result"] == "reverse")
+  }
+
   /// The server hangs up right after the handshake, while `onConnect` still
   /// runs: the link cancels it before `onDisconnect`, and a call it makes
   /// once the next connection is up fails rather than reach that one.

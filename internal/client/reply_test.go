@@ -1,0 +1,191 @@
+package client
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/coder/websocket"
+
+	"github.com/jeremytondo/atelier/internal/rpc"
+)
+
+func replyClient(t *testing.T, serve http.HandlerFunc) *Client {
+	t.Helper()
+	srv := httptest.NewServer(serve)
+	t.Cleanup(srv.Close)
+	target, err := Resolve(t.Context(), srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(target)
+	t.Cleanup(c.Close)
+	return c
+}
+
+// Each client starts with ID 1. A second answer must not rescue a bad one
+// on the dedicated subscription connection.
+func TestReplies(t *testing.T) {
+	const result = `"result":{"subscription_id":"sub_1"}`
+	const failure = `"error":{"code":-32001,"message":"no","data":{"code":"refused"}}`
+	for _, tc := range []struct {
+		name, reply string
+		want        rpc.ErrorCode
+	}{
+		{"valid", `{"jsonrpc":"2.0","id":1,` + result + `,"extra":1}`, ""},
+		{"error", `{"jsonrpc":"2.0","id":1,` + failure + `}`, rpc.CodeRefused},
+		{"protocol", `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"bad","data":{"code":"bad_request"}}}`, rpc.CodeBadRequest},
+		{"version", `{"jsonrpc":"1.0","id":1,` + result + `}`, rpc.CodeUnavailable},
+		{"missing", `{"jsonrpc":"2.0",` + result + `}`, rpc.CodeUnavailable},
+		{"wrong", `{"jsonrpc":"2.0","id":2,` + result + `}`, rpc.CodeUnavailable},
+		{"string", `{"jsonrpc":"2.0","id":"1",` + result + `}`, rpc.CodeUnavailable},
+		{"null", `{"jsonrpc":"2.0","id":null,` + result + `}`, rpc.CodeUnavailable},
+		{"wrong error", `{"jsonrpc":"2.0","id":2,` + failure + `}`, rpc.CodeUnavailable},
+		{"null application error", `{"jsonrpc":"2.0","id":null,` + failure + `}`, rpc.CodeUnavailable},
+		{"both", `{"jsonrpc":"2.0","id":1,` + result + `,` + failure + `}`, rpc.CodeUnavailable},
+		{"null error", `{"jsonrpc":"2.0","id":1,` + result + `,"error":null}`, rpc.CodeUnavailable},
+		{"neither", `{"jsonrpc":"2.0","id":1}`, rpc.CodeUnavailable},
+		{"request", `{"jsonrpc":"2.0","id":1,"method":"event",` + result + `}`, rpc.CodeUnavailable},
+		{"empty error", `{"jsonrpc":"2.0","id":1,"error":{}}`, rpc.CodeUnavailable},
+		{"missing message", `{"jsonrpc":"2.0","id":1,"error":{"code":-1}}`, rpc.CodeUnavailable},
+		{"null code", `{"jsonrpc":"2.0","id":1,"error":{"code":null,"message":"no"}}`, rpc.CodeUnavailable},
+	} {
+		for _, transport := range []string{"http", "ws"} {
+			t.Run(transport+"/"+tc.name, func(t *testing.T) {
+				var calls atomic.Int32
+				c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
+					if transport == "http" {
+						calls.Add(1)
+						io.WriteString(w, tc.reply)
+						return
+					}
+					conn, err := websocket.Accept(w, r, nil)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer conn.CloseNow()
+					ctx := r.Context()
+					if _, _, err := conn.Read(ctx); err != nil {
+						t.Error(err)
+						return
+					}
+					calls.Add(1)
+					if err := conn.Write(ctx, websocket.MessageText, []byte(tc.reply)); err != nil {
+						t.Error(err)
+						return
+					}
+					if tc.want == rpc.CodeUnavailable {
+						conn.Write(ctx, websocket.MessageText, []byte(`{"jsonrpc":"2.0","id":1,`+result+`}`))
+					}
+				})
+				var err error
+				if transport == "http" {
+					var got json.RawMessage
+					got, err = c.Call(ctx(t), "fake.mutate", nil)
+					if err == nil && string(got) != `{"subscription_id":"sub_1"}` {
+						t.Errorf("result = %s", got)
+					}
+				} else {
+					var stream *Stream
+					stream, err = c.Subscribe(ctx(t), []string{"*"})
+					if stream != nil {
+						stream.CloseNow()
+						if stream.SubscriptionID != "sub_1" {
+							t.Errorf("subscription = %q", stream.SubscriptionID)
+						}
+					}
+				}
+				if calls.Load() != 1 {
+					t.Errorf("got %d calls, want one", calls.Load())
+				}
+				var e *rpc.Error
+				if tc.want == "" {
+					if err != nil {
+						t.Error(err)
+					}
+				} else if !errors.As(err, &e) || e.Data.Code != tc.want {
+					t.Errorf("got %v, want %s", err, tc.want)
+				} else if tc.want == rpc.CodeUnavailable && !strings.Contains(e.Message, "may have") {
+					t.Errorf("missing uncertainty: %v", e)
+				}
+			})
+		}
+	}
+}
+
+func TestNullResultAndTruncatedReply(t *testing.T) {
+	c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req rpc.Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if req.Method == "fake.mutate" {
+			w.Header().Set("Content-Length", "1000")
+		}
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":null}`, req.ID)
+	})
+	if result, err := c.Call(ctx(t), "fake.read", nil); err != nil || string(result) != "null" {
+		t.Errorf("null result = %s, %v", result, err)
+	}
+	if _, err := c.Call(ctx(t), "fake.mutate", nil); err == nil || !strings.Contains(err.Error(), "may have") {
+		t.Errorf("truncated reply = %v", err)
+	}
+}
+
+func TestRefusedBeforeRequestID(t *testing.T) {
+	c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"no","data":{"code":"refused"}}}`)
+	})
+	_, callErr := c.Call(ctx(t), "server.ping", nil)
+	_, upgradeErr := c.Subscribe(ctx(t), []string{"*"})
+	for _, err := range []error{callErr, upgradeErr} {
+		var e *rpc.Error
+		if !errors.As(err, &e) || e.Data.Code != rpc.CodeRefused || e.Message != "no" {
+			t.Errorf("refusal = %v", err)
+		}
+	}
+}
+
+func TestConcurrentCallsRejectSwappedIDs(t *testing.T) {
+	ids := make(chan json.RawMessage)
+	ctx := ctx(t)
+	c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req rpc.Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		var other json.RawMessage
+		select {
+		case ids <- req.ID:
+			other = <-ids
+		case other = <-ids:
+			ids <- req.ID
+		case <-ctx.Done():
+			t.Error("requests did not overlap")
+			return
+		}
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":null}`, other)
+	})
+	done := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := c.Call(ctx, "fake.mutate", nil)
+			done <- err
+		}()
+	}
+	for range 2 {
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "may have") {
+			t.Errorf("swapped response = %v", err)
+		}
+	}
+}

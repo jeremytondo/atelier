@@ -101,13 +101,14 @@ public struct RPCError: Error, Equatable, Sendable {
 
   /// The error object of an answer to one of the link's own calls. A code
   /// in `data.code` the link does not know is `internal`.
-  init(response error: JSONValue) {
+  init?(response error: JSONValue) {
+    guard case .int? = error["code"], case .string(let message)? = error["message"] else {
+      return nil
+    }
     var code = Code.internal
     if case .string(let name)? = error["data"]?["code"], let known = Code(rawValue: name) {
       code = known
     }
-    var message = "The Atelier server answered with an error."
-    if case .string(let text)? = error["message"] { message = text }
     var field: String?
     if case .string(let name)? = error["data"]?["field"] { field = name }
     self.init(code, message, field: field)
@@ -129,24 +130,37 @@ enum RPCMessage: Equatable {
   /// A request without an id, which wants no answer, such as an event.
   case notification(method: String, params: JSONValue?)
   /// The answer to a call the link made: a result, or an error object.
-  case response(id: JSONValue, result: JSONValue?, error: JSONValue?)
+  case response(id: JSONValue, outcome: Result<JSONValue, RPCError>)
+  /// Only this ID can be failed on a shared connection.
+  case invalidResponse(id: Int)
 
-  /// Nil for anything that is not a JSON-RPC 2.0 object.
   init?(_ data: Data) {
-    guard case .object(let object)? = try? JSONValue(parsing: data),
-      object["jsonrpc"] == "2.0"
-    else { return nil }
-    if case .string(let method)? = object["method"] {
+    guard case .object(let object)? = try? JSONValue(parsing: data) else { return nil }
+    let result = object["result"]
+    let error = object["error"]
+    if object["jsonrpc"] == "2.0", case .string(let method)? = object["method"],
+      result == nil, error == nil
+    {
       guard let id = object["id"], id != .null else {
         self = .notification(method: method, params: object["params"])
         return
       }
       self = .request(id: id, method: method, params: object["params"])
-    } else if let id = object["id"] {
-      self = .response(id: id, result: object["result"], error: object["error"])
-    } else {
-      return nil
+      return
     }
+    guard let id = object["id"] else { return nil }
+    if object["jsonrpc"] == "2.0", object["method"] == nil {
+      if let result, error == nil, id != .null {
+        self = .response(id: id, outcome: .success(result))
+        return
+      }
+      if result == nil, let error, let failure = RPCError(response: error) {
+        self = .response(id: id, outcome: .failure(failure))
+        return
+      }
+    }
+    guard case .int(let number) = id else { return nil }
+    self = .invalidResponse(id: number)
   }
 
   /// A call from the link to the server.

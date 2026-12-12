@@ -234,7 +234,8 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	if len(bytes.TrimSpace(params)) == 0 {
 		params = json.RawMessage("{}")
 	}
-	body, err := json.Marshal(rpc.Request{JSONRPC: "2.0", ID: c.id(), Method: method, Params: params})
+	id := c.id()
+	body, err := json.Marshal(rpc.Request{JSONRPC: "2.0", ID: id, Method: method, Params: params})
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "encoding the request: %v", err)
 	}
@@ -250,14 +251,17 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, c.limit+1))
 	if err != nil {
-		return nil, c.unreachable(ctx, err)
+		if ctx.Err() != nil {
+			return nil, c.unreachable(ctx, err)
+		}
+		return nil, rpc.Errorf(rpc.CodeUnavailable, "reading %s's answer to %s: %v; the request may have taken effect", c.target.Endpoint, method, err)
 	}
 	if int64(len(data)) > c.limit {
-		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s answered %s with more than %d bytes", c.target.Endpoint, method, c.limit)
+		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s answered %s with more than %d bytes; the request may have taken effect", c.target.Endpoint, method, c.limit)
 	}
-	r, ok := decodeResponse(data)
+	r, ok := decodeResponse(data, id, resp.StatusCode)
 	if !ok {
-		return nil, c.notRPC(resp.StatusCode, data)
+		return nil, c.invalidReply(fmt.Sprintf("HTTP %d", resp.StatusCode))
 	}
 	if r.Error != nil {
 		return nil, r.Error
@@ -269,27 +273,57 @@ func (c *Client) id() json.RawMessage {
 	return json.RawMessage(fmt.Sprint(c.nextID.Add(1)))
 }
 
-// decodeResponse decodes a JSON-RPC response, reporting false if data isn't
-// one. It's lenient about fields it doesn't know, so newer servers work.
-func decodeResponse(data []byte) (rpc.Response, bool) {
-	var r rpc.Response
-	if err := json.Unmarshal(data, &r); err != nil || r.JSONRPC != "2.0" || (r.Error == nil && r.Result == nil) {
+// decodeResponse checks the envelope separately from the method's result.
+// Match keys exactly and distinguish an absent field from an explicit null.
+// New fields from a newer server are fine, but a request cannot be a reply.
+func decodeResponse(data []byte, id json.RawMessage, status int) (rpc.Response, bool) {
+	var fields map[string]json.RawMessage
+	var version string
+	if json.Unmarshal(data, &fields) != nil || json.Unmarshal(fields["jsonrpc"], &version) != nil ||
+		version != "2.0" || fields["method"] != nil || fields["id"] == nil ||
+		(fields["result"] == nil) == (fields["error"] == nil) {
 		return rpc.Response{}, false
 	}
-	return r, true
+	r := rpc.Response{JSONRPC: version, ID: fields["id"], Result: fields["result"]}
+	if raw := fields["error"]; raw != nil {
+		r.Error = decodeError(raw)
+		if r.Error == nil {
+			return rpc.Response{}, false
+		}
+		// Admission failures (including a refused upgrade) and parse or
+		// invalid-request errors can precede identification of the request.
+		if string(r.ID) == "null" && (status >= 400 || protocolError(r.Error.Code)) {
+			return r, true
+		}
+	}
+	return r, bytes.Equal(r.ID, id)
 }
 
-// notRPC is the error for an answer that isn't a JSON-RPC response, such as
-// one from something other than an Atelier server on the port.
-func (c *Client) notRPC(status int, data []byte) error {
-	snippet := strings.Join(strings.Fields(string(data)), " ")
-	if len(snippet) > 200 {
-		snippet = snippet[:200] + "…"
+func protocolError(code int) bool {
+	return code == -32700 || code == -32600
+}
+
+// JSON-RPC requires an integer code and a string message. Data is optional.
+func decodeError(raw json.RawMessage) *rpc.Error {
+	var fields map[string]json.RawMessage
+	var code *int
+	var message *string
+	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(fields["code"], &code) != nil || code == nil ||
+		json.Unmarshal(fields["message"], &message) != nil || message == nil {
+		return nil
 	}
-	if snippet == "" {
-		snippet = "an empty body"
+	e := &rpc.Error{Code: *code, Message: *message}
+	if json.Unmarshal(fields["data"], &e.Data) != nil || e.Data.Code == "" {
+		e.Data = rpc.ErrorData{Code: rpc.CodeInternal}
+		if protocolError(e.Code) {
+			e.Data.Code = rpc.CodeBadRequest
+		}
 	}
-	return rpc.Errorf(rpc.CodeUnavailable, "%s answered HTTP %d with something other than a JSON-RPC response (is an Atelier server running there?): %s", c.target.Endpoint, status, snippet)
+	return e
+}
+
+func (c *Client) invalidReply(transport string) error {
+	return rpc.Errorf(rpc.CodeUnavailable, "%s returned an invalid or mismatched JSON-RPC response over %s; the request may have taken effect", c.target.Endpoint, transport)
 }
 
 // unreachable turns a failure to reach the server into an *rpc.Error:

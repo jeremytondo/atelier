@@ -31,8 +31,11 @@ import Testing
         == .notification(method: "event", params: [:]))
     #expect(
       RPCMessage(Data(#"{"jsonrpc":"2.0","id":1,"result":{"registered":true}}"#.utf8))
-        == .response(id: 1, result: ["registered": true], error: nil))
-    #expect(RPCMessage(Data(#"{"id":1,"result":{}}"#.utf8)) == nil)
+        == .response(id: 1, outcome: .success(["registered": true])))
+    #expect(RPCMessage(Data(#"{"id":1,"result":{}}"#.utf8)) == .invalidResponse(id: 1))
+    #expect(
+      RPCMessage(Data(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"bad"}}"#.utf8))
+        == .response(id: .null, outcome: .failure(RPCError(.internal, "bad"))))
     #expect(RPCMessage(Data("not json".utf8)) == nil)
     #expect(RPCMessage(Data("[1]".utf8)) == nil)
   }
