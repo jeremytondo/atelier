@@ -602,6 +602,11 @@ func TestCallRejectsAmbiguousParamsBeforeForwarding(t *testing.T) {
 	if !errors.As(err, &e) || e.Data.Code != rpc.CodeBadRequest || e.Data.Field != "params.value" {
 		t.Errorf("fleet.call = %v, want bad_request at params.value on the forwarding server", err)
 	}
+	// The peer owns the method's schema, so it checks typed nulls.
+	_, err = h.call("fleet.call", json.RawMessage(`{"host":"ws1","method":"test.save","params":{"value":null}}`))
+	if !errors.As(err, &e) || e.Data.Code != rpc.CodeBadRequest || e.Data.Field != "value" {
+		t.Errorf("fleet.call = %v, want bad_request at value from the peer", err)
+	}
 	if calls.Load() != 0 {
 		t.Error("ambiguous params reached the peer's handler")
 	}

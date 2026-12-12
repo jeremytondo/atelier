@@ -191,11 +191,11 @@ func (m *Method) prepare() error {
 	for i, ex := range m.Examples {
 		doc := ExampleDoc{Title: ex.Title}
 		var err error
-		if doc.Params, err = marshalExample(ex.Params, m.Params); err != nil {
+		if doc.Params, err = marshalExample(ex.Params, m.Params.validate); err != nil {
 			return fmt.Errorf("example %d params: %w", i, err)
 		}
 		if ex.Result != nil {
-			if doc.Result, err = marshalExample(ex.Result, m.Result); err != nil {
+			if doc.Result, err = marshalExample(ex.Result, m.Result.validateResultExample); err != nil {
 				return fmt.Errorf("example %d result: %w", i, err)
 			}
 		}
@@ -204,7 +204,7 @@ func (m *Method) prepare() error {
 	return nil
 }
 
-func marshalExample(v any, s *Schema) (json.RawMessage, error) {
+func marshalExample(v any, validate func([]byte) *Error) (json.RawMessage, error) {
 	if v == nil {
 		v = struct{}{}
 	}
@@ -212,7 +212,7 @@ func marshalExample(v any, s *Schema) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.validateExample(data); err != nil {
+	if err := validate(data); err != nil {
 		return nil, err
 	}
 	return data, nil

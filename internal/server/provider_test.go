@@ -235,7 +235,8 @@ func TestProviderParams(t *testing.T) {
 		"name":"pad.save","safety":"mutating","params_schema":{
 			"type":"object","properties":{"name":{"type":"string","nullable":true},"count":{"type":"integer"}},
 			"required":["name"]
-		}
+		},
+		"examples":[{"params":{"name":null}}]
 	}]}`); r.Error != nil {
 		t.Fatal(r.Error)
 	}
@@ -563,6 +564,7 @@ func TestProviderRegisterValidation(t *testing.T) {
 		"camelCase property":        {method(`,"params_schema":{"type":"object","properties":{"fooBar":{"type":"string"}}}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"required not a property":   {method(`,"params_schema":{"type":"object","required":["x"]}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"bad result schema":         {method(`,"result_schema":{"type":"thing"}`), rpc.CodeBadRequest, "methods[0].result_schema"},
+		"example with typed null":   {method(`,"params_schema":{"type":"object","properties":{"count":{"type":"integer"}}},"examples":[{"params":{"count":null}}]`), rpc.CodeBadRequest, "methods[0]"},
 		"example off schema":        {method(`,"examples":[{"params":{"x":1}}]`), rpc.CodeBadRequest, "methods[0]"},
 	} {
 		t.Run(name, func(t *testing.T) {

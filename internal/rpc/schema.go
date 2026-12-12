@@ -277,8 +277,8 @@ func readValue(dec *json.Decoder, path []byte) (any, *Error) {
 	}
 }
 
-// validateExample checks a catalog example, preserving its existing null rules.
-func (s *Schema) validateExample(data []byte) *Error {
+// validateResultExample checks a result example, preserving its existing null rules.
+func (s *Schema) validateResultExample(data []byte) *Error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	var v any
@@ -293,7 +293,7 @@ func (s *Schema) validateExample(data []byte) *Error {
 
 // check matches keys exactly and validates types, formats and required
 // properties. For calls, presence and nullability are independent.
-func (s *Schema) check(v any, path string, params bool) *Error {
+func (s *Schema) check(v any, path string, strictNull bool) *Error {
 	at := "params"
 	if path != "" {
 		at = fmt.Sprintf("field %q", path)
@@ -332,15 +332,15 @@ func (s *Schema) check(v any, path string, params bool) *Error {
 					continue
 				}
 				prop = extra
-			} else if !params && v[k] == nil {
-				continue // Preserve the null convention for catalog examples.
+			} else if !strictNull && v[k] == nil {
+				continue // Preserve the null convention for result examples.
 			}
-			if err := prop.check(v[k], field, params); err != nil {
+			if err := prop.check(v[k], field, strictNull); err != nil {
 				return err
 			}
 		}
 		for _, k := range s.Required {
-			if value, ok := v[k]; !ok || !params && value == nil {
+			if value, ok := v[k]; !ok || !strictNull && value == nil {
 				field := joinPath(path, k)
 				return Errorf(CodeBadRequest, "missing required field %q", field).WithField(field)
 			}
@@ -350,7 +350,7 @@ func (s *Schema) check(v any, path string, params bool) *Error {
 			return nil
 		}
 		for i, item := range v {
-			if err := s.Items.check(item, path+"["+strconv.Itoa(i)+"]", params); err != nil {
+			if err := s.Items.check(item, path+"["+strconv.Itoa(i)+"]", strictNull); err != nil {
 				return err
 			}
 		}
