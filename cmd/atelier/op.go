@@ -40,6 +40,9 @@ func newOpListCmd(g *globalFlags) *cobra.Command {
 		Long:  `Calls op.list. --json prints {"ops": [...]} as the API returns it.`,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("state") && state == "" {
+				return rpc.NewError(rpc.CodeBadRequest, "--state must not be empty").WithField("state")
+			}
 			list, printed, err := callOrPrint[op.List](g, cmd, "op.list", op.ListParams{State: op.State(state)})
 			if printed || err != nil {
 				return err
@@ -52,7 +55,7 @@ func newOpListCmd(g *globalFlags) *cobra.Command {
 			return tw.Flush()
 		},
 	}
-	cmd.Flags().StringVar(&state, "state", "", "only ops in this `state`: running, succeeded, failed or canceled")
+	cmd.Flags().StringVar(&state, "state", "", "only ops in this `state`: "+strings.Join(op.StateNames(), ", "))
 	return cmd
 }
 

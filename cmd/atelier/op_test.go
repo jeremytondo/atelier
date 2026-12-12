@@ -231,6 +231,7 @@ func TestOpErrors(t *testing.T) {
 		"logs unknown":   {[]string{"op", "logs", "op_nope"}, 3, "not_found"},
 		"follow unknown": {[]string{"op", "logs", "-f", "op_nope"}, 3, "not_found"},
 		"cancel unknown": {[]string{"op", "cancel", "op_nope"}, 3, "not_found"},
+		"empty state":    {[]string{"op", "list", "--state="}, 2, "bad_request"},
 		"bad state":      {[]string{"op", "list", "--state", "done"}, 2, "bad_request"},
 		"negative --for": {[]string{"op", "wait", "op_x", "--for", "-1s"}, 2, "--for -1s must be from 0 to 24h"},
 		"--for too long": {[]string{"op", "wait", "op_x", "--for", "25h"}, 2, "--for 25h0m0s must be from 0 to 24h"},

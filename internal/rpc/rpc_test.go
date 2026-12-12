@@ -396,7 +396,7 @@ func TestCatalogIsDeterministic(t *testing.T) {
 }
 
 // Every key in help.all's output is snake_case, apart from JSON Schema's own
-// additionalProperties keyword.
+// additionalProperties and oneOf keywords.
 func TestHelpOutputIsSnakeCase(t *testing.T) {
 	r, _ := newTestRegistry(t)
 	resp := r.Handle(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"help.all"}`))
@@ -409,7 +409,7 @@ func TestHelpOutputIsSnakeCase(t *testing.T) {
 		switch v := v.(type) {
 		case map[string]any:
 			for k, child := range v {
-				if k != "additionalProperties" && !snakeCase.MatchString(k) {
+				if k != "additionalProperties" && k != "oneOf" && !snakeCase.MatchString(k) {
 					t.Errorf("key %q at %s isn't snake_case", k, path)
 				}
 				walk(child, path+"."+k)
@@ -868,7 +868,21 @@ func TestParseSchema(t *testing.T) {
 		`{"type":"string","format":"byte"}`,
 		`{"type":"integer","format":"date-time"}`,
 		`{"type":"object","properties":{"fooBar":{}}}`,
-		`{"type":"object","properties":{"a":{"type":"string","enum":["x"]}}}`,
+		`{"type":"integer","enum":["x"]}`,
+		`{"type":"string","enum":[]}`,
+		`{"type":"string","enum":[null]}`,
+		`{"type":"number","minimum":1}`,
+		`{"type":"integer","minimum":1.5}`,
+		`{"type":"integer","maximum":"1"}`,
+		`{"type":"integer","maximum":9223372036854775808}`,
+		`{"type":"integer","minimum":10,"maximum":0}`,
+		`{"type":"object","oneOf":[]}`,
+		`{"type":"object","properties":{"a":{}},"oneOf":[{"required":["a"]}]}`,
+		`{"type":"object","properties":{"a":{}},"oneOf":[{"required":["a"]},{"required":["a"]}]}`,
+		`{"type":"object","properties":{"a":{}},"oneOf":[{"required":["a"]},{"required":["b"]}]}`,
+		`{"type":"object","properties":{"a":{},"b":{}},"oneOf":[{"required":["a","b"]},{"required":["b"]}]}`,
+		`{"type":"object","properties":{"a":{},"b":{}},"required":["b"],"oneOf":[{"required":["a"]},{"required":["b"]}]}`,
+		`{"type":"object","properties":{"a":{"type":"string","enum":["x","x"]}}}`,
 		`{"type":"object","properties":{"a":{}},"required":["a","a"]}`,
 		`{"type":"object","required":["a"]}`,
 		`{"type":"object","additionalProperties":true}`,
@@ -882,6 +896,17 @@ func TestParseSchema(t *testing.T) {
 	} {
 		if _, err := ParseSchema([]byte(bad)); err == nil || err.Data.Code != CodeBadRequest {
 			t.Errorf("ParseSchema(%s) = %v, want bad_request", bad, err)
+		}
+	}
+}
+
+func TestUnsupportedConstraintNamesTheKeyword(t *testing.T) {
+	for keyword, schema := range map[string]string{
+		"pattern": `{"type":"string","pattern":"x"}`,
+		"not":     `{"type":"object","properties":{"a":{},"b":{}},"oneOf":[{"required":["a"],"not":{}},{"required":["b"]}]}`,
+	} {
+		if _, e := ParseSchema([]byte(schema)); e == nil || !strings.Contains(e.Message, keyword) || !strings.Contains(e.Message, "unsupported") {
+			t.Errorf("ParseSchema(%s) should identify unsupported %q, got %v", schema, keyword, e)
 		}
 	}
 }

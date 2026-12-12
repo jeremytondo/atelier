@@ -74,7 +74,11 @@
             "type": "string",
             "description": "The app's name, such as Safari."
           }
-        }
+        },
+        "oneOf": [
+          { "required": ["bundle_id"] },
+          { "required": ["name"] }
+        ]
       },
       "result_schema": {
         "type": "object",
@@ -195,13 +199,21 @@
         "properties": {
           "position": {
             "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "One-based place among all the display's Spaces."
           },
           "desktop": {
             "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "One-based Desktop number."
           }
-        }
+        },
+        "oneOf": [
+          { "required": ["position"] },
+          { "required": ["desktop"] }
+        ]
       },
       "result_schema": {
         "type": "object",
@@ -320,6 +332,8 @@
         "properties": {
           "slot": {
             "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "One-based slot, as mac.window.list numbers it."
           }
         },

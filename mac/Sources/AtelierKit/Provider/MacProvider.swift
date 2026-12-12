@@ -7,8 +7,8 @@ import Synchronization
 /// their answers. Each runs the same command the keys and `atelier-mac` do,
 /// so a remote host or an agent calling `mac.window.focus` gets what
 /// `atelier-mac windows select` would. The server checks params against the
-/// closed schemas in `registration` before forwarding a call, so only what a
-/// schema cannot say, such as "exactly one of", is checked here.
+/// closed schemas in `registration` before forwarding a call. The provider
+/// also checks its arguments before looking up targets on the Mac.
 ///
 /// Any device on the tailnet its owner admits can call these, and the server
 /// does not say which, so each call is taken as coming from any of them.
@@ -42,7 +42,7 @@ final class MacProvider: Sendable {
   private func run(_ method: String, _ params: JSONValue?) async throws(RPCError) -> JSONValue {
     switch method {
     case "mac.notify":
-      let p = try Params(params)
+      let p = try Params(params, omittingNulls: true)
       let title = try p.string("title")
       guard let title, !title.isEmpty else {
         throw RPCError(.badRequest, "title must not be empty", field: "title")
@@ -223,14 +223,15 @@ extension MacProvider {
   }()
 }
 
-/// A forwarded call's params. A null is taken for a param left out.
+/// Preserve field presence for choices. Only notifications treat null as absent.
 private struct Params {
   let values: [String: JSONValue]
 
-  init(_ params: JSONValue?) throws(RPCError) {
+  init(_ params: JSONValue?, omittingNulls: Bool = false) throws(RPCError) {
     switch params {
     case nil, .null?: values = [:]
-    case .object(let object)?: values = object.filter { $0.value != .null }
+    case .object(let object)?:
+      values = omittingNulls ? object.filter { $0.value != .null } : object
     default: throw RPCError(.badRequest, "params must be an object")
     }
   }
@@ -261,7 +262,8 @@ private struct Params {
     switch (first, second) {
     case (let value?, .none): return (a, value)
     case (.none, let value?): return (b, value)
-    default: throw RPCError(.badRequest, "give exactly one of \(a) and \(b)", field: a)
+    default:
+      throw RPCError(.badRequest, "give exactly one of \(a) and \(b)", field: first == nil ? a : b)
     }
   }
 }

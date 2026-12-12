@@ -282,6 +282,10 @@ func TestAPIListAndDescribe(t *testing.T) {
 	if doc.Name != "server.ping" || doc.Params == nil {
 		t.Errorf("api describe --json = %+v", doc)
 	}
+	stdout, stderr, code = cli(t, "", "-H", "unix://"+ts.Socket, "api", "describe", "op.list")
+	if code != 0 || !strings.Contains(stdout, `"enum": [`) {
+		t.Errorf("api describe op.list omitted the state enum (exit %d): %s%s", code, stderr, stdout)
+	}
 }
 
 // hangingSocket is a socket that accepts connections, through its backlog,

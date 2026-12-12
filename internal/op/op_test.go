@@ -804,6 +804,7 @@ func TestMethods(t *testing.T) {
 		code           rpc.ErrorCode
 		field          string
 	}{
+		"empty state":       {"op.list", `{"state": ""}`, rpc.CodeBadRequest, "state"},
 		"bad state":         {"op.list", `{"state": "done"}`, rpc.CodeBadRequest, "state"},
 		"unknown op":        {"op.get", `{"op_id": "op_nope"}`, rpc.CodeNotFound, "op_id"},
 		"missing op_id":     {"op.get", `{}`, rpc.CodeBadRequest, "op_id"},
@@ -822,6 +823,21 @@ func TestMethods(t *testing.T) {
 				t.Errorf("%s %s = %v, want %s on %q", tt.method, tt.params, err, tt.code, tt.field)
 			}
 		})
+	}
+
+	raw, err := call("help.method", `{"method":"op.list"}`)
+	var doc rpc.MethodDoc
+	if err != nil || json.Unmarshal(raw, &doc) != nil {
+		t.Fatalf("help.method op.list = %s, %v", raw, err)
+	}
+	states := doc.Params.Properties["state"].Enum
+	if !slices.Equal(states, []string{"running", "succeeded", "failed", "canceled"}) {
+		t.Fatalf("op.list state enum = %q", states)
+	}
+	for _, state := range states {
+		if _, err := call("op.list", fmt.Sprintf(`{"state":%q}`, state)); err != nil {
+			t.Errorf("op.list rejected advertised state %q: %v", state, err)
+		}
 	}
 
 	result, err := call("op.wait", `{"op_id": "`+snap.OpID+`", "timeout": "10ms"}`)
