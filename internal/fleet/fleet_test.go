@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/fleet"
@@ -28,6 +29,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/serviceapi"
 	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 	"github.com/jeremytondo/atelier/internal/version"
 )
@@ -549,12 +551,15 @@ func TestNotSupportedUntilDiscovered(t *testing.T) {
 	fleet.Register(mac.Server, fleet.Config{
 		Source: func(context.Context) ([]fleet.Peer, error) { return nil, errors.New("no tailscale") },
 	})
+	// Use an admitted local caller so fleet.call reaches the capability check.
+	c := testclient.New(t, mac)
 	for _, m := range []string{"fleet.list", "fleet.status", "fleet.call"} {
-		_, err := mac.Registry().Call(context.Background(), m, json.RawMessage(`{"host":"ws1","method":"server.ping"}`))
-		if m != "fleet.call" {
-			_, err = mac.Registry().Call(context.Background(), m, nil)
+		params := ""
+		if m == "fleet.call" {
+			params = `{"host":"ws1","method":"server.ping"}`
 		}
-		if codeOf(t, err) != rpc.CodeNotSupported {
+		_, err := testclient.Call(t, c, m, params)
+		if err == nil || err.Data.Code != rpc.CodeNotSupported {
 			t.Errorf("%s without discovery = %v, want not_supported", m, err)
 		}
 	}
@@ -656,12 +661,48 @@ func TestCallRefusedOverTailnet(t *testing.T) {
 	}
 	c := client.New(target)
 	defer c.Close()
+	raw, err := c.Call(context.Background(), "help.method", json.RawMessage(`{"method":"fleet.call"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc rpc.MethodDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Available || doc.Access != "local_only" || doc.UnavailableReason != "local_only" {
+		t.Errorf("peer discovery of fleet.call = %+v", doc)
+	}
 	_, err = c.Call(context.Background(), "fleet.call", json.RawMessage(`{"host":"ws1","method":"server.ping"}`))
 	if code := codeOf(t, err); code != rpc.CodeRefused {
 		t.Errorf("fleet.call over the tailnet listener = %v, want refused", err)
 	}
 	if result, err := c.Call(context.Background(), "fleet.status", nil); err != nil || !bytes.Contains(result, []byte(`"host":"ws1"`)) {
 		t.Errorf("fleet.status over the tailnet listener = %s, %v", result, err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws://"+h.mac.Tailnet+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	call := func(method string, params json.RawMessage) rpc.Response {
+		t.Helper()
+		if err := wsjson.Write(ctx, conn, rpc.Request{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: method, Params: params}); err != nil {
+			t.Fatal(err)
+		}
+		var resp rpc.Response
+		if err := wsjson.Read(ctx, conn, &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	if r := call("help.method", json.RawMessage(`{"method":"fleet.call"}`)); !bytes.Equal(r.Result, raw) {
+		t.Errorf("peer WebSocket discovery differs from POST: %s %v", r.Result, r.Error)
+	}
+	if r := call("fleet.call", json.RawMessage(`{"host":"ws1","method":"server.ping"}`)); r.Error == nil || r.Error.Data.Code != rpc.CodeRefused {
+		t.Errorf("peer WebSocket relay = %s %v, want refused", r.Result, r.Error)
 	}
 }
 
@@ -1206,7 +1247,12 @@ func TestCallSelf(t *testing.T) {
 	h := newHarness(t)
 	h.waitPeer("mac", online)
 
-	raw, err := h.call("fleet.call", fleet.CallParams{Host: "mac", Method: "host.status"})
+	raw, err := h.call("help.method", rpc.HelpMethodParams{Method: "fleet.call"})
+	var doc rpc.MethodDoc
+	if err != nil || json.Unmarshal(raw, &doc) != nil || !doc.Available || doc.UnavailableReason != "" || doc.Capability != "fleet" || doc.Access != "local_only" {
+		t.Fatalf("local POST discovery of fleet.call = %s, %v", raw, err)
+	}
+	raw, err = h.call("fleet.call", fleet.CallParams{Host: "mac", Method: "host.status"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1280,6 +1326,15 @@ func TestCallSelfOverWS(t *testing.T) {
 			t.Fatalf("call %d got %s", id, data)
 		}
 		return m
+	}
+	var doc rpc.MethodDoc
+	if err := json.Unmarshal(call(10, "help.method", rpc.HelpMethodParams{Method: "fleet.call"})["result"], &doc); err != nil || !doc.Available || doc.Access != "local_only" || !slices.Equal(doc.Transports, []string{"post", "websocket"}) {
+		t.Fatalf("local WebSocket discovery of fleet.call = %+v, %v", doc, err)
+	}
+	// The inner call sees a local POST, even when the outer call has a WebSocket.
+	describe := fleet.CallParams{Host: "mac", Method: "help.method", Params: json.RawMessage(`{"method":"provider.register"}`)}
+	if err := json.Unmarshal(call(11, "fleet.call", describe)["result"], &doc); err != nil || doc.Available || doc.UnavailableReason != "websocket_required" {
+		t.Fatalf("self discovery of provider.register = %+v, %v", doc, err)
 	}
 	for i, m := range []fleet.CallParams{
 		{Host: "mac", Method: "events.subscribe", Params: json.RawMessage(`{"topics":["*"]}`)},

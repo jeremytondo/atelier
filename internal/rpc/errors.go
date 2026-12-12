@@ -19,8 +19,7 @@ const (
 	// CodeNotFound: the method, or something a method was asked about,
 	// doesn't exist.
 	CodeNotFound ErrorCode = "not_found"
-	// CodeNotSupported: the method exists, but a capability it needs isn't
-	// live on this host or for this caller.
+	// CodeNotSupported: the method needs another transport or a missing capability.
 	CodeNotSupported ErrorCode = "not_supported"
 	// CodeRefused: the call was understood and is supported, but not allowed.
 	CodeRefused ErrorCode = "refused"
@@ -53,7 +52,7 @@ const (
 var errorCodes = []ErrorCodeDoc{
 	{CodeBadRequest, rpcInvalidParams, "The request or its params are malformed, have an unknown field, miss a required one, or hold a value of the wrong type. Fix the call; data.field names the field."},
 	{CodeNotFound, rpcNotFound, "The method, or the thing it was asked about, doesn't exist. An unknown method uses JSON-RPC code -32601."},
-	{CodeNotSupported, rpcNotSupported, "The method exists, but a capability it needs isn't live on this host or for this caller."},
+	{CodeNotSupported, rpcNotSupported, "The method needs another transport or a capability that isn't live for this caller."},
 	{CodeRefused, rpcRefused, "The call is supported but not allowed, for example from this listener."},
 	{CodeTimeout, rpcTimeout, "The call didn't finish in time."},
 	{CodeUnavailable, rpcUnavailable, "Something the call depends on can't be reached right now; retrying later may work."},

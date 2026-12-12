@@ -124,45 +124,52 @@ func (g *globalFlags) group(cmd *cobra.Command, args []string) error {
 
 // methodSummary is one line of api list --json.
 type methodSummary struct {
-	Name       string     `json:"name"`
-	Summary    string     `json:"summary"`
-	Safety     rpc.Safety `json:"safety"`
-	Capability string     `json:"capability,omitempty"`
-	Available  bool       `json:"available"`
+	Name              string     `json:"name"`
+	Summary           string     `json:"summary"`
+	Safety            rpc.Safety `json:"safety"`
+	Capability        string     `json:"capability,omitempty"`
+	Access            string     `json:"access,omitempty"`
+	Transports        []string   `json:"transports,omitempty"`
+	Available         bool       `json:"available"`
+	UnavailableReason string     `json:"unavailable_reason,omitempty"`
 }
 
 func newAPIListCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list [--json]",
 		Short: "List the methods the server offers",
-		Long: `Lists every method help.all describes, with its safety tag. --json prints an
-array of {name, summary, safety, capability, available}; for the full catalog
-with schemas, run atelier api call help.all.`,
+		Long: `Lists the methods from help.all and whether you can dispatch them over
+POST /rpc. Use atelier events for subscriptions. --json prints an array
+of summaries. Run atelier api call help.all for the full catalog with schemas.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			result, err := g.call(cmd, "help.all", nil)
 			if err != nil {
 				return err
 			}
-			var catalog rpc.Catalog
+			var catalog struct {
+				Methods []methodSummary `json:"methods"`
+			}
 			if err := json.Unmarshal(result, &catalog); err != nil {
 				return rpc.Errorf(rpc.CodeInternal, "decoding help.all: %v", err)
 			}
-			methods := make([]methodSummary, 0, len(catalog.Methods))
-			for _, m := range catalog.Methods {
-				methods = append(methods, methodSummary{Name: m.Name, Summary: m.Summary, Safety: m.Safety, Capability: m.Capability, Available: m.Available})
-			}
 			if g.json {
-				return printValue(cmd.OutOrStdout(), methods)
+				return printValue(cmd.OutOrStdout(), catalog.Methods)
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "METHOD\tSAFETY\tSUMMARY")
-			for _, m := range methods {
-				summary := m.Summary
-				if !m.Available {
-					summary += fmt.Sprintf(" (needs %s, not available to this call)", m.Capability)
+			fmt.Fprintln(tw, "METHOD\tSAFETY\tACCESS\tTRANSPORTS\tCAPABILITY\tPOST /rpc\tSUMMARY")
+			for _, m := range catalog.Methods {
+				status := m.UnavailableReason
+				switch {
+				case m.Access == "" && m.Available:
+					status = "unknown (older server)"
+				case m.Available:
+					status = "available"
+				case status == "":
+					status = "unavailable"
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\n", m.Name, m.Safety, summary)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", m.Name, m.Safety, m.Access,
+					strings.Join(m.Transports, ","), m.Capability, status, m.Summary)
 			}
 			return tw.Flush()
 		},
@@ -173,8 +180,9 @@ func newAPIDescribeCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "describe METHOD [--json]",
 		Short: "Describe a method: its params and result schemas, notes and examples",
-		Long:  `Calls help.method. --json prints the method's description as the API returns it.`,
-		Args:  cobra.ExactArgs(1),
+		Long: `Calls help.method for POST /rpc. Availability covers dispatch only. Runtime
+permissions may still be needed. --json prints the full API description.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			doc, printed, err := callOrPrint[rpc.MethodDoc](g, cmd, "help.method", rpc.HelpMethodParams{Method: args[0]})
 			if printed || err != nil {

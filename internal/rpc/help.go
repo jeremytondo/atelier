@@ -16,14 +16,22 @@ type Catalog struct {
 	ErrorCodes []ErrorCodeDoc `json:"error_codes" doc:"The string codes errors carry in error.data.code."`
 }
 
-// MethodDoc describes one method.
+// MethodDoc describes one method for the current connection.
 type MethodDoc struct {
+	MethodDefinition
+	Available         bool   `json:"available" doc:"Whether this caller can dispatch over this transport now. Params and runtime permissions are checked separately."`
+	UnavailableReason string `json:"unavailable_reason,omitempty" doc:"When unavailable, local_only (refused), websocket_required or capability_unavailable (not_supported)."`
+}
+
+// MethodDefinition describes requirements without evaluating a caller.
+type MethodDefinition struct {
 	Name        string       `json:"name"`
 	Summary     string       `json:"summary"`
 	Description string       `json:"description,omitempty"`
 	Safety      Safety       `json:"safety" doc:"read_only, or mutating if the method changes anything."`
-	Capability  string       `json:"capability,omitempty" doc:"The capability the method needs; absent if it's always available."`
-	Available   bool         `json:"available" doc:"Whether the method's capability is live for this caller right now. If not, calls fail with not_supported."`
+	Access      string       `json:"access" doc:"admitted for any admitted caller or local_only for server.sock."`
+	Transports  []string     `json:"transports" doc:"Supported transports. post uses POST /rpc and websocket uses GET /ws."`
+	Capability  string       `json:"capability,omitempty" doc:"The capability the method needs, if any."`
 	Notes       []string     `json:"notes,omitempty"`
 	Params      *Schema      `json:"params" doc:"JSON Schema of the params object. Unknown fields are rejected."`
 	Result      *Schema      `json:"result" doc:"JSON Schema of the result."`
@@ -44,22 +52,32 @@ type ErrorCodeDoc struct {
 	Meaning string    `json:"meaning"`
 }
 
-// Catalog describes every registered method, sorted by name, with
-// availability as the capability check in ctx reports it.
+// Catalog evaluates the same policy as Call for each registered method.
 func (r *Registry) Catalog(ctx context.Context) Catalog {
-	return r.catalog(func(m *Method) bool {
-		return m.Capability == "" || r.hasCapability(ctx, m.Capability)
-	})
+	methods := r.sortedMethods()
+	c := Catalog{Methods: make([]MethodDoc, 0, len(methods)), ErrorCodes: slices.Clone(errorCodes)}
+	for _, m := range methods {
+		c.Methods = append(c.Methods, r.describe(ctx, m))
+	}
+	return c
 }
 
-// StaticCatalog describes every registered method, sorted by name, without
-// probing live capabilities. It's for offline tools and generated reference
-// docs, where every method is reported as available.
-func (r *Registry) StaticCatalog() Catalog {
-	return r.catalog(func(*Method) bool { return true })
+// Reference is the offline catalog used by the generated API reference.
+type Reference struct {
+	Methods    []MethodDefinition
+	ErrorCodes []ErrorCodeDoc
 }
 
-func (r *Registry) catalog(available func(*Method) bool) Catalog {
+// StaticCatalog lists requirements without probing live capabilities.
+func (r *Registry) StaticCatalog() Reference {
+	c := Reference{ErrorCodes: slices.Clone(errorCodes)}
+	for _, m := range r.sortedMethods() {
+		c.Methods = append(c.Methods, m.definition())
+	}
+	return c
+}
+
+func (r *Registry) sortedMethods() []*Method {
 	r.mu.RLock()
 	methods := make([]*Method, 0, len(r.methods))
 	for _, m := range r.methods {
@@ -67,12 +85,7 @@ func (r *Registry) catalog(available func(*Method) bool) Catalog {
 	}
 	r.mu.RUnlock()
 	sort.Slice(methods, func(i, j int) bool { return methods[i].Name < methods[j].Name })
-
-	c := Catalog{Methods: make([]MethodDoc, 0, len(methods)), ErrorCodes: slices.Clone(errorCodes)}
-	for _, m := range methods {
-		c.Methods = append(c.Methods, describeMethod(m, available(m)))
-	}
-	return c
+	return methods
 }
 
 // Describe describes one method, if it's registered.
@@ -83,17 +96,31 @@ func (r *Registry) Describe(ctx context.Context, name string) (MethodDoc, bool) 
 	if !ok {
 		return MethodDoc{}, false
 	}
-	return describeMethod(m, m.Capability == "" || r.hasCapability(ctx, m.Capability)), true
+	return r.describe(ctx, m), true
 }
 
-func describeMethod(m *Method, available bool) MethodDoc {
-	return MethodDoc{
+func (r *Registry) describe(ctx context.Context, m *Method) MethodDoc {
+	reason, err := r.check(ctx, m)
+	return MethodDoc{MethodDefinition: m.definition(), Available: err == nil, UnavailableReason: reason}
+}
+
+func (m *Method) definition() MethodDefinition {
+	access := "admitted"
+	if m.LocalOnly {
+		access = "local_only"
+	}
+	transports := []string{"post", "websocket"}
+	if m.WebSocketOnly {
+		transports = transports[1:]
+	}
+	return MethodDefinition{
 		Name:        m.Name,
 		Summary:     m.Summary,
 		Description: m.Description,
 		Safety:      m.Safety,
 		Capability:  m.Capability,
-		Available:   available,
+		Access:      access,
+		Transports:  transports,
 		Notes:       slices.Clone(m.Notes),
 		Params:      m.Params,
 		Result:      m.Result,
@@ -119,9 +146,10 @@ func registerHelp(r *Registry) {
 	Register(r, Spec{
 		Name:        "help.all",
 		Summary:     "Describe every method this server offers.",
-		Description: "Returns the live catalog: each method's JSON Schemas, examples, notes, safety tag and capability, plus the error codes. The same catalog is served as Markdown at /llms.txt.",
+		Description: "Returns each method's requirements, availability, safety, JSON Schemas, examples and notes, plus the error codes.",
 		Notes: []string{
-			"Methods whose capability isn't live are still listed, with available set to false.",
+			"HTTP discovery (including /api/help and /llms.txt) evaluates POST /rpc. Over GET /ws, help evaluates the current WebSocket.",
+			"Availability covers dispatch only. A call can still fail a runtime check such as Mac Accessibility permission.",
 		},
 		Examples: []Example{{Title: "List every method", Params: struct{}{}}},
 		Safety:   ReadOnly,
@@ -155,13 +183,15 @@ func RenderMarkdown(c Catalog) string {
 	var b strings.Builder
 	b.WriteString(`# Atelier API
 
-> Atelier's JSON-RPC 2.0 API: every method registered on this server, and whether it's available to you. help.all returns the same catalog as JSON.
+> Atelier's JSON-RPC 2.0 API: every method registered on this server, and whether you can dispatch it over POST /rpc. Call help.all for JSON or send it over GET /ws to check that WebSocket.
 
 ## Conventions
 
 - Requests are JSON-RPC 2.0: {"jsonrpc": "2.0", "id": 1, "method": "...", "params": {...}}. Params are always an object.
 - JSON field names are snake_case. Unknown fields are rejected with bad_request, so check the params schema rather than guessing.
-- Every method is tagged read_only or mutating.
+- Safety describes the effect (read_only or mutating). Access is admitted for any admitted caller or local_only for server.sock.
+- The post transport uses POST /rpc. The websocket transport uses GET /ws.
+- Dispatch can still fail a runtime check such as Mac Accessibility permission. A local_only denial returns refused. A missing capability or WebSocket returns not_supported.
 - Errors carry a readable string code in error.data.code, and the offending field in error.data.field when there is one.
 
 ## Error codes
@@ -199,13 +229,21 @@ func writeMethod(b *strings.Builder, m MethodDoc) {
 		fmt.Fprintf(b, "%s\n\n", m.Description)
 	}
 	fmt.Fprintf(b, "- Safety: `%s`\n", m.Safety)
+	if m.Access != "" {
+		fmt.Fprintf(b, "- Access: `%s`\n- Transports: %s\n", m.Access, strings.Join(m.Transports, ", "))
+	}
+	capability := m.Capability
+	if capability == "" {
+		capability = "none"
+	}
+	fmt.Fprintf(b, "- Capability: `%s`\n", capability)
 	switch {
-	case m.Capability == "":
-		b.WriteString("- Capability: none, always available\n")
-	case m.Available:
-		fmt.Fprintf(b, "- Capability: `%s` (available)\n", m.Capability)
+	case m.Access == "" && m.Available:
+		b.WriteString("- Available: unknown (older server checks capabilities only)\n")
+	case m.UnavailableReason != "":
+		fmt.Fprintf(b, "- Available: false (`%s`)\n", m.UnavailableReason)
 	default:
-		fmt.Fprintf(b, "- Capability: `%s` (not available here; calls fail with not_supported)\n", m.Capability)
+		fmt.Fprintf(b, "- Available: %t\n", m.Available)
 	}
 	if len(m.Notes) > 0 {
 		b.WriteString("\nNotes:\n\n")

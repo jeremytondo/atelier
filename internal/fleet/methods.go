@@ -132,11 +132,9 @@ func (f *manager) register(r *rpc.Registry) {
 			{Title: "Update ws1's OS without rebooting", Params: CallParams{Host: "ws1", Method: "os.update", Params: json.RawMessage(`{"reboot":false}`)}, Result: json.RawMessage(`{"op_id":"op_01J","state":"running"}`)},
 		},
 		Safety:     rpc.Mutating,
+		LocalOnly:  true,
 		Capability: capability,
 	}, func(ctx context.Context, p CallParams) (json.RawMessage, error) {
-		if server.RequireLocal(ctx) != nil {
-			return nil, rpc.NewError(rpc.CodeRefused, "fleet.call only takes local callers on server.sock, so peers can't relay calls through this server")
-		}
 		switch {
 		case p.Host == "":
 			return nil, rpc.NewError(rpc.CodeBadRequest, "host must name a member of the fleet, such as ws1").WithField("host")

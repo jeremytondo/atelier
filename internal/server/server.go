@@ -46,7 +46,7 @@ import (
 // APIRevision grows whenever the API gains something a client might depend
 // on; APIMinRevision grows only when something is taken away or changed.
 const (
-	APIRevision    = 4
+	APIRevision    = 5
 	APIMinRevision = 1
 )
 
@@ -196,7 +196,10 @@ func New(cfg Config) (*Server, error) {
 			s.log.Warn("publishing an op event", "op_id", ev.OpID, "err", err)
 		}
 	})
-	s.reg = rpc.New(s.hasCapability)
+	s.reg = rpc.NewWithConnection(s.hasCapability, func(ctx context.Context) rpc.Connection {
+		_, ws := wsCallFromContext(ctx)
+		return rpc.Connection{Local: RequireLocal(ctx) == nil, WebSocket: ws}
+	})
 	s.register()
 	s.registerEvents()
 	s.registerProviders()

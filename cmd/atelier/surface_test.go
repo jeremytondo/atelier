@@ -209,7 +209,7 @@ func TestSurfaceInvariants(t *testing.T) {
 	}
 }
 
-func fullCatalog(t *testing.T) rpc.Catalog {
+func fullCatalog(t *testing.T) rpc.Reference {
 	t.Helper()
 	dir := t.TempDir()
 	srv, err := server.New(server.Config{
@@ -243,7 +243,7 @@ func renderSurface(t *testing.T) string {
 	catalog := fullCatalog(t)
 	root := newRootCmd(nil)
 
-	byNS := map[string][]rpc.MethodDoc{}
+	byNS := map[string][]rpc.MethodDefinition{}
 	for _, m := range catalog.Methods {
 		ns, _, _ := strings.Cut(m.Name, ".")
 		byNS[ns] = append(byNS[ns], m)
@@ -293,18 +293,21 @@ func renderSurface(t *testing.T) string {
 	b.WriteString("Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-S <host>`). ")
 	b.WriteString("All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. ")
 	b.WriteString("`op` denotes an async `op.Snapshot` (wait with `op.wait` or `atelier op wait`). ")
-	b.WriteString("Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.\n")
+	b.WriteString("Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.\n\n")
+	b.WriteString("This reference lists requirements. `admitted` includes local callers and admitted peers. `local_only` requires `server.sock`. Safety describes effects and grants no access. ")
+	b.WriteString("Check live availability with `atelier api list` or `GET /api/help` for `post` (POST /rpc), or call `help.all` on a `websocket` (GET /ws) for that session. ")
+	b.WriteString("Dispatch checks access, transport and live capability again. Runtime checks such as Mac Accessibility permission can still fail.\n")
 
 	for _, ns := range namespaces {
 		methods := byNS[ns]
 		fmt.Fprintf(&b, "\n### `%s.*`\n\n", ns)
 		fmt.Fprintf(&b, "Capability: %s · CLI: %s\n\n", namespaceCapability(methods), namespaceCLI[ns])
-		b.WriteString("| Method | Safety | Params → Result | Summary |\n")
-		b.WriteString("| --- | --- | --- | --- |\n")
+		b.WriteString("| Method | Safety | Access | Transports | Params → Result | Summary |\n")
+		b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
 		for _, m := range methods {
 			sig := fmt.Sprintf("`%s` → `%s`", compactParams(m.Params), compactResult(m.Result))
-			fmt.Fprintf(&b, "| `%s` | `%s` | %s | %s |\n",
-				m.Name, m.Safety, escapeTable(sig), escapeTable(m.Summary))
+			fmt.Fprintf(&b, "| `%s` | `%s` | `%s` | %s | %s | %s |\n",
+				m.Name, m.Safety, m.Access, formatCodeList(m.Transports), escapeTable(sig), escapeTable(m.Summary))
 		}
 	}
 
@@ -427,7 +430,7 @@ func formatCodeList(items []string) string {
 	return strings.Join(out, ", ")
 }
 
-func namespaceCapability(methods []rpc.MethodDoc) string {
+func namespaceCapability(methods []rpc.MethodDefinition) string {
 	var caps []string
 	for _, m := range methods {
 		c := normalizeCapability(m.Capability)
@@ -441,7 +444,7 @@ func namespaceCapability(methods []rpc.MethodDoc) string {
 func normalizeCapability(cap string) string {
 	switch cap {
 	case "":
-		return "always"
+		return "none"
 	case "systemd", "launchd":
 		return "`systemd` / `launchd`"
 	default:

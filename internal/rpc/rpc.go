@@ -1,14 +1,12 @@
 // Package rpc is Atelier's self-describing JSON-RPC 2.0 method registry.
 //
 // One Registry drives everything about a method: dispatch, strict params
-// validation, capability gating, the JSON Schemas of its params and result,
+// validation, access and capability checks, the JSON Schemas of its params and result,
 // and the catalog served by help.all, help.method and /llms.txt. Because all
 // of those read the same registered Method, they can't drift apart.
 //
-// The registry knows nothing about transports. A server decodes nothing
-// itself: it hands each request body to Handle, with a context that carries
-// whatever it knows about the call (the listener, the caller's identity),
-// which the CapabilityFunc and handlers can read back.
+// The server supplies connection facts from its admitted request context.
+// Clients cannot select a listener or transport through RPC params.
 package rpc
 
 import (
@@ -50,8 +48,10 @@ type Spec struct {
 	// the method's schemas at registration, so they can't go stale.
 	Examples []Example
 	Safety   Safety
-	// Capability must be live for the method to be callable; empty means the
-	// method is always available.
+	// By default any admitted caller can use POST or WebSocket.
+	LocalOnly     bool
+	WebSocketOnly bool
+	// Capability, if set, must also be live for the call.
 	Capability string
 }
 
@@ -87,23 +87,36 @@ type Handler[P, R any] func(ctx context.Context, params P) (R, error)
 // so the set can change as integrations come and go, and differ by listener.
 type CapabilityFunc func(ctx context.Context, capability string) bool
 
+// Connection describes the current call. The zero value grants neither
+// local access nor a WebSocket, including for calls made in process.
+type Connection struct {
+	Local     bool
+	WebSocket bool
+}
+
 // Registry holds the methods a server offers. It's safe for concurrent use,
 // including adding and removing methods while calls are dispatched.
 type Registry struct {
 	hasCapability CapabilityFunc
+	connection    func(context.Context) Connection
 
 	mu      sync.RWMutex
 	methods map[string]*Method
 }
 
 // New returns a registry that checks capabilities with hasCapability, which
-// may be nil if only always-available methods will be registered. It comes
-// with help.all and help.method registered.
+// may be nil if no methods need a capability. Calls are in process.
 func New(hasCapability CapabilityFunc) *Registry {
+	return NewWithConnection(hasCapability, func(context.Context) Connection { return Connection{} })
+}
+
+// NewWithConnection is like New for a server that can identify the caller
+// and transport from the request context.
+func NewWithConnection(hasCapability CapabilityFunc, connection func(context.Context) Connection) *Registry {
 	if hasCapability == nil {
 		hasCapability = func(context.Context, string) bool { return false }
 	}
-	r := &Registry{hasCapability: hasCapability, methods: map[string]*Method{}}
+	r := &Registry{hasCapability: hasCapability, connection: connection, methods: map[string]*Method{}}
 	registerHelp(r)
 	return r
 }
@@ -309,7 +322,22 @@ func parseRequest(body []byte) (*Request, *Error) {
 	return &req, nil
 }
 
-// Call runs a method in process, with the same lookup, capability check and
+// check returns the stable discovery reason and corresponding dispatch
+// error. Check access first so a peer gets refused even on the wrong transport.
+func (r *Registry) check(ctx context.Context, m *Method) (string, *Error) {
+	conn := r.connection(ctx)
+	switch {
+	case m.LocalOnly && !conn.Local:
+		return "local_only", Errorf(CodeRefused, "%s only takes local callers on server.sock", m.Name)
+	case m.WebSocketOnly && !conn.WebSocket:
+		return "websocket_required", Errorf(CodeNotSupported, "%s only works over GET /ws", m.Name)
+	case m.Capability != "" && !r.hasCapability(ctx, m.Capability):
+		return "capability_unavailable", Errorf(CodeNotSupported, "%s needs capability %q, which isn't available here", m.Name, m.Capability)
+	}
+	return "", nil
+}
+
+// Call runs a method in process, with the same lookup, policy checks and
 // validation as Handle. It returns the marshaled result, or an error that is
 // always an *Error.
 func (r *Registry) Call(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
@@ -321,8 +349,8 @@ func (r *Registry) Call(ctx context.Context, method string, params json.RawMessa
 		e.Code = rpcMethodNotFound
 		return nil, e
 	}
-	if m.Capability != "" && !r.hasCapability(ctx, m.Capability) {
-		return nil, Errorf(CodeNotSupported, "%s needs capability %q, which isn't available here", method, m.Capability)
+	if _, err := r.check(ctx, m); err != nil {
+		return nil, err
 	}
 
 	if p := bytes.TrimSpace(params); len(p) == 0 || bytes.Equal(p, null) {

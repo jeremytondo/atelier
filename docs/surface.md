@@ -3,7 +3,7 @@
 > Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.
 > Do not edit by hand — run `mise run core:surface` to update.
 
-API revision: `4` (min supported: `1`) · Namespaces: `13` · Methods: `40`
+API revision: `5` (min supported: `1`) · Namespaces: `13` · Methods: `40`
 
 ## Namespace overview
 
@@ -11,15 +11,15 @@ API revision: `4` (min supported: `1`) · Namespaces: `13` · Methods: `40`
 | --- | --- | --- | --- |
 | [`events.*`](#events) | 2 | `events` | `atelier events` (`/ws`) |
 | [`fleet.*`](#fleet) | 3 | `fleet` | `atelier fleet` |
-| [`help.*`](#help) | 2 | always | `atelier api list`, `atelier api describe` |
-| [`host.*`](#host) | 1 | always | `atelier api call` |
+| [`help.*`](#help) | 2 | none | `atelier api list`, `atelier api describe` |
+| [`host.*`](#host) | 1 | none | `atelier api call` |
 | [`mac.*`](#mac) | 6 | `mac` | `atelier api call` (separate `atelier-mac` CLI on Mac) |
 | [`mise.*`](#mise) | 2 | `mise` | `atelier api call` |
 | [`op.*`](#op) | 4 | `op` | `atelier op` |
 | [`os.*`](#os) | 5 | `os` | `atelier os` (`local` through bootc, other servers through `os.*`) |
-| [`provider.*`](#provider) | 2 | always | local `/ws` only (providers like `Atelier.app`) |
+| [`provider.*`](#provider) | 2 | none | local `/ws` only (providers like `Atelier.app`) |
 | [`rex.*`](#rex) | 3 | `rex` | `atelier api call` |
-| [`server.*`](#server) | 3 | always | `atelier status`, `atelier whoami` |
+| [`server.*`](#server) | 3 | none | `atelier status`, `atelier whoami` |
 | [`service.*`](#service) | 4 | `systemd` / `launchd` | `atelier service` |
 | [`t3.*`](#t3) | 3 | `t3` | `atelier api call` |
 
@@ -88,136 +88,138 @@ atelier                                                                       Th
 
 Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-S <host>`). All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. `op` denotes an async `op.Snapshot` (wait with `op.wait` or `atelier op wait`). Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.
 
+This reference lists requirements. `admitted` includes local callers and admitted peers. `local_only` requires `server.sock`. Safety describes effects and grants no access. Check live availability with `atelier api list` or `GET /api/help` for `post` (POST /rpc), or call `help.all` on a `websocket` (GET /ws) for that session. Dispatch checks access, transport and live capability again. Runtime checks such as Mac Accessibility permission can still fail.
+
 ### `events.*`
 
 Capability: `events` · CLI: `atelier events` (`/ws`)
 
-| Method | Safety | Params → Result | Summary |
-| --- | --- | --- | --- |
-| `events.subscribe` | `read_only` | `{topics: str[]}` → `{subscription_id}` | Subscribe to live events whose topics match the filters. |
-| `events.unsubscribe` | `read_only` | `{subscription_id: str}` → `{unsubscribed}` | End a subscription this connection made. |
+| Method | Safety | Access | Transports | Params → Result | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `events.subscribe` | `read_only` | `admitted` | `websocket` | `{topics: str[]}` → `{subscription_id}` | Subscribe to live events whose topics match the filters. From the CLI, run atelier events. |
+| `events.unsubscribe` | `read_only` | `admitted` | `websocket` | `{subscription_id: str}` → `{unsubscribed}` | End a subscription this connection made. |
 
 ### `fleet.*`
 
 Capability: `fleet` · CLI: `atelier fleet`
 
-| Method | Safety | Params → Result | Summary |
-| --- | --- | --- | --- |
-| `fleet.call` | `mutating` | `{host: str, method: str, params?: any}` → `any` | Call any method on a member of the fleet: a peer, through this server's connection to it, or this machine. |
-| `fleet.list` | `read_only` | `{}` → `{peers[]}` | List the fleet's members, this machine and its peers, and whether this server is connected to each. |
-| `fleet.status` | `read_only` | `{host?: str}` → `{peers[]}` | Snapshot every member of the fleet, this machine and its peers, or one member, from this server's warm cache. |
+| Method | Safety | Access | Transports | Params → Result | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `fleet.call` | `mutating` | `local_only` | `post`, `websocket` | `{host: str, method: str, params?: any}` → `any` | Call any method on a member of the fleet: a peer, through this server's connection to it, or this machine. |
+| `fleet.list` | `read_only` | `admitted` | `post`, `websocket` | `{}` → `{peers[]}` | List the fleet's members, this machine and its peers, and whether this server is connected to each. |
+| `fleet.status` | `read_only` | `admitted` | `post`, `websocket` | `{host?: str}` → `{peers[]}` | Snapshot every member of the fleet, this machine and its peers, or one member, from this server's warm cache. |
 
 ### `help.*`
 
-Capability: always · CLI: `atelier api list`, `atelier api describe`
+Capability: none · CLI: `atelier api list`, `atelier api describe`
 
-| Method | Safety | Params → Result | Summary |
-| --- | --- | --- | --- |
-| `help.all` | `read_only` | `{}` → `{error_codes[], methods[]}` | Describe every method this server offers. |
-| `help.method` | `read_only` | `{method: str}` → `{available, name, params{}, result{}, safety, summary, capability?, description?, examples[]?, notes[]?}` | Describe one method. |
+| Method | Safety | Access | Transports | Params → Result | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `help.all` | `read_only` | `admitted` | `post`, `websocket` | `{}` → `{error_codes[], methods[]}` | Describe every method this server offers. |
+| `help.method` | `read_only` | `admitted` | `post`, `websocket` | `{method: str}` → `{access, available, name, params{}, result{}, safety, summary, transports[], capability?, description?, examples[]?, notes[]?, unavailable_reason?}` | Describe one method. |
 
 ### `host.*`
 
-Capability: always · CLI: `atelier api call`
+Capability: none · CLI: `atelier api call`
 
-| Method | Safety | Params → Result | Summary |
-| --- | --- | --- | --- |
-| `host.status` | `read_only` | `{}` → `{arch, atelier_version, host_id, hostname, os, role, tailscale{}, vm, os_image_version?}` | Describe this machine: identity, OS, role, versions and Tailscale state. |
+| Method | Safety | Access | Transports | Params → Result | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `host.status` | `read_only` | `admitted` | `post`, `websocket` | `{}` → `{arch, atelier_version, host_id, hostname, os, role, tailscale{}, vm, os_image_version?}` | Describe this machine: identity, OS, role, versions and Tailscale state. |
 
 ### `mac.*`
 
 Capability: `mac` · CLI: `atelier api call` (separate `atelier-mac` CLI on Mac)
 
-| Method | Safety | Params → Result | Summary |
-| --- | --- | --- | --- |
-| `mac.app.open` | `mutating` | `{bundle_id?: str, name?: str}` → `{name, opened, bundle_id?}` | Launch a Mac app, or reopen it if it's running. |
-| `mac.notify` | `mutating` | `{title: str, body?: str, subtitle?: str}` → `{delivered, reason?}` | Show a macOS notification from Atelier. |
-| `mac.space.focus` | `mutating` | `{desktop?: int, position?: int}` → `{changed}` | Switch to a Space of the display with the keyboard. |
-| `mac.space.list` | `read_only` | `{}` → `{display, spaces[]}` | List the Spaces of the display with the keyboard, in Mission Control order. |
-| `mac.window.focus` | `mutating` | `{slot: int}` → `{focused}` | Bring the current Desktop's window in a numbered slot forward. |
-| `mac.window.list` | `read_only` | `{}` → `{on_desktop, windows[]}` | List the current Desktop's windows in Atelier's numbered order. |
+| Method | Safety | Access | Transports | Params → Result | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `mac.app.open` | `mutating` | `admitted` | `post`, `websocket` | `{bundle_id?: str, name?: str}` → `{name, opened, bundle_id?}` | Launch a Mac app, or reopen it if it's running. |
+| `mac.notify` | `mutating` | `admitted` | `post`, `websocket` | `{title: str, body?: str, subtitle?: str}` → `{delivered, reason?}` | Show a macOS notification from Atelier. |
+| `mac.space.focus` | `mutating` | `admitted` | `post`, `websocket` | `{desktop?: int, position?: int}` → `{changed}` | Switch to a Space of the display with the keyboard. |
+| `mac.space.list` | `read_only` | `admitted` | `post`, `websocket` | `{}` → `{display, spaces[]}` | List the Spaces of the display with the keyboard, in Mission Control order. |
+| `mac.window.focus` | `mutating` | `admitted` | `post`, `websocket` | `{slot: int}` → `{focused}` | Bring the current Desktop's window in a numbered slot forward. |
+| `mac.window.list` | `read_only` | `admitted` | `post`, `websocket` | `{}` → `{on_desktop, windows[]}` | List the current Desktop's windows in Atelier's numbered order. |
 
 ### `mise.*`
 
 Capability: `mise` · CLI: `atelier api call`
 
-| Method | Safety | Params → Result | Summary |
-| --- | --- | --- | --- |
-| `mise.status` | `read_only` | `{bump?: bool, tools?: str[]}` → `{outdated[]}` | List the mise tools whose installed version is older than the newest their config allows. |
-| `mise.upgrade` | `mutating` | `{bump?: bool, tools?: str[]}` → `op` | Upgrade outdated mise tools, as an op. |
+| Method | Safety | Access | Transports | Params → Result | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `mise.status` | `read_only` | `admitted` | `post`, `websocket` | `{bump?: bool, tools?: str[]}` → `{outdated[]}` | List the mise tools whose installed version is older than the newest their config allows. |
+| `mise.upgrade` | `mutating` | `admitted` | `post`, `websocket` | `{bump?: bool, tools?: str[]}` → `op` | Upgrade outdated mise tools, as an op. |
 
 ### `op.*`
 
 Capability: `op` · CLI: `atelier op`
 
-| Method | Safety | Params → Result | Summary |
-| --- | --- | --- | --- |
-| `op.cancel` | `mutating` | `{op_id: str}` → `op` | Ask an op to stop. |
-| `op.get` | `read_only` | `{op_id: str, include_logs?: bool}` → `op` | Describe an op: its state, progress, result or error, and optionally its log. |
-| `op.list` | `read_only` | `{state?: str}` → `{ops[]}` | List the ops this server is running or has recently finished. |
-| `op.wait` | `read_only` | `{op_id: str, timeout?: str}` → `op` | Wait for an op to end, up to a timeout, and describe it. |
+| Method | Safety | Access | Transports | Params → Result | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `op.cancel` | `mutating` | `admitted` | `post`, `websocket` | `{op_id: str}` → `op` | Ask an op to stop. |
+| `op.get` | `read_only` | `admitted` | `post`, `websocket` | `{op_id: str, include_logs?: bool}` → `op` | Describe an op: its state, progress, result or error, and optionally its log. |
+| `op.list` | `read_only` | `admitted` | `post`, `websocket` | `{state?: str}` → `{ops[]}` | List the ops this server is running or has recently finished. |
+| `op.wait` | `read_only` | `admitted` | `post`, `websocket` | `{op_id: str, timeout?: str}` → `op` | Wait for an op to end, up to a timeout, and describe it. |
 
 ### `os.*`
 
 Capability: `os` · CLI: `atelier os` (`local` through bootc, other servers through `os.*`)
 
-| Method | Safety | Params → Result | Summary |
-| --- | --- | --- | --- |
-| `os.reboot` | `mutating` | `{}` → `op` | Reboot the machine now, as an op, into whatever is staged for the next boot. |
-| `os.rollback` | `mutating` | `{reboot?: bool}` → `op` | Queue the previous version for the next boot, as an op. |
-| `os.status` | `read_only` | `{}` → `{booted, channel, reboot_required, downloaded?, rollback?, staged?, staged_is_rollback?}` | Show the version this machine runs, any update waiting, the rollback version and the channel it follows. |
-| `os.switch` | `mutating` | `{channel: str, reboot?: bool}` → `op` | Switch the channel this machine follows, as an op. |
-| `os.update` | `mutating` | `{reboot?: bool}` → `op` | Apply the downloaded update, downloading one first if none is waiting, as an op. |
+| Method | Safety | Access | Transports | Params → Result | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `os.reboot` | `mutating` | `admitted` | `post`, `websocket` | `{}` → `op` | Reboot the machine now, as an op, into whatever is staged for the next boot. |
+| `os.rollback` | `mutating` | `admitted` | `post`, `websocket` | `{reboot?: bool}` → `op` | Queue the previous version for the next boot, as an op. |
+| `os.status` | `read_only` | `admitted` | `post`, `websocket` | `{}` → `{booted, channel, reboot_required, downloaded?, rollback?, staged?, staged_is_rollback?}` | Show the version this machine runs, any update waiting, the rollback version and the channel it follows. |
+| `os.switch` | `mutating` | `admitted` | `post`, `websocket` | `{channel: str, reboot?: bool}` → `op` | Switch the channel this machine follows, as an op. |
+| `os.update` | `mutating` | `admitted` | `post`, `websocket` | `{reboot?: bool}` → `op` | Apply the downloaded update, downloading one first if none is waiting, as an op. |
 
 ### `provider.*`
 
-Capability: always · CLI: local `/ws` only (providers like `Atelier.app`)
+Capability: none · CLI: local `/ws` only (providers like `Atelier.app`)
 
-| Method | Safety | Params → Result | Summary |
-| --- | --- | --- | --- |
-| `provider.register` | `mutating` | `{methods: obj[], namespace: str}` → `{methods[], namespace, registered}` | Offer a namespace of methods that this connection answers. |
-| `provider.unregister` | `mutating` | `{namespace: str}` → `{unregistered}` | Stop offering the namespace this connection provides. |
+| Method | Safety | Access | Transports | Params → Result | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `provider.register` | `mutating` | `local_only` | `websocket` | `{methods: obj[], namespace: str}` → `{methods[], namespace, registered}` | Offer a namespace of methods that this connection answers. |
+| `provider.unregister` | `mutating` | `local_only` | `websocket` | `{namespace: str}` → `{unregistered}` | Stop offering the namespace this connection provides. |
 
 ### `rex.*`
 
 Capability: `rex` · CLI: `atelier api call`
 
-| Method | Safety | Params → Result | Summary |
-| --- | --- | --- | --- |
-| `rex.focus` | `mutating` | `{session: str, block?: str, window?: str}` → `{focused, target{}}` | Focus a Rex window or block, bringing it forward for whoever is attached to its session. |
-| `rex.sessions` | `read_only` | `{}` → `{sessions[]}` | List Rex's sessions, their windows and blocks, with each terminal's title, cwd and OSC 7501 agent status. |
-| `rex.status` | `read_only` | `{}` → `{agents{}, api_revision, blocks, sessions, version, windows, pid?, platform?, started_at?}` | Report the Rex server's version, how many sessions, windows and blocks it has, and its terminals' agents by state. |
+| Method | Safety | Access | Transports | Params → Result | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `rex.focus` | `mutating` | `admitted` | `post`, `websocket` | `{session: str, block?: str, window?: str}` → `{focused, target{}}` | Focus a Rex window or block, bringing it forward for whoever is attached to its session. |
+| `rex.sessions` | `read_only` | `admitted` | `post`, `websocket` | `{}` → `{sessions[]}` | List Rex's sessions, their windows and blocks, with each terminal's title, cwd and OSC 7501 agent status. |
+| `rex.status` | `read_only` | `admitted` | `post`, `websocket` | `{}` → `{agents{}, api_revision, blocks, sessions, version, windows, pid?, platform?, started_at?}` | Report the Rex server's version, how many sessions, windows and blocks it has, and its terminals' agents by state. |
 
 ### `server.*`
 
-Capability: always · CLI: `atelier status`, `atelier whoami`
+Capability: none · CLI: `atelier status`, `atelier whoami`
 
-| Method | Safety | Params → Result | Summary |
-| --- | --- | --- | --- |
-| `server.ping` | `read_only` | `{}` → `{instance_id, pong}` | Check the server answers. |
-| `server.status` | `read_only` | `{}` → `{api_min_revision, api_revision, atelier_version, capabilities[], dirty, host_id, instance_id, listeners[], pid, started_at, you{}, commit?}` | Describe this server: versions, identity, capabilities, listeners and who you are. |
-| `server.whoami` | `read_only` | `{}` → `{capabilities[], host, host_id, role, you{}}` | Orient yourself: which machine this is, its role and capabilities, and who you are. |
+| Method | Safety | Access | Transports | Params → Result | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `server.ping` | `read_only` | `admitted` | `post`, `websocket` | `{}` → `{instance_id, pong}` | Check the server answers. |
+| `server.status` | `read_only` | `admitted` | `post`, `websocket` | `{}` → `{api_min_revision, api_revision, atelier_version, capabilities[], dirty, host_id, instance_id, listeners[], pid, started_at, you{}, commit?}` | Describe this server: versions, identity, capabilities, listeners and who you are. |
+| `server.whoami` | `read_only` | `admitted` | `post`, `websocket` | `{}` → `{capabilities[], host, host_id, role, you{}}` | Orient yourself: which machine this is, its role and capabilities, and who you are. |
 
 ### `service.*`
 
 Capability: `systemd` / `launchd` · CLI: `atelier service`
 
-| Method | Safety | Params → Result | Summary |
-| --- | --- | --- | --- |
-| `service.list` | `read_only` | `{}` → `{services[]}` | List the user services Atelier manages (atelier, rex, t3), their state in systemd or launchd, and their versions. |
-| `service.logs` | `read_only` | `{name: str, follow?: bool, lines?: int}` → `op` | Stream one managed service's log (atelier, rex or t3) as an op's log lines. |
-| `service.repair` | `mutating` | `{name: str}` → `op` | Repair t3's service, as T3's own status says to, as an op. |
-| `service.restart` | `mutating` | `{name: str, force?: bool}` → `op` | Restart one of the user services Atelier manages (atelier, rex or t3), as an op. |
+| Method | Safety | Access | Transports | Params → Result | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `service.list` | `read_only` | `admitted` | `post`, `websocket` | `{}` → `{services[]}` | List the user services Atelier manages (atelier, rex, t3), their state in systemd or launchd, and their versions. |
+| `service.logs` | `read_only` | `admitted` | `post`, `websocket` | `{name: str, follow?: bool, lines?: int}` → `op` | Stream one managed service's log (atelier, rex or t3) as an op's log lines. |
+| `service.repair` | `mutating` | `admitted` | `post`, `websocket` | `{name: str}` → `op` | Repair t3's service, as T3's own status says to, as an op. |
+| `service.restart` | `mutating` | `admitted` | `post`, `websocket` | `{name: str, force?: bool}` → `op` | Restart one of the user services Atelier manages (atelier, rex or t3), as an op. |
 
 ### `t3.*`
 
 Capability: `t3` · CLI: `atelier api call`
 
-| Method | Safety | Params → Result | Summary |
-| --- | --- | --- | --- |
-| `t3.projects` | `read_only` | `{}` → `{projects[]}` | List T3 Code's projects, with their paths and how many threads each has, and how many are active. |
-| `t3.status` | `read_only` | `{}` → `{environment_id, listing, service_managed, url, version, label?, listing_error?, pid?, platform?, projects?, started_at?, threads{}?}` | Report the T3 Code server's version, where it listens, and how many projects and threads it has. |
-| `t3.threads` | `read_only` | `{active_only?: bool, limit?: int, project?: str}` → `{threads[], total, truncated?}` | List T3 Code's threads, newest first: title, project, status, model and a link to open each in T3. Never their messages. |
+| Method | Safety | Access | Transports | Params → Result | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `t3.projects` | `read_only` | `admitted` | `post`, `websocket` | `{}` → `{projects[]}` | List T3 Code's projects, with their paths and how many threads each has, and how many are active. |
+| `t3.status` | `read_only` | `admitted` | `post`, `websocket` | `{}` → `{environment_id, listing, service_managed, url, version, label?, listing_error?, pid?, platform?, projects?, started_at?, threads{}?}` | Report the T3 Code server's version, where it listens, and how many projects and threads it has. |
+| `t3.threads` | `read_only` | `admitted` | `post`, `websocket` | `{active_only?: bool, limit?: int, project?: str}` → `{threads[], total, truncated?}` | List T3 Code's threads, newest first: title, project, status, model and a link to open each in T3. Never their messages. |
 
 ## Error codes & CLI exit codes
 
@@ -225,7 +227,7 @@ Capability: `t3` · CLI: `atelier api call`
 | --- | --- | --- | --- |
 | `bad_request` | `-32602` | `2` | The request or its params are malformed, have an unknown field, miss a required one, or hold a value of the wrong type. Fix the call; data.field names the field. |
 | `not_found` | `-32004` | `3` | The method, or the thing it was asked about, doesn't exist. An unknown method uses JSON-RPC code -32601. |
-| `not_supported` | `-32005` | `4` | The method exists, but a capability it needs isn't live on this host or for this caller. |
+| `not_supported` | `-32005` | `4` | The method needs another transport or a capability that isn't live for this caller. |
 | `refused` | `-32001` | `5` | The call is supported but not allowed, for example from this listener. |
 | `timeout` | `-32002` | `6` | The call didn't finish in time. |
 | `unavailable` | `-32003` | `7` | Something the call depends on can't be reached right now; retrying later may work. |
