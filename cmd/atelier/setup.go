@@ -54,23 +54,21 @@ func newSetupCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "setup [--role desktop|workstation] [--token-stdin]",
 		Short: "Set up this machine for its owner, and wire the whole stack",
-		Long: `Sets up this machine for its owner as one of two roles, adopts the owner's
-dotfiles, and wires the whole stack, so nothing is left to do by hand:
+		Long: `Sets up this machine for its owner, adopts the owner's dotfiles and
+configures services for the platform's role.
 
-  desktop      a Mac, where Atelier.app runs the server and Rex.app Rex's.
-  workstation  a Linux machine, such as every Atelier OS machine. Setup runs
-               the Atelier server and Rex's as services.
+  desktop      On a Mac, Atelier.app and Rex.app run their own servers.
+  workstation  On Linux, setup runs both servers as user services.
 
-The platform decides the role; --role only confirms it, and a role the
-machine can't take is refused. Running setup again
-skips what's done and puts back what drifted. With --token-stdin, setup logs
-in with the token and asks nothing:
+Use --role to confirm the platform's role. Setup refuses any other role.
+Running setup again skips completed steps and repairs changed settings.
+For unattended setup, --token-stdin reads a GitHub token from standard input.
 
   gh auth token | ssh <host> atelier-setup --token-stdin
 
-Setup talks to a person as it goes, so --json doesn't apply.
+Setup reports progress as plain text and rejects --json.
 
-docs/operations.md, under "Setting up a machine", has each step.`,
+See docs/setup.md for prerequisites, verification and troubleshooting.`,
 		Args:              cobra.NoArgs,
 		PersistentPreRunE: g.refuseHost,
 		RunE: func(cmd *cobra.Command, _ []string) error {

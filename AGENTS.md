@@ -1,21 +1,18 @@
 # Atelier
 
-Read `docs/architecture.md` before changing topology, trust boundaries, or API/CLI design.
+Read [architecture](docs/architecture.md) before changing topology, trust boundaries or API/CLI design. Start server-backed features as RPC methods. Follow the [CLI design rule](docs/architecture.md#cli-design) before adding a subcommand.
+
+Use [setup](docs/setup.md) for machine provisioning and recovery. Keep personal dotfiles in their separate repository.
 
 ## Verify
 
-- Core (Go): `mise run core:test` (`gofmt`, `go vet`, `go test -race`).
-- After changing CLI flags, RPC methods, or `mac/Sources/AtelierKit/Provider/provider-register.json`: run `mise run core:surface` (checked by `TestSurface`).
-- Mac (`mac/`): `mise run mac:test` (macOS with Xcode 26 only).
-- OS (`os/`): `mise run os:build` (requires `podman` or `docker`).
+- Core — run `mise run core:test` for formatting, vet and race tests.
+- After changing CLI flags, RPC methods or `mac/Sources/AtelierKit/Provider/provider-register.json`, regenerate [the reference](docs/surface.md) with `mise run core:surface`. `TestSurface` checks it.
+- Mac — run `mise run mac:test` on macOS with Xcode 26. Follow [Mac test precautions](mac/AGENTS.md).
+- OS — run `mise run os:build` with Podman or Docker.
 
-## Conventions & Boundaries
+## Release and credential safeguards
 
-- **API-first, thin CLI:** new server-backed capabilities start as RPC methods (`atelier api call`), not dedicated subcommands unless they meet the rule in `docs/architecture.md#cli-design`.
-- Dotfiles live in a separate repository; do not add or edit dotfile configs here.
-
-## Never Do Without Being Asked
-
-- Never run `mise run *:release:*` or `gh workflow run` (they dispatch real releases).
-- Never move release tags (`core/v*`, `mac/v*`, `os/v*`); releases only come from `main`.
-- Never commit secrets, rendered kickstarts, or installer ISOs (they contain password hashes).
+- Only run `mise run *:release:*` or `gh workflow run` when explicitly asked. They dispatch real workflows.
+- Release only from `main`. Never move release tags (`core/v*`, `mac/v*`, `os/v*`).
+- Never commit secrets, rendered kickstarts or installer ISOs. They can contain password hashes.

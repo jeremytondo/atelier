@@ -66,7 +66,7 @@ cask "$token" do
   # On an upgrade or an uninstall Homebrew takes the app's server out of
   # launchd, then quits a running Atelier, which finishes a command in progress
   # first; on an upgrade it opens the new one afterwards, which loads the new
-  # server. See "On a Mac with Atelier.app" in docs/operations.md.
+  # server. See "On a Mac with Atelier.app" in docs/setup.md.
   uninstall launchctl: "dev.atelier.server",
             quit:      "com.elevenideas.Atelier"
 
