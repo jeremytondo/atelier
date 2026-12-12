@@ -212,7 +212,7 @@ func marshalExample(v any, s *Schema) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.validate(data); err != nil {
+	if err := s.validateExample(data); err != nil {
 		return nil, err
 	}
 	return data, nil
@@ -237,19 +237,6 @@ type Response struct {
 }
 
 var null = json.RawMessage("null")
-
-// requestSchema checks a request's keys exactly, as encoding/json alone would
-// match "JSONRPC" to "jsonrpc".
-var requestSchema = &Schema{
-	Type: "object",
-	Properties: map[string]*Schema{
-		"jsonrpc": {Type: "string"},
-		"id":      {},
-		"method":  {Type: "string"},
-		"params":  {},
-	},
-	AdditionalProperties: false,
-}
 
 // Handle dispatches one JSON-RPC 2.0 request and returns its response, or nil
 // for a notification. Malformed JSON fails with -32700, a malformed request
@@ -290,12 +277,33 @@ func parseRequest(body []byte) (*Request, *Error) {
 	if body[0] != '{' {
 		return nil, invalid("a request must be a JSON object")
 	}
-	if err := requestSchema.validate(body); err != nil {
-		return nil, invalid("%s", err.Message).WithField(err.Data.Field)
-	}
+	// Read the envelope one key at a time so neither repeated nor miscased
+	// keys can overwrite earlier values. Keep params raw for Call, which
+	// reports parameter errors against the request's id and method.
 	var req Request
-	if err := decodeStrict(body, &req); err != nil {
-		return nil, invalid("%s", err.Message).WithField(err.Data.Field)
+	fields := map[string]any{
+		"jsonrpc": &req.JSONRPC,
+		"id":      &req.ID,
+		"method":  &req.Method,
+		"params":  &req.Params,
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.Token() // {, already checked by json.Valid
+	for dec.More() {
+		key, _ := dec.Token()
+		name := key.(string)
+		dst, ok := fields[name]
+		if !ok {
+			return nil, invalid("unknown field %q", name).WithField(name)
+		}
+		if dst == nil {
+			return nil, invalid("duplicate field %q", name).WithField(name)
+		}
+		if err := dec.Decode(dst); err != nil {
+			// Only jsonrpc and method have a type at this stage.
+			return nil, invalid("field %q must be a string", name).WithField(name)
+		}
+		fields[name] = nil
 	}
 	if req.JSONRPC != "2.0" {
 		return nil, invalid(`"jsonrpc" must be "2.0"`).WithField("jsonrpc")

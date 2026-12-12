@@ -495,7 +495,7 @@ func TestErrors(t *testing.T) {
 		"an unknown method":       {`{"jsonrpc":"2.0","id":1,"method":"os.upgrade"}`, -32601, CodeNotFound, "", `unknown method "os.upgrade"`},
 		"array params":            {`{"jsonrpc":"2.0","id":1,"method":"test.echo","params":["hi"]}`, -32602, CodeBadRequest, "", "params must be an object"},
 		"a missing field":         {`{"jsonrpc":"2.0","id":1,"method":"test.echo","params":{}}`, -32602, CodeBadRequest, "message", `missing required field "message"`},
-		"a null required field":   {`{"jsonrpc":"2.0","id":1,"method":"test.echo","params":{"message":null}}`, -32602, CodeBadRequest, "message", `missing required field "message"`},
+		"a null required field":   {`{"jsonrpc":"2.0","id":1,"method":"test.echo","params":{"message":null}}`, -32602, CodeBadRequest, "message", `field "message" must be a string, not null`},
 		"a wrong type":            {`{"jsonrpc":"2.0","id":1,"method":"test.echo","params":{"message":1}}`, -32602, CodeBadRequest, "message", `field "message" must be a string`},
 		"a fraction for an int":   {`{"jsonrpc":"2.0","id":1,"method":"test.echo","params":{"message":"x","count":1.5}}`, -32602, CodeBadRequest, "count", "integer"},
 		"a wrong nested type":     {`{"jsonrpc":"2.0","id":1,"method":"test.echo","params":{"message":"x","filter":{"topics":["a",2]}}}`, -32602, CodeBadRequest, "filter.topics[1]", "string"},
@@ -509,6 +509,7 @@ func TestErrors(t *testing.T) {
 		"a canceled context":      {`{"jsonrpc":"2.0","id":1,"method":"test.fail","params":{"code":"canceled"}}`, -32003, CodeUnavailable, "", "canceled"},
 		"a plain error":           {`{"jsonrpc":"2.0","id":1,"method":"test.fail","params":{"code":"plain"}}`, -32603, CodeInternal, "", "disk on fire"},
 		"a typed nil error":       {`{"jsonrpc":"2.0","id":1,"method":"test.fail","params":{"code":"nil"}}`, -32603, CodeInternal, "", "nil *rpc.Error"},
+		"duplicate params":        {`{"jsonrpc":"2.0","id":1,"method":"os.update","params":{},"p\u0061rams":{}}`, -32600, CodeBadRequest, "params", `duplicate field "params"`},
 		"a miscased envelope key": {`{"JSONRPC":"2.0","jsonrpc":"2.0","id":1,"method":"help.all"}`, -32600, CodeBadRequest, "JSONRPC", `unknown field "JSONRPC"`},
 		"a miscased method key":   {`{"jsonrpc":"2.0","id":1,"Method":"help.all"}`, -32600, CodeBadRequest, "Method", `unknown field "Method"`},
 		"a null array item":       {`{"jsonrpc":"2.0","id":1,"method":"test.echo","params":{"message":"x","filter":{"topics":["a",null]}}}`, -32602, CodeBadRequest, "filter.topics[1]", "must be a string, not null"},
@@ -641,7 +642,7 @@ func TestConcurrentCallsAndRegistration(t *testing.T) {
 }
 
 // Typed arrays and maps reject null items and values unless they're Go
-// pointers; optional properties may be null.
+// pointers. An optional property still has to match its type when present.
 func TestNulls(t *testing.T) {
 	type item struct {
 		N int `json:"n"`
@@ -658,10 +659,10 @@ func TestNulls(t *testing.T) {
 	for body, field := range map[string]string{
 		`{"items":[null]}`:      "items[0]",
 		`{"counts":{"k":null}}`: "counts.k",
-		`{"items":null}`:        "",
+		`{"items":null}`:        "items",
 		`{"ptrs":[null]}`:       "",
 		`{"anything":[null]}`:   "",
-		`{"opt":null}`:          "",
+		`{"opt":null}`:          "opt",
 		`{"values":{"k":null}}`: "",
 	} {
 		err := s.validate([]byte(body))

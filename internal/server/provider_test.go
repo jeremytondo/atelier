@@ -228,6 +228,45 @@ func catalogNames(t *testing.T, ts *testServer) []string {
 	return names
 }
 
+func TestProviderParams(t *testing.T) {
+	ts := newTestServer(t, nil)
+	p := dialProvider(t, ts.socket, nil)
+	if r := p.register(`{"namespace":"pad","methods":[{
+		"name":"pad.save","safety":"mutating","params_schema":{
+			"type":"object","properties":{"name":{"type":"string","nullable":true},"count":{"type":"integer"}},
+			"required":["name"]
+		}
+	}]}`); r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	for params, field := range map[string]string{
+		`{}`:                           "name",
+		`{"name":"x","count":null}`:    "count",
+		`{"name":"x","na\u006de":"y"}`: "name",
+	} {
+		select {
+		case req := <-p.reqs:
+			t.Fatalf("provider received invalid params %s", req.Params)
+		case r := <-asyncCall(ts.socket, "pad.save", params, nil):
+			if r.Error == nil || r.Error.Data.Code != rpc.CodeBadRequest || r.Error.Data.Field != field {
+				t.Errorf("pad.save %s = %v, want bad_request at %s", params, r.Error, field)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for pad.save")
+		}
+	}
+
+	call := asyncCall(ts.socket, "pad.save", `{"name":null}`, nil)
+	req := p.next()
+	if string(req.Params) != `{"name":null}` {
+		t.Errorf("forwarded params = %s", req.Params)
+	}
+	p.answer(req, "result", `true`)
+	if r := wait(t, call); r.Error != nil {
+		t.Fatal(r.Error)
+	}
+}
+
 func TestProviderForwarding(t *testing.T) {
 	ts := newTestServer(t, nil)
 	events := dialEvents(t, ts.socket, nil)

@@ -27,8 +27,8 @@ type Schema struct {
 	// fields, or the schema of a map's values.
 	AdditionalProperties any     `json:"additionalProperties,omitempty"`
 	Items                *Schema `json:"items,omitempty"`
-	// Nullable marks an array's items or a map's values as accepting null,
-	// as Go pointers do. It's OpenAPI's keyword, as Type holds one name.
+	// Nullable allows null for a typed value, including pointer elements of
+	// arrays and maps. It's OpenAPI's keyword, as Type holds one name.
 	Nullable bool `json:"nullable,omitempty"`
 }
 
@@ -212,13 +212,73 @@ func addFields(s *Schema, t reflect.Type, seen []reflect.Type) {
 	}
 }
 
-// validate checks one JSON value against the schema: every object key must
-// be a property spelled exactly as the schema spells it (encoding/json alone
-// would match "Reboot" to "reboot"), every required property must be present
-// and not null, only optional properties and nullable or untyped values may
-// be null, and every value must have its schema's type and format. It returns
-// a bad_request error naming the offending field's path.
+// validate reads the original JSON, including opaque subtrees. Decoding
+// directly to a map would silently keep only the last value for each key.
 func (s *Schema) validate(data []byte) *Error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	// Token alone doesn't enforce encoding/json's nesting limit. Check the
+	// syntax first, including for in-process calls that bypass parseRequest.
+	if !json.Valid(data) {
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return NewError(CodeBadRequest, "invalid JSON: "+err.Error())
+		}
+		return NewError(CodeBadRequest, "invalid JSON: unexpected data after the value")
+	}
+	v, err := readValue(dec, nil)
+	if err != nil {
+		return err
+	}
+	return s.check(v, "", true)
+}
+
+// readValue consumes one value of syntactically valid JSON. Token unescapes
+// object keys before comparison. Build the path in a buffer so deeply nested
+// opaque values don't require copying every prefix.
+func readValue(dec *json.Decoder, path []byte) (any, *Error) {
+	token, _ := dec.Token()
+	switch token {
+	case json.Delim('{'):
+		obj := make(map[string]any)
+		for dec.More() {
+			key, _ := dec.Token()
+			k := key.(string)
+			field := path
+			if len(field) != 0 {
+				field = append(field, '.')
+			}
+			field = append(field, k...)
+			if _, seen := obj[k]; seen {
+				return nil, Errorf(CodeBadRequest, "duplicate field %q", field).WithField(string(field))
+			}
+			value, err := readValue(dec, field)
+			if err != nil {
+				return nil, err
+			}
+			obj[k] = value
+		}
+		dec.Token() // }
+		return obj, nil
+	case json.Delim('['):
+		var items []any
+		for dec.More() {
+			field := strconv.AppendInt(append(path, '['), int64(len(items)), 10)
+			value, err := readValue(dec, append(field, ']'))
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, value)
+		}
+		dec.Token() // ]
+		return items, nil
+	default:
+		return token, nil
+	}
+}
+
+// validateExample checks a catalog example, preserving its existing null rules.
+func (s *Schema) validateExample(data []byte) *Error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	var v any
@@ -228,10 +288,12 @@ func (s *Schema) validate(data []byte) *Error {
 	if _, err := dec.Token(); err != io.EOF {
 		return NewError(CodeBadRequest, "invalid JSON: unexpected data after the value")
 	}
-	return s.check(v, "")
+	return s.check(v, "", false)
 }
 
-func (s *Schema) check(v any, path string) *Error {
+// check matches keys exactly and validates types, formats and required
+// properties. For calls, presence and nullability are independent.
+func (s *Schema) check(v any, path string, params bool) *Error {
 	at := "params"
 	if path != "" {
 		at = fmt.Sprintf("field %q", path)
@@ -270,15 +332,15 @@ func (s *Schema) check(v any, path string) *Error {
 					continue
 				}
 				prop = extra
-			} else if v[k] == nil {
-				continue // an optional property may be null; required ones are checked below
+			} else if !params && v[k] == nil {
+				continue // Preserve the null convention for catalog examples.
 			}
-			if err := prop.check(v[k], field); err != nil {
+			if err := prop.check(v[k], field, params); err != nil {
 				return err
 			}
 		}
 		for _, k := range s.Required {
-			if v[k] == nil {
+			if value, ok := v[k]; !ok || !params && value == nil {
 				field := joinPath(path, k)
 				return Errorf(CodeBadRequest, "missing required field %q", field).WithField(field)
 			}
@@ -288,7 +350,7 @@ func (s *Schema) check(v any, path string) *Error {
 			return nil
 		}
 		for i, item := range v {
-			if err := s.Items.check(item, path+"["+strconv.Itoa(i)+"]"); err != nil {
+			if err := s.Items.check(item, path+"["+strconv.Itoa(i)+"]", params); err != nil {
 				return err
 			}
 		}
