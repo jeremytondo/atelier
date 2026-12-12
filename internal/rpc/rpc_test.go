@@ -899,6 +899,8 @@ func TestParseSchema(t *testing.T) {
 		`{"type":"integer","maximum":"1"}`,
 		`{"type":"integer","maximum":9223372036854775808}`,
 		`{"type":"integer","minimum":10,"maximum":0}`,
+		`{"type":"integer","minimum":1,"minim\u0075m":0}`,
+		`{"type":"object","properties":{"a":{"pattern":"x"}},"properties":{"a":{}}}`,
 		`{"type":"object","oneOf":[]}`,
 		`{"type":"object","properties":{"a":{}},"oneOf":[{"required":["a"]}]}`,
 		`{"type":"object","properties":{"a":{}},"oneOf":[{"required":["a"]},{"required":["a"]}]}`,

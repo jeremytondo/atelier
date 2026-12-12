@@ -225,6 +225,14 @@ func addFields(s *Schema, t reflect.Type, seen []reflect.Type) {
 // validate reads the original JSON, including opaque subtrees. Decoding
 // directly to a map would silently keep only the last value for each key.
 func (s *Schema) validate(data []byte) *Error {
+	v, err := decodeValue(data)
+	if err != nil {
+		return err
+	}
+	return s.check(v, "", true)
+}
+
+func decodeValue(data []byte) (any, *Error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	// Token alone doesn't enforce encoding/json's nesting limit. Check the
@@ -232,16 +240,12 @@ func (s *Schema) validate(data []byte) *Error {
 	if !json.Valid(data) {
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
-			return NewError(CodeBadRequest, "invalid JSON: "+err.Error())
+			return nil, NewError(CodeBadRequest, "invalid JSON: "+err.Error())
 		}
-		return NewError(CodeBadRequest, "invalid JSON: unexpected data after the value")
+		return nil, NewError(CodeBadRequest, "invalid JSON: unexpected data after the value")
 	}
 	var path bytes.Buffer
-	v, err := readValue(dec, &path)
-	if err != nil {
-		return err
-	}
-	return s.check(v, "", true)
+	return readValue(dec, &path)
 }
 
 // readValue consumes one value of syntactically valid JSON. Token unescapes
@@ -461,14 +465,9 @@ const maxSchemaDepth = 32
 // additionalProperties must be false or a schema. Anything else fails with
 // bad_request, as a keyword the validator would ignore can't be enforced.
 func ParseSchema(data []byte) (*Schema, *Error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		return nil, NewError(CodeBadRequest, "invalid JSON: "+err.Error())
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, NewError(CodeBadRequest, "invalid JSON: unexpected data after the value")
+	v, err := decodeValue(data)
+	if err != nil {
+		return nil, err
 	}
 	if err := checkSchema(v, "", 0); err != nil {
 		return nil, err
