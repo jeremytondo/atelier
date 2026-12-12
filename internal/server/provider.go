@@ -391,7 +391,7 @@ func providedMethod(pm ProvidedMethod, field string) (rpc.Method, error) {
 	examples := make([]rpc.Example, 0, len(pm.Examples))
 	for _, ex := range pm.Examples {
 		var res any
-		if !isAbsent(ex.Result) {
+		if len(ex.Result) != 0 { // An explicit null is a result too.
 			res = ex.Result
 		}
 		var par any // absent params are checked as {}
@@ -409,8 +409,9 @@ func providedMethod(pm ProvidedMethod, field string) (rpc.Method, error) {
 			Examples:    examples,
 			Safety:      pm.Safety,
 		},
-		Params: params,
-		Result: result,
+		Params:   params,
+		Result:   result,
+		Provided: true,
 	}, nil
 }
 

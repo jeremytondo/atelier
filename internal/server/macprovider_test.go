@@ -126,11 +126,12 @@ func TestMacProviderLiveResults(t *testing.T) {
 	for listener, c := range map[string]*client{"local": ts.socket, "peer": ts.serve} {
 		t.Run(listener, func(t *testing.T) {
 			for name, reply := range map[string]string{
-				"missing":   `{"on_desktop":true,"windows":[{"title":"private"}]}`,
-				"type":      `{"on_desktop":"private","windows":[]}`,
-				"extra":     `{"on_desktop":true,"windows":[{"slot":1,"id":2,"app":"App","title":"private","focused":true,"visible":true,"private":1}]}`,
-				"duplicate": `{"on_desktop":"private","on_desktop":true,"windows":[]}`,
-				"null":      `null`,
+				"missing":         `{"on_desktop":true,"windows":[{"title":"private"}]}`,
+				"type":            `{"on_desktop":"private","windows":[]}`,
+				"top-level extra": `{"on_desktop":true,"windows":[],"private":1}`,
+				"nested extra":    `{"on_desktop":true,"windows":[{"slot":1,"id":2,"app":"App","title":"private","focused":true,"visible":true,"private":1}]}`,
+				"duplicate":       `{"on_desktop":"private","on_desktop":true,"windows":[]}`,
+				"null":            `null`,
 			} {
 				call := asyncCall(c, "mac.window.list", `{}`, nil)
 				p.answer(p.next(), "result", reply)

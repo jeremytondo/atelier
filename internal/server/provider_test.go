@@ -746,3 +746,61 @@ func TestProviderRequiresResultSchema(t *testing.T) {
 	}
 	result[Registered](t, p.register(`{"namespace":"pad","methods":[{"name":"pad.save","safety":"mutating","result_schema":{"type":"boolean"}}]}`))
 }
+
+// A result shown by help.method must pass exactly the same checks on the wire.
+func TestProviderResultExamples(t *testing.T) {
+	const optional = `{"type":"object","properties":{"n":{"type":"integer"}},"additionalProperties":false}`
+	const requiredNullable = `{"type":"object","properties":{"n":{"type":"integer","nullable":true}},"required":["n"]}`
+	for _, tt := range []struct {
+		name, schema, reply string
+		valid               bool
+	}{
+		{"optional omitted", optional, `{}`, true},
+		{"optional integer", optional, `{"n":3}`, true},
+		{"optional null", optional, `{"n":null}`, false},
+		{"required nullable omitted", requiredNullable, `{}`, false},
+		{"required nullable null", requiredNullable, `{"n":null}`, true},
+		{"nullable result", `{"type":"integer","nullable":true}`, `null`, true},
+		{"non-nullable result", `{"type":"integer"}`, `null`, false},
+		{"extra key", optional, `{"private_key":"private_value"}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := newTestServer(t, nil)
+			p := dialProvider(t, ts.socket, nil)
+			register := func(example string) rpc.Response {
+				return p.register(`{"namespace":"pad","methods":[{"name":"pad.read","safety":"read_only",
+					"result_schema":` + tt.schema + `,"examples":[{` + example + `}]}]}`)
+			}
+			r := register(`"result":` + tt.reply)
+			if tt.valid {
+				result[Registered](t, r)
+				_, doc := ts.socket.call(t, "help.method", map[string]string{"method": "pad.read"}, nil)
+				examples := result[rpc.MethodDoc](t, doc).Examples
+				if len(examples) != 1 || string(examples[0].Result) != tt.reply {
+					t.Errorf("catalog examples = %+v, want result %s", examples, tt.reply)
+				}
+			} else {
+				if r.Error == nil || r.Error.Data.Code != rpc.CodeBadRequest ||
+					!strings.Contains(r.Error.Message, "result") || strings.Contains(r.Error.Message+r.Error.Data.Field, "private") {
+					t.Fatalf("invalid result example: got %s, %v", r.Result, r.Error)
+				}
+				// Omit the example result so we can send the rejected value live.
+				result[Registered](t, register(""))
+			}
+			for listener, c := range map[string]*client{"local": ts.socket, "peer": ts.serve} {
+				t.Run(listener, func(t *testing.T) {
+					call := asyncCall(c, "pad.read", `{}`, nil)
+					p.answer(p.next(), "result", tt.reply)
+					r := wait(t, call)
+					if tt.valid {
+						if r.Error != nil || string(r.Result) != tt.reply {
+							t.Errorf("live result = %s, %v, want %s", r.Result, r.Error, tt.reply)
+						}
+					} else {
+						wantCode(t, "invalid live result", r, rpc.CodeInternal)
+					}
+				})
+			}
+		})
+	}
+}

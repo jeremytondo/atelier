@@ -72,6 +72,9 @@ type Method struct {
 	// result. Params must be an object schema.
 	Params *Schema
 	Result *Schema
+	// Provided methods check examples like live provider replies, including
+	// explicit nulls. Native Go examples keep their existing null conventions.
+	Provided bool
 	// Handler runs the method. Its params have already been validated
 	// against the Params schema; whatever it returns is marshaled as the
 	// result.
@@ -188,6 +191,10 @@ func (m *Method) prepare() error {
 	}
 	m.Notes = slices.Clone(m.Notes)
 	m.examples = nil
+	validateResult := m.Result.validateResultExample
+	if m.Provided {
+		validateResult = m.Result.validate
+	}
 	for i, ex := range m.Examples {
 		doc := ExampleDoc{Title: ex.Title}
 		var err error
@@ -195,7 +202,11 @@ func (m *Method) prepare() error {
 			return fmt.Errorf("example %d params: %w", i, err)
 		}
 		if ex.Result != nil {
-			if doc.Result, err = marshalExample(ex.Result, m.Result.validateResultExample); err != nil {
+			if doc.Result, err = marshalExample(ex.Result, validateResult); err != nil {
+				if m.Provided {
+					// The validator's field path can contain private result keys.
+					return fmt.Errorf("example %d result does not match result_schema", i)
+				}
 				return fmt.Errorf("example %d result: %w", i, err)
 			}
 		}

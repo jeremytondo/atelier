@@ -227,8 +227,15 @@ import Testing
     let windows = try await provider.answer("mac.window.list", nil).get()
     #expect(windows == empty)
     checkResult(windows, for: "mac.window.list")
-    // Full-screen and Split View Spaces omit desktop_number.
-    checkResult(try await provider.answer("mac.space.list", nil).get(), for: "mac.space.list")
+    let list = try await provider.answer("mac.space.list", nil).get()
+    checkResult(list, for: "mac.space.list")
+    guard case .array(let spaces)? = list["spaces"] else {
+      Issue.record("no spaces")
+      return
+    }
+    let fullScreen = try #require(spaces.first { $0["id"] == 4 })
+    #expect(fullScreen["current"] == true)
+    #expect(fullScreen["desktop_number"] == nil)
     #expect(code(await provider.answer("mac.window.focus", ["slot": 1])) == .notFound)
   }
 

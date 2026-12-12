@@ -590,6 +590,23 @@ func TestParamsMayBeOmitted(t *testing.T) {
 	}
 }
 
+func TestNativeResultNulls(t *testing.T) {
+	type result struct {
+		N int `json:"n,omitempty"`
+	}
+	r := New(nil)
+	// A native example may still use null for an omitted optional field.
+	Register(r, Spec{
+		Name: "test.native", Summary: "Native method.", Safety: ReadOnly,
+		Examples: []Example{{Result: json.RawMessage(`{"n":null}`)}},
+	}, func(context.Context, struct{}) (*result, error) { return nil, nil })
+
+	// Live result validation applies only to provider replies.
+	if got, err := r.Call(t.Context(), "test.native", nil); err != nil || string(got) != "null" {
+		t.Fatalf("test.native = %s, %v, want null", got, err)
+	}
+}
+
 func TestInvalidMethodsAreRefused(t *testing.T) {
 	ok := func(context.Context, struct{}) (struct{}, error) { return struct{}{}, nil }
 	for name, tt := range map[string]struct {
