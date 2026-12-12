@@ -732,13 +732,20 @@ func TestProviderDisconnectDuringRegister(t *testing.T) {
 func TestProviderRequiresResultSchema(t *testing.T) {
 	ts := newTestServer(t, nil)
 	p := dialProvider(t, ts.socket, nil)
-	for _, field := range []string{"", `,"result_schema":null`, `,"result_schema":{}`, `,"result_schema":{"type":"thing"}`} {
+	for _, tt := range []struct{ fields, wantField string }{
+		{"", "methods[1].result_schema"},
+		{`,"result_schema":null`, "methods[1].result_schema"},
+		{`,"result_schema":{}`, "methods[1].result_schema"},
+		{`,"result_schema":{"type":"thing"}`, "methods[1].result_schema"},
+		// Example validation runs after pad.list has been added, exercising rollback.
+		{`,"result_schema":{"type":"boolean"},"examples":[{"result":null}]`, "methods[1]"},
+	} {
 		params := `{"namespace":"pad","methods":[
 			{"name":"pad.list","safety":"read_only","result_schema":{"type":"array"}},
-			{"name":"pad.save","safety":"mutating"` + field + `}]}`
+			{"name":"pad.save","safety":"mutating"` + tt.fields + `}]}`
 		r := p.register(params)
-		if r.Error == nil || r.Error.Data.Code != rpc.CodeBadRequest || r.Error.Data.Field != "methods[1].result_schema" {
-			t.Fatalf("register with %q = %s, %v", field, r.Result, r.Error)
+		if r.Error == nil || r.Error.Data.Code != rpc.CodeBadRequest || r.Error.Data.Field != tt.wantField {
+			t.Fatalf("register with %q = %s, %v", tt.fields, r.Result, r.Error)
 		}
 		if names := catalogNames(t, ts); slices.Contains(names, "pad.list") || slices.Contains(names, "pad.save") {
 			t.Fatalf("partial registration: %v", names)
