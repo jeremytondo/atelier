@@ -319,11 +319,7 @@ func TestVersionsMac(t *testing.T) {
 	home := t.TempDir()
 	calls := fakeMise(t, home)
 	app := filepath.Join(home, "Applications", "Atelier.app")
-	// The bundled core is asked of itself, even when the environment names
-	// another machine.
-	t.Setenv("ATELIER_SERVER", "mini")
-	t.Setenv("ATELIER_HOST", "ws1")
-	writeFile(t, filepath.Join(app, "Contents", "Helpers", "atelier"), "#!/bin/sh\n[ -z \"$ATELIER_SERVER$ATELIER_HOST\" ] && [ \"$*\" = 'version --json' ] && echo '{\"atelier_version\":\"v0.4.9\",\"dirty\":false}'\n", true)
+	writeFile(t, filepath.Join(app, "Contents", "Helpers", "atelier"), "#!/bin/sh\necho 'Atelier CLI  v0.6.0'\n", true)
 	newFakeT3(t, home, needsRepairT3)
 	e := startHome(t, service.MacOS, home, serviceapi.VersionProbes{
 		Rex: running("1.0.2-preview.1"), T3: running("0.1.14-nightly.20261203.5664"), AppPath: app,
@@ -334,7 +330,7 @@ func TestVersionsMac(t *testing.T) {
 		t.Errorf("rex on macOS = %+v", rex)
 	}
 	core := got[serviceapi.Atelier].Versions
-	if core.Installed != "v0.4.9" || !is(core.NeedsRestart, true) || core.Behind != nil {
+	if core.Installed != "v0.6.0" || !is(core.NeedsRestart, true) || core.Behind != nil {
 		t.Errorf("atelier on macOS = %+v", core)
 	}
 	if t3 := got[serviceapi.T3]; t3.Verdict == nil || t3.Verdict.Status != "needs_repair" || t3.Versions.Installed != "" || t3.Versions.Channel != "nightly" {
@@ -342,6 +338,31 @@ func TestVersionsMac(t *testing.T) {
 	}
 	if _, err := os.Stat(calls); !os.IsNotExist(err) {
 		t.Error("mise ran on macOS")
+	}
+}
+
+// A running server may find an older or newer CLI in the installed app.
+func TestBundledCLIVersion(t *testing.T) {
+	t.Setenv("ATELIER_SERVER", "mini")
+	t.Setenv("ATELIER_HOST", "ws1")
+	for _, tc := range []struct{ line, want string }{
+		{"Atelier Core  v0.5.0", "v0.5.0"},
+		{"Atelier CLI  v0.6.0", "v0.6.0"},
+		{"Atelier server  v0.6.0", ""},
+	} {
+		t.Run(tc.line, func(t *testing.T) {
+			home := t.TempDir()
+			app := filepath.Join(home, "Applications", "Atelier.app")
+			writeFile(t, filepath.Join(app, "Contents", "Helpers", "atelier"), `#!/bin/sh
+[ -z "$ATELIER_SERVER$ATELIER_HOST" ] && [ "$*" = version ] || exit 1
+echo '`+tc.line+`'
+echo 'Commit        1234567890123456789012345678901234567890'
+`, true)
+			e := startHome(t, service.MacOS, home, serviceapi.VersionProbes{AppPath: app})
+			if got := versionsOf(t, e)[serviceapi.Atelier].Versions.Installed; got != tc.want {
+				t.Errorf("installed = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

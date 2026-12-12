@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -86,8 +87,8 @@ the exit code says how it ended, as op wait's does.
 
 Restarting atelier restarts the server itself, so it doesn't wait: it says
 so (with --json, prints the op) and returns, and the server goes away a
-second later. Reconnect, and check that atelier status shows a new instance
-ID.`,
+second later. Run atelier status with the same server selection to check
+for a new instance ID.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			result, s, err := g.callSnapshot(cmd, 0, "service.restart", serviceapi.RestartParams{Name: serviceapi.Name(args[0])})
@@ -98,7 +99,7 @@ ID.`,
 				if g.json {
 					return printJSON(cmd.OutOrStdout(), result)
 				}
-				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Restarting the server (op %s): it goes away in a moment, so reconnect and check that atelier status shows a new instance ID.\n", s.OpID)
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Restarting the server (op %s): it goes away in a moment, so reconnect and check that atelier -S %s status shows a new instance ID.\n", s.OpID, cmp.Or(g.server, "local"))
 				return err
 			}
 			result, s, err = g.callSnapshot(cmd, restartWait, "op.wait", op.WaitParams{OpID: s.OpID, Timeout: restartWait.String()})

@@ -279,7 +279,7 @@ func renderSurface(t *testing.T) string {
 	b.WriteString("\n## CLI command tree\n\n")
 	b.WriteString("Persistent root flags (accepted before or after the subcommand): ")
 	b.WriteString(formatPersistentFlags(root))
-	b.WriteString(". Choose one server with `-S` or `--server`. Without a flag the CLI uses `$ATELIER_SERVER`, then `local`. A failed connection never falls back to local.\n\n")
+	b.WriteString(". Choose one server with `-S` or `--server`. Without a flag the CLI uses `$ATELIER_SERVER`, then `local`. A blank flag value is an error. A failed connection never falls back to local.\n\n")
 	fmt.Fprintf(&b, "Use `-S local` to override a configured peer. These commands reject any other selection with `bad_request`: %s.\n\n",
 		formatCodeList(localOnly))
 	fmt.Fprintf(&b, "Plain-text commands, which refuse `--json` with `bad_request`: %s, and every command group, `atelier` included, run without a subcommand. The `--help` flag still shows help with `--json`, since help was asked for.\n\n",

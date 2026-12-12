@@ -94,8 +94,11 @@ func TestServiceCommands(t *testing.T) {
 	if _, stderr, code = cli(t, "", "-S", host, "op", "cancel", snap.OpID); code != 0 {
 		t.Errorf("op cancel = %d %q", code, stderr)
 	}
-	stdout, stderr, code = cli(t, "", "-S", host, "service", "restart", "atelier")
-	if code != 0 || !strings.HasPrefix(stdout, "Restarting the server (op op_") || strings.Contains(stdout, "{") || stderr != "" {
+	t.Setenv("ATELIER_SOCKET", ts.Socket)
+	t.Setenv("ATELIER_SERVER", "unix://"+t.TempDir()+"/peer.sock")
+	stdout, stderr, code = cli(t, "", "-S", "local", "service", "restart", "atelier")
+	if code != 0 || !strings.HasPrefix(stdout, "Restarting the server (op op_") || strings.Contains(stdout, "{") || stderr != "" ||
+		!strings.Contains(stdout, "atelier -S local status") {
 		t.Errorf("service restart atelier = %d %q %q", code, stdout, stderr)
 	}
 	runner.mu.Lock()

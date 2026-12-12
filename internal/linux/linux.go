@@ -107,7 +107,7 @@ func (m Machine) Update(ctx context.Context) error {
 		return err
 	}
 	if release.MatchString(state.Channel) {
-		m.UI.Say(fmt.Sprintf("This machine stays on %s. Run atelier os channel stable to follow updates again.", state.Channel))
+		m.UI.Say(fmt.Sprintf("This machine stays on %s. To follow updates again, switch that machine's channel to stable.", state.Channel))
 		return nil
 	}
 	if state.Next != "" && !state.NextIsRollback {

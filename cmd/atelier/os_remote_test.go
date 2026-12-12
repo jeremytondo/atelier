@@ -250,14 +250,13 @@ func TestOSRemoteStatus(t *testing.T) {
 		args []string
 		want string
 	}{
-		"os":                       {args: []string{"-S", host, "os"}, want: updatableTable},
-		"-S after":                 {args: []string{"os", "-S", host}, want: updatableTable},
-		"os --json":                {args: []string{"-S", host, "os", "--json"}, want: statusJSON},
-		"channel":                  {args: []string{"-S", host, "os", "channel"}, want: "stable\n"},
-		"channel --json":           {args: []string{"-S", host, "os", "channel", "--json"}, want: statusJSON},
-		"$ATELIER_SERVER":          {env: host, args: []string{"os", "--json"}, want: statusJSON},
-		"$ATELIER_SERVER, -S \"\"": {env: host, args: []string{"os", "channel", "-S", ""}, want: "stable\n"},
-		"--timeout":                {args: []string{"-S", host, "--timeout", "5s", "os"}, want: updatableTable},
+		"os":              {args: []string{"-S", host, "os"}, want: updatableTable},
+		"-S after":        {args: []string{"os", "-S", host}, want: updatableTable},
+		"os --json":       {args: []string{"-S", host, "os", "--json"}, want: statusJSON},
+		"channel":         {args: []string{"-S", host, "os", "channel"}, want: "stable\n"},
+		"channel --json":  {args: []string{"-S", host, "os", "channel", "--json"}, want: statusJSON},
+		"$ATELIER_SERVER": {env: host, args: []string{"os", "--json"}, want: statusJSON},
+		"--timeout":       {args: []string{"-S", host, "--timeout", "5s", "os"}, want: updatableTable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(client.ServerEnv, tt.env)
@@ -300,17 +299,26 @@ func TestOSLocal(t *testing.T) {
 			}
 		})
 	}
+	// Recovery commands must keep the local override when copied.
+	t.Setenv(client.ServerEnv, host)
+	for method, args := range map[string][]string{
+		"os.update":   {"os", "update"},
+		"os.switch":   {"os", "channel", "dev"},
+		"os.rollback": {"os", "rollback", "--reboot"},
+		"os.reboot":   {"os", "reboot"},
+	} {
+		args = append([]string{"-S", "local", "--json"}, args...)
+		stdout, stderr, code := cli(t, "", args...)
+		var got jsonError
+		oneLine(t, stderr, &got)
+		if code != 2 || stdout != "" || got.Error.Data.Code != "bad_request" ||
+			!strings.Contains(got.Error.Message, "atelier -S local api call "+method) ||
+			!strings.Contains(got.Error.Message, "atelier -S local op wait") {
+			t.Errorf("atelier %s here: exit %d, stdout %q, stderr %q", strings.Join(args, " "), code, stdout, stderr)
+		}
+	}
 	if calls := fake.Calls(); len(calls) != 0 {
 		t.Errorf("the server ran %q", calls)
-	}
-
-	// --json can't report a change made here, which isn't an op.
-	for _, args := range [][]string{{"os", "update"}, {"os", "channel", "dev"}, {"os", "rollback", "--reboot"}, {"os", "reboot"}} {
-		args = append(args, "--json")
-		stdout, stderr, code := cli(t, "", args...)
-		if code != 2 || stdout != "" || !strings.Contains(stderr, `"code":"bad_request"`) || !strings.Contains(stderr, "only a server runs") {
-			t.Errorf("atelier %s here: exit %d, stdout %q, stderr %q; want bad_request", strings.Join(args, " "), code, stdout, stderr)
-		}
 	}
 }
 

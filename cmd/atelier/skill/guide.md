@@ -12,7 +12,7 @@ This guide comes from the `atelier` binary ({{version}}), so it always matches t
 
 ## Choose one server
 
-A host is a machine. The same `atelier` binary runs as the Atelier CLI and the Atelier server. Use `-S` or `--server` before or after the subcommand. The flag wins over `$ATELIER_SERVER`. With neither set, the CLI uses `local`. A failed connection never falls back to local. Use `fleet` to work across machines.
+A host is a machine. The same `atelier` binary runs as the Atelier CLI and the Atelier server. Use `-S` or `--server` before or after the subcommand. The flag wins over `$ATELIER_SERVER`. A blank flag value is an error. With neither set, the CLI uses `local`. A failed connection never falls back to local. Use `fleet` to work across machines.
 
 | Target | Means |
 | --- | --- |

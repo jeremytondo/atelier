@@ -294,8 +294,8 @@ core_fixtures="$temporary/core-fixtures"
 mkdir -p "$core_fixtures/bin"
 cat >"$core_fixtures/bin/atelier" <<'CORE_BIN'
 #!/usr/bin/env bash
-[[ $* == 'version --json' ]] || exit 1
-echo '{"atelier_version":"v0.4.1","dirty":false}'
+[[ $* == version && -z $ATELIER_SERVER$ATELIER_HOST ]] || exit 1
+echo 'Atelier Core  v0.4.1'
 CORE_BIN
 chmod 755 "$core_fixtures/bin/atelier"
 tar -czf "$core_fixtures/atelier_darwin_arm64.tar.gz" -C "$core_fixtures/bin" atelier
@@ -316,8 +316,22 @@ export FAKE_CORE_CHECKSUMS_FILE="$core_fixtures/checksums.txt"
 fetched="$temporary/fetched/atelier"
 "$root/scripts/fetch-core.sh" v0.4.1 "$fetched"
 [[ -x $fetched ]] || fail 'fetch-core.sh did not produce an executable atelier binary'
-[[ $("$fetched" version --json) == '{"atelier_version":"v0.4.1","dirty":false}' ]] ||
+[[ $(ATELIER_SERVER=peer ATELIER_HOST=old "$root/scripts/binary-version.sh" "$fetched") == v0.4.1 ]] ||
   fail 'fetched atelier binary did not report v0.4.1'
+
+# A dev build uses the CLI label. A server answer must never pass this check.
+cat >"$core_fixtures/bin/dev" <<'CORE_BIN'
+#!/usr/bin/env bash
+[[ $* == version && -z $ATELIER_SERVER$ATELIER_HOST ]] || exit 1
+echo 'Atelier CLI  v0.5.1-dev.2+abc1234'
+echo 'Commit       abc1234567890123456789012345678901234567'
+CORE_BIN
+chmod 755 "$core_fixtures/bin/dev"
+[[ $(ATELIER_SERVER=peer ATELIER_HOST=old "$root/scripts/binary-version.sh" "$core_fixtures/bin/dev") == v0.5.1-dev.2+abc1234 ]] ||
+  fail 'development atelier binary did not report its CLI version'
+printf '#!/usr/bin/env bash\necho "Atelier server  v0.4.1"\n' >"$core_fixtures/bin/server"
+chmod 755 "$core_fixtures/bin/server"
+expect_failure "$root/scripts/binary-version.sh" "$core_fixtures/bin/server"
 
 # Missing, draft, prerelease, or incomplete core releases must fail loudly.
 FAKE_CORE_RELEASE_EXISTS=false expect_failure "$root/scripts/fetch-core.sh" v0.4.1 "$temporary/bad/missing"

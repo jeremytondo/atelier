@@ -160,19 +160,15 @@ func TestLocalOnlyRefusesRemote(t *testing.T) {
 
 // TestLocalOnlyRefusesAtelierServer: every local-only command and subcommand
 // fails with bad_request, before doing anything, when $ATELIER_SERVER names
-// another machine and -S/--server is left out or empty, so a shell that
+// another machine and -S/--server is left out, so a shell that
 // exports ATELIER_SERVER=ws1 can't act on this machine by mistake.
 func TestLocalOnlyRefusesAtelierServer(t *testing.T) {
 	for _, env := range []string{"ws1", "unix:///run/user/1000/atelier/server.sock", "http://ws1.example.ts.net:8443"} {
 		t.Setenv(client.ServerEnv, env)
 		for _, path := range localOnlyPaths(t) {
 			for name, args := range map[string][]string{
-				"no -S":       path,
-				"empty after": append(slices.Clone(path), "-S", ""),
-				"empty long":  append([]string{"--server="}, path...),
-				"whitespace":  append(slices.Clone(path), "-S", " "),
-				"json":        append(slices.Clone(path), "--json"),
-				"json empty":  append([]string{"--json", "-S", ""}, path...),
+				"no -S": path,
+				"json":  append(slices.Clone(path), "--json"),
 			} {
 				t.Run(env+"/"+strings.Join(path, "_")+"/"+name, func(t *testing.T) {
 					ran, stdout, stderr, code := runStubbed(t, args)
@@ -277,5 +273,21 @@ func TestStaleServerSetting(t *testing.T) {
 			ran, stdout, stderr, code := runStubbed(t, args)
 			checkRefused(t, args, ran, stdout, stderr, code, "ATELIER_HOST is obsolete. Set ATELIER_SERVER instead, unset ATELIER_HOST or pass -S local to run here")
 		})
+	}
+}
+
+// Reject a blank flag before a local action or a fallback to a peer.
+func TestBlankServerFlag(t *testing.T) {
+	for _, env := range []string{"", "peer"} {
+		t.Setenv(client.ServerEnv, env)
+		for _, path := range append(localOnlyPaths(t), []string{"os", "update"}, []string{"version"}) {
+			for _, args := range [][]string{
+				append([]string{"--server="}, path...),
+				append(slices.Clone(path), "-S", " ", "--json"),
+			} {
+				ran, stdout, stderr, code := runStubbed(t, args)
+				checkRefused(t, args, ran, stdout, stderr, code, "--server cannot be blank. Name a server or pass -S local to run here")
+			}
+		}
 	}
 }

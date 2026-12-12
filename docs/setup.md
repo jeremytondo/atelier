@@ -117,6 +117,8 @@ If mise can't update itself, run `mise self-update` and retry. Setup needs at le
 
 ### Server unavailable
 
+After upgrading, if systemd or launchd inherits `ATELIER_SERVER` or `ATELIER_HOST`, refresh the old service definition so the server always starts locally. Once active work finishes, run `atelier -S local setup` for a managed installation or `atelier -S local server install` for a standalone service. For the app’s bundled LaunchAgent, upgrade Atelier.app and run `atelier-mac restart`.
+
 Check `atelier -S local server logs -n 50` and try `atelier -S local server start` if stopped. Linux uses the user journal for `atelier.service`. macOS writes `~/Library/Logs/Atelier/server.log`.
 
 - **Mac with the app.** If an older LaunchAgent holds the label `dev.atelier.server`, run `atelier -S local server install` to remove Atelier's old plist, then `atelier-mac restart`. Wait a few seconds and run `atelier-mac doctor`. For a pending upgrade, check **Update Installed** for work delaying the restart. Let it finish. See [Mac upgrades](../mac/docs/releases.md#with-mise).

@@ -214,7 +214,7 @@ func newLocalMachine(g *globalFlags, cmd *cobra.Command, method string, reboot b
 	if g.json {
 		// -S can't name this machine's own server over the tailnet, whose
 		// listener refuses calls from the machine itself.
-		return linux.Machine{}, rpc.Errorf(rpc.CodeBadRequest, "%s --json reports the change's op, which only a server runs; for this machine's server, use atelier api call %s and atelier op wait, or drop --json to run bootc here", cmd.CommandPath(), method)
+		return linux.Machine{}, rpc.Errorf(rpc.CodeBadRequest, "%s --json reports the change's op, which only a server runs; for this machine's server, use atelier -S local api call %s and atelier -S local op wait, or drop --json to run bootc here", cmd.CommandPath(), method)
 	}
 	return newMachine(cmd, reboot)
 }

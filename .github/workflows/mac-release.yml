@@ -96,7 +96,7 @@ jobs:
           CORE_VERSION: ${{ steps.plan.outputs.core_version }}
           CORE_SHA256: ${{ steps.fetch-core.outputs.core_sha256 }}
         run: |
-          core_name=$(env -u ATELIER_SERVER -u ATELIER_HOST "$RUNNER_TEMP/atelier" version --json | plutil -extract atelier_version raw -)
+          core_name=$(mac/scripts/binary-version.sh "$RUNNER_TEMP/atelier")
           [[ $core_name == "$CORE_VERSION" ]] || {
             echo "::error::bundled atelier reported $core_name, expected $CORE_VERSION"
             exit 1

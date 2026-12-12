@@ -49,17 +49,26 @@ var localOnly = []string{"setup", "server", "doctor", "skill"}
 // selectServer runs after flag parsing and before any command can act,
 // including commands such as os that can bypass the server entirely.
 func (g *globalFlags) selectServer(cmd *cobra.Command, _ []string) error {
-	g.server = strings.TrimSpace(g.server)
-	explicit := g.server != ""
-	if !explicit {
-		g.server = strings.TrimSpace(os.Getenv(client.ServerEnv))
-		if g.server == "" && strings.TrimSpace(os.Getenv("ATELIER_HOST")) != "" {
-			return g.fail(cmd, rpc.NewError(rpc.CodeBadRequest, "ATELIER_HOST is obsolete. Set ATELIER_SERVER instead, unset ATELIER_HOST or pass -S local to run here"))
-		}
-	}
 	top := cmd
 	for top.HasParent() && top.Parent().HasParent() {
 		top = top.Parent()
+	}
+
+	g.server = strings.TrimSpace(g.server)
+	explicit := g.server != ""
+	if !explicit {
+		if cmd.Flags().Changed("server") {
+			return g.fail(cmd, rpc.NewError(rpc.CodeBadRequest, "--server cannot be blank. Name a server or pass -S local to run here"))
+		}
+		g.server = strings.TrimSpace(os.Getenv(client.ServerEnv))
+		if g.server == "" && strings.TrimSpace(os.Getenv("ATELIER_HOST")) != "" {
+			// Help and shell completions never act on a machine.
+			switch top.Name() {
+			case "atelier", "help", "completion", cobra.ShellCompRequestCmd:
+				return nil
+			}
+			return g.fail(cmd, rpc.NewError(rpc.CodeBadRequest, "ATELIER_HOST is obsolete. Set ATELIER_SERVER instead, unset ATELIER_HOST or pass -S local to run here"))
+		}
 	}
 	if client.IsLocal(g.server) || !slices.Contains(localOnly, top.Name()) {
 		return nil

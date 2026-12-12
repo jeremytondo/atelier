@@ -369,7 +369,7 @@ func t3Check(ctx context.Context, cfg Config) Check {
 		return c
 	}
 	if st, err := cfg.T3Service(ctx); err == nil && st.Verdict == t3.ServiceNeedsRepair {
-		c.Detail += "; its service needs an update or repair, as t3 service status says: `atelier service repair t3` repairs it, restarting T3's server"
+		c.Detail += "; its service needs an update or repair, as t3 service status says: `atelier -S local service repair t3` repairs it, restarting T3's server"
 	}
 	return c
 }

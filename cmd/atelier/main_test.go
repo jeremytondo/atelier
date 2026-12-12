@@ -99,7 +99,7 @@ func TestVersion(t *testing.T) {
 				} else {
 					t.Setenv(client.ServerEnv, *env)
 				}
-				for _, args := range [][]string{{"version"}, {"-S", "local", "version"}, {"version", "--server="}} {
+				for _, args := range [][]string{{"version"}, {"-S", "local", "version"}} {
 					stdout, stderr, code := cli(t, "", args...)
 					if code != 0 || stderr != "" || stdout != tt.want {
 						t.Errorf("atelier %s: exit %d, printed %q, %q; want %q", strings.Join(args, " "), code, stdout, stderr, tt.want)
@@ -185,7 +185,6 @@ func TestVersionRemote(t *testing.T) {
 				{"", []string{"version", "--server", unix}},
 				{"", []string{"version", "-S", "http://" + ts.Tailnet}},
 				{unix, []string{"version"}},
-				{unix, []string{"version", "-S", ""}},
 				{"unix:///nonexistent/server.sock", []string{"version", "-S", unix}},
 			} {
 				t.Setenv(client.ServerEnv, c.env)

@@ -47,6 +47,8 @@ func TestServerSelection(t *testing.T) {
 	mini := httptest.NewServer(fixture("mini", &peer))
 	defer mini.Close()
 	remote := mini.URL
+	closed := httptest.NewServer(fixture("unreachable", &peer))
+	closed.Close()
 	down := "unix://" + filepath.Join(t.TempDir(), "gone.sock")
 
 	for _, tc := range []struct {
@@ -66,10 +68,19 @@ func TestServerSelection(t *testing.T) {
 		{"obsolete short", "", "", []string{"-H", remote, "whoami"}, 2, "unknown", 0, 0},
 		{"obsolete long", "", "", []string{"whoami", "--host", remote}, 2, "unknown", 0, 0},
 		{"stale", "", remote, []string{"whoami", "--json"}, 2, "ATELIER_SERVER", 0, 0},
-		{"stale with blank selection", " ", remote, []string{"whoami", "--server="}, 2, "ATELIER_HOST", 0, 0},
+		{"blank environment", " ", "", []string{"whoami"}, 0, "here", 1, 0},
+		{"stale with blank environment", " ", remote, []string{"whoami"}, 2, "ATELIER_HOST", 0, 0},
+		{"empty selector", "", "", []string{"whoami", "--server="}, 2, "--server", 0, 0},
+		{"empty with peer default", remote, "", []string{"-S", "", "whoami"}, 2, "-S local", 0, 0},
+		{"whitespace with peer default", remote, "", []string{"whoami", "--server", " \t", "--json"}, 2, "bad_request", 0, 0},
+		{"help with stale default", "", remote, []string{"help", "whoami"}, 0, "--server", 0, 0},
+		{"completion with stale default", "", remote, []string{"completion", "bash"}, 0, "bash completion", 0, 0},
+		{"shell completion", "", remote, []string{"__complete", "who"}, 0, "whoami", 0, 0},
+		{"shell completion without descriptions", "", remote, []string{"__completeNoDesc", "who"}, 0, "whoami", 0, 0},
 		{"override stale", "", remote, []string{"whoami", "-S", "local"}, 0, "here", 1, 0},
 		{"new default wins", remote, "local", []string{"whoami"}, 0, "mini", 0, 1},
 		{"down", "", "", []string{"-S", down, "whoami"}, 7, "unavailable", 0, 0},
+		{"closed TCP peer", "", "", []string{"whoami", "--server", closed.URL}, 7, "unavailable", 0, 0},
 		{"down by default", down, "", []string{"whoami"}, 7, "unavailable", 0, 0},
 		{"local only", remote, "", []string{"skill", "show"}, 2, "-S local", 0, 0},
 	} {

@@ -25,7 +25,7 @@ API revision: `4` (min supported: `1`) · Namespaces: `13` · Methods: `40`
 
 ## CLI command tree
 
-Persistent root flags (accepted before or after the subcommand): `--json`, `-S/--server`, `--timeout` (default `10s`). Choose one server with `-S` or `--server`. Without a flag the CLI uses `$ATELIER_SERVER`, then `local`. A failed connection never falls back to local.
+Persistent root flags (accepted before or after the subcommand): `--json`, `-S/--server`, `--timeout` (default `10s`). Choose one server with `-S` or `--server`. Without a flag the CLI uses `$ATELIER_SERVER`, then `local`. A blank flag value is an error. A failed connection never falls back to local.
 
 Use `-S local` to override a configured peer. These commands reject any other selection with `bad_request`: `setup`, `server`, `doctor`, `skill`.
 
