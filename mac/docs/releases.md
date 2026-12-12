@@ -30,15 +30,15 @@ brew install --cask jeremytondo/tap/atelier@dev
 
 Installing, upgrading, switching, and uninstalling all leave `~/.config/atelier/` and the window lists alone. `brew uninstall --zap` removes the window lists and the record of the first launch, and never the configuration.
 
-On an upgrade Homebrew quits a running Atelier, which finishes any command in progress first, and opens the new one afterwards; an Atelier that was closed stays closed. Homebrew's quit needs permission to control Atelier, and says so when it lacks it. Without it the old app keeps running beside the new one until it notices the new build, within a minute, and restarts as it by itself once no command and no server op is running; [operations](../../docs/operations.md#on-a-mac-with-atelierapp) has how. `atelier-mac restart` does the same at once, while a command is let finish. The cask cannot do it for you, since Homebrew runs a cask's steps without the network, which counts Atelier's socket.
+On an upgrade Homebrew quits a running Atelier, which finishes any command in progress first, and opens the new one afterwards; an Atelier that was closed stays closed. Homebrew's quit needs permission to control Atelier, and says so when it lacks it. Without it the old app keeps running beside the new one until it notices the new build, within a minute, and restarts as it by itself once no command and no server op is running (see [With mise](#with-mise)). `atelier-mac restart` does the same at once, while a command is let finish. The cask cannot do it for you, since Homebrew runs a cask's steps without the network, which counts Atelier's socket.
 
 ### The server inside the app
 
-The app runs this Mac's Atelier server from inside itself; [operations](../../docs/operations.md#on-a-mac-with-atelierapp) covers how, and how an upgrade replaces it. `atelier-mac restart` returns before the server is back, so wait a few seconds before `atelier-mac doctor`. If an older install left a legacy Tailscale Serve `:8443` mapping, run `atelier server uninstall` before `brew uninstall` while the command is still there.
+The app registers its bundled server as a LaunchAgent when it opens. See [server recovery](../../docs/setup.md#server-unavailable) if an older installation prevents it from loading. `atelier-mac restart` returns before the server is back, so wait a few seconds before `atelier-mac doctor`. If an older install left a legacy Tailscale Serve `:8443` mapping, run `atelier server uninstall` before `brew uninstall` while the command is still there.
 
 ### With mise
 
-mise's `brew-cask:` backend installs the same casks without Homebrew. This is how the owner's desktop Macs get Atelier: the dotfiles' desktop module lists the cask, and `atelier setup` then removes its own bootstrap copy of `atelier`, so only the app's is on `PATH` (see [Setting up a machine](../../docs/operations.md#setting-up-a-machine)):
+mise's `brew-cask:` backend installs the same casks without Homebrew. This is how the owner's desktop Macs get Atelier: the dotfiles' desktop module lists the cask, and `atelier setup` then removes its own bootstrap copy of `atelier`, so only the app's is on `PATH` (see [Mac setup](../../docs/setup.md#on-a-mac-with-atelierapp)):
 
 ```toml
 [bootstrap.packages]

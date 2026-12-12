@@ -139,7 +139,7 @@ func callError(t *testing.T, r *Registry, body string) *Error {
 func TestUnknownFieldsAreBadRequests(t *testing.T) {
 	r, _ := newTestRegistry(t)
 
-	// The wire example from docs/architecture.md, byte for byte.
+	// Check the complete error response, including the hint for the caller.
 	got := call(t, r, `{"jsonrpc": "2.0", "id": 2, "method": "os.update", "params": {"restart": true}}`)
 	want := `{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"unknown field \"restart\"; see ` + "`atelier api describe os.update`" + `","data":{"code":"bad_request","field":"restart"}}}`
 	if got != want {

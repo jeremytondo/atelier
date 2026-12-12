@@ -607,7 +607,7 @@ func TestUncancelable(t *testing.T) {
 }
 
 // TestSudoRules checks the sudoers rules os.* documents allow exactly the
-// commands it runs, and that docs/operations.md lists them.
+// commands it runs, and that docs/setup.md lists them.
 func TestSudoRules(t *testing.T) {
 	type rule struct {
 		path string
@@ -678,11 +678,11 @@ func TestSudoRules(t *testing.T) {
 		}
 	}
 
-	docs, err := os.ReadFile("../../docs/operations.md")
+	docs, err := os.ReadFile("../../docs/setup.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := "NOPASSWD: " + strings.Join(osapi.SudoRules, ", "); !strings.Contains(string(docs), want) {
-		t.Errorf("docs/operations.md doesn't list the sudoers rules:\n%s", want)
+		t.Errorf("docs/setup.md doesn't list the sudoers rules:\n%s", want)
 	}
 }

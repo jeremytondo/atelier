@@ -174,7 +174,7 @@ ditto "$command_built" "$app/Contents/Helpers/atelier-mac"
 ditto "$go_built" "$app/Contents/Helpers/atelier"
 rm -f "$go_built"
 # The server's LaunchAgent, which runs Contents/Helpers/atelier; see "On a Mac
-# with Atelier.app" in docs/operations.md.
+# with Atelier.app" in docs/setup.md.
 agent="$app/Contents/Library/LaunchAgents/dev.atelier.server.plist"
 mkdir -p "$(dirname "$agent")"
 ditto "$root/App/LaunchAgents/dev.atelier.server.plist" "$agent"

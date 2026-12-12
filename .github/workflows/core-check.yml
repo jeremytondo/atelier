@@ -15,7 +15,7 @@ on:
       - mise.toml
       - mac/Sources/AtelierKit/Provider/provider-register.json
       - mac/Tests/Fixtures/**
-      - docs/operations.md
+      - docs/setup.md
       - docs/surface.md
       - .github/workflows/core-check.yml
   push:
@@ -29,7 +29,7 @@ on:
       - mise.toml
       - mac/Sources/AtelierKit/Provider/provider-register.json
       - mac/Tests/Fixtures/**
-      - docs/operations.md
+      - docs/setup.md
       - docs/surface.md
       - .github/workflows/core-check.yml
 

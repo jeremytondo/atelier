@@ -1,9 +1,6 @@
 // Package setup sets up a Linux machine or a Mac for its owner, a Mac as a
-// desktop and a Linux machine as a workstation, and wires the whole stack,
-// so nothing is left to do by hand. It needs a GitHub login from the owner;
-// everything else comes from the owner's dotfiles, a mise setup repository,
-// and from this package. What each side owns, and what each role gets, is
-// in docs/operations.md, under "Setting up a machine".
+// desktop and a Linux machine as a workstation. It adopts the owner's
+// dotfiles and configures services. See docs/setup.md for operator instructions.
 //
 // Each step is skipped when its result is already there, so a run that
 // failed or was interrupted can simply run again, and running it again on a

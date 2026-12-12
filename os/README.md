@@ -22,7 +22,7 @@ On top of `quay.io/fedora/fedora-bootc:44`, which already has openssh-server, po
 - **Updates:** the bootc update timer downloads new versions but never applies them or reboots.
 - **Root filesystem:** XFS, for disk images and `bootc install`. In VMs, it grows to fill the disk at boot.
 
-cloud-init and qemu-guest-agent stay inactive on bare metal. Tailscale runs everywhere, but only bare-metal machines join the tailnet, during first-login setup. VMs stay off it.
+cloud-init and qemu-guest-agent stay inactive on bare metal. Tailscale runs everywhere. First-login setup offers to join the tailnet on bare metal. VMs can join manually.
 
 Check which version a machine runs with `atelier version`, which also shows the Atelier core's version:
 
@@ -94,7 +94,7 @@ Each release includes an installer ISO, `atelier-os-installer-vX.Y.Z.iso`. It's 
 
    Root stays disabled. Choose **Begin Installation**. The installer downloads `:stable`, about 1.3 GB, and installs it.
 4. Choose **Reboot System**, and remove the stick or detach the ISO.
-5. Log in at the console with your password. First-login setup starts. It logs in to GitHub, adds that account's SSH keys so SSH works from then on, joins the machine to the tailnet, and wires its services. Nothing is left to do by hand.
+5. Log in at the console with your password and complete [first-login setup](#setting-up-a-new-machine).
 
 The installed machine tracks `:stable`, like one made from the qcow2.
 
@@ -136,37 +136,15 @@ It needs qemu with KVM, edk2's OVMF firmware, podman or docker, jq and openssl. 
 
 ## Setting up a new machine
 
-A new machine sets itself up the first time its user logs in interactively, over SSH or at the console. Setup needs one thing from the owner, a GitHub login.
+The first interactive login at the console or over SSH starts `atelier-setup`. It installs mise in your home directory, installs gh and the core through mise, then runs `atelier setup`. The core updates independently of the image with `mise upgrade`.
 
-The image's `atelier-setup` is a short bootstrap. It installs what setup needs, then hands off to `atelier setup` from the [Atelier core](../README.md#the-atelier-core), which does the rest:
+Follow [Atelier OS setup](../docs/setup.md#on-atelier-os) for GitHub login, SSH keys and Tailscale enrollment. For an unattended VM, see [sharing a GitHub login](../docs/setup.md#github-scopes). SSH commands, scp, sftp and remote editors skip the login hook.
 
-1. The bootstrap installs mise in the home directory with mise's official installer, so `mise self-update` works.
-2. It installs gh and the Atelier core through mise, without writing mise's global config. The dotfiles' entries for them then use these same installations.
-3. It hands off to `atelier setup`, which sets the machine up as a `workstation`, since Atelier OS is headless: it logs in to GitHub, adds SSH keys, joins the tailnet, adopts the owner's dotfiles and runs the Atelier server and Rex's as services. [Setting up a machine](../docs/operations.md#setting-up-a-machine) has each step, the roles, and what Atelier and the dotfiles each own. Where a starter file differs from the dotfiles', such as Fedora's `~/.zshrc` or gh's `config.yml`, the dotfiles' version replaces it.
-
-The core updates on its own schedule, through `mise upgrade`, rather than with the image.
-
-On bare metal, setup shows a QR code for GitHub's device login, and a one-time code. Scan the QR code with your phone, enter the code and approve. Setup then continues on its own. If the code expires first, setup offers a new one.
-
-Tailscale then shows a QR code of its own. Scan it and approve the machine in Tailscale to add it to the tailnet. Setup tells VMs from bare metal with `systemd-detect-virt`. If no one is at the terminal, as with `--token-stdin`, setup leaves the tailnet for later. Join then with `sudo tailscale up --qr`, and run `atelier-setup` again to wire Tailscale.
-
-A VM can be set up with no prompts by handing it the workstation's gh login:
-
-```sh
-gh auth token | ssh <vm> atelier-setup --token-stdin
-```
-
-`--dotfiles OWNER/REPO` adopts another repository instead, for testing.
-
-The VM's login then has the workstation's scopes, admin ones included: setup limits only its own device login. [GitHub scopes](../docs/operations.md#github-scopes) lists the ones setup asks for, and why it leaves out admin ones.
-
-Setup never accepts a token as an argument or an environment variable, and never prints one. The token is stored only in gh's login file, `~/.config/gh/hosts.yml`.
-
-If setup fails or is interrupted, it names the step that failed and leaves you in a plain shell. It starts again at the next interactive login, and skips the steps that already finished. You can also run `atelier-setup`, or `atelier setup`, by hand at any time: on a machine that's set up, it puts back anything that drifted. SSH commands, scp, sftp and remote editors never start it.
+An interrupted setup leaves you in a plain shell. Run `atelier-setup` to retry or log in interactively again.
 
 ### Revoking GitHub access
 
-Setup uses gh's own login, which covers all repositories and doesn't expire. VMs set up with `--token-stdin` share the workstation's token, so revoking it logs all of them out. A machine can get its own token with `gh auth login`.
+Setup uses gh's login. Revoking a shared token invalidates it on every machine that received a copy through `--token-stdin`. A machine can get its own token with `gh auth login`.
 
 - `gh auth logout` only removes the token from that machine. GitHub still accepts it.
 - To revoke one token, run this on a machine that has it:
@@ -202,7 +180,7 @@ When no update is waiting, it downloads one first. Then it asks before rebooting
 
 To reboot into whatever is staged, without asking, run `atelier os reboot`.
 
-From another machine, `atelier -H <host> os` and its subcommands do the same through that machine's server, which needs the sudoers rule in [OS updates over the API](../docs/operations.md#os-updates-over-the-api). They never ask: a change reboots only with `--reboot`, and prints the change's log as it runs. `atelier -H <host> os reboot` returns once the machine is rebooting, or fails if it can't reboot.
+From another machine, `atelier -H <host> os` and its subcommands do the same through that machine's server, which needs the sudoers rule in [OS updates over the API](../docs/setup.md#os-updates-over-the-api). They never ask: a change reboots only with `--reboot`, and prints the change's log as it runs. `atelier -H <host> os reboot` returns once the machine is rebooting, or fails if it can't reboot.
 
 Updates and rollbacks never touch home directories, mise tools or project files.
 
