@@ -171,10 +171,6 @@ package struct LiveMac: Mac {
     hotKeys.presses()
   }
 
-  package func open(_ file: URL) -> Bool {
-    NSWorkspace.shared.open(file)
-  }
-
   package func listenToKeys(_ decide: @escaping @Sendable (KeyEvent) -> KeyDecision) async
     -> (any KeyListening)?
   {

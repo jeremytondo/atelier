@@ -132,8 +132,11 @@ import Testing
         == Reply(ok: true, output: "Reloaded; nothing had changed."))
     let json = await atelier.reply(to: Request(name: "config.reload", json: true))
     #expect(json.output.contains("\"outcome\" : \"unchanged\""))
-    let open = await atelier.reply(to: Request(name: "config.open"))
-    #expect(open == Reply(ok: false, output: "This Atelier has no configuration file."))
+    let noFile = Reply(ok: false, output: "This Atelier has no configuration file.")
+    #expect(await atelier.reply(to: Request(name: "config.path")) == noFile)
+    #expect(await atelier.reply(to: Request(name: "config.path", json: true)) == noFile)
+    #expect(await atelier.reply(to: Request(name: "config.init")) == noFile)
+    #expect(await atelier.reply(to: Request(name: "config.init", json: true)) == noFile)
   }
 
   @Test func arrangesByName() async {

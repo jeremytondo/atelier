@@ -29,11 +29,16 @@ public struct Config: Sendable {
     return await store.check()
   }
 
-  /// `config open`: opens the file in the app the user has for it, writing a
-  /// commented starting point first when there is none.
-  public func open() async throws(AtelierError) -> Outcome {
+  /// The file Atelier reads, whether or not it is there, as `config path`
+  /// prints it; nil when this Atelier has none. Looking never creates or
+  /// changes anything.
+  public var file: URL? { store.file }
+
+  /// `config init`: writes a commented starting point, and the folders it
+  /// goes in, when there is no file. A file already there is left as it is.
+  public func initialize() async throws(AtelierError) -> Outcome {
     await installation.value
-    return try await store.open()
+    return try await store.initialize()
   }
 
   /// `config reload`: reads the file and puts it into effect, every binding
@@ -76,7 +81,7 @@ public struct ReloadResult: Equatable, Sendable {
 /// registered with macOS are always exactly those of `current`.
 actor ConfigStore {
   let mac: any Mac
-  let file: URL?
+  nonisolated let file: URL?
   private(set) var current: Configuration
   /// Why the file was last refused, until a reload reads it.
   private(set) var rejection: Problem?
@@ -147,18 +152,20 @@ actor ConfigStore {
       outcome: before == (current, rejection) ? .unchanged : .changed, problems: current.problems)
   }
 
-  func open() throws(AtelierError) -> Outcome {
-    guard let file else { throw .unsupported("This Atelier has no configuration file.") }
-    if !FileManager.default.fileExists(atPath: file.path) {
-      do {
-        try FileManager.default.createDirectory(
-          at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Defaults.fileTemplate.write(to: file, atomically: true, encoding: .utf8)
-      } catch {
-        throw .failed("Could not create \(file.path): \(error.localizedDescription)")
-      }
+  static let noFile = AtelierError.unsupported("This Atelier has no configuration file.")
+
+  /// Never writes over a file: one there already, even one that appears
+  /// while this runs, is left as it is.
+  func initialize() throws(AtelierError) -> Outcome {
+    guard let file else { throw Self.noFile }
+    guard !FileManager.default.fileExists(atPath: file.path) else { return .unchanged }
+    do {
+      try FileManager.default.createDirectory(
+        at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data(Defaults.fileTemplate.utf8).write(to: file, options: .withoutOverwriting)
+    } catch {
+      throw .failed("Could not create \(file.path): \(error.localizedDescription)")
     }
-    guard mac.open(file) else { throw .failed("macOS could not open \(file.path).") }
     return .changed
   }
 

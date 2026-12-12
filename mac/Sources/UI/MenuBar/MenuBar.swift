@@ -2,8 +2,8 @@ import AppKit
 import AtelierKit
 
 /// Atelier's menu-bar item and its menu: an update waiting to be finished,
-/// what is wrong, if anything, with the means to put it right, reloading or
-/// opening the configuration, the fleet's peers as the Atelier server follows
+/// what is wrong, if anything, with the means to put it right, reloading the
+/// configuration or copying its path, the fleet's peers as the Atelier server follows
 /// them, the way to the setup window, and the builds of the app and server.
 /// The icon says when there is something to read.
 @MainActor
@@ -105,23 +105,11 @@ public final class MenuBar: NSObject, NSMenuDelegate {
   }
 
   private var configItems: [NSMenuItem] {
-    // Choosing a problem opens the file it is in.
-    let problems = config.problems.map { problem in
-      let row = item(problem.location, .configOpen)
-      row.subtitle = problem.message
-      row.toolTip = problem.text
-      return row
-    }
-    return (problems.isEmpty ? [] : [.sectionHeader(title: "Configuration Problems")] + problems)
-      + [item(.configReload), item(.configOpen)]
+    ConfigItems.items(config.problems, file: atelier.config.file, reload: item(.configReload))
   }
 
   private func item(_ command: Command) -> NSMenuItem {
-    item(command.label, command)
-  }
-
-  private func item(_ title: String, _ command: Command) -> NSMenuItem {
-    let item = NSMenuItem(title: title, action: #selector(run), keyEquivalent: "")
+    let item = NSMenuItem(title: command.label, action: #selector(run), keyEquivalent: "")
     item.target = self
     item.representedObject = command
     return item

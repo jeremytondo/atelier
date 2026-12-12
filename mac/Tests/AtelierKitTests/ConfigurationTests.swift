@@ -108,6 +108,11 @@ import Testing
     #expect(command(spaces, "shift+right") == .spacesMoveBy(1))
     #expect(command(spaces, "2") == .spacesSelect(2))
     #expect(command(spaces, "0") == .spacesSelect(10))
+    // Configuration offers reloading only: Atelier opens no editor.
+    let configurationMenu = submenu(configuration.menu, "c")
+    #expect(configurationMenu?.label == "Configuration")
+    #expect(configurationMenu.map(keys) == ["r"])
+    #expect(command(configurationMenu!, "r") == .configReload)
   }
 
   @Test(arguments: ConfigurationTests.directions.indices)
@@ -263,6 +268,22 @@ import Testing
     #expect(configuration.problems[0].message.contains("is a query"))
     #expect(configuration.global[chord("ctrl+option+l")] == nil)
     #expect(command(configuration.menu, "x") == nil)
+  }
+
+  @Test func configPathIsAQueryAndConfigOpenIsNoCommand() {
+    let configuration = resolve(
+      """
+      [keymap.global]
+      "ctrl+option+p" = "config path"
+      "ctrl+option+o" = "config open"
+      """)
+    let messages = Dictionary(
+      uniqueKeysWithValues: configuration.problems.map { ($0.location, $0.message) })
+    #expect(messages.count == 2)
+    #expect(messages["keymap.global \"ctrl+option+p\""]?.contains("is a query") == true)
+    #expect(messages["keymap.global \"ctrl+option+o\""]?.contains("is not a command") == true)
+    #expect(configuration.global[chord("ctrl+option+p")] == nil)
+    #expect(configuration.global[chord("ctrl+option+o")] == nil)
   }
 
   @Test func twoUserEntriesForOneKeyAreDiagnosed() {

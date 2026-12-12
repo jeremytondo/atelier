@@ -74,11 +74,7 @@ enum FleetItems {
     let menu = NSMenu(title: peer.host)
     for detail in details(peer) { menu.addItem(detail) }
     menu.addItem(.separator())
-    let copy = NSMenuItem(
-      title: "Copy Host Name", action: #selector(Actions.copyHostName), keyEquivalent: "")
-    copy.target = Actions.shared
-    copy.representedObject = peer.host
-    menu.addItem(copy)
+    menu.addItem(Clipboard.item("Copy Host Name", copying: peer.host))
     row.submenu = menu
     return row
   }
@@ -205,16 +201,5 @@ enum FleetItems {
       }
     }
     while menu.numberOfItems > items.count { menu.removeItem(at: items.count) }
-  }
-
-  /// The target of the peers' Copy Host Name, for as long as the app runs.
-  @MainActor final class Actions: NSObject {
-    static let shared = Actions()
-
-    @objc func copyHostName(_ sender: NSMenuItem) {
-      guard let host = sender.representedObject as? String else { return }
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(host, forType: .string)
-    }
   }
 }

@@ -75,7 +75,6 @@ enum Defaults {
       ("w a q", .command("windows arrange quarters")),
       ("a", .menu("Quick Apps")),
       ("c", .menu("Configuration")),
-      ("c o", .command("config open")),
       ("c r", .command("config reload")),
     ]
     + (1...10).map { number in ("s \(number % 10)", .command("spaces select \(number)")) }
@@ -93,7 +92,7 @@ enum Defaults {
       }
   }
 
-  /// The file `config open` writes when there is none.
+  /// The file `config init` writes when there is none.
   static let fileTemplate = """
     # Atelier configuration. Atelier runs with built-in defaults; this file
     # overrides them. `atelier-mac config show` prints what is in effect, and

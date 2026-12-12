@@ -1,3 +1,4 @@
+import Client
 import Foundation
 import MacOS
 import Testing
@@ -190,18 +191,73 @@ import Testing
     #expect(await eventually { mac.requests == ["switch to 2"] })
   }
 
-  @Test func openWritesAStartingPointOnceAndOpensTheFile() async throws {
-    let mac = FakeMac()
-    let atelier = await start(mac)
-    #expect(try await atelier.config.open() == .changed)
+  @Test func initWritesAStartingPointOnceAndNeverOverwrites() async throws {
+    // In a folder not made yet, so init makes it.
+    let file = folder.appending(path: "nested/config.toml")
+    let atelier = Atelier(mac: FakeMac(), configFile: file, patience: .short)
+    await atelier.config.ready()
+    #expect(try await atelier.config.initialize() == .changed)
     #expect(try String(contentsOf: file, encoding: .utf8) == Defaults.fileTemplate)
-    #expect(mac.state.withLock(\.openedFiles) == [file])
     // The template is all comments, so it changes nothing.
     #expect(try await atelier.config.reload().outcome == .unchanged)
-    try write("# mine\n")
-    #expect(try await atelier.config.open() == .changed)
+    try "# mine\n".write(to: file, atomically: true, encoding: .utf8)
+    #expect(try await atelier.config.initialize() == .unchanged)
     #expect(try String(contentsOf: file, encoding: .utf8) == "# mine\n")
-    #expect(mac.state.withLock(\.openedFiles).count == 2)
+  }
+
+  @Test func thePathIsTheFileWhetherOrNotItIsThereAndAskingMakesNothing() async throws {
+    let atelier = await start()
+    #expect(atelier.config.file == file)
+    #expect(!FileManager.default.fileExists(atPath: folder.path))
+  }
+
+  @Test func pathAndInitAreAnsweredInWordsAndJSON() async throws {
+    let atelier = await start()
+    #expect(
+      await atelier.reply(to: Request(name: "config.path")) == Reply(ok: true, output: file.path))
+    let json = await atelier.reply(to: Request(name: "config.path", json: true))
+    #expect(json.ok)
+    #expect(
+      try JSONDecoder().decode([String: String].self, from: Data(json.output.utf8))
+        == ["path": file.path])
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+    let created = await atelier.reply(to: Request(name: "config.init", json: true))
+    #expect(created.ok)
+    #expect(
+      try JSONDecoder().decode([String: String].self, from: Data(created.output.utf8))
+        == ["outcome": "changed", "path": file.path])
+    try FileManager.default.removeItem(at: file)
+    #expect(
+      await atelier.reply(to: Request(name: "config.init"))
+        == Reply(ok: true, output: "Wrote a starter configuration to \(file.path)."))
+    #expect(
+      await atelier.reply(to: Request(name: "config.init"))
+        == Reply(ok: true, output: "\(file.path) already exists; it was left unchanged."))
+    let again = await atelier.reply(to: Request(name: "config.init", json: true))
+    #expect(
+      try JSONDecoder().decode([String: String].self, from: Data(again.output.utf8))
+        == ["outcome": "unchanged", "path": file.path])
+    #expect(try String(contentsOf: file, encoding: .utf8) == Defaults.fileTemplate)
+    // Open is gone: Atelier opens no editor.
+    #expect(await atelier.reply(to: Request(name: "config.open")).ok == false)
+  }
+
+  @Test func atelierConfigNamesAnotherFile() {
+    let home = URL(filePath: "/Users/someone")
+    #expect(
+      Atelier.configFile(environment: [:], home: home).path
+        == "/Users/someone/.config/atelier/config-next.toml")
+    #expect(
+      Atelier.configFile(environment: ["ATELIER_CONFIG": "/tmp/try.toml"], home: home).path
+        == "/tmp/try.toml")
+    // Empty is no setting, not the folder Atelier happens to run in.
+    #expect(
+      Atelier.configFile(environment: ["ATELIER_CONFIG": ""], home: home).path
+        == "/Users/someone/.config/atelier/config-next.toml")
+    // launchd does not expand `~`, so Atelier does.
+    #expect(
+      Atelier.configFile(environment: ["ATELIER_CONFIG": "~/x.toml"], home: home).path
+        == "/Users/someone/x.toml")
   }
 
   @Test func checkReadsTheFileWithoutApplyingIt() async throws {
@@ -236,11 +292,12 @@ import Testing
     #expect(reloaded.text.contains("    ↓       windows arrange bottom\n"))
   }
 
-  @Test func withoutAFileNothingCanBeOpened() async {
+  @Test func withoutAFileThereIsNoneAndNothingToInit() async {
     let atelier = Atelier(FakeMac())
     await atelier.config.ready()
+    #expect(atelier.config.file == nil)
     await #expect(throws: AtelierError.unsupported("This Atelier has no configuration file.")) {
-      try await atelier.config.open()
+      try await atelier.config.initialize()
     }
   }
 }

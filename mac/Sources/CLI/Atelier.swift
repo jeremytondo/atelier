@@ -270,7 +270,7 @@ struct QuickApps: ParsableCommand {
 struct Config: ParsableCommand {
   static let configuration = CommandConfiguration(
     abstract: "The configuration file, ~/.config/atelier/config-next.toml, and what is in effect.",
-    subcommands: [Show.self, Check.self, Open.self, Reload.self])
+    subcommands: [Show.self, Check.self, Path.self, Init.self, Reload.self])
 
   struct Show: Asking {
     static let configuration = CommandConfiguration(
@@ -290,13 +290,26 @@ struct Config: ParsableCommand {
     var request: Request { Request(name: "config.check", json: json) }
   }
 
-  struct Open: Asking {
+  struct Path: Asking {
     static let configuration = CommandConfiguration(
-      abstract: "Open the file in its app, writing a commented starting point if there is none.")
+      abstract: "Print the full path of the file Atelier reads, whether or not it is there.",
+      discussion: """
+        The path is ATELIER_CONFIG as the running app has it, or \
+        ~/.config/atelier/config-next.toml. To edit the file: $EDITOR "$(atelier-mac config path)".
+        """)
 
     @Flag(help: "Print JSON.") var json = false
 
-    var request: Request { Request(name: "config.open", json: json) }
+    var request: Request { Request(name: "config.path", json: json) }
+  }
+
+  struct Init: Asking {
+    static let configuration = CommandConfiguration(
+      abstract: "Write a commented starting point when there is no file. Never overwrites one.")
+
+    @Flag(help: "Print JSON.") var json = false
+
+    var request: Request { Request(name: "config.init", json: json) }
   }
 
   struct Reload: Asking {

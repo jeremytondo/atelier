@@ -62,6 +62,10 @@ import Testing
   @Test func doctorIsAQueryAndQuitStandsAlone() {
     #expect(Command(words: "doctor") == .doctor)
     #expect(Command.doctor.isQuery)
+    #expect(Command(words: "config path") == .configPath)
+    #expect(Command.configPath.isQuery)
+    #expect(Command(words: "config init") == .configInit)
+    #expect(Command(words: "config open") == nil)
     #expect(Command(words: "quit") == .quit)
     #expect(Command.quit.words == "quit")
     #expect(Command(words: "quit now") == nil)

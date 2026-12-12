@@ -89,7 +89,6 @@ final class FakeMac: Mac, Sendable {
     var refusedHotKeys: [Chord: String] = [:]
     /// Each app's Window menu; an app not listed has no menu bar.
     var windowMenus: [Int32: [Arrangement: ArrangementItem]] = [:]
-    var openedFiles: [URL] = []
     /// The key listener now, if one is on.
     var listener: FakeListener?
     var refusesListening = false
@@ -521,11 +520,6 @@ extension FakeMac {
   }
 
   func hotKeyPresses() -> AsyncStream<Chord> { hotKeyPressed.stream }
-
-  func open(_ file: URL) -> Bool {
-    state.withLock { $0.openedFiles.append(file) }
-    return true
-  }
 
   func findApp(_ reference: String) -> AppReference? {
     state.withLock { state in

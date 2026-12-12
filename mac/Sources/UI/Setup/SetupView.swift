@@ -8,7 +8,7 @@ import SwiftUI
 struct SetupView: View {
   enum Action {
     case openAccessibilitySettings, openLoginSettings, addLoginItem
-    case openConfiguration, reloadConfiguration
+    case copyConfigurationPath, reloadConfiguration
   }
 
   let model: SetupModel
@@ -57,7 +57,9 @@ struct SetupView: View {
       ) {
         Text(configuration)
       } actions: {
-        Button("Open Configuration") { act(.openConfiguration) }
+        if model.configurationFile != nil {
+          Button("Copy Configuration Path") { act(.copyConfigurationPath) }
+        }
         Button("Reload") { act(.reloadConfiguration) }
       }
     }

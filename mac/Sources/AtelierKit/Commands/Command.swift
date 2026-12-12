@@ -25,7 +25,8 @@ package enum Command: Hashable, Sendable {
   case quickAppsToggle(String)
   case configShow
   case configCheck
-  case configOpen
+  case configPath
+  case configInit
   case configReload
   case doctor
   case quit
@@ -74,7 +75,8 @@ package enum Command: Hashable, Sendable {
     case ("quick-apps.toggle", .some, _): self = .quickAppsToggle(arguments.joined(separator: " "))
     case ("config.show", nil, _): self = .configShow
     case ("config.check", nil, _): self = .configCheck
-    case ("config.open", nil, _): self = .configOpen
+    case ("config.path", nil, _): self = .configPath
+    case ("config.init", nil, _): self = .configInit
     case ("config.reload", nil, _): self = .configReload
     case ("doctor", nil, _): self = .doctor
     case ("quit", nil, _): self = .quit
@@ -113,7 +115,8 @@ package enum Command: Hashable, Sendable {
     case .quickAppsToggle: "quick-apps.toggle"
     case .configShow: "config.show"
     case .configCheck: "config.check"
-    case .configOpen: "config.open"
+    case .configPath: "config.path"
+    case .configInit: "config.init"
     case .configReload: "config.reload"
     case .doctor: "doctor"
     case .quit: "quit"
@@ -123,7 +126,8 @@ package enum Command: Hashable, Sendable {
   package var arguments: [String] {
     switch self {
     case .windowsList, .spacesList, .spacesNext, .spacesPrevious, .desktopsNew, .desktopsDelete,
-      .quickAppsList, .configShow, .configCheck, .configOpen, .configReload, .doctor, .quit:
+      .quickAppsList, .configShow, .configCheck, .configPath, .configInit, .configReload, .doctor,
+      .quit:
       []
     case .windowsSelect(let slot): ["\(slot)"]
     case .windowsCycle(.next): ["next"]
@@ -148,7 +152,8 @@ package enum Command: Hashable, Sendable {
   /// A query answers; it has nothing to do for a key.
   package var isQuery: Bool {
     switch self {
-    case .windowsList, .spacesList, .quickAppsList, .configShow, .configCheck, .doctor: true
+    case .windowsList, .spacesList, .quickAppsList, .configShow, .configCheck, .configPath, .doctor:
+      true
     default: false
     }
   }
@@ -183,7 +188,8 @@ package enum Command: Hashable, Sendable {
     case .quickAppsToggle(let app): app
     case .configShow: "Show Configuration"
     case .configCheck: "Check Configuration"
-    case .configOpen: "Open Configuration"
+    case .configPath: "Configuration Path"
+    case .configInit: "Create Configuration"
     case .configReload: "Reload Configuration"
     case .doctor: "Doctor"
     case .quit: "Quit Atelier"
