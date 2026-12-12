@@ -42,12 +42,12 @@ Setup ignores GitHub token environment variables. Passing a token on standard in
 
 ## Verify the installation
 
-Run these checks on each machine. Use `-H local` if `ATELIER_HOST` points elsewhere.
+Run these checks on each machine. The `-H local` flag overrides `ATELIER_HOST` even if it points to a peer.
 
 ```sh
-atelier doctor
-atelier server status --json
-atelier whoami --json
+atelier -H local doctor
+atelier -H local server status --json
+atelier -H local whoami --json
 ```
 
 `atelier doctor` exits 1 when it finds a problem. Check that the service is running, `server.sock` answers and local admission is `peer_credentials`. On Mac, run `atelier-mac doctor` too. On the tailnet, expect the machine's Tailscale addresses on TCP `8443` and no mapping for that port in `tailscale serve status`.
@@ -56,7 +56,7 @@ From a **different machine**, replace `ws1` with the peer's MagicDNS name or Tai
 
 ```sh
 atelier -H ws1 whoami --json
-atelier fleet status
+atelier -H local fleet status
 ```
 
 Check the peer's `host` and `host_id`. Expect `you.transport` to be `tailnet`, `you.admission` to be `tailscale_owner` and `you.node` to identify the calling machine. Fleet status is cached. A successful direct call confirms reachability now.
@@ -67,7 +67,7 @@ To verify the Mac provider, keep Atelier open and run `atelier -H mac api call m
 
 ### OS updates over the API
 
-Local `atelier os` can prompt for sudo. The Atelier OS server uses `sudo -n` for `os.*`, including status, and returns `refused` if a password is required. **This grant lets every admitted caller change the OS and reboot this machine**, including callers on your other machines.
+`atelier -H local os` can prompt for sudo. The Atelier OS server uses `sudo -n` for `os.*`, including status, and returns `refused` if a password is required. **This grant lets every admitted caller change the OS and reboot this machine**, including callers on your other machines.
 
 With sudo 1.9.10 or later (needed for the channel regular expression), run `sudo visudo -f /etc/sudoers.d/atelier-os`. Replace `<user>` with the server's user and keep the rule on one line.
 
@@ -79,7 +79,7 @@ Verify without changing the OS with `atelier -H local api call os.status`. Once 
 
 ### T3 Code projects and threads
 
-`atelier api call t3.status` works without a token. To list projects and threads, issue a token on each machine running T3. Keep `--scope orchestration:read` because T3's defaults include write and operate access. Even this read scope permits reading full transcripts. Treat the token like a password.
+`atelier -H local api call t3.status` works without a token. To list projects and threads, issue a token on each machine running T3. Keep `--scope orchestration:read` because T3's defaults include write and operate access. Even this read scope permits reading full transcripts. Treat the token like a password.
 
 Run the following as the server user. It writes a private regular file beside `host_id` and replaces the previous token only after a successful issue. On Linux, use the same absolute `XDG_STATE_HOME` as the server or leave it unset for the default.
 
@@ -101,7 +101,9 @@ mv "$tmp" "$dir/t3-token"
 SH
 ```
 
-Check `listing` in `atelier api call t3.status`. Reissue before expiry and use `t3 auth session list` and `t3 auth session revoke` to revoke old sessions. Atelier rereads the file for each call and rejects symlinks or files readable by others.
+Run `atelier -H local api call t3.status` and confirm that `listing` is `ok`. Atelier rereads the file for each call and rejects symlinks or files readable by others.
+
+Before expiry, run `t3 auth session list` and note the current Atelier session's ID. Issue a replacement using the same steps above. Once the new token passes the local check, run `t3 auth session revoke <session-id>` with the **old** session's ID.
 
 Atelier sends the token only to a literal loopback address after checking T3's environment and process owner. It bypasses proxies and refuses redirects. Linux also checks the listening socket's owner. On macOS another local user could capture the token by listening on a stale runtime port while the recorded PID belongs to you.
 
@@ -109,25 +111,25 @@ Atelier sends the token only to a literal loopback address after checking T3's e
 
 ### Interrupted setup or missing tools
 
-Repeat the Mac installer or run `atelier-setup` on Linux. On Atelier OS the next interactive login also retries an incomplete first run. Once the core is available, `atelier setup` reapplies the adopted dotfiles and repairs services, restarting them only if their definitions changed.
+Repeat the Mac installer or run `atelier-setup` on Linux. On Atelier OS the next interactive login also retries an incomplete first run. Once the core is available, `atelier -H local setup` reapplies the adopted dotfiles and repairs services, restarting them only if their definitions changed.
 
 If mise can't update itself, run `mise self-update` and retry. Setup needs at least 2026.12.4 on Mac or 2026.10.21 on Linux. If the Mac has two copies of `atelier`, check `mise bootstrap packages status` and the app's link in `/opt/homebrew/bin` before rerunning setup.
 
 ### Server unavailable
 
-Check `atelier server logs -n 50` and try `atelier server start` if stopped. Linux uses the user journal for `atelier.service`. macOS writes `~/Library/Logs/Atelier/server.log`.
+Check `atelier -H local server logs -n 50` and try `atelier -H local server start` if stopped. Linux uses the user journal for `atelier.service`. macOS writes `~/Library/Logs/Atelier/server.log`.
 
-- **Mac with the app.** If an older LaunchAgent holds the label `dev.atelier.server`, run `atelier server install` to remove Atelier's old plist, then `atelier-mac restart`. Wait a few seconds and run `atelier-mac doctor`. For a pending upgrade, check **Update Installed** for work delaying the restart. Let it finish. See [Mac upgrades](../mac/docs/releases.md#with-mise).
-- **Standalone server.** Without the app or full setup, run `atelier server install` as your user. It writes a systemd user unit or launchd agent and restarts the server. Repeat after moving the binary or changing `ATELIER_SOCKET`. On headless Linux, run `sudo loginctl enable-linger "$USER"` once. `atelier server uninstall` removes the standalone service and keeps its logs. It leaves the app's agent alone.
+- **Mac with the app.** If an older LaunchAgent holds the label `dev.atelier.server`, run `atelier -H local server install` to remove Atelier's old plist, then `atelier-mac restart`. Wait a few seconds and run `atelier-mac doctor`. For a pending upgrade, check **Update Installed** for work delaying the restart. Let it finish. See [Mac upgrades](../mac/docs/releases.md#with-mise).
+- **Standalone server.** Without the app or full setup, run `atelier -H local server install` as your user. It writes a systemd user unit or launchd agent and restarts the server. Repeat after moving the binary or changing `ATELIER_SOCKET`. On headless Linux, run `sudo loginctl enable-linger "$USER"` once. `atelier -H local server uninstall` removes the standalone service and keeps its logs. It leaves the app's agent alone.
 
 ### Peer unreachable
 
 - **Refused (5).** Use `-H local` on the same machine. For a peer, check both machines' owners, tags and sharing against the [admission rules](architecture.md#transport--trust).
-- **Timeout (6) or unavailable (7).** Check that the peer is awake. Run `tailscale status` on both machines and inspect `tailnet` in the peer's `atelier server status --json` for binding or identity problems. Try the tailnet IP if MagicDNS fails. Allow TCP `8443` on `tailscale0` through the host firewall. Atelier OS already allows it.
-- **Serve conflict.** A Serve mapping on `8443` intercepts Atelier traffic. Setup and `atelier server install` remove only the legacy HTTPS mapping with just `/` pointing to `serve.sock`. If Linux needs root to remove that specific mapping, rerun setup or run `sudo tailscale serve --https=8443 off` after confirming the target. For an unrelated mapping, free the port separately. The `--no-serve` flag on install or uninstall skips cleanup and leaves any conflict in place. Leave T3's `443` and Rex's Linux `7297` alone.
+- **Timeout (6) or unavailable (7).** Check that the peer is awake. Run `tailscale status` on both machines and inspect `tailnet` in the output of `atelier -H local server status --json` on the peer for binding or identity problems. Try the tailnet IP if MagicDNS fails. Allow TCP `8443` on `tailscale0` through the host firewall. Atelier OS already allows it.
+- **Serve conflict.** A Serve mapping on `8443` intercepts Atelier traffic. Setup and `atelier -H local server install` remove only the legacy HTTPS mapping with just `/` pointing to `serve.sock`. If Linux needs root to remove that specific mapping, rerun setup or run `sudo tailscale serve --https=8443 off` after confirming the target. For an unrelated mapping, free the port separately. The `--no-serve` flag on install or uninstall skips cleanup and leaves any conflict in place. Leave T3's `443` and Rex's Linux `7297` alone.
 
 ### Stale or missing services
 
-Check `atelier service list` and `atelier service logs NAME -n 50`. After `mise upgrade` on Linux, use `atelier service restart atelier` or `atelier service restart rex` if the running version is stale. Wait for active work first. On Mac, open Rex.app to run Rex. On Linux, rerun setup after joining the tailnet to configure Rex's Serve mapping on `7297`.
+Check `atelier -H local service list` and `atelier -H local service logs NAME -n 50`. After `mise upgrade` on Linux, use `atelier -H local service restart atelier` or `atelier -H local service restart rex` if the running version is stale. Wait for active work first. On Mac, open Rex.app to run Rex. On Linux, rerun setup after joining the tailnet to configure Rex's Serve mapping on `7297`.
 
-If T3 reports `needs_repair`, wait until its threads are idle. **`atelier service repair t3` restarts T3 and interrupts running threads.** If repair was interrupted, repeat it. For a missing installation, restore T3 first.
+If T3 reports `needs_repair`, wait until its threads are idle. **`atelier -H local service repair t3` restarts T3 and interrupts running threads.** If repair was interrupted, repeat it. For a missing installation, restore T3 first.
