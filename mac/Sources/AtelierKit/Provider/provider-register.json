@@ -38,7 +38,8 @@
         },
         "required": [
           "delivered"
-        ]
+        ],
+        "additionalProperties": false
       },
       "examples": [
         {
@@ -93,7 +94,8 @@
         "required": [
           "opened",
           "name"
-        ]
+        ],
+        "additionalProperties": false
       },
       "examples": [
         {
@@ -146,14 +148,16 @@
                 "id",
                 "name",
                 "current"
-              ]
+              ],
+              "additionalProperties": false
             }
           }
         },
         "required": [
           "display",
           "spaces"
-        ]
+        ],
+        "additionalProperties": false
       },
       "examples": [
         {
@@ -212,7 +216,8 @@
         },
         "required": [
           "changed"
-        ]
+        ],
+        "additionalProperties": false
       },
       "examples": [
         {
@@ -269,14 +274,16 @@
                 "title",
                 "focused",
                 "visible"
-              ]
+              ],
+              "additionalProperties": false
             }
           }
         },
         "required": [
           "on_desktop",
           "windows"
-        ]
+        ],
+        "additionalProperties": false
       },
       "examples": [
         {
@@ -337,7 +344,8 @@
         },
         "required": [
           "focused"
-        ]
+        ],
+        "additionalProperties": false
       },
       "examples": [
         {

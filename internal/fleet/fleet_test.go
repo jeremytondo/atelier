@@ -872,7 +872,7 @@ func TestCallReachesProvider(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(`{"jsonrpc":"2.0","id":1,"method":"provider.register","params":{"namespace":"mac","methods":[{"name":"mac.notify","safety":"mutating","params_schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}}]}}`)
+	write(`{"jsonrpc":"2.0","id":1,"method":"provider.register","params":{"namespace":"mac","methods":[{"name":"mac.notify","safety":"mutating","result_schema":{"type":"object"},"params_schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}}]}}`)
 	if m := read(); m["error"] != nil {
 		t.Fatalf("provider.register = %s", m["error"])
 	}
@@ -1311,7 +1311,7 @@ func TestCallSelfOverWS(t *testing.T) {
 	}
 	for i, m := range []fleet.CallParams{
 		{Host: "mac", Method: "events.subscribe", Params: json.RawMessage(`{"topics":["*"]}`)},
-		{Host: "mac", Method: "provider.register", Params: json.RawMessage(`{"namespace":"mac","methods":[{"name":"mac.notify","safety":"mutating"}]}`)},
+		{Host: "mac", Method: "provider.register", Params: json.RawMessage(`{"namespace":"mac","methods":[{"name":"mac.notify","safety":"mutating","result_schema":{"type":"object"}}]}`)},
 	} {
 		if r := call(i+1, "fleet.call", m); !bytes.Contains(r["error"], []byte(`"code":"not_supported"`)) {
 			t.Errorf("fleet.call %s over /ws = %s %s, want not_supported", m.Method, r["result"], r["error"])

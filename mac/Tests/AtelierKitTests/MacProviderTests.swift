@@ -21,7 +21,49 @@ import Testing
   private func call(_ method: String, _ params: JSONValue? = nil) async
     -> Result<JSONValue, RPCError>
   {
-    await provider.answer(method, params)
+    let answer = await provider.answer(method, params)
+    if case .success(let result) = answer {
+      checkResult(result, for: method)
+    }
+    return answer
+  }
+
+  /// Check actual answers, including optional fields absent from the examples.
+  /// The Mac manifest uses closed objects, arrays and three scalar types.
+  private func checkResult(_ result: JSONValue, for method: String) {
+    guard case .array(let methods)? = MacProvider.registration["methods"],
+      let schema = methods.first(where: { $0["name"] == .string(method) })?["result_schema"]
+    else {
+      Issue.record("Missing result_schema for \(method)")
+      return
+    }
+
+    func check(_ value: JSONValue, _ schema: JSONValue?, _ path: String) {
+      switch (value, schema?["type"]) {
+      case (.object(let fields), .string("object")?):
+        #expect(schema?["additionalProperties"] == false, "\(path)")
+        guard case .array(let required)? = schema?["required"] else {
+          Issue.record("Missing required list for \(path)")
+          return
+        }
+        for case .string(let key) in required {
+          #expect(fields[key] != nil, "\(path).\(key)")
+        }
+        for (key, field) in fields {
+          check(field, schema?["properties"]?[key], "\(path).\(key)")
+        }
+      case (.array(let items), .string("array")?):
+        for (i, item) in items.enumerated() {
+          check(item, schema?["items"], "\(path)[\(i)]")
+        }
+      case (.bool, .string("boolean")?), (.int, .string("integer")?), (.string, .string("string")?):
+        break
+      default:
+        Issue.record("Unexpected result field or type at \(path)")
+      }
+    }
+
+    check(result, schema, method)
   }
 
   private func code(_ outcome: Result<JSONValue, RPCError>) -> RPCError.Code? {
@@ -66,6 +108,7 @@ import Testing
         mac.change { $0.installed = [safari] }
         let provider = MacProvider(atelier: Atelier(mac), notifier: FakeNotifier())
         let answer = try await provider.answer(name, example["params"]).get()
+        checkResult(answer, for: name)
         #expect(answer == example["result"], "\(name)")
       }
     }
@@ -181,7 +224,11 @@ import Testing
       activeSpace: 4, shownOnSecondDisplay: 4, focusedWindow: 1, windows: [window(1, on: [4])])
     let provider = MacProvider(atelier: Atelier(mac), notifier: notifier)
     let empty: JSONValue = ["on_desktop": false, "windows": []]
-    #expect(try await provider.answer("mac.window.list", nil).get() == empty)
+    let windows = try await provider.answer("mac.window.list", nil).get()
+    #expect(windows == empty)
+    checkResult(windows, for: "mac.window.list")
+    // Full-screen and Split View Spaces omit desktop_number.
+    checkResult(try await provider.answer("mac.space.list", nil).get(), for: "mac.space.list")
     #expect(code(await provider.answer("mac.window.focus", ["slot": 1])) == .notFound)
   }
 

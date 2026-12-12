@@ -137,7 +137,7 @@ const macParams = `{"namespace":"mac","methods":[{
 	"params_schema":{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"opts":{"type":"object","properties":{"sound":{"type":"boolean"}}}},"required":["title"]},
 	"result_schema":{"type":"object","properties":{"delivered":{"type":"boolean"}},"required":["delivered"]},
 	"examples":[{"title":"Notify","params":{"title":"hi"},"result":{"delivered":true}}]
-},{"name":"mac.space.focus","safety":"read_only"}]}`
+},{"name":"mac.space.focus","safety":"read_only","result_schema":{"type":"object"}}]}`
 
 func registerMac(t *testing.T, ts *testServer) *fakeProvider {
 	t.Helper()
@@ -232,7 +232,7 @@ func TestProviderParams(t *testing.T) {
 	ts := newTestServer(t, nil)
 	p := dialProvider(t, ts.socket, nil)
 	if r := p.register(`{"namespace":"pad","methods":[{
-		"name":"pad.save","safety":"mutating","params_schema":{
+		"name":"pad.save","safety":"mutating","result_schema":{"type":"boolean"},"params_schema":{
 			"type":"object","properties":{"name":{"type":"string","nullable":true},"count":{"type":"integer"}},
 			"required":["name"]
 		},
@@ -405,12 +405,9 @@ func TestProviderTimeout(t *testing.T) {
 	}
 
 	// A caller's earlier deadline isn't reported as the server's bound.
-	ts.provMu.Lock()
-	prov := ts.providers["mac"]
-	ts.provMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	_, err := ts.forward(ctx, prov, "mac.space.focus", json.RawMessage(`{}`))
+	_, err := ts.reg.Call(ctx, "mac.space.focus", json.RawMessage(`{}`))
 	p.next()
 	if e := rpc.AsError(err); e.Data.Code != rpc.CodeTimeout || strings.Contains(e.Message, "at most") {
 		t.Errorf("forward past the caller's deadline = %+v", e)
@@ -535,35 +532,37 @@ func TestProviderRegisterValidation(t *testing.T) {
 	registerMac(t, ts)
 	p := dialProvider(t, ts.socket, nil)
 
+	offer := func(ns, name string) string {
+		return fmt.Sprintf(`{"namespace":%q,"methods":[{"name":%q,"safety":"read_only","result_schema":{"type":"object"}}]}`, ns, name)
+	}
 	method := func(fields string) string {
-		return `{"namespace":"pad","methods":[{"name":"pad.do","safety":"read_only"` + fields + `}]}`
+		return `{"namespace":"pad","methods":[{"name":"pad.do","safety":"read_only","result_schema":{"type":"object"}` + fields + `}]}`
 	}
 	for name, tt := range map[string]struct {
 		params string
 		code   rpc.ErrorCode
 		field  string
 	}{
-		"bad namespace":             {`{"namespace":"Pad","methods":[{"name":"Pad.do","safety":"read_only"}]}`, rpc.CodeBadRequest, "namespace"},
-		"dotted namespace":          {`{"namespace":"pad.x","methods":[{"name":"pad.x.do","safety":"read_only"}]}`, rpc.CodeBadRequest, "namespace"},
+		"bad namespace":             {offer("Pad", "Pad.do"), rpc.CodeBadRequest, "namespace"},
+		"dotted namespace":          {offer("pad.x", "pad.x.do"), rpc.CodeBadRequest, "namespace"},
 		"no methods":                {`{"namespace":"pad","methods":[]}`, rpc.CodeBadRequest, "methods"},
 		"unknown field":             {`{"namespace":"pad","methods":[],"x":1}`, rpc.CodeBadRequest, "x"},
 		"short form":                {`{"namespace":"pad","methods":["pad.do"]}`, rpc.CodeBadRequest, "methods[0]"},
-		"built in":                  {`{"namespace":"fleet","methods":[{"name":"fleet.do","safety":"read_only"}]}`, rpc.CodeRefused, "namespace"},
-		"provider":                  {`{"namespace":"provider","methods":[{"name":"provider.register2","safety":"read_only"}]}`, rpc.CodeRefused, "namespace"},
-		"capability":                {`{"namespace":"gpu","methods":[{"name":"gpu.do","safety":"read_only"}]}`, rpc.CodeRefused, "namespace"},
-		"another provider's":        {`{"namespace":"mac","methods":[{"name":"mac.beep","safety":"read_only"}]}`, rpc.CodeRefused, "namespace"},
-		"outside the namespace":     {`{"namespace":"pad","methods":[{"name":"server.stop","safety":"read_only"}]}`, rpc.CodeBadRequest, "methods[0].name"},
-		"bad method name":           {`{"namespace":"pad","methods":[{"name":"pad.Do","safety":"read_only"}]}`, rpc.CodeBadRequest, "methods[0]"},
-		"listed twice":              {`{"namespace":"pad","methods":[{"name":"pad.do","safety":"read_only"},{"name":"pad.do","safety":"read_only"}]}`, rpc.CodeBadRequest, "methods[1].name"},
-		"no safety":                 {`{"namespace":"pad","methods":[{"name":"pad.do"}]}`, rpc.CodeBadRequest, "methods[0].safety"},
-		"bad safety":                {`{"namespace":"pad","methods":[{"name":"pad.do","safety":"maybe"}]}`, rpc.CodeBadRequest, "methods[0].safety"},
+		"built in":                  {offer("fleet", "fleet.do"), rpc.CodeRefused, "namespace"},
+		"provider":                  {offer("provider", "provider.register2"), rpc.CodeRefused, "namespace"},
+		"capability":                {offer("gpu", "gpu.do"), rpc.CodeRefused, "namespace"},
+		"another provider's":        {offer("mac", "mac.beep"), rpc.CodeRefused, "namespace"},
+		"outside the namespace":     {offer("pad", "server.stop"), rpc.CodeBadRequest, "methods[0].name"},
+		"bad method name":           {offer("pad", "pad.Do"), rpc.CodeBadRequest, "methods[0]"},
+		"listed twice":              {`{"namespace":"pad","methods":[{"name":"pad.do","safety":"read_only","result_schema":{"type":"object"}},{"name":"pad.do","safety":"read_only","result_schema":{"type":"object"}}]}`, rpc.CodeBadRequest, "methods[1].name"},
+		"no safety":                 {`{"namespace":"pad","methods":[{"name":"pad.do","result_schema":{"type":"object"}}]}`, rpc.CodeBadRequest, "methods[0].safety"},
+		"bad safety":                {`{"namespace":"pad","methods":[{"name":"pad.do","safety":"maybe","result_schema":{"type":"object"}}]}`, rpc.CodeBadRequest, "methods[0].safety"},
 		"params not an object":      {method(`,"params_schema":{"type":"string"}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"open params":               {method(`,"params_schema":{"type":"object","additionalProperties":{"type":"string"}}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"additionalProperties true": {method(`,"params_schema":{"type":"object","additionalProperties":true}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"unsupported keyword":       {method(`,"params_schema":{"type":"object","properties":{"n":{"type":"integer","minimum":1}}}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"camelCase property":        {method(`,"params_schema":{"type":"object","properties":{"fooBar":{"type":"string"}}}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"required not a property":   {method(`,"params_schema":{"type":"object","required":["x"]}`), rpc.CodeBadRequest, "methods[0].params_schema"},
-		"bad result schema":         {method(`,"result_schema":{"type":"thing"}`), rpc.CodeBadRequest, "methods[0].result_schema"},
 		"example with typed null":   {method(`,"params_schema":{"type":"object","properties":{"count":{"type":"integer"}}},"examples":[{"params":{"count":null}}]`), rpc.CodeBadRequest, "methods[0]"},
 		"example off schema":        {method(`,"examples":[{"params":{"x":1}}]`), rpc.CodeBadRequest, "methods[0]"},
 	} {
@@ -603,7 +602,7 @@ func TestProviderRegisterValidation(t *testing.T) {
 	}
 
 	// A connection provides one namespace at a time.
-	wantCode(t, "a second namespace", p.register(`{"namespace":"pen","methods":[{"name":"pen.do","safety":"read_only"}]}`), rpc.CodeRefused)
+	wantCode(t, "a second namespace", p.register(offer("pen", "pen.do")), rpc.CodeRefused)
 }
 
 // TestProviderConcurrentCalls checks many callers share a provider safely,
@@ -621,7 +620,7 @@ func TestProviderConcurrentCalls(t *testing.T) {
 					Title string `json:"title"`
 				}
 				json.Unmarshal(req.Params, &params)
-				msg := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"title":%q}}`, req.ID, params.Title)
+				msg := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"delivered":true,"title":%q}}`, req.ID, params.Title)
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				p.conn.Write(ctx, websocket.MessageText, []byte(msg))
 				cancel()
@@ -650,7 +649,7 @@ func TestProviderConcurrentCalls(t *testing.T) {
 				t.Errorf("call %d timed out", i)
 				return
 			}
-			if r.Error != nil || string(r.Result) != `{"title":"`+title+`"}` {
+			if r.Error != nil || string(r.Result) != `{"delivered":true,"title":"`+title+`"}` {
 				t.Errorf("call %d = %s %+v", i, r.Result, r.Error)
 			}
 		})
@@ -728,4 +727,22 @@ func TestProviderDisconnectDuringRegister(t *testing.T) {
 	if caps := result[Status](t, r).Capabilities; slices.Contains(caps, "mac") {
 		t.Errorf("capabilities = %v after the provider disconnected", caps)
 	}
+}
+
+func TestProviderRequiresResultSchema(t *testing.T) {
+	ts := newTestServer(t, nil)
+	p := dialProvider(t, ts.socket, nil)
+	for _, field := range []string{"", `,"result_schema":null`, `,"result_schema":{}`, `,"result_schema":{"type":"thing"}`} {
+		params := `{"namespace":"pad","methods":[
+			{"name":"pad.list","safety":"read_only","result_schema":{"type":"array"}},
+			{"name":"pad.save","safety":"mutating"` + field + `}]}`
+		r := p.register(params)
+		if r.Error == nil || r.Error.Data.Code != rpc.CodeBadRequest || r.Error.Data.Field != "methods[1].result_schema" {
+			t.Fatalf("register with %q = %s, %v", field, r.Result, r.Error)
+		}
+		if names := catalogNames(t, ts); slices.Contains(names, "pad.list") || slices.Contains(names, "pad.save") {
+			t.Fatalf("partial registration: %v", names)
+		}
+	}
+	result[Registered](t, p.register(`{"namespace":"pad","methods":[{"name":"pad.save","safety":"mutating","result_schema":{"type":"boolean"}}]}`))
 }

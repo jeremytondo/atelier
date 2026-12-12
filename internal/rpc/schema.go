@@ -212,6 +212,12 @@ func addFields(s *Schema, t reflect.Type, seen []reflect.Type) {
 	}
 }
 
+// Matches reports whether data is one JSON value conforming to s. It keeps
+// validation details, which can include private result keys, out of errors.
+func (s *Schema) Matches(data []byte) bool {
+	return s.validate(data) == nil
+}
+
 // validate reads the original JSON, including opaque subtrees. Decoding
 // directly to a map would silently keep only the last value for each key.
 func (s *Schema) validate(data []byte) *Error {
