@@ -281,9 +281,30 @@ func (c *Client) id() json.RawMessage {
 type envelope map[string]json.RawMessage
 
 func decodeEnvelope(data []byte) envelope {
-	var fields envelope
+	// Read the decoded names before a map could overwrite duplicates.
+	// Values stay raw, including any nested keys in the result.
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
+		return nil
+	}
+	fields := make(envelope)
+	for dec.More() {
+		key, err := dec.Token()
+		name, ok := key.(string)
+		if err != nil || !ok || fields[name] != nil {
+			return nil
+		}
+		var value json.RawMessage
+		if dec.Decode(&value) != nil {
+			return nil
+		}
+		fields[name] = value
+	}
+	if end, err := dec.Token(); err != nil || end != json.Delim('}') || len(bytes.Trim(data[dec.InputOffset():], " \t\r\n")) > 0 {
+		return nil
+	}
 	var version string
-	if json.Unmarshal(data, &fields) != nil || json.Unmarshal(fields["jsonrpc"], &version) != nil || version != "2.0" {
+	if json.Unmarshal(fields["jsonrpc"], &version) != nil || version != "2.0" {
 		return nil
 	}
 	return fields

@@ -137,7 +137,11 @@ enum RPCMessage: Equatable {
   case invalidResponse(id: Int)
 
   init?(_ data: Data) {
-    guard case .object(let object)? = try? JSONValue(parsing: data) else { return nil }
+    // Foundation collapses duplicate keys, including escaped spellings.
+    // If it collapsed any, we cannot trust the ID to identify a caller.
+    guard case .object(let object)? = try? JSONValue(parsing: data),
+      Self.memberCount(in: data) == object.count
+    else { return nil }
     let result = object["result"]
     let error = object["error"]
     if object["method"] != nil, result == nil, error == nil {
@@ -171,6 +175,27 @@ enum RPCMessage: Equatable {
     }
     guard case .int(let number) = id else { return nil }
     self = .invalidResponse(id: number)
+  }
+
+  /// The bytes already decoded as a JSON object. Count just its own
+  /// key separators, skipping strings and leaving nested values alone.
+  private static func memberCount(in data: Data) -> Int {
+    var bytes = data.makeIterator()
+    var depth = 0
+    var count = 0
+    while let byte = bytes.next() {
+      switch byte {
+      case UInt8(ascii: "\""):
+        while let character = bytes.next(), character != UInt8(ascii: "\"") {
+          if character == UInt8(ascii: "\\") { _ = bytes.next() }
+        }
+      case UInt8(ascii: "{"), UInt8(ascii: "["): depth += 1
+      case UInt8(ascii: "}"), UInt8(ascii: "]"): depth -= 1
+      case UInt8(ascii: ":") where depth == 1: count += 1
+      default: break
+      }
+    }
+    return count
   }
 
   /// A call from the link to the server.

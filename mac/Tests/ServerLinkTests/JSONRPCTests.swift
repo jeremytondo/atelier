@@ -49,6 +49,10 @@ import Testing
 
   @Test(arguments: [
     #"{"jsonrpc":"2.0","id":null,"error":{"code":-32602,"message":"bad","data":{"code":"bad_request"}}}"#,
+    #"{"jsonrpc":"2.0","id":2,"id":1,"result":true}"#,
+    #"{"jsonrpc":"2.0","id":1,"\u0069d":2,"result":true}"#,
+    #"{"jsonrpc":"2.0","id":1,"result":true,"result":false}"#,
+    #"{"jsonrpc":"2.0","id":1,"result":true,"res\u0075lt":false}"#,
     #"{"jsonrpc":"2.0","id":true,"result":1}"#,
     #"{"jsonrpc":"2.0","id":{},"result":1}"#,
     #"{"jsonrpc":"2.0","id":[],"error":{"code":-32600,"message":"bad"}}"#,
@@ -59,6 +63,13 @@ import Testing
   ])
   func invalidMessagesAreIgnored(_ text: String) {
     #expect(RPCMessage(Data(text.utf8)) == nil)
+  }
+
+  @Test func nestedResultAndQuotedPunctuationArePayload() throws {
+    let raw = #"{"id":2,"result":[{"id":3,"text":"}]:,\"id\":1,\\{"},"a:b"]}"#
+    let reply = #"{"jsonrpc":"2.0","id":1,"note":"\\\":{,}","result":\#(raw)}"#
+    let expected = try json(raw)
+    #expect(RPCMessage(Data(reply.utf8)) == .response(id: 1, outcome: .success(expected)))
   }
 
   @Test func answersCarryTheCallsID() throws {

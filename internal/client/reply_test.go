@@ -34,13 +34,20 @@ func replyClient(t *testing.T, serve http.HandlerFunc) *Client {
 // Each client starts with ID 1. A second answer must not rescue a bad one
 // on the dedicated subscription connection.
 func TestReplies(t *testing.T) {
-	const result = `"result":{"subscription_id":"sub_1"}`
+	const payload = `{"subscription_id":"sub_1", "id":2, "result":[{"id":3,"id":4,"text":"}]:,\"id\":1,\\{"},"a:b"]}`
+	const result = `"result":` + payload
 	const failure = `"error":{"code":-32001,"message":"no","data":{"code":"refused"}}`
 	for _, tc := range []struct {
 		name, reply string
 		want        rpc.ErrorCode
 	}{
-		{"valid", `{"jsonrpc":"2.0","id":1,` + result + `,"extra":1}`, ""},
+		{"valid", `{"jsonrpc":"2.0","id":1,` + result + `,"extra":"\\\":{,}"}`, ""},
+		{"duplicate id", `{"jsonrpc":"2.0","id":2,"id":1,` + result + `}`, rpc.CodeUnavailable},
+		{"escaped duplicate id", `{"jsonrpc":"2.0","id":2,"\u0069d":1,` + result + `}`, rpc.CodeUnavailable},
+		{"duplicate result", `{"jsonrpc":"2.0","id":1,"result":null,` + result + `}`, rpc.CodeUnavailable},
+		{"escaped duplicate result", `{"jsonrpc":"2.0","id":1,"res\u0075lt":null,` + result + `}`, rpc.CodeUnavailable},
+		{"duplicate version", `{"jsonrpc":"1.0","jsonrpc":"2.0","id":1,` + result + `}`, rpc.CodeUnavailable},
+		{"trailing object", `{"jsonrpc":"2.0","id":1,` + result + `}{}`, rpc.CodeUnavailable},
 		{"error", `{"jsonrpc":"2.0","id":1,` + failure + `}`, rpc.CodeRefused},
 		{"protocol", `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"bad","data":{"code":"bad_request"}}}`, rpc.CodeBadRequest},
 		{"version", `{"jsonrpc":"1.0","id":1,` + result + `}`, rpc.CodeUnavailable},
@@ -91,7 +98,7 @@ func TestReplies(t *testing.T) {
 				if transport == "http" {
 					var got json.RawMessage
 					got, err = c.Call(ctx(t), "fake.mutate", nil)
-					if err == nil && string(got) != `{"subscription_id":"sub_1"}` {
+					if err == nil && string(got) != payload {
 						t.Errorf("result = %s", got)
 					}
 				} else {
