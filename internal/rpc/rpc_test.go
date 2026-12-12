@@ -590,6 +590,29 @@ func TestParamsMayBeOmitted(t *testing.T) {
 	}
 }
 
+func TestResultExampleChoiceTreatsNullAsAbsent(t *testing.T) {
+	result, err := ParseSchema([]byte(`{
+		"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}},
+		"oneOf":[{"required":["a"]},{"required":["b"]}]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Method{
+		Spec:   Spec{Name: "test.choice", Summary: "Choose a or b.", Safety: ReadOnly},
+		Params: SchemaFor[struct{}](), Result: result,
+		Handler: func(context.Context, json.RawMessage) (any, error) { return nil, nil },
+	}
+	m.Examples = []Example{{Result: json.RawMessage(`{"a":null}`)}}
+	if err := New(nil).Add(m); err == nil || !strings.Contains(err.Error(), "exactly one of a, b") {
+		t.Errorf("registering a null choice: got %v, want a missing choice", err)
+	}
+	m.Examples = []Example{{Result: json.RawMessage(`{"a":null,"b":"chosen"}`)}}
+	if err := New(nil).Add(m); err != nil {
+		t.Errorf("a null optional field should leave b as the only choice: %v", err)
+	}
+}
+
 func TestInvalidMethodsAreRefused(t *testing.T) {
 	ok := func(context.Context, struct{}) (struct{}, error) { return struct{}{}, nil }
 	for name, tt := range map[string]struct {

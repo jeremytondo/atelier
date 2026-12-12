@@ -68,6 +68,18 @@ func TestMacAppProvider(t *testing.T) {
 
 	// A peer's call reaches the app with its params unchanged, and the
 	// app's answer is the call's.
+	checkForward := func(method, params, reply string) {
+		t.Helper()
+		call := asyncCall(ts.serve, method, params, nil)
+		req := p.next()
+		if req.Method != method || string(req.Params) != params {
+			t.Fatalf("forwarded %s %s, want %s %s", req.Method, req.Params, method, params)
+		}
+		p.answer(req, "result", reply)
+		if r := wait(t, call); r.Error != nil || string(r.Result) != reply {
+			t.Errorf("%s = %s %+v, want %s", method, r.Result, r.Error, reply)
+		}
+	}
 	var reg struct {
 		Methods []struct {
 			Name     string `json:"name"`
@@ -84,15 +96,7 @@ func TestMacAppProvider(t *testing.T) {
 	for _, m := range reg.Methods {
 		for _, ex := range m.Examples {
 			examples++
-			call := asyncCall(ts.serve, m.Name, string(ex.Params), nil)
-			fwd := p.next()
-			if fwd.Method != m.Name || !bytes.Equal(fwd.Params, ex.Params) {
-				t.Errorf("forwarded %s %s, want %s %s", fwd.Method, fwd.Params, m.Name, ex.Params)
-			}
-			p.answer(fwd, "result", string(ex.Result))
-			if r := wait(t, call); r.Error != nil || string(r.Result) != string(ex.Result) {
-				t.Errorf("%s = %s %+v, want %s", m.Name, r.Result, r.Error, ex.Result)
-			}
+			checkForward(m.Name, string(ex.Params), string(ex.Result))
 		}
 	}
 	if examples == 0 {
@@ -134,15 +138,7 @@ func TestMacAppProvider(t *testing.T) {
 		reject(method, fmt.Sprintf(`{%q:%s,%q:%s}`, a, values[a], b, values[b]), b, "exactly one", a, b)
 		for _, name := range []string{a, b} {
 			params := fmt.Sprintf(`{%q:%s}`, name, values[name])
-			call := asyncCall(ts.serve, method, params, nil)
-			req := p.next()
-			if req.Method != method || string(req.Params) != params {
-				t.Fatalf("forwarded %+v, want %s %s", req, method, params)
-			}
-			p.answer(req, "result", string(docs[method].Examples[0].Result))
-			if r := wait(t, call); r.Error != nil {
-				t.Fatal(r.Error)
-			}
+			checkForward(method, params, string(docs[method].Examples[0].Result))
 		}
 	}
 	for method, names := range map[string][]string{

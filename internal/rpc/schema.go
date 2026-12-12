@@ -370,8 +370,12 @@ func (s *Schema) check(v any, path string, strictNull bool) *Error {
 				return err
 			}
 		}
+		present := func(name string) bool {
+			value, ok := v[name]
+			return ok && (strictNull || value != nil)
+		}
 		for _, k := range s.Required {
-			if value, ok := v[k]; !ok || !strictNull && value == nil {
+			if !present(k) {
 				field := joinPath(path, k)
 				return Errorf(CodeBadRequest, "missing required field %q", field).WithField(field)
 			}
@@ -381,7 +385,7 @@ func (s *Schema) check(v any, path string, strictNull bool) *Error {
 			count := 0
 			for _, branch := range s.OneOf {
 				name := branch.Required[0]
-				if _, ok := v[name]; ok {
+				if present(name) {
 					count++
 					if count == 2 {
 						field = name
