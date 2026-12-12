@@ -74,7 +74,7 @@ func TestFleetStatusVersions(t *testing.T) {
 	lines := strings.Split(stdout, "\n")
 	var versions []string
 	for i, l := range lines {
-		if strings.HasPrefix(l, "HOST") && strings.Contains(l, "SERVER") {
+		if strings.HasPrefix(l, "HOST") && strings.Contains(l, "NEEDS") {
 			versions = lines[i:]
 		}
 	}
