@@ -225,8 +225,8 @@ Capability: `t3` · CLI: `atelier api call`
 | `not_found` | `-32004` | `3` | The method, or the thing it was asked about, doesn't exist. An unknown method uses JSON-RPC code -32601. |
 | `not_supported` | `-32005` | `4` | The method exists, but a capability it needs isn't live on this host or for this caller. |
 | `refused` | `-32001` | `5` | The call is supported but not allowed, for example from this listener. |
-| `timeout` | `-32002` | `6` | The call didn't finish in time. |
-| `unavailable` | `-32003` | `7` | Something the call depends on can't be reached right now; retrying later may work. |
+| `timeout` | `-32002` | `6` | The call timed out. Before retrying a change, check whether it took effect. |
+| `unavailable` | `-32003` | `7` | The server or a dependency was unreachable, or the reply was invalid. Before retrying a change, check whether it took effect. |
 | `internal` | `-32603` | `1` | The server failed in a way the caller can't fix. |
 
 `atelier op wait` and `atelier op logs -f` exit codes:

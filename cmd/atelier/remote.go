@@ -250,8 +250,8 @@ var exitCodes = []struct {
 	{rpc.CodeNotFound, 3, "The method, or what it was asked about, doesn't exist. Check `atelier api list`."},
 	{rpc.CodeNotSupported, 4, "The method exists, but its capability isn't live on that machine or over this connection."},
 	{rpc.CodeRefused, 5, "Understood but not allowed, for example from this listener or caller. Don't retry as is."},
-	{rpc.CodeTimeout, 6, "No answer within `--timeout`. The machine may be off or asleep; retry later or raise `--timeout`."},
-	{rpc.CodeUnavailable, 7, "The server, or something it needs, can't be reached right now. Retrying later may work."},
+	{rpc.CodeTimeout, 6, "No answer within `--timeout`. Before retrying a change, check whether it took effect."},
+	{rpc.CodeUnavailable, 7, "The server or a dependency was unreachable, or the reply was invalid. Before retrying a change, check whether it took effect."},
 }
 
 // opExits are the exit statuses op wait and op logs -f end with, by the

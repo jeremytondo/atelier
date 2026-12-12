@@ -137,25 +137,29 @@ enum RPCMessage: Equatable {
   case invalidResponse(id: Int)
 
   init?(_ data: Data) {
-    // Foundation collapses duplicate keys, including escaped spellings.
-    // If it collapsed any, we cannot trust the ID to identify a caller.
-    guard case .object(let object)? = try? JSONValue(parsing: data),
-      Self.memberCount(in: data) == object.count
+    // WebSocket text is UTF-8. Avoid Foundation auto-detecting UTF-16 or
+    // UTF-32 while the key check below reads the original bytes.
+    guard !data.prefix(4).contains(0),
+      case .object(let object)? = try? JSONValue(parsing: data)
     else { return nil }
+    let keys = Self.checkKeys(in: data)
+    guard keys != .ambiguousID else { return nil }
     let result = object["result"]
     let error = object["error"]
     if object["method"] != nil, result == nil, error == nil {
       // A reverse call shares no ID space with our own calls. Even a
       // malformed one cannot be an answer to a pending request.
-      guard object["jsonrpc"] == "2.0", case .string(let method)? = object["method"],
+      guard keys == .unique, object["jsonrpc"] == "2.0", case .string(let method)? = object["method"],
         !method.isEmpty
       else { return nil }
       guard let id = object["id"] else {
         self = .notification(method: method, params: object["params"])
         return
       }
-      guard id != .null else { return nil }
-      self = .request(id: id, method: method, params: object["params"])
+      switch id {
+      case .int, .string: self = .request(id: id, method: method, params: object["params"])
+      default: return nil
+      }
       return
     }
     guard let id = object["id"] else { return nil }
@@ -163,7 +167,7 @@ enum RPCMessage: Equatable {
     case .int, .string, .null: break
     default: return nil
     }
-    if object["jsonrpc"] == "2.0", object["method"] == nil {
+    if keys == .unique, object["jsonrpc"] == "2.0", object["method"] == nil {
       if let result, error == nil, id != .null {
         self = .response(id: id, outcome: .success(result))
         return
@@ -177,25 +181,54 @@ enum RPCMessage: Equatable {
     self = .invalidResponse(id: number)
   }
 
-  /// The bytes already decoded as a JSON object. Count just its own
-  /// key separators, skipping strings and leaving nested values alone.
-  private static func memberCount(in data: Data) -> Int {
-    var bytes = data.makeIterator()
+  private enum Keys { case unique, duplicate, ambiguousID }
+
+  /// Foundation has validated the JSON but collapsed repeated keys. Check
+  /// only the envelope, error and error.data objects. Keep looking after
+  /// a duplicate because a later second ID makes the whole frame unassignable.
+  private static func checkKeys(in data: Data) -> Keys {
+    var result = Keys.unique
+    // Each checked object has a set. At greater depth, skip opaque values.
+    var names = [Set<String>()]
+    var inspectChild = false
     var depth = 0
-    var count = 0
-    while let byte = bytes.next() {
+    var index = data.startIndex
+    var quoted = index..<index
+    let decoder = JSONDecoder()
+    while index < data.endIndex {
+      let byte = data[index]
+      index += 1
       switch byte {
       case UInt8(ascii: "\""):
-        while let character = bytes.next(), character != UInt8(ascii: "\"") {
-          if character == UInt8(ascii: "\\") { _ = bytes.next() }
+        let start = index - 1
+        while index < data.endIndex {
+          let character = data[index]
+          index += 1
+          if character == UInt8(ascii: "\"") { break }
+          if character == UInt8(ascii: "\\") { index += 1 }
         }
-      case UInt8(ascii: "{"), UInt8(ascii: "["): depth += 1
-      case UInt8(ascii: "}"), UInt8(ascii: "]"): depth -= 1
-      case UInt8(ascii: ":") where depth == 1: count += 1
+        quoted = start..<index
+      case UInt8(ascii: ":") where depth > 0 && depth == names.count:
+        // Decode the key so escaped spellings count as the same name.
+        guard let key = try? decoder.decode(String.self, from: data[quoted]) else { return .ambiguousID }
+        if !names[depth - 1].insert(key).inserted {
+          if depth == 1 && key == "id" { return .ambiguousID }
+          result = .duplicate
+        }
+        inspectChild = (depth == 1 && key == "error") || (depth == 2 && key == "data")
+      case UInt8(ascii: "{"), UInt8(ascii: "["):
+        if depth == names.count && inspectChild && byte == UInt8(ascii: "{") {
+          names.append([])
+        }
+        depth += 1
+      case UInt8(ascii: "}"), UInt8(ascii: "]"):
+        depth -= 1
+        if depth == 0 { return result }
+        if depth < names.count { names.removeLast() }
       default: break
       }
     }
-    return count
+    return result
   }
 
   /// A call from the link to the server.

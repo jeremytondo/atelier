@@ -87,16 +87,24 @@ import Testing
   }
 
   @Test(.timeLimit(.minutes(1)), arguments: [
-    ["jsonrpc": "1.0", "id": 1, "result": true] as JSONValue,
-    ["jsonrpc": "2.0", "id": 1],
-    ["jsonrpc": "2.0", "id": 1, "result": true, "error": .null],
-    ["jsonrpc": "2.0", "id": 1, "result": .null, "error": ["code": -1, "message": "no"]],
-    ["jsonrpc": "2.0", "id": 1, "error": [:]],
-    ["jsonrpc": "2.0", "id": 1, "error": ["code": -1]],
-    ["jsonrpc": "2.0", "id": 1, "error": ["code": .null, "message": "no"]],
-    ["jsonrpc": "2.0", "id": 1, "method": "reverse", "result": true],
+    #""jsonrpc":"1.0","result":true"#,
+    #""jsonrpc":"2.0""#,
+    #""jsonrpc":"2.0","result":true,"error":null"#,
+    #""jsonrpc":"2.0","result":null,"error":{"code":-1,"message":"no"}"#,
+    #""jsonrpc":"2.0","error":{}"#,
+    #""jsonrpc":"2.0","error":{"code":-1}"#,
+    #""jsonrpc":"2.0","error":{"code":null,"message":"no"}"#,
+    #""jsonrpc":"2.0","method":"reverse","result":true"#,
+    #""jsonrpc":"2.0","result":true,"result":false"#,
+    #""jsonrpc":"2.0","result":true,"res\u0075lt":false"#,
+    #""jsonrpc":"2.0","error":null,"error":{"code":-1,"message":"no"}"#,
+    #""jsonrpc":"2.0","jsonrpc":"2.0","result":true"#,
+    #""jsonrpc":"2.0","error":{"code":null,"code":-1,"message":"no"}"#,
+    #""jsonrpc":"2.0","err\u006fr":{"code":-1,"c\u006fde":-32600,"message":"no"}"#,
+    #""jsonrpc":"2.0","error":{"code":-1,"message":"no","data":{"code":"refused","code":"timeout"}}"#,
+    #""jsonrpc":"2.0","error":{"code":-1,"message":"no","d\u0061ta":{"field":"a","fi\u0065ld":"b"}}"#,
   ])
-  func malformedReplyLeavesAMutationUncertain(_ reply: JSONValue) async throws {
+  func malformedReplyLeavesAMutationUncertain(_ fields: String) async throws {
     let server = try FakeServer()
     defer { server.close() }
     let link = ServerLink(path: server.path)
@@ -111,16 +119,21 @@ import Testing
     async let requests = onThread { () throws -> [JSONValue] in
       let peer = try server.accept()
       defer { peer.close() }
-      let change = try peer.receive()
-      try peer.send(reply)
+      let pending = try [peer.receive(), peer.receive()]
+      let change = try #require(pending.first { $0["method"] == "fake.mutate" })
+      let other = try #require(pending.first { $0["method"] == "read" })
+      guard case .int(let id)? = change["id"] else { throw FakeError("missing integer ID") }
+      try peer.sendText(Data(#"{"id":\#(id),\#(fields)}"#.utf8))
       // A second answer cannot turn the rejected reply into success.
       try peer.answer(change, with: true)
+      try peer.answer(other, with: "read result")
       let next = try peer.receive()
       try peer.answer(next, with: .null)
-      return [change, next]
+      return [change, other, next]
     }
     var connected = ready.makeAsyncIterator()
     _ = await connected.next()
+    async let read = link.call("read")
     do throws(RPCError) {
       _ = try await link.call("fake.mutate")
       Issue.record("Accepted a malformed response")
@@ -128,9 +141,11 @@ import Testing
       #expect(error.code == .unavailable)
       #expect(error.message.contains("may have"))
     }
+    let value = try await read
+    #expect(value == "read result")
     #expect(try await link.call("check") == .null)
     let seen = try await requests
-    #expect(seen.map { $0["method"] } == ["fake.mutate", "check"])
+    #expect(seen.map { $0["method"] } == ["fake.mutate", "read", "check"])
   }
 
   @Test(.timeLimit(.minutes(1)))
@@ -152,7 +167,9 @@ import Testing
       try peer.sendText(Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8))
       try peer.sendText(Data(#"{"jsonrpc":"2.0","id":2,"id":1,"result":"stray"}"#.utf8))
       try peer.sendText(Data(#"{"jsonrpc":"2.0","id":1,"\u0069d":2,"result":"stray"}"#.utf8))
-      try peer.sendText(Data(#"{"jsonrpc":"2.0","id":1,"result":true,"result":false}"#.utf8))
+      try peer.sendText(Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-1,"code":-32600,"message":"no"},"id":2}"#.utf8))
+      try peer.sendText(Data(#"{"jsonrpc":"2.0","id":1,"method":"a","method":"b"}"#.utf8))
+      try peer.send(["jsonrpc": "2.0", "id": true, "method": "invalid"])
       try peer.send(["jsonrpc": "2.0", "id": true, "result": "stray"])
       try peer.send(["jsonrpc": "2.0", "id": 99, "result": "stray"])
       try peer.send(["jsonrpc": "2.0", "id": "1", "result": "stray"])

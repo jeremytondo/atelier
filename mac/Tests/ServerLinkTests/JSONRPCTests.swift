@@ -23,6 +23,8 @@ import Testing
     #expect(message == .request(id: "fwd_42", method: "mac.notify", params: ["title": "hi"]))
     let bare = RPCMessage(Data(#"{"jsonrpc":"2.0","id":"fwd_7","method":"mac.window.list"}"#.utf8))
     #expect(bare == .request(id: "fwd_7", method: "mac.window.list", params: nil))
+    let numeric = RPCMessage(Data(#"{"jsonrpc":"2.0","id":1,"method":"reverse"}"#.utf8))
+    #expect(numeric == .request(id: 1, method: "reverse", params: nil))
   }
 
   @Test func otherMessagesAreToldApart() {
@@ -51,8 +53,11 @@ import Testing
     #"{"jsonrpc":"2.0","id":null,"error":{"code":-32602,"message":"bad","data":{"code":"bad_request"}}}"#,
     #"{"jsonrpc":"2.0","id":2,"id":1,"result":true}"#,
     #"{"jsonrpc":"2.0","id":1,"\u0069d":2,"result":true}"#,
-    #"{"jsonrpc":"2.0","id":1,"result":true,"result":false}"#,
-    #"{"jsonrpc":"2.0","id":1,"result":true,"res\u0075lt":false}"#,
+    #"{"jsonrpc":"2.0","id":true,"method":"reverse"}"#,
+    #"{"jsonrpc":"2.0","id":1.5,"method":"reverse"}"#,
+    #"{"jsonrpc":"2.0","id":{},"method":"reverse"}"#,
+    #"{"jsonrpc":"2.0","id":[],"method":"reverse"}"#,
+    #"{"jsonrpc":"2.0","id":null,"error":{"code":-1,"c\u006fde":-32600,"message":"bad"}}"#,
     #"{"jsonrpc":"2.0","id":true,"result":1}"#,
     #"{"jsonrpc":"2.0","id":{},"result":1}"#,
     #"{"jsonrpc":"2.0","id":[],"error":{"code":-32600,"message":"bad"}}"#,
@@ -70,6 +75,28 @@ import Testing
     let reply = #"{"jsonrpc":"2.0","id":1,"note":"\\\":{,}","result":\#(raw)}"#
     let expected = try json(raw)
     #expect(RPCMessage(Data(reply.utf8)) == .response(id: 1, outcome: .success(expected)))
+  }
+
+  @Test func duplicateErrorKeysFailOnlyAnIdentifiableCall() {
+    for fields in [
+      #""result":true,"result":false"#,
+      #""error":{"code":null,"code":-1,"message":"bad"}"#,
+      #""error":{"code":-1,"message":"a","message":"b"}"#,
+      #""error":{"code":-1,"message":"bad","data":{"code":"refused","co\u0064e":"timeout"}}"#,
+      #""error":{"code":-1,"message":"bad","data":{"extra":0,"extra":1}}"#,
+    ] {
+      let wire = #"{"jsonrpc":"2.0","\u0069d":42,\#(fields)}"#
+      #expect(RPCMessage(Data(wire.utf8)) == .invalidResponse(id: 42))
+    }
+  }
+
+  @Test func optionalErrorDataAndExtensions() {
+    let error = #"{"code":-1,"message":"bad","data":{"code":"future","field":"title","extra":{"x":1,"x":2}}}"#
+    let wire = #"{"jsonrpc":"2.0","id":1,"error":\#(error)}"#
+    let expected = RPCError(.internal, "bad", field: "title")
+    #expect(RPCMessage(Data(wire.utf8)) == .response(id: 1, outcome: .failure(expected)))
+    let array = #"{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"bad","data":["detail"]}}"#
+    #expect(RPCMessage(Data(array.utf8)) == .response(id: 1, outcome: .failure(RPCError(.internal, "bad"))))
   }
 
   @Test func answersCarryTheCallsID() throws {

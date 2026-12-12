@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -80,6 +81,14 @@ func TestReplies(t *testing.T) {
 		{"null error", `{"jsonrpc":"2.0","id":1,` + result + `,"error":null}`, rpc.CodeUnavailable},
 		{"neither", `{"jsonrpc":"2.0","id":1}`, rpc.CodeUnavailable},
 		{"request", `{"jsonrpc":"2.0","id":1,"method":"event",` + result + `}`, rpc.CodeUnavailable},
+		{"repeated code", `{"jsonrpc":"2.0","id":1,"error":{"code":null,"code":-1,"message":"no"}}`, rpc.CodeUnavailable},
+		{"escaped code", `{"jsonrpc":"2.0","id":null,"err\u006fr":{"code":-1,"c\u006fde":-32600,"message":"no"}}`, rpc.CodeUnavailable},
+		{"repeated message", `{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"a","message":"b"}}`, rpc.CodeUnavailable},
+		{"repeated data code", `{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"no","data":{"code":"refused","code":"timeout"}}}`, rpc.CodeUnavailable},
+		{"escaped data field", `{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"no","d\u0061ta":{"field":"a","fi\u0065ld":"b"}}}`, rpc.CodeUnavailable},
+		{"repeated data extension", `{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"no","data":{"extra":0,"extra":1}}}`, rpc.CodeUnavailable},
+		{"unknown code", `{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"no","data":{"code":"future","field":"title","extra":{"x":1,"x":2}}}}`, rpc.CodeInternal},
+		{"optional data", `{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"no","data":["detail"]}}`, rpc.CodeInternal},
 		{"empty error", `{"jsonrpc":"2.0","id":1,"error":{}}`, rpc.CodeUnavailable},
 		{"missing message", `{"jsonrpc":"2.0","id":1,"error":{"code":-1}}`, rpc.CodeUnavailable},
 		{"null code", `{"jsonrpc":"2.0","id":1,"error":{"code":null,"message":"no"}}`, rpc.CodeUnavailable},
@@ -220,6 +229,51 @@ func TestUnrelatedNullIDErrorLeavesMutationUncertain(t *testing.T) {
 				t.Errorf("got %s, %v, want uncertain outcome", got, err)
 			}
 		})
+	}
+}
+
+func TestErrorDataKeysAreExact(t *testing.T) {
+	c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req rpc.Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if req.Method == "fake.mutate" {
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"no","data":{"CODE":"refused"}}}`)
+			return
+		}
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-1,"message":"no","data":{"code":"future","field":"title","CODE":"refused","FIELD":"other"}}}`, req.ID)
+	})
+	if _, err := c.Call(ctx(t), "fake.mutate", nil); err == nil || !strings.Contains(err.Error(), "may have") {
+		t.Errorf("trusted a case-folded admission error: %v", err)
+	}
+	_, err := c.Call(ctx(t), "fake.read", nil)
+	var e *rpc.Error
+	if !errors.As(err, &e) || e.Data.Code != rpc.CodeInternal || e.Data.Field != "title" {
+		t.Errorf("got %v, want internal with field title", err)
+	}
+}
+
+// The deadline wins the race with the writer's WroteRequest callback.
+type deadlineAfterConn struct{}
+
+func (deadlineAfterConn) RoundTrip(r *http.Request) (*http.Response, error) {
+	defer r.Body.Close()
+	if trace := httptrace.ContextClientTrace(r.Context()); trace != nil && trace.GotConn != nil {
+		trace.GotConn(httptrace.GotConnInfo{})
+	}
+	return nil, context.DeadlineExceeded
+}
+
+func TestDeadlineBeforeWriteCallback(t *testing.T) {
+	c := New(Target{base: "http://fake", Endpoint: "fake"})
+	c.http.Transport = deadlineAfterConn{}
+	_, err := c.Call(ctx(t), "fake.mutate", nil)
+	var e *rpc.Error
+	if !errors.As(err, &e) || e.Data.Code != rpc.CodeTimeout || !strings.Contains(e.Message, "may have") {
+		t.Errorf("got %v, want timeout with uncertain outcome", err)
 	}
 }
 

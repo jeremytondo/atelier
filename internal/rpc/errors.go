@@ -26,8 +26,7 @@ const (
 	CodeRefused ErrorCode = "refused"
 	// CodeTimeout: the call didn't finish in time.
 	CodeTimeout ErrorCode = "timeout"
-	// CodeUnavailable: something the call depends on can't be reached right
-	// now; retrying later may work.
+	// CodeUnavailable: a dependency was unreachable or the reply was invalid.
 	CodeUnavailable ErrorCode = "unavailable"
 	// CodeInternal: the server failed in a way the caller can't fix.
 	CodeInternal ErrorCode = "internal"
@@ -55,8 +54,8 @@ var errorCodes = []ErrorCodeDoc{
 	{CodeNotFound, rpcNotFound, "The method, or the thing it was asked about, doesn't exist. An unknown method uses JSON-RPC code -32601."},
 	{CodeNotSupported, rpcNotSupported, "The method exists, but a capability it needs isn't live on this host or for this caller."},
 	{CodeRefused, rpcRefused, "The call is supported but not allowed, for example from this listener."},
-	{CodeTimeout, rpcTimeout, "The call didn't finish in time."},
-	{CodeUnavailable, rpcUnavailable, "Something the call depends on can't be reached right now; retrying later may work."},
+	{CodeTimeout, rpcTimeout, "The call timed out. Before retrying a change, check whether it took effect."},
+	{CodeUnavailable, rpcUnavailable, "The server or a dependency was unreachable, or the reply was invalid. Before retrying a change, check whether it took effect."},
 	{CodeInternal, rpcInternalError, "The server failed in a way the caller can't fix."},
 }
 

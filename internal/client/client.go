@@ -240,11 +240,11 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "encoding the request: %v", err)
 	}
-	// Even a failed write may have reached the server. A failure to
-	// connect comes before WroteRequest and leaves no such uncertainty.
-	var sent atomic.Bool
+	// A deadline can return from Do before the writer reports completion.
+	// Once we have a connection, the POST may have reached the server.
+	var connected atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		WroteRequest: func(httptrace.WroteRequestInfo) { sent.Store(true) },
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.target.base+"/rpc", bytes.NewReader(body))
 	if err != nil {
@@ -253,7 +253,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, c.transportError(ctx, err, sent.Load())
+		return nil, c.transportError(ctx, err, connected.Load())
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, c.limit+1))
@@ -280,14 +280,14 @@ func (c *Client) id() json.RawMessage {
 // Match keys exactly and distinguish an absent field from an explicit null.
 type envelope map[string]json.RawMessage
 
-func decodeEnvelope(data []byte) envelope {
+func decodeObject(data []byte) map[string]json.RawMessage {
 	// Read the decoded names before a map could overwrite duplicates.
 	// Values stay raw, including any nested keys in the result.
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
 		return nil
 	}
-	fields := make(envelope)
+	fields := make(map[string]json.RawMessage)
 	for dec.More() {
 		key, err := dec.Token()
 		name, ok := key.(string)
@@ -303,6 +303,11 @@ func decodeEnvelope(data []byte) envelope {
 	if end, err := dec.Token(); err != nil || end != json.Delim('}') || len(bytes.Trim(data[dec.InputOffset():], " \t\r\n")) > 0 {
 		return nil
 	}
+	return fields
+}
+
+func decodeEnvelope(data []byte) envelope {
+	fields := decodeObject(data)
 	var version string
 	if json.Unmarshal(fields["jsonrpc"], &version) != nil || version != "2.0" {
 		return nil
@@ -355,19 +360,33 @@ func protocolError(code int) bool {
 
 // JSON-RPC requires an integer code and a string message. Data is optional.
 func decodeError(raw json.RawMessage) *rpc.Error {
-	var fields map[string]json.RawMessage
+	fields := decodeObject(raw)
 	var code *int
 	var message *string
-	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(fields["code"], &code) != nil || code == nil ||
+	if fields == nil || json.Unmarshal(fields["code"], &code) != nil || code == nil ||
 		json.Unmarshal(fields["message"], &message) != nil || message == nil {
 		return nil
 	}
 	e := &rpc.Error{Code: *code, Message: *message}
-	if json.Unmarshal(fields["data"], &e.Data) != nil || e.Data.Code == "" {
-		e.Data = rpc.ErrorData{Code: rpc.CodeInternal}
-		if protocolError(e.Code) {
-			e.Data.Code = rpc.CodeBadRequest
+	e.Data.Code = rpc.CodeInternal
+	if protocolError(e.Code) {
+		e.Data.Code = rpc.CodeBadRequest
+	}
+	// Only object data can carry Atelier's hints. Keep other JSON-RPC
+	// data opaque and never case-fold extension keys into known fields.
+	if rawData := fields["data"]; len(rawData) > 0 && rawData[0] == '{' {
+		data := decodeObject(rawData)
+		if data == nil {
+			return nil
 		}
+		var name rpc.ErrorCode
+		if json.Unmarshal(data["code"], &name) == nil && name != "" {
+			if !name.Known() {
+				name = rpc.CodeInternal
+			}
+			e.Data.Code = name
+		}
+		_ = json.Unmarshal(data["field"], &e.Data.Field)
 	}
 	return e
 }
