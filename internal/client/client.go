@@ -322,13 +322,31 @@ func (fields envelope) response(id json.RawMessage, status int) (rpc.Response, b
 		if r.Error == nil {
 			return rpc.Response{}, false
 		}
-		// Admission failures (including a refused upgrade) and parse or
-		// invalid-request errors can precede identification of the request.
-		if string(r.ID) == "null" && (status >= 400 || protocolError(r.Error.Code)) {
-			return r, true
+		if string(r.ID) == "null" {
+			return r, preDispatchError(status, r.Error)
 		}
 	}
 	return r, bytes.Equal(r.ID, id)
+}
+
+// Only protocol errors and the server's specific pre-dispatch failures
+// (including a refused WebSocket upgrade) can be trusted without a call ID.
+func preDispatchError(status int, e *rpc.Error) bool {
+	if protocolError(e.Code) {
+		return e.Data.Code == rpc.CodeBadRequest
+	}
+	var want rpc.ErrorCode
+	switch status {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
+		want = rpc.CodeBadRequest
+	case http.StatusForbidden, http.StatusMisdirectedRequest:
+		want = rpc.CodeRefused
+	case http.StatusServiceUnavailable:
+		want = rpc.CodeUnavailable
+	default:
+		return false
+	}
+	return e.Data.Code == want && e.Code == rpc.NewError(want, "").Code
 }
 
 func protocolError(code int) bool {

@@ -31,6 +31,25 @@ func replyClient(t *testing.T, serve http.HandlerFunc) *Client {
 	return c
 }
 
+// subscriptionClient reads one events.subscribe request before sending
+// the fixture's messages on its dedicated WebSocket.
+func subscriptionClient(t *testing.T, send func(context.Context, *websocket.Conn)) *Client {
+	t.Helper()
+	return replyClient(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		if _, _, err := conn.Read(r.Context()); err != nil {
+			t.Error(err)
+			return
+		}
+		send(r.Context(), conn)
+	})
+}
+
 // Each client starts with ID 1. A second answer must not rescue a bad one
 // on the dedicated subscription connection.
 func TestReplies(t *testing.T) {
@@ -68,40 +87,28 @@ func TestReplies(t *testing.T) {
 		for _, transport := range []string{"http", "ws"} {
 			t.Run(transport+"/"+tc.name, func(t *testing.T) {
 				var calls atomic.Int32
-				c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
-					if transport == "http" {
-						calls.Add(1)
-						io.WriteString(w, tc.reply)
-						return
-					}
-					conn, err := websocket.Accept(w, r, nil)
-					if err != nil {
-						t.Error(err)
-						return
-					}
-					defer conn.CloseNow()
-					ctx := r.Context()
-					if _, _, err := conn.Read(ctx); err != nil {
-						t.Error(err)
-						return
-					}
-					calls.Add(1)
-					if err := conn.Write(ctx, websocket.MessageText, []byte(tc.reply)); err != nil {
-						t.Error(err)
-						return
-					}
-					if tc.want == rpc.CodeUnavailable {
-						conn.Write(ctx, websocket.MessageText, []byte(`{"jsonrpc":"2.0","id":1,`+result+`}`))
-					}
-				})
 				var err error
 				if transport == "http" {
+					c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
+						calls.Add(1)
+						io.WriteString(w, tc.reply)
+					})
 					var got json.RawMessage
 					got, err = c.Call(ctx(t), "fake.mutate", nil)
 					if err == nil && string(got) != payload {
 						t.Errorf("result = %s", got)
 					}
 				} else {
+					c := subscriptionClient(t, func(ctx context.Context, conn *websocket.Conn) {
+						calls.Add(1)
+						if err := conn.Write(ctx, websocket.MessageText, []byte(tc.reply)); err != nil {
+							t.Error(err)
+							return
+						}
+						if tc.want == rpc.CodeUnavailable {
+							conn.Write(ctx, websocket.MessageText, []byte(`{"jsonrpc":"2.0","id":1,`+result+`}`))
+						}
+					})
 					var stream *Stream
 					stream, err = c.Subscribe(ctx(t), []string{"*"})
 					if stream != nil {
@@ -149,18 +156,70 @@ func TestNullResultAndTruncatedReply(t *testing.T) {
 	}
 }
 
-func TestRefusedBeforeRequestID(t *testing.T) {
-	c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-		io.WriteString(w, `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"no","data":{"code":"refused"}}}`)
-	})
-	_, callErr := c.Call(ctx(t), "server.ping", nil)
-	_, upgradeErr := c.Subscribe(ctx(t), []string{"*"})
-	for _, err := range []error{callErr, upgradeErr} {
-		var e *rpc.Error
-		if !errors.As(err, &e) || e.Data.Code != rpc.CodeRefused || e.Message != "no" {
-			t.Errorf("refusal = %v", err)
-		}
+func TestErrorsBeforeRequestID(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   rpc.ErrorCode
+	}{
+		{http.StatusBadRequest, rpc.CodeBadRequest},
+		{http.StatusRequestEntityTooLarge, rpc.CodeBadRequest},
+		{http.StatusUnsupportedMediaType, rpc.CodeBadRequest},
+		{http.StatusForbidden, rpc.CodeRefused},
+		{http.StatusMisdirectedRequest, rpc.CodeRefused},
+		{http.StatusServiceUnavailable, rpc.CodeUnavailable},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			want := rpc.NewError(tc.code, "before dispatch")
+			c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				json.NewEncoder(w).Encode(rpc.Response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: want})
+			})
+			_, callErr := c.Call(ctx(t), "server.ping", nil)
+			_, upgradeErr := c.Subscribe(ctx(t), []string{"*"})
+			for _, err := range []error{callErr, upgradeErr} {
+				var e *rpc.Error
+				if !errors.As(err, &e) || *e != *want {
+					t.Errorf("got %v, want %v", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestUnrelatedNullIDErrorLeavesMutationUncertain(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		status, number int
+		code           rpc.ErrorCode
+	}{
+		{"application error", http.StatusBadGateway, -32004, rpc.CodeNotFound},
+		{"wrong status", http.StatusBadGateway, -32001, rpc.CodeRefused},
+		{"wrong pairing", http.StatusForbidden, -32003, rpc.CodeUnavailable},
+		{"wrong number", http.StatusForbidden, -32004, rpc.CodeRefused},
+		{"wrong readable code", http.StatusForbidden, -32001, rpc.CodeNotFound},
+		{"conflicting protocol error", http.StatusBadRequest, -32600, rpc.CodeNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
+				var req rpc.Request
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Method != "fake.mutate" {
+					t.Errorf("request = %v, %v", req, err)
+					return
+				}
+				calls.Add(1)
+				w.WriteHeader(tc.status)
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":null,"error":{"code":%d,"message":"unrelated","data":{"code":%q}}}`, tc.number, tc.code)
+			})
+			got, err := c.Call(ctx(t), "fake.mutate", nil)
+			if calls.Load() != 1 {
+				t.Errorf("got %d mutations, want one", calls.Load())
+			}
+			var e *rpc.Error
+			if got != nil || !errors.As(err, &e) || e.Data.Code != rpc.CodeUnavailable || !strings.Contains(e.Message, "may have") {
+				t.Errorf("got %s, %v, want uncertain outcome", got, err)
+			}
+		})
 	}
 }
 
@@ -250,23 +309,13 @@ func TestLostMutationReply(t *testing.T) {
 }
 
 func TestSubscribeSkipsNotificationBeforeReply(t *testing.T) {
-	c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer conn.CloseNow()
-		if _, _, err := conn.Read(r.Context()); err != nil {
-			t.Error(err)
-			return
-		}
+	c := subscriptionClient(t, func(ctx context.Context, conn *websocket.Conn) {
 		for _, msg := range []string{
 			`{"jsonrpc":"2\u002e0","method":"event","params":{"topic":"early"}}`,
 			`{"jsonrpc":"2.0","id":1,"result":{"subscription_id":"sub_1"}}`,
 			`{"jsonrpc":"2.0","method":"event","params":{"subscription_id":"sub_1","topic":"ready"}}`,
 		} {
-			if err := conn.Write(r.Context(), websocket.MessageText, []byte(msg)); err != nil {
+			if err := conn.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
 				t.Error(err)
 				return
 			}
@@ -324,23 +373,13 @@ func TestSubscribeRejectsInvalidMessages(t *testing.T) {
 		{"undecodable result", websocket.MessageText, `{"jsonrpc":"2.0","id":1,"result":"private payload"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
-				conn, err := websocket.Accept(w, r, nil)
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				defer conn.CloseNow()
-				if _, _, err := conn.Read(r.Context()); err != nil {
-					t.Error(err)
-					return
-				}
-				if err := conn.Write(r.Context(), tc.typ, []byte(tc.message)); err != nil {
+			c := subscriptionClient(t, func(ctx context.Context, conn *websocket.Conn) {
+				if err := conn.Write(ctx, tc.typ, []byte(tc.message)); err != nil {
 					t.Error(err)
 					return
 				}
 				// Skipping the invalid message would make Subscribe succeed.
-				conn.Write(r.Context(), websocket.MessageText, []byte(valid))
+				conn.Write(ctx, websocket.MessageText, []byte(valid))
 			})
 			stream, err := c.Subscribe(ctx(t), []string{"*"})
 			if stream != nil {
