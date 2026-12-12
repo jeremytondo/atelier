@@ -589,7 +589,7 @@ func TestCallRejectsAmbiguousParamsBeforeForwarding(t *testing.T) {
 	var calls atomic.Int32
 	rpc.Register(ws1.Registry(), rpc.Spec{Name: "test.save", Summary: "Save.", Safety: rpc.Mutating},
 		func(_ context.Context, p struct {
-			Value string `json:"value"`
+			Value string `json:"value,omitempty"`
 		}) (bool, error) {
 			calls.Add(1)
 			return true, nil
@@ -604,7 +604,7 @@ func TestCallRejectsAmbiguousParamsBeforeForwarding(t *testing.T) {
 	}
 	// The peer owns the method's schema, so it checks typed nulls.
 	_, err = h.call("fleet.call", json.RawMessage(`{"host":"ws1","method":"test.save","params":{"value":null}}`))
-	if !errors.As(err, &e) || e.Data.Code != rpc.CodeBadRequest || e.Data.Field != "value" {
+	if !errors.As(err, &e) || e.Data.Code != rpc.CodeBadRequest || e.Data.Field != "value" || !strings.Contains(e.Message, "not null") {
 		t.Errorf("fleet.call = %v, want bad_request at value from the peer", err)
 	}
 	if calls.Load() != 0 {
