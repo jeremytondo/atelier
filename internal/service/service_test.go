@@ -844,11 +844,11 @@ func TestStatusTailnet(t *testing.T) {
 		},
 		"an older server, through Serve": {
 			&server.ListenerInfo{Endpoint: "tailnet-serve:///run/user/501/atelier/serve.sock", Admission: server.TailscaleOwner},
-			TailnetStatus{Endpoint: "tailnet://:8443", Problem: "the running server is an older atelier, with no tailnet:// listener; restart it, with `atelier server install` or, beside Atelier.app, `atelier-mac restart`"},
+			TailnetStatus{Endpoint: "tailnet://:8443", Problem: "the running server is an older atelier, with no tailnet:// listener; restart it, with `atelier server install` or, beside Atelier.app, `atelier mac restart`"},
 		},
 		"an older server": {
 			nil,
-			TailnetStatus{Endpoint: "tailnet://:8443", Problem: "the running server is an older atelier, with no tailnet:// listener; restart it, with `atelier server install` or, beside Atelier.app, `atelier-mac restart`"},
+			TailnetStatus{Endpoint: "tailnet://:8443", Problem: "the running server is an older atelier, with no tailnet:// listener; restart it, with `atelier server install` or, beside Atelier.app, `atelier mac restart`"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -4,9 +4,8 @@ import ServerLink
 import Synchronization
 
 /// The `mac.*` methods Atelier offers the Atelier server on this Mac, and
-/// their answers. Each runs the same command the keys and `atelier-mac` do,
-/// so a remote host or an agent calling `mac.window.focus` gets what
-/// `atelier-mac windows select` would. The server checks params against the
+/// their answers. The provider shares native actions with keys and menus.
+/// The server checks params against the
 /// closed schemas in `registration` before forwarding a call. The provider
 /// also checks its arguments before looking up targets on the Mac.
 ///

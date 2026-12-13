@@ -58,7 +58,7 @@ actor Workspace {
   /// macOS: `reopen` does not take it back.
   private var isLeaving = false
   /// When a quit was last refused as busy, by an asker that has not yet
-  /// heard that Atelier is quitting: a restart's `atelier-mac`, which asks
+  /// heard that Atelier is quitting: the restart helper, which asks
   /// again every tenth of a second.
   private var quitRefusedAsBusy: ContinuousClock.Instant?
   /// Whoever waits for the running command to finish.

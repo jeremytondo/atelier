@@ -1,14 +1,14 @@
 # Atelier for Mac
 
-`Atelier.app` is Atelier's native Mac app: a keyboard-driven workspace for macOS with Desktops, ordered window lists, Quick Apps, and a leader menu. It is one native Mac app and an `atelier-mac` command. While it runs, it also offers the Mac's native actions to the rest of Atelier as the `mac.*` methods of the Atelier server on the same Mac; see [The `mac.*` provider](#the-mac-provider).
+`Atelier.app` is Atelier's native Mac app: a keyboard-driven workspace for macOS with Desktops, ordered window lists, Quick Apps, and a leader menu. The app ships one public command, `atelier`. While it runs, it also offers the Mac's native actions to the rest of Atelier as the `mac.*` methods of the Atelier server on the same Mac; see [The `mac.*` provider](#the-mac-provider).
 
 ## Install
 
-Atelier requires macOS 27 on Apple silicon at runtime (the casks enforce 27, while the app builds with the macOS 26 SDK on Xcode 26). Install with `brew install --cask jeremytondo/tap/atelier` (or `jeremytondo/tap/atelier@dev`), then run `atelier-mac doctor`. See [Installing and releasing](docs/releases.md) for channels, mise installs, upgrades, and releases.
+Atelier requires macOS 27 on Apple silicon at runtime (the casks enforce 27, while the app builds with the macOS 26 SDK on Xcode 26). Install with `brew install --cask jeremytondo/tap/atelier` (or `jeremytondo/tap/atelier@dev`), then run `atelier doctor`. See [Installing and releasing](docs/releases.md) for channels, mise installs, upgrades, and releases.
 
 The installed app runs this Mac's [Atelier server](../docs/setup.md#on-a-mac-with-atelierapp) from inside itself, and the server listens on the tailnet directly. If an older install left a Tailscale Serve rule on `:8443`, `atelier server install` removes it.
 
-Atelier goes by the order of your Spaces, which macOS rearranges by most recent use unless that setting is off. `atelier-mac doctor` and Setup say when it's on, and how to turn it off.
+Atelier goes by the order of your Spaces, which macOS rearranges by most recent use unless that setting is off. `atelier doctor` and Setup say when it's on, and how to turn it off.
 
 ## Build and check
 
@@ -16,9 +16,9 @@ Atelier builds for Apple silicon Macs only, with Xcode 26 (Swift 6.2, the macOS 
 
 | Command | Result |
 | -- | -- |
-| `mise run mac:build` | Builds the Swift package, with the `atelier-mac` command at `mac/.build/debug/atelier-mac`. It's `swift build` in `mac/`. |
+| `mise run mac:build` | Builds the Swift package and its private support executable. |
 | `mise run mac:test` | Runs the Swift tests. It's `swift test` in `mac/`. |
-| `mise run mac:dev` | Builds the development `Atelier.app` into `mac/.build/xcode` with `xcodebuild`, and opens it. |
+| `mise run mac:dev` | Builds the core and Debug app and runs them together on a private server socket. |
 | `mise run mac:package` | Builds the signed `Atelier.app` that ships into `mac/dist`, without notarizing it. Needs a Developer ID certificate. |
 | `mise run mac:release-test` | Tests the release scripts against disposable history and fake GitHub and tap commands. |
 
@@ -26,17 +26,17 @@ The `Mac check` workflow runs `swift build`, `swift test`, and the release scrip
 
 The development app appears in the menu bar. It needs the Accessibility permission, and without it opens its setup window, which says so and has the way to the right settings pane; **Setup…** in its menu opens that window again. The build is signed with your Apple Development certificate when you have one, so the permission survives rebuilds.
 
-`atelier-mac --help` lists what the command can ask the running app, one subcommand per request, such as `atelier-mac desktops new` or `atelier-mac windows move by -1`. The two talk over `atelier.sock` in `~/Library/Application Support/Atelier/`, where the app also keeps the window lists between runs. Changing Desktops needs macOS 27.
+Quit the installed app before starting `mise run mac:dev`. The same single-instance lock protects both builds. Keep the task running and use the printed `bin/atelier -S unix://… mac window list` command in another terminal. The development server has its own temporary home, no tailnet listener and no fleet. Quit the development app from the menu to stop its server. The development app still needs Accessibility and uses your normal configuration unless you set `ATELIER_CONFIG` before starting the task.
 
-`atelier-mac doctor` checks the installation and changes nothing; it works with no app running and exits with 1 when something is wrong. It also asks the installed app's own `atelier` whether the server answers, is the build the app carries, and is on the tailnet. `atelier-mac quit` and `atelier-mac restart` end and restart the app once any command in progress is done; `restart` leaves closed an app that quit by another road while it was asking, opens again one that ended by itself while busy, as by a crash, and leaves a restart already under way to it. An update installed under the running app, as mise's is, needs no restart: the app restarts as it by itself once nothing is running (see [Mac upgrades](docs/releases.md#with-mise)). `atelier-mac doctor --help` and the others say the rest.
+`atelier mac --help` lists the workspace commands. For example, `atelier mac window move offset=-1` reorders the focused window. `atelier doctor` checks the installation even if the server is down. `atelier version` reports the Mac and core builds separately. The app reserves `atelier.sock` for local diagnostics and quit coordination, including `atelier mac restart` and signed update handoff. Shortcuts and menus continue to work while the server is unavailable.
 
 ### How the code is laid out
 
-Target dependencies in [`Package.swift`](Package.swift) enforce the package layering (`UI` → `AtelierKit` → `MacOS` → `DesktopBridge`, plus `Client` and `ServerLink`, with `App/` bundling `UI` and `AtelierKit`). Shortcuts, the leader menu, `atelier-mac`, and `mac.*` all run the same `AtelierKit` commands; only `MacOS` touches Accessibility or private macOS APIs. Tests use Swift Testing and small hand-written fakes such as `FakeMac`.
+Target dependencies in [`Package.swift`](Package.swift) enforce the package layering (`UI` → `AtelierKit` → `MacOS` → `DesktopBridge`, plus `Client` and `ServerLink`, with `App/` bundling `UI` and `AtelierKit`). Shortcuts, the leader menu and `mac.*` all run the same `AtelierKit` commands; only `MacOS` touches Accessibility or private macOS APIs. Tests use Swift Testing and small hand-written fakes such as `FakeMac`.
 
 ## Keys
 
-Run `atelier-mac config show` for the active bindings.
+Run `atelier mac config show` for the active bindings. TOML bindings use their own native grammar. Keep entries such as `windows select 1` or `desktops new` as written, even though terminal commands use `atelier mac window focus slot=1` and `atelier mac desktop create`.
 
 - **Leader menu (`Option+Space`):** opens in the bottom-right corner; type sequences like `w f` (Fill) or `s 3` (Space 3). `Backspace` goes up a level, `Escape` / clicking / switching apps closes it, and other keys are consumed while open.
 - **Directions:** Vim keys (`h`, `j`, `k`, `l`, e.g. `w h` or `s shift+l`) and arrow keys have separate bindings—arrows are hidden from the menu unless you bind them yourself.
@@ -47,9 +47,9 @@ Run `atelier-mac config show` for the active bindings.
 
 Atelier starts with built-in bindings and no Quick Apps; `~/.config/atelier/config-next.toml` overrides them (override path with `ATELIER_CONFIG=/path/to/config.toml`).
 
-- **Commands:** `atelier-mac config show` (effective config + validation issues), `atelier-mac config path` (prints the full path, for `$EDITOR "$(atelier-mac config path)"`; Atelier must be running, since it asks the app, which owns its `ATELIER_CONFIG`), `atelier-mac config init` (writes a commented starter if missing; never overwrites), `atelier-mac config reload` (or menu bar / `⌃⌥⌘R`; edits do not apply on save).
+- **Commands:** `atelier mac config show` (effective config + validation issues), `atelier mac config path` (prints the full path, for `$EDITOR "$(atelier mac config path)"`; Atelier must be running, since it asks the app, which owns its `ATELIER_CONFIG`), `atelier mac config init` (writes a commented starter if missing; never overwrites), `atelier mac config reload` (or menu bar / `⌃⌥⌘R`; edits do not apply on save).
 - **Syntax:** keys join modifiers with `+`, values are CLI commands, and `unbind` removes a binding. Invalid individual settings are skipped and reported; unparseable files keep the previous config active.
-- **Sections:** top-level `theme` (`"light"`, `"dark"`, `"system"`), `[leader]`, `[window-list]`, `[space-list]`, `[keymap.global]`, `[keymap.leader]`, and `[[quick-apps]]`. Run `atelier-mac config init` for a commented starter listing every option, or see `atelier-mac --help`.
+- **Sections:** top-level `theme` (`"light"`, `"dark"`, `"system"`), `[leader]`, `[window-list]`, `[space-list]`, `[keymap.global]`, `[keymap.leader]`, and `[[quick-apps]]`. Run `atelier mac config init` for a commented starter listing every option, or see `atelier mac config --help`.
 
 ```toml
 theme = "dark"

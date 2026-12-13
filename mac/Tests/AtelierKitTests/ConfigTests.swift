@@ -170,7 +170,6 @@ import Testing
     let result = try await atelier.config.reload()
     #expect(result.outcome == .unchanged)
     #expect(result.problems.count == 1)
-    #expect(result.text.hasPrefix("Reloaded; nothing had changed. Problems:\n  keymap.global"))
   }
 
   @Test func aShortcutMacOSRefusesIsAProblemAndNotABinding() async throws {
@@ -211,37 +210,6 @@ import Testing
     #expect(!FileManager.default.fileExists(atPath: folder.path))
   }
 
-  @Test func pathAndInitAreAnsweredInWordsAndJSON() async throws {
-    let atelier = await start()
-    #expect(
-      await atelier.reply(to: Request(name: "config.path")) == Reply(ok: true, output: file.path))
-    let json = await atelier.reply(to: Request(name: "config.path", json: true))
-    #expect(json.ok)
-    #expect(
-      try JSONDecoder().decode([String: String].self, from: Data(json.output.utf8))
-        == ["path": file.path])
-    #expect(!FileManager.default.fileExists(atPath: file.path))
-    let created = await atelier.reply(to: Request(name: "config.init", json: true))
-    #expect(created.ok)
-    #expect(
-      try JSONDecoder().decode([String: String].self, from: Data(created.output.utf8))
-        == ["outcome": "changed", "path": file.path])
-    try FileManager.default.removeItem(at: file)
-    #expect(
-      await atelier.reply(to: Request(name: "config.init"))
-        == Reply(ok: true, output: "Wrote a starter configuration to \(file.path)."))
-    #expect(
-      await atelier.reply(to: Request(name: "config.init"))
-        == Reply(ok: true, output: "\(file.path) already exists; it was left unchanged."))
-    let again = await atelier.reply(to: Request(name: "config.init", json: true))
-    #expect(
-      try JSONDecoder().decode([String: String].self, from: Data(again.output.utf8))
-        == ["outcome": "unchanged", "path": file.path])
-    #expect(try String(contentsOf: file, encoding: .utf8) == Defaults.fileTemplate)
-    // Open is gone: Atelier opens no editor.
-    #expect(await atelier.reply(to: Request(name: "config.open")).ok == false)
-  }
-
   @Test func atelierConfigNamesAnotherFile() {
     let home = URL(filePath: "/Users/someone")
     #expect(
@@ -278,15 +246,12 @@ import Testing
   @Test func keysWithoutARowInTheMenuAreReportedBeforeAndAfterAReload() async throws {
     let atelier = await start()
     let marked = "    ←       windows arrange left  (not shown in the menu)"
-    let listed = "\"hidden\":true,\n\"key\":\"left\""
     let defaults = await atelier.config.show()
     #expect(defaults.text.contains(marked))
-    #expect(defaults.json.replacing(" ", with: "").contains(listed))
     try write("[keymap.leader]\n\"w h\" = \"unbind\"\n\"w down\" = \"windows arrange bottom\"\n")
     #expect(try await atelier.config.reload().outcome == .changed)
     let reloaded = await atelier.config.show()
     #expect(reloaded.text.contains(marked))
-    #expect(reloaded.json.replacing(" ", with: "").contains(listed))
     #expect(!reloaded.text.contains("\n    h       windows arrange left\n"))
     // The arrow the file names is an ordinary key now.
     #expect(reloaded.text.contains("    ↓       windows arrange bottom\n"))

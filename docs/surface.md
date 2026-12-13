@@ -42,7 +42,7 @@ atelier                                                                       Th
     reboot [--json] [--direct]                                                Reboot the machine now, as an op, into whatever is staged for the next boot.
   version [-S SERVER] [--json]                                                Show the CLI build and the selected machine's server, OS and Mac app builds
   server                                                                      Run the Atelier server, which serves the API on this machine, or manage its service
-    run [--socket PATH] [--fleet=false] [--log] [--json]                      Run the server in the foreground until interrupted
+    run [--socket PATH] [--local-only] [--fleet=false] [--log] [--json]       Run the server in the foreground until interrupted
     install [--no-serve] [--json]                                             Run the server as a service, now and at every login
     uninstall [--no-serve] [--json]                                           Stop the service and remove it
     start [--json]                                                            Start the installed service, or the server Atelier.app runs

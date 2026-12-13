@@ -1,12 +1,11 @@
 import Foundation
 
-/// What the `atelier-mac` command and the running app agree on. The app does the
-/// work and words the answer; the command only carries both. Keep new fields
-/// optional so older and newer builds stay wire-compatible during upgrades.
+/// Private doctor and quit protocol. Keep the original envelope so a
+/// replacement helper can coordinate with a running older build.
 public struct Request: Codable, Equatable, Sendable {
-  /// A grouped AtelierKit name such as `windows.list`.
+  /// Only doctor and quit are accepted.
   public var name: String
-  /// What the name needs to be complete, such as the slot for `windows.select`.
+  /// Must be empty.
   public var arguments: [String]
   /// Asks for JSON in place of text meant for a person.
   public var json: Bool

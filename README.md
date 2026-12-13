@@ -25,4 +25,6 @@ Use `atelier --help` for commands, `atelier api describe METHOD` for a method's 
 
 Run [mise](https://mise.jdx.dev) tasks from anywhere in the repository. `mise run core:build` builds `bin/atelier`. `mise run core:test` checks formatting, runs vet and tests with the race detector, and verifies the generated reference. Run `mise tasks` for the full list or see the [Mac](mac/README.md#build-and-check) and [OS](os/README.md) build instructions.
 
+See [Verifying machine control](docs/machine-control.md) for repeatable fixtures and the reversible workspace check.
+
 The core, Mac app and OS release independently from `main`. The [core release workflow](.github/workflows/core-release.yml) publishes binaries and checksums under `core/vX.Y.Z`. Keep that prefix and publish full releases with assets so mise can find them. Re-run a failed release to resume it without moving its tag.

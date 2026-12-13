@@ -64,6 +64,8 @@ const shutdownTimeout = 12 * time.Second
 type Config struct {
 	// SocketPath is where server.sock listens; see socket.DefaultPath.
 	SocketPath string
+	// LocalOnly serves just the private socket, without a tailnet listener.
+	LocalOnly bool
 	// TailnetPort is the port the tailnet listener binds at each tailnet
 	// address: socket.TailnetPort when it's empty, and a free one for each
 	// address when it's "0".
@@ -159,16 +161,13 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("reading the host ID: %w", err)
 	}
 	s := &Server{
-		host:       host.New(id, cfg.Probes),
-		log:        cfg.Logger,
-		uid:        os.Geteuid(),
-		instanceID: host.NewUUID(),
-		pid:        os.Getpid(),
-		startedAt:  time.Now().UTC().Truncate(time.Second),
-		listeners: []Listener{
-			{Path: path, Admission: PeerCredentials, Primary: true},
-			{Port: port, Admission: TailscaleOwner},
-		},
+		host:          host.New(id, cfg.Probes),
+		log:           cfg.Logger,
+		uid:           os.Geteuid(),
+		instanceID:    host.NewUUID(),
+		pid:           os.Getpid(),
+		startedAt:     time.Now().UTC().Truncate(time.Second),
+		listeners:     []Listener{{Path: path, Admission: PeerCredentials, Primary: true}},
 		tailnet:       tailnetListener{bound: map[netip.Addr]net.Listener{}},
 		identifying:   make(chan struct{}, maxIdentifying),
 		loopbackPeers: cfg.LoopbackPeers,
@@ -179,6 +178,9 @@ func New(cfg Config) (*Server, error) {
 		provLimits:    providerLimits{inFlight: providerInFlight, queue: providerQueue, timeout: providerTimeout},
 		errc:          make(chan error, 2),
 		closing:       make(chan struct{}),
+	}
+	if !cfg.LocalOnly {
+		s.listeners = append(s.listeners, Listener{Port: port, Admission: TailscaleOwner})
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if s.log == nil {

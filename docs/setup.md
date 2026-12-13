@@ -18,7 +18,7 @@ The installer uses mise to run `atelier setup`. The `desktop` module installs At
 2. Open Atelier once to register its bundled server with macOS. Allow it in Login Items, grant Accessibility for window control and allow Notifications for `mac.notify`. Use **Setup…** in the menu to check permissions and Space ordering.
 3. Sign in through Tailscale for fleet access. Atelier prefers the CLI inside `/Applications/Tailscale.app` when present. If you use a standalone `tailscaled`, avoid keeping both installations.
 
-The app's LaunchAgent runs the server at login. You don't need a separate `atelier server install`. Keep the app open for [Mac actions](../mac/README.md#the-mac-provider).
+The app's LaunchAgent runs the server at login. You don't need a separate `atelier server install`. After an upgrade, setup and the installed app remove the previous direct link to the private helper. Only `atelier` should be on PATH. Keep the app open for [Mac actions](../mac/README.md#the-mac-provider).
 
 ## On Atelier OS
 
@@ -61,7 +61,7 @@ atelier -S local fleet status
 
 Check the peer's `host` and `host_id`. Expect `you.transport` to be `tailnet`, `you.admission` to be `tailscale_owner` and `you.node` to identify the calling machine. Fleet status is cached. A successful direct call confirms reachability now.
 
-To verify the Mac provider, keep Atelier open and run `atelier -S mac api call mac.notify '{"title":"Test"}'` from a peer, substituting the Mac's name. If `delivered` is false, check Atelier in System Settings → Notifications.
+To verify the Mac provider, keep Atelier open and run `atelier -S mac mac notify title=Test` from a peer, substituting the Mac's name. If `delivered` is false, check Atelier in System Settings → Notifications.
 
 ## Optional permissions
 

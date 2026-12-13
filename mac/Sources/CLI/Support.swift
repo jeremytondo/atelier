@@ -1,24 +1,8 @@
-import ArgumentParser
 import Client
 import Foundation
 
-/// Private interface for the bundled Go CLI. Older running apps still start
-/// the replacement helper with just "restart" after verifying its signature.
-struct Support: ParsableCommand {
-  static let configuration = CommandConfiguration(shouldDisplay: false)
-
-  enum Action: String, ExpressibleByArgument { case report, quit, restart }
-  @Argument var action: Action
-
-  func run() throws {
-    switch action {
-    case .report:
-      // The caller already checks the service and the server socket.
-      print(encoded(SupportReport(Diagnosis.make(run: nil))))
-    case .quit, .restart:
-      print(encoded(Recovery.perform(action, using: .live)))
-    }
-  }
+enum Support {
+  enum Action: String { case report, quit, restart }
 }
 
 struct Recovery: Codable, Equatable {

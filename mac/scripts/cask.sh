@@ -60,7 +60,6 @@ cask "$token" do
   depends_on macos: :golden_gate
 
   app "Atelier.app"
-  binary "#{appdir}/Atelier.app/Contents/Helpers/atelier-mac"
   binary "#{appdir}/Atelier.app/Contents/Helpers/atelier"
 
   # On an upgrade or an uninstall Homebrew takes the app's server out of
@@ -75,16 +74,14 @@ cask "$token" do
 
   caveats <<~EOS
     $note
-    This cask installs Atelier.app along with the \`atelier\` and \`atelier-mac\` commands.
-    Open Atelier once before using \`atelier-mac\`; until macOS confirms the
-    app's first launch, the command waits.
-    Atelier runs the Atelier server from inside the app, now and at every login.
+    This cask installs Atelier.app and the \`atelier\` command.
+    Open Atelier once to confirm its first launch and start the server.
     Upgrading from a build that used Tailscale Serve? Run \`atelier setup\` once.
     Your configuration and the window lists are kept through upgrades, channel
-    changes, and uninstalling; \`atelier-mac config path\` prints where it is, and
-    \`atelier-mac config init\` writes a commented starting point.
-    Run \`atelier-mac doctor\` after an upgrade. If Homebrew could not quit Atelier,
-    it says the old build is still running, and \`atelier-mac restart\` puts that right.
+    changes, and uninstalling; \`atelier mac config path\` prints where it is, and
+    \`atelier mac config init\` writes a commented starting point.
+    Run \`atelier doctor\` after an upgrade. If Homebrew could not quit Atelier,
+    it says the old build is still running, and \`atelier mac restart\` puts that right.
   EOS
 end
 CASK

@@ -70,7 +70,7 @@ description = "Dispatch the Core release workflow to cut a major release"
 run = "gh workflow run core-release.yml -f bump=major"
 
 [tasks."mac:build"]
-description = "Build Atelier.app's Swift package, with the atelier-mac command, into mac/.build"
+description = "Build Atelier.app's Swift package, with its private support helper, into mac/.build"
 dir = "{{config_root}}/mac"
 run = "swift build"
 
@@ -80,9 +80,10 @@ dir = "{{config_root}}/mac"
 run = "swift test"
 
 [tasks."mac:dev"]
-description = "Build the development Atelier.app into mac/.build/xcode and open it"
+description = "Run the development app with a private, local-only Atelier server"
 dir = "{{config_root}}/mac"
-run = ["scripts/build-app.sh", "open .build/xcode/Build/Products/Debug/Atelier.app"]
+depends = ["core:build"]
+run = ["scripts/build-app.sh", "scripts/dev.sh"]
 
 [tasks."mac:release-test"]
 description = "Test Atelier.app's release scripts against disposable history and fake GitHub and tap commands"
@@ -90,7 +91,7 @@ dir = "{{config_root}}/mac"
 run = "scripts/release-test.sh"
 
 [tasks."mac:package"]
-description = "Build the signed Atelier.app (with bundled atelier-mac and atelier) into mac/dist, without notarizing or publishing it (needs a Developer ID certificate)"
+description = "Build the signed Atelier.app (with atelier and its private helper) into mac/dist, without notarizing or publishing it (needs a Developer ID certificate)"
 dir = "{{config_root}}/mac"
 run = 'scripts/package.sh dev 0.0.0 "$(git rev-list --count HEAD)" --skip-notarization'
 

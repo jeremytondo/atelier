@@ -1,10 +1,9 @@
-import ArgumentParser
 import Client
 import Foundation
 
-/// Quitting and restarting the app from outside it. `atelier-mac restart` is for
+/// Quitting and restarting the app from outside it. `atelier mac restart` is for
 /// an Atelier still running the build from before an update, which
-/// `atelier-mac doctor` points out: it comes back as the installed build, and an
+/// `atelier doctor` points out: it comes back as the installed build, and an
 /// Atelier that was closed stays closed, as does one that quit by another
 /// road while it was being asked to. One that ended while busy with a
 /// command, without saying it was quitting, as by a crash, is opened again.
@@ -273,32 +272,5 @@ extension Restarting {
         case .unavailable: .unavailable
         }
       })
-  }
-}
-
-struct Quit: ParsableCommand {
-  static let configuration = CommandConfiguration(
-    abstract: "Quit the running app, once any command in progress is done.")
-
-  func run() throws {
-    switch try Restarting.live.askToQuit() {
-    case .notRunning: throw Failure(message: SocketError.notRunning.description)
-    case .endedWhileBusy: print("Atelier ended while a command was running.")
-    case .agreed, .quitByAnother: print("Atelier is quitting.")
-    }
-  }
-}
-
-struct Restart: ParsableCommand {
-  static let configuration = CommandConfiguration(
-    abstract: "Quit the running app and open the installed one. Nothing when it is not running.",
-    discussion: """
-      For an Atelier still running the build from before an update, which atelier-mac doctor \
-      points out. It is called a restart only when what answers afterwards is the installed \
-      build at the installed place.
-      """)
-
-  func run() throws {
-    print(try Restarting.live.run())
   }
 }

@@ -3,9 +3,9 @@ import Foundation
 import Synchronization
 import Testing
 
-@testable import CLI
+@testable import AtelierSupport
 
-/// `atelier-mac quit` and `atelier-mac restart` against an app that is only described:
+/// `atelier mac quit` and `atelier mac restart` against an app that is only described:
 /// each test says how the app answers each request in turn, and what was
 /// opened is recorded.
 @Suite struct RestartTests {
@@ -120,11 +120,6 @@ import Testing
   }
 
   @Test func supportReportsOutcomesWithoutReplayingAQuit() throws {
-    for action in ["report", "quit", "restart"] {
-      let command = try #require(AtelierCommand.parseAsRoot(["support", action]) as? Support)
-      #expect(command.action.rawValue == action)
-    }
-    #expect(try AtelierCommand.parseAsRoot(["restart"]) is Restart)
     let closing = World([quitting, agreed])
     #expect(Recovery.perform(.restart, using: closing.restarting()).outcome == "already_quitting")
     #expect(closing.requests == ["quit"])

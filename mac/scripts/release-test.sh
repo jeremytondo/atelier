@@ -215,7 +215,9 @@ for channel in dev stable; do
     echo "release-test.sh: note: skipping ruby -c for $channel cask (ruby not installed)" >&2
   fi
   grep -Fq 'version "0.3.0,112"' "$cask" || fail "$channel cask did not record commit-count build"
-  grep -Fq 'binary "#{appdir}/Atelier.app/Contents/Helpers/atelier-mac"' "$cask" || fail "$channel cask omits atelier-mac"
+  [[ $(grep -cE '^[[:space:]]+binary ' "$cask") == 1 ]] || fail "$channel cask must link exactly one command"
+  if grep -Fq 'atelier-mac' "$cask"; then fail "$channel cask exposes the private helper"; fi
+  grep -Fq 'atelier mac config init' "$cask" || fail "$channel cask lacks setup guidance"
   grep -Fq 'binary "#{appdir}/Atelier.app/Contents/Helpers/atelier"' "$cask" || fail "$channel cask omits bundled atelier"
   # Homebrew takes the app's server out of launchd before it quits the app.
   grep -Fxq '  uninstall launchctl: "dev.atelier.server",' "$cask" || fail "$channel cask does not unload the server agent"

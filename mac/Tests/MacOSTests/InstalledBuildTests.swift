@@ -38,6 +38,30 @@ import Testing
     return app
   }
 
+  @Test func upgradeRetiresOnlyTheDirectLinkToThePrivateHelper() throws {
+    let app = try bundle()
+    let bin = app.deletingLastPathComponent().appending(path: "bin", directoryHint: .isDirectory)
+    let files = FileManager.default
+    try files.createDirectory(at: bin, withIntermediateDirectories: false)
+    let link = bin.appending(path: "atelier-mac")
+    let helper = app.appending(path: InstalledBuild.helper)
+    try Data("helper".utf8).write(to: helper)
+    try InstalledBuild.retirePublicLink(in: bin, app: app)
+    for target in [helper.path, "../Atelier.app/Contents/Helpers/atelier-mac"] {
+      try files.createSymbolicLink(atPath: link.path, withDestinationPath: target)
+      try InstalledBuild.retirePublicLink(in: bin, app: app)
+      #expect(!files.fileExists(atPath: link.path))
+      #expect(try Data(contentsOf: helper) == Data("helper".utf8))
+    }
+    try files.createSymbolicLink(atPath: link.path, withDestinationPath: "someone-else")
+    try InstalledBuild.retirePublicLink(in: bin, app: app)
+    #expect(try files.destinationOfSymbolicLink(atPath: link.path) == "someone-else")
+    try files.removeItem(at: link)
+    try Data("mine".utf8).write(to: link)
+    try InstalledBuild.retirePublicLink(in: bin, app: app)
+    #expect(try Data(contentsOf: link) == Data("mine".utf8))
+  }
+
   private func write(_ app: URL, version: String, build: String) throws {
     let plist: [String: Any] = [
       "CFBundleIdentifier": "com.elevenideas.Atelier", "CFBundleExecutable": "Atelier",
@@ -314,7 +338,7 @@ import Testing
     let other = try self.app()
     _ = try sign(other, as: identity, helperIdentifier: "com.example.other")
     let problem = InstalledBuild.signingProblem(other, team: team, developerID: false)
-    #expect(problem?.text.hasPrefix("its atelier-mac:") == true)
+    #expect(problem?.text.hasPrefix("its update helper:") == true)
   }
 
   @Test(.enabled(if: developmentIdentity != nil, "needs an Apple Development identity"))

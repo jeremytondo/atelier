@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Build the Atelier.app that ships: a Release build with the `atelier-mac` and
-# Go `atelier` commands inside it, and the LaunchAgent that runs that `atelier`
+# Build the Atelier.app that ships: a Release build with the private update
+# helper and Go `atelier` inside it, and the LaunchAgent that runs that `atelier`
 # as the Mac's server, signed with Developer ID, notarized, stapled, and zipped
 # into mac/dist/.
 #
-# The Mac app, `atelier-mac`, and dist/release.json carry the Mac version and
+# The Mac app, its helper, and dist/release.json carry the Mac version and
 # monotonic commit-count build on the mac/v* line. The bundled `atelier` binary
 # carries its own version on the core/v* line, recorded separately in Build.core
 # and dist/release.json:
@@ -164,15 +164,23 @@ xcodebuild build -project "$root/App/Atelier.xcodeproj" -scheme Atelier \
   MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build" \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=-
 swift_build=(swift build --package-path "$root" --configuration release --arch arm64)
-"${swift_build[@]}" --product atelier-mac
-command_built="$("${swift_build[@]}" --show-bin-path)/atelier-mac"
+"${swift_build[@]}" --product AtelierSupport
+helper_built="$("${swift_build[@]}" --show-bin-path)/AtelierSupport"
 
 app="$stage/Atelier.app"
 ditto "$root/.build/xcode-release/Build/Products/Release/Atelier.app" "$app"
 mkdir -p "$app/Contents/Helpers" "$app/Contents/Resources"
-ditto "$command_built" "$app/Contents/Helpers/atelier-mac"
+# Older apps verify this exact path and signing identifier before "restart".
+# Only the core is linked onto PATH by the cask.
+ditto "$helper_built" "$app/Contents/Helpers/atelier-mac"
 ditto "$go_built" "$app/Contents/Helpers/atelier"
 rm -f "$go_built"
+# Check the actual bundled manifest before signing, including SwiftPM's
+# resource copy. A stale or missing registration loses the whole namespace.
+manifest=$(find "$app/Contents/Resources" -name provider-register.json -type f)
+[[ -f $manifest ]] && cmp -s "$manifest" "$root/Sources/AtelierKit/Provider/provider-register.json" ||
+  die 'missing, duplicate or stale Mac provider registration'
+
 # Seal the verified Build.core stamp in the app for service.list to read
 # without launching either bundled command.
 printf '%s\n' "$core_version" >"$app/Contents/Resources/atelier-core-version"
@@ -213,9 +221,9 @@ codesign --verify --strict \
 # credentials are in reach.
 plist="$app/Contents/Info.plist"
 app_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist") ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist"))"
-command_name=$("$app/Contents/Helpers/atelier-mac" --version)
+helper_name=$("$app/Contents/Helpers/atelier-mac" --version)
 [[ $app_name == "$version ($build)" ]] || die "the app names itself $app_name, not $version ($build)"
-[[ $command_name == "$version ($build)" ]] || die "the command names itself $command_name, not $version ($build)"
+[[ $helper_name == "$version ($build)" ]] || die "the helper names itself $helper_name, not $version ($build)"
 if [[ -z $verified_core_sha256 ]]; then
   core_name=$("$scripts/binary-version.sh" "$app/Contents/Helpers/atelier")
   [[ $core_name == "$core_version" ]] || die "the bundled atelier names itself $core_name, not $core_version"

@@ -46,11 +46,11 @@ func newServerCmd(g *globalFlags) *cobra.Command {
 
 func newServerRunCmd() *cobra.Command {
 	var socketPath, serveSocket string
-	var followFleet, toLog bool
+	var followFleet, localOnly, toLog bool
 	cmd := &cobra.Command{
-		Use:   "run [--socket PATH] [--fleet=false] [--log] [--json]",
+		Use:   "run [--socket PATH] [--local-only] [--fleet=false] [--log] [--json]",
 		Short: "Run the server in the foreground until interrupted",
-		Long: `Serves the API on two listeners that never share a trust boundary:
+		Long: `By default serves the API on two listeners that never share a trust boundary:
 
   server.sock     a Unix socket for local processes running as this user
   tailnet://:8443 plain HTTP at this machine's tailnet addresses, admitting
@@ -71,6 +71,8 @@ naming another host. A Tailscale Serve rule on :8443 would hide it.
 It also follows the tailnet's other Atelier servers for fleet.*: the online
 Linux and macOS machines this machine's tailnet owner owns, found with
 tailscale status every 30 seconds. --fleet=false turns that off.
+--local-only disables both the tailnet listener and fleet discovery. Use it
+with a private socket for development.
 
 --log appends everything the server writes to the service's log,
 ~/Library/Logs/Atelier/server.log, rather than to stderr. Atelier.app's
@@ -96,6 +98,7 @@ SIGINT or SIGTERM shuts the server down and removes server.sock.`,
 			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
 			srv, err := server.New(server.Config{
 				SocketPath: socketPath,
+				LocalOnly:  localOnly,
 				HostIDPath: hostID,
 				Probes:     host.DefaultProbes(),
 				Logger:     logger,
@@ -103,7 +106,7 @@ SIGINT or SIGTERM shuts the server down and removes server.sock.`,
 			if err != nil {
 				return err
 			}
-			registerServerAPIs(srv, followFleet)
+			registerServerAPIs(srv, followFleet && !localOnly)
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 			return srv.Run(ctx)
@@ -114,6 +117,7 @@ SIGINT or SIGTERM shuts the server down and removes server.sock.`,
 	// it's ignored, so they still start until setup rewrites them.
 	cmd.Flags().StringVar(&serveSocket, "serve-socket", "", "ignored: the server listens on the tailnet itself")
 	_ = cmd.Flags().MarkHidden("serve-socket")
+	cmd.Flags().BoolVar(&localOnly, "local-only", false, "serve only the Unix socket and disable fleet discovery")
 	cmd.Flags().BoolVar(&followFleet, "fleet", true, "follow the tailnet's other Atelier servers for fleet.*")
 	cmd.Flags().BoolVar(&toLog, "log", false, "append the server's output to the service's log rather than stderr")
 	return cmd

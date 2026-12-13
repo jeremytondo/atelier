@@ -38,7 +38,7 @@ final class FakeMac: Mac, Sendable {
     /// Why its signature could not be checked; nil when it could. A refusal
     /// above comes first.
     var signingCheckFailure: String?
-    /// Why its `atelier-mac restart` would not start; nil to start it.
+    /// Why its `atelier mac restart` would not start; nil to start it.
     var restartRefusal: String?
     /// What each restart started is told when it ends, in order.
     var restartsEnded: [@Sendable (Int32) -> Void] = []

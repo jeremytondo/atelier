@@ -598,7 +598,6 @@ import Testing
     #expect(
       text.contains(
         "\nTheme: system\nLeader: ⌥Space; appears at once; closes after 10 s of inactivity"))
-    #expect(report.json.contains("\"theme\" : \"system\""))
     #expect(text.contains("Window list: hold ⌥⌘"))
     #expect(report.leaderKey == "⌥Space")
     #expect(report.leaderKeyPieces == ["⌥", "Space"])
@@ -608,9 +607,6 @@ import Testing
     #expect(text.contains("  ⌥⇧1       spaces move to 1"))
     #expect(text.contains("Window list: hold ⌥⌘\nSpace list: hold ⌥; appears after 0.2 s\n"))
     #expect(report.spaceListModifierPieces == ["⌥"])
-    #expect(
-      report.json.replacing(" ", with: "").replacing("\n", with: "").contains(
-        "\"spaceList\":{\"delay\":0.2,\"enabled\":true,\"modifiers\":\"option\"}"))
     // A label longer than its column is never cut short.
     let wide = resolve("[keymap.global]\n\"ctrl+option+shift+cmd+space\" = \"desktops new\"")
     #expect(
@@ -619,8 +615,6 @@ import Testing
     #expect(!text.contains("⌥⌘1 "))
     #expect(text.contains("  a       Quick Apps\n    p       quick-apps toggle 1Password"))
     #expect(text.contains("Quick Apps:\n  1Password  leader a p"))
-    #expect(report.json.contains("\"key\" : \"option+1\""))
-    #expect(report.json.contains("\"windowListModifiers\" : \"option+cmd\""))
     // Keys without a row in the menu are in effect, so they are listed, and marked.
     #expect(
       text.contains(
@@ -628,9 +622,5 @@ import Testing
       ))
     #expect(text.contains("      ⇧h      windows arrange left-quarters\n"))
     #expect(text.contains("    ⇧→      spaces move by 1  (not shown in the menu)"))
-    #expect(report.json.replacing(" ", with: "").contains("\"hidden\":true,\n\"key\":\"left\""))
-    #expect(report.json.contains("\"key\" : \"shift+h\""))
-    #expect(
-      report.json.components(separatedBy: "\"hidden\" : true").count - 1 == Self.directions.count)
   }
 }

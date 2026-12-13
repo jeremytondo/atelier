@@ -47,9 +47,15 @@ func strangerServer(t *testing.T) *testserver.Server {
 
 func tailnetServer(t *testing.T, userID int64, login string) *testserver.Server {
 	t.Helper()
+	return tailnetServerIn(t, "", userID, login)
+}
+
+func tailnetServerIn(t *testing.T, dir string, userID int64, login string) *testserver.Server {
+	t.Helper()
 	t.Setenv("ATELIER_SERVER", "")
 	t.Setenv("ATELIER_SOCKET", "")
 	return testserver.StartWith(t, testserver.Options{
+		Dir: dir,
 		Tailscale: func(context.Context) (tailscale.Status, error) {
 			return tailscale.Status{
 				BackendState: "Running",

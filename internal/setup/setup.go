@@ -679,6 +679,9 @@ func (s *setup) removeBootstrapCore(ctx context.Context) error {
 	if !m.AppRunsServer() {
 		return fmt.Errorf("Atelier.app, which runs a desktop's server, isn't in %s; the dotfiles' desktop module installs it with mise's brew-cask:. Check `mise bootstrap packages status`, then run setup again", m.AppPath)
 	}
+	if err := removeOldMacLink(homebrewBin, m.AppPath); err != nil {
+		return err
+	}
 	version, err := s.mise.Installed(ctx, CoreTool)
 	if err != nil {
 		return err
@@ -690,10 +693,33 @@ func (s *setup) removeBootstrapCore(ctx context.Context) error {
 	link := filepath.Join(homebrewBin, "atelier")
 	resolved, err := filepath.EvalSymlinks(link)
 	app, appErr := filepath.EvalSymlinks(m.AppPath)
-	if err != nil || appErr != nil || !strings.HasPrefix(resolved, app+string(filepath.Separator)) {
-		return fmt.Errorf("%s isn't Atelier.app's atelier, so setup keeps its bootstrap copy rather than leave the Mac without one; the desktop module's brew-cask: links it there. Check `mise bootstrap packages status`, then run setup again", link)
+	if err != nil || appErr != nil || resolved != filepath.Join(app, "Contents", "Helpers", "atelier") {
+		return fmt.Errorf("%s isn't Atelier.app's atelier, so setup keeps any bootstrap copy; the desktop module's brew-cask: links it there. Check `mise bootstrap packages status`, then run setup again", link)
 	}
 	return s.mise.Uninstall(ctx, CoreTool)
+}
+
+// The previous cask linked the signed update helper into this prefix.
+// Only remove a direct link to that exact path, even on a repeat setup
+// with no bootstrap core. Leave files, directories and indirect links alone.
+func removeOldMacLink(bin, app string) error {
+	link := filepath.Join(bin, "atelier-mac")
+	target, err := os.Readlink(link)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.EINVAL) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	helper := filepath.Join(app, "Contents", "Helpers", "atelier-mac")
+	rel, err := filepath.Rel(bin, helper)
+	if target != helper && (err != nil || target != rel) {
+		return nil
+	}
+	if err := os.Remove(link); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // wireApp readies the Mac for the server Atelier.app runs, as `atelier
@@ -709,7 +735,7 @@ func (s *setup) wireApp(ctx context.Context) error {
 		return err
 	}
 	if result.Removed != "" {
-		s.ui.Say("Removed " + result.Removed + ", which an earlier `atelier server install` wrote. Run `atelier-mac restart`, so Atelier.app runs the server.")
+		s.ui.Say("Removed " + result.Removed + ", which an earlier `atelier server install` wrote. Run `atelier mac restart`, so Atelier.app runs the server.")
 	}
 	return s.freeServePort(ctx, m)
 }
