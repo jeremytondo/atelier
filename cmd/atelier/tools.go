@@ -101,15 +101,15 @@ func (g *globalFlags) toolsUpgrade(cmd *cobra.Command, _ map[string]any, raw jso
 		return rpc.NewError(rpc.CodeUnavailable, "invalid mise.upgrade reply. The upgrade may have started. Check op list on the same server")
 	}
 	const wait = 15 * time.Minute
-	raw, s, err := g.callSnapshot(cmd, wait, "op.wait", op.WaitParams{OpID: start.OpID, Timeout: wait.String()})
+	raw, s, err := g.checkedWait(cmd, start, wait)
 	if err != nil {
 		e := rpc.AsError(err)
 		return rpc.Errorf(e.Data.Code, "upgrade outcome unknown. Check op wait %s on the same server. %s", start.OpID, e.Message)
 	}
 	var result miseapi.Result
-	valid := s.OpID == start.OpID && s.Kind == start.Kind
+	valid := true
 	if s.State == op.Succeeded || s.Result != nil {
-		valid = valid && json.Unmarshal(s.Result, &result) == nil &&
+		valid = json.Unmarshal(s.Result, &result) == nil &&
 			result.Upgraded != nil && result.Unchanged != nil && result.Unverified != nil &&
 			(result.Outdated != nil || result.VerificationError != "")
 	}

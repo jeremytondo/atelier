@@ -140,14 +140,14 @@ func (g *globalFlags) checkMethod(cmd *cobra.Command, m methodCommand, params ma
 		return incompatible("expected a closed params object")
 	}
 	for key := range params {
-		if !sameType(def.Params.Properties[key], live.Params.Properties[key]) {
+		if !acceptsType(live.Params.Properties[key], def.Params.Properties[key]) {
 			return incompatible("missing or changed parameter " + key)
 		}
 	}
 	if err := live.Params.ValidateParams(data); err != nil {
 		return incompatible(err.Message)
 	}
-	if !sameType(def.Result, live.Result) {
+	if !acceptsType(def.Result, live.Result) {
 		return incompatible("changed result type or required fields")
 	}
 	// A running op omits its terminal result. If the CLI relies on a
@@ -158,31 +158,40 @@ func (g *globalFlags) checkMethod(cmd *cobra.Command, m methodCommand, params ma
 	return nil
 }
 
-// Allow additional result fields and updated prose. The fields the CLI
-// depends on must still be present and have the same wire types.
-func sameType(want, got *rpc.Schema) bool {
-	if want == nil || got == nil || want.Type != got.Type {
+// The server receives parameters and the CLI receives results. The sender
+// must provide required fields and cannot introduce null where the receiver
+// expects a concrete value. Extra result fields and updated prose are fine.
+func acceptsType(want, got *rpc.Schema) bool {
+	if want == nil || got == nil || want.Type != got.Type || (got.Nullable && !want.Nullable) {
 		return false
 	}
 	if want.Type == "array" {
-		return sameType(want.Items, got.Items)
+		return acceptsType(want.Items, got.Items)
 	}
 	for key, field := range want.Properties {
 		required := slices.Contains(want.Required, key)
 		if required && !slices.Contains(got.Required, key) {
 			return false
 		}
-		if actual, ok := got.Properties[key]; (ok || required) && !sameType(field, actual) {
+		if actual, ok := got.Properties[key]; (ok || required) && !acceptsType(field, actual) {
 			return false
 		}
 	}
 	return true
 }
 
+func startedOp(method string, raw json.RawMessage) (op.Snapshot, error) {
+	s, err := decodeSnapshot(method, raw)
+	if err != nil || s.OpID == "" || s.Kind != method {
+		return op.Snapshot{}, rpc.Errorf(rpc.CodeUnavailable, "invalid op from %s. Check op list on the same server before retrying", method)
+	}
+	return s, nil
+}
+
 // waitResult prints the complete op.wait reply for automation and hands
 // successful results to the human formatter. Preserve op wait's exit codes.
-func (g *globalFlags) waitResult(cmd *cobra.Command, id string, wait time.Duration, show func(json.RawMessage) error) error {
-	raw, s, err := g.callSnapshot(cmd, wait, "op.wait", op.WaitParams{OpID: id, Timeout: wait.String()})
+func (g *globalFlags) waitResult(cmd *cobra.Command, start op.Snapshot, wait time.Duration, show func(json.RawMessage) error) error {
+	raw, s, err := g.checkedWait(cmd, start, wait)
 	if err != nil {
 		return err
 	}
@@ -198,7 +207,7 @@ func (g *globalFlags) waitResult(cmd *cobra.Command, id string, wait time.Durati
 
 // streamResult follows a log op and stops a requested follow on interruption.
 func (g *globalFlags) streamResult(cmd *cobra.Command, method string, raw json.RawMessage, follow bool) error {
-	s, err := decodeSnapshot(method, raw)
+	s, err := startedOp(method, raw)
 	if err != nil {
 		return err
 	}

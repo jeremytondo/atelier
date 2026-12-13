@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -16,8 +17,7 @@ import (
 )
 
 // The top-level build always belongs to the invoking CLI. Only the target
-// contributes the server, OS and app facts. Release scripts read the CLI
-// fields and the first text line even before a server has been installed.
+// contributes the server, OS and app facts.
 type versions struct {
 	AtelierVersion string           `json:"atelier_version"`
 	Commit         string           `json:"commit,omitempty"`
@@ -51,6 +51,12 @@ OS image and Mac app builds when applicable. Local reports retain available
 facts with the server or app stopped. A remote server must answer.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			// mac/scripts/binary-version.sh verifies the binary itself before
+			// signing. Keep that bare invocation independent of all services.
+			if g.server == "" && cmd.Flags().NFlag() == 0 && os.Getenv("ATELIER_PACKAGE_BUILD_ONLY") == "1" {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Atelier CLI  %s\n", buildInfo().Version)
+				return err
+			}
 			v, err := g.versions(cmd)
 			if err != nil {
 				return err

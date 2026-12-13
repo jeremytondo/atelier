@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/service"
@@ -319,7 +321,8 @@ func TestVersionsMac(t *testing.T) {
 	home := t.TempDir()
 	calls := fakeMise(t, home)
 	app := filepath.Join(home, "Applications", "Atelier.app")
-	writeFile(t, filepath.Join(app, "Contents", "Helpers", "atelier"), "#!/bin/sh\necho 'Atelier CLI  v0.6.0'\n", true)
+	writeFile(t, filepath.Join(app, "Contents", "Helpers", "atelier"), "", true)
+	writeFile(t, filepath.Join(app, "Contents", "Resources", "atelier-core-version"), "v0.6.0\n", false)
 	newFakeT3(t, home, needsRepairT3)
 	e := startHome(t, service.MacOS, home, serviceapi.VersionProbes{
 		Rex: running("1.0.2-preview.1"), T3: running("0.1.14-nightly.20261203.5664"), AppPath: app,
@@ -341,26 +344,43 @@ func TestVersionsMac(t *testing.T) {
 	}
 }
 
-// A running server may find an older or newer CLI in the installed app.
-func TestBundledCLIVersion(t *testing.T) {
-	t.Setenv("ATELIER_SERVER", "mini")
-	t.Setenv("ATELIER_HOST", "ws1")
-	for _, tc := range []struct{ line, want string }{
-		{"Atelier Core  v0.5.0", "v0.5.0"},
-		{"Atelier CLI  v0.6.0", "v0.6.0"},
-		{"Atelier server  v0.6.0", ""},
+// The server may be older or newer than the installed app. Discovery must
+// never launch either bundled command, even for a bundle without a stamp.
+func TestBundledCoreVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, stamp string
+		executable  bool
+		want        string
+		restart     *bool
+	}{
+		{"same", "v0.5.0\n", true, "v0.5.0", new(false)},
+		{"older", "v0.4.1\n", true, "v0.4.1", new(true)},
+		{"newer dev", "v0.5.1-dev.2+abc1234\n", true, "v0.5.1-dev.2+abc1234", new(true)},
+		{"legacy bundle", "", true, "", nil},
+		{"invalid dev", "v0.5.1-dev.2\n", true, "", nil},
+		{"multiple stamps", "v0.5.1\nv0.5.2\n", true, "", nil},
+		{"unusable core", "v0.5.1\n", false, "", nil},
 	} {
-		t.Run(tc.line, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			app := filepath.Join(home, "Applications", "Atelier.app")
-			writeFile(t, filepath.Join(app, "Contents", "Helpers", "atelier"), `#!/bin/sh
-[ -z "$ATELIER_SERVER$ATELIER_HOST" ] && [ "$*" = version ] || exit 1
-echo '`+tc.line+`'
-echo 'Commit        1234567890123456789012345678901234567890'
-`, true)
+			called := filepath.Join(home, "called")
+			trap := "#!/bin/sh\necho \"$0\" >> '" + called + "'\necho 'Atelier Core  v0.3.0'\n"
+			writeFile(t, filepath.Join(app, "Contents", "Helpers", "atelier"), trap, tc.executable)
+			writeFile(t, filepath.Join(app, "Contents", "Helpers", "atelier-mac"), trap, true)
+			if tc.stamp != "" {
+				writeFile(t, filepath.Join(app, "Contents", "Resources", "atelier-core-version"), tc.stamp, false)
+			}
 			e := startHome(t, service.MacOS, home, serviceapi.VersionProbes{AppPath: app})
-			if got := versionsOf(t, e)[serviceapi.Atelier].Versions.Installed; got != tc.want {
-				t.Errorf("installed = %q, want %q", got, tc.want)
+			v := versionsOf(t, e)[serviceapi.Atelier].Versions
+			if v.Installed != tc.want {
+				t.Errorf("installed = %q, want %q", v.Installed, tc.want)
+			}
+			if diff := cmp.Diff(tc.restart, v.NeedsRestart); diff != "" {
+				t.Errorf("needs_restart (-want +got)\n%s", diff)
+			}
+			if data, err := os.ReadFile(called); !os.IsNotExist(err) {
+				t.Errorf("bundled commands ran: %s (read error: %v)", data, err)
 			}
 		})
 	}

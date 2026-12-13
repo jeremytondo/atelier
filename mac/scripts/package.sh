@@ -169,10 +169,13 @@ command_built="$("${swift_build[@]}" --show-bin-path)/atelier-mac"
 
 app="$stage/Atelier.app"
 ditto "$root/.build/xcode-release/Build/Products/Release/Atelier.app" "$app"
-mkdir -p "$app/Contents/Helpers"
+mkdir -p "$app/Contents/Helpers" "$app/Contents/Resources"
 ditto "$command_built" "$app/Contents/Helpers/atelier-mac"
 ditto "$go_built" "$app/Contents/Helpers/atelier"
 rm -f "$go_built"
+# Seal the verified Build.core stamp in the app for service.list to read
+# without launching either bundled command.
+printf '%s\n' "$core_version" >"$app/Contents/Resources/atelier-core-version"
 # The server's LaunchAgent, which runs Contents/Helpers/atelier; see "On a Mac
 # with Atelier.app" in docs/setup.md.
 agent="$app/Contents/Library/LaunchAgents/dev.atelier.server.plist"

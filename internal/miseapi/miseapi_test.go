@@ -455,7 +455,7 @@ func TestRealProgram(t *testing.T) {
 	err := os.WriteFile(script, []byte(`#!/bin/sh
 case "$*" in
 *" ls --global --json")
-	if [ -e "`+state+`" ]; then echo '`+inventory("node=26.14.0")+`'; else echo '`+inventory("node=26.13.1")+`'; fi ;;
+	if [ -e "`+state+`" ]; then echo '`+inventory("node=26.14.0")+`'; else echo '`+inventory("node=26.13.1", "go=1.27")+`'; fi ;;
 *" outdated --json"*)
 	if [ -e "`+state+`" ]; then echo '{}'; else echo '`+outdatedJSON("node=26.13.1=26.14.0")+`'; fi ;;
 *" --yes upgrade --global -- node")
@@ -515,21 +515,43 @@ esac
 	}
 }
 
-// TestNothingToUpgrade never asks mise to upgrade a tool that isn't
-// outdated, so it never installs one no config requests.
+func TestUnknownSelectorRejectsEntireSelection(t *testing.T) {
+	for _, tc := range []struct{ params, missing string }{
+		{`{"tools":["uv"]}`, "uv"},
+		{`{"tools":["node@27"]}`, "node@27"},
+		{`{"tools":["node","node@27"],"bump":true}`, "node@27"},
+		{`{"tools":["uv","node@latest"]}`, "uv"},
+	} {
+		fake := &fakeMise{outdated: []string{outdatedJSON("node=26.13.1=26.14.0")}}
+		c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
+		_, e := testclient.Call(t, c, "mise.status", tc.params)
+		if e == nil || e.Data.Code != rpc.CodeNotFound || e.Data.Field != "tools" || !strings.Contains(e.Message, tc.missing) {
+			t.Errorf("status %s = %v", tc.params, e)
+		}
+		snap := testclient.Wait(t, c, startUpgrade(t, c, tc.params))
+		if snap.State != op.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeNotFound || snap.Error.Field != "tools" || !strings.Contains(snap.Error.Message, tc.missing) || snap.Result != nil {
+			t.Errorf("upgrade %s = %s %+v %s", tc.params, snap.State, snap.Error, snap.Result)
+		}
+		ls := misePath + " --cd /home/me ls --global --json"
+		if calls := fake.Calls(); !slices.Equal(calls, []string{ls, ls}) {
+			t.Errorf("%s ran %q, want just two inventory reads", tc.params, calls)
+		}
+	}
+}
+
 func TestNothingToUpgrade(t *testing.T) {
-	fake := &fakeMise{outdated: []string{"{}"}}
+	fake := &fakeMise{before: inventory("uv=1"), outdated: []string{"{}"}}
 	c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
 	snap := testclient.Wait(t, c, startUpgrade(t, c, `{"tools":["uv"]}`))
-	if snap.State != op.Succeeded || string(snap.Result) != `{"attempted":false,"upgraded":[],"unchanged":[],"unverified":[],"outdated":[]}` {
-		t.Errorf("op = %s %s %+v, want succeeded with nothing upgraded", snap.State, snap.Result, snap.Error)
+	if snap.State != op.Succeeded || string(snap.Result) != `{"attempted":false,"upgraded":[],"unchanged":[{"name":"uv","requested":"latest","current":"1"}],"unverified":[],"outdated":[]}` {
+		t.Errorf("op = %s %s %+v, want verified no-op", snap.State, snap.Result, snap.Error)
 	}
-	if got, want := fake.Calls(), []string{misePath + " --cd /home/me ls --global --json"}; !slices.Equal(got, want) {
+	if got, want := fake.Calls(), []string{misePath + " --cd /home/me ls --global --json", misePath + " --cd /home/me outdated --json --global -- uv"}; !slices.Equal(got, want) {
 		t.Errorf("mise ran %q, want %q", got, want)
 	}
 
 	// Of the tools asked about, only the outdated ones are upgraded.
-	fake = &fakeMise{after: inventory("node=26.14.0"), outdated: []string{outdatedJSON("node=26.13.1=26.14.0"), "{}"}}
+	fake = &fakeMise{before: inventory("node=26.13.1", "uv=1"), after: inventory("node=26.14.0", "uv=1"), outdated: []string{outdatedJSON("node=26.13.1=26.14.0"), "{}"}}
 	c = start(t, miseapi.Config{Find: found, Runner: fake.runner})
 	snap = testclient.Wait(t, c, startUpgrade(t, c, `{"tools":["node@latest","uv"]}`))
 	if snap.State != op.Succeeded {
@@ -537,6 +559,17 @@ func TestNothingToUpgrade(t *testing.T) {
 	}
 	if got := fake.Calls(); len(got) != 5 || got[2] != misePath+" --cd /home/me --yes upgrade --global -- node" {
 		t.Errorf("mise ran %q, want only the configured node request upgraded", got)
+	}
+}
+
+func TestSelectionDisappearsOnReadback(t *testing.T) {
+	fake := &fakeMise{before: inventory("node=26.13.1", "uv=1"), after: inventory("node=26.14.1"), outdated: []string{outdatedJSON("node=26.13.1=26.14.0"), "{}"}}
+	c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
+	snap := testclient.Wait(t, c, startUpgrade(t, c, `{"tools":["node","uv"]}`))
+	var result miseapi.Result
+	if json.Unmarshal(snap.Result, &result) != nil || snap.State != op.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeUnavailable ||
+		!result.Attempted || len(result.Upgraded) != 1 || result.Upgraded[0].To != "26.14.1" || len(result.Unverified) != 1 || result.Unverified[0].Name != "uv" || result.Outdated != nil || result.VerificationError == "" {
+		t.Fatalf("readback %s %+v %s", snap.State, snap.Error, snap.Result)
 	}
 }
 
@@ -633,11 +666,8 @@ func TestVerificationGaps(t *testing.T) {
 func TestUpgradeOnlyGlobalRequests(t *testing.T) {
 	fake := &fakeMise{outdated: []string{outdatedJSON("node=26.13.1=26.14.0", "skill:demo=1=2"), "{}"}, after: inventory("node=26.14.1")}
 	c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
-	// No selector can substitute its own version for the configured request.
-	for _, params := range []string{`{"tools":["node@27"]}`, `{"tools":["node@27"],"bump":true}`, "{}"} {
-		if snap := testclient.Wait(t, c, startUpgrade(t, c, params)); snap.State != op.Succeeded {
-			t.Fatalf("%s: %+v", params, snap)
-		}
+	if snap := testclient.Wait(t, c, startUpgrade(t, c, "{}")); snap.State != op.Succeeded {
+		t.Fatalf("unfiltered: %+v", snap)
 	}
 	var changes []string
 	for _, call := range fake.Calls() {

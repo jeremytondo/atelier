@@ -98,6 +98,25 @@ func TestMacRecoveryOffline(t *testing.T) {
 	}
 }
 
+func TestPackageBinaryVersion(t *testing.T) {
+	_, calls := fakeMacHelper(t, nativeReport)
+	fakeLocal(t, version.Info{Version: "v0.5.1-dev.2+abc1234", Commit: testSHA}, "", false)
+	t.Setenv("ATELIER_SERVER", "")
+	t.Setenv("ATELIER_PACKAGE_BUILD_ONLY", "1")
+	out, stderr, code := cli(t, "", "version")
+	if code != 0 || stderr != "" || out != "Atelier CLI  v0.5.1-dev.2+abc1234\n" || calls() != "" {
+		t.Fatalf("package probe = %d %q %q, helper calls %q", code, out, stderr, calls())
+	}
+
+	// The private probe never overrides flags or an explicit target.
+	for _, args := range [][]string{{"version", "--json"}, {"-S", "local", "version"}} {
+		out, stderr, code = cli(t, "", args...)
+		if code != 0 || stderr != "" || !strings.Contains(out, "v0.4.0") {
+			t.Errorf("%v = %d %q %q, want full report", args, code, out, stderr)
+		}
+	}
+}
+
 func TestMacVersionOfflineAndTargeted(t *testing.T) {
 	helper, calls := fakeMacHelper(t, nativeReport)
 	fakeLocal(t, version.Info{Version: "v9.0.0"}, "caller-image", true)
