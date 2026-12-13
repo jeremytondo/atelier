@@ -20,6 +20,7 @@ import (
 type methodCommand struct {
 	Method      rpc.MethodDefinition
 	MinRevision int // Defaults to revision 5 (caller-aware discovery).
+	Missing     func(*cobra.Command, string) error
 	Detail      string
 	Example     string
 	// StreamLogs handles the op instead of Result, reserving follow for -f.
@@ -106,6 +107,9 @@ func (g *globalFlags) checkMethod(cmd *cobra.Command, m methodCommand, params ma
 		return rpc.Errorf(rpc.CodeNotSupported, "%s requires compatible API revisions (CLI %d–%d, server %d–%d). Update the older build", def.Name, minimum, server.APIRevision, status.APIMinRevision, status.APIRevision)
 	}
 	raw, err := g.call(cmd, "help.method", rpc.HelpMethodParams{Method: def.Name})
+	if err != nil && m.Missing != nil && rpc.AsError(err).Data.Code == rpc.CodeNotFound {
+		return m.Missing(cmd, def.Name)
+	}
 	if err != nil {
 		return err
 	}
@@ -125,6 +129,9 @@ func (g *globalFlags) checkMethod(cmd *cobra.Command, m methodCommand, params ma
 	}
 	incompatible := func(detail string) error {
 		return rpc.Errorf(rpc.CodeNotSupported, "%s has an incompatible schema on this server (%s). Check atelier api describe %s on the same target and update the CLI or server", def.Name, detail, def.Name)
+	}
+	if def.Access == "local_only" && live.Access != def.Access {
+		return incompatible("the server does not enforce local access")
 	}
 	if live.Safety != def.Safety || !slices.Contains(live.Transports, "post") {
 		return incompatible("safety or transport changed")

@@ -37,10 +37,10 @@ import Testing
 
   @Test func whatTheMenuDoesNotOfferIsAFailure() async throws {
     let atelier = Atelier(mac)
-    await #expect(throws: AtelierError.failed("Center is unavailable for the focused window.")) {
+    await #expect(throws: AtelierError.refused("Center is unavailable for the focused window.")) {
       try await atelier.windows.arrange(.center)
     }
-    await #expect(throws: AtelierError.failed("Left is not in the Window menu of App 1.")) {
+    await #expect(throws: AtelierError.refused("Left is not in the Window menu of App 1.")) {
       try await atelier.windows.arrange(.left)
     }
     #expect(mac.requests.isEmpty)
@@ -60,7 +60,7 @@ import Testing
   @Test func withoutAFocusedWindowThereIsNothingToArrange() async throws {
     mac.change { $0.focusedWindow = nil }
     let atelier = Atelier(mac)
-    await #expect(throws: AtelierError.failed("No window has the keyboard.")) {
+    await #expect(throws: AtelierError.refused("No window has the keyboard.")) {
       try await atelier.windows.arrange(.fill)
     }
     #expect(

@@ -8,6 +8,8 @@ typedef NS_ENUM(NSInteger, DesktopBridgeStatus) {
   DesktopBridgeStatusRefused,
   /// The operation ran and failed part-way, so the outcome is unknown.
   DesktopBridgeStatusUncertain,
+  /// The required operation is missing on this version of macOS.
+  DesktopBridgeStatusUnsupported,
 };
 
 @interface DesktopBridgeResult : NSObject

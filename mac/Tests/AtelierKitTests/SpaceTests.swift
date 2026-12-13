@@ -94,7 +94,7 @@ import Testing
     let mac = mac(current: 1)
     mac.change { $0.ignoresSwitches = true }
     await #expect(
-      throws: AtelierError.failed("macOS did not switch to the Space Atelier asked for.")
+      throws: AtelierError.uncertain("macOS did not switch to the Space Atelier asked for.")
     ) {
       try await Atelier(mac).spaces.next()
     }
@@ -115,7 +115,7 @@ import Testing
 
   @Test func aSpaceMacOSCannotReachIsUnsupported() async throws {
     let mac = mac(current: 1)
-    mac.change { $0.switchResult = .refused("No shortcut reaches that Space.") }
+    mac.change { $0.switchResult = .unsupported("No shortcut reaches that Space.") }
     await #expect(throws: AtelierError.unsupported("No shortcut reaches that Space.")) {
       try await Atelier(mac).spaces.next()
     }
@@ -179,7 +179,7 @@ import Testing
 
   @Test func aMoveMacOSRefusesDidNotHappen() async throws {
     let mac = mac(current: 1)
-    mac.change { $0.moveResult = .refused("Moving a Space is unavailable on this macOS") }
+    mac.change { $0.moveResult = .unsupported("Moving a Space is unavailable on this macOS") }
     await #expect(throws: AtelierError.unsupported("Moving a Space is unavailable on this macOS")) {
       try await Atelier(mac).spaces.move(from: 1, to: 2)
     }

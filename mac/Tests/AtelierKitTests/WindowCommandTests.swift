@@ -55,14 +55,14 @@ import Testing
     mac.change { state in
       state.afterSnapshot = { $0.windows.removeAll { $0.id == 2 } }
     }
-    await #expect(throws: AtelierError.failed("The selected window closed.")) {
+    await #expect(throws: AtelierError.targetChanged("The selected window closed.")) {
       try await Atelier(mac).windows.select(2)
     }
   }
 
   @Test func aWindowThatWillNotTakeTheKeyboardIsAFailure() async throws {
     mac.change { $0.ignoresRaise = true }
-    await #expect(throws: AtelierError.failed("Could not bring the window in App 2 forward.")) {
+    await #expect(throws: AtelierError.uncertain("Could not bring the window in App 2 forward.")) {
       try await Atelier(mac).windows.select(2)
     }
   }

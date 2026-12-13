@@ -14,7 +14,8 @@ public struct Desktops: Sendable {
 
   /// `desktops.new`: adds one Desktop after the last Space and switches to it.
   public func new() async throws(AtelierError) -> Outcome {
-    try await workspace.newDesktop()
+    _ = try await workspace.newDesktop()
+    return .changed
   }
 
   /// `desktops.select`: the Desktop with a one-based number, counting Desktops
@@ -28,7 +29,8 @@ public struct Desktops: Sendable {
   /// Desktop's windows to the one now showing, where they join the list as
   /// arrivals. The only Desktop left cannot be deleted.
   public func delete() async throws(AtelierError) -> Outcome {
-    try await workspace.deleteDesktop()
+    _ = try await workspace.deleteDesktop(expecting: nil)
+    return .changed
   }
 }
 
@@ -42,7 +44,7 @@ extension Workspace {
       throw .unsupported("Atelier can \(what) Desktops only with one display for now.")
     }
     guard observation.space.isDesktop else {
-      throw .failed("Leave the full-screen or Split View Space to \(what) a Desktop.")
+      throw .refused("Leave the full-screen or Split View Space to \(what) a Desktop.")
     }
     // With one display these agree unless something changed mid-census.
     guard observation.space.id == display.currentSpace else {
@@ -64,7 +66,9 @@ extension Workspace {
     case .sent: break
     case .changed:
       throw .targetChanged("The \(what) changed just before, so nothing was \(done).")
-    case .refused(let reason): throw .unsupported(reason)
+    case .unsupported(let reason): throw .unsupported(reason)
+    case .unavailable(let reason): throw .failed(reason)
+    case .refused(let reason): throw .refused(reason)
     case .uncertain(let reason): throw .uncertain(reason)
     }
   }
@@ -83,13 +87,13 @@ extension Workspace {
     }
   }
 
-  func newDesktop() async throws(AtelierError) -> Outcome {
-    try await run { observation async throws(AtelierError) in
+  func newDesktop() async throws(AtelierError) -> UInt64 {
+    try await runReporting { observation async throws(AtelierError) in
       let (display, _) = try desktopTarget(observation, to: "create")
       switch await mac.isMissionControlOpen() {
       case false: break
-      case true: throw .failed("Close Mission Control to create a Desktop.")
-      case nil: throw .unsupported("Dock would not say whether Mission Control is open.")
+      case true: throw .refused("Close Mission Control to create a Desktop.")
+      case nil: throw .failed("Dock would not say whether Mission Control is open.")
       }
 
       let created: UInt64
@@ -97,7 +101,8 @@ extension Workspace {
       case .created(let id): created = id
       case .changed:
         throw .targetChanged("The Desktops changed just before, so none was created.")
-      case .refused(let reason): throw .unsupported(reason)
+      case .unsupported(let reason): throw .unsupported(reason)
+      case .refused(let reason): throw .refused(reason)
       case .uncertain(let reason): throw .uncertain(reason)
       }
       // Exactly one new Desktop, last, with everything else as it was.
@@ -114,16 +119,21 @@ extension Workspace {
         throw .desktopCreated(
           created, then: "The new Desktop was made, but Atelier could not switch to it.")
       }
-      return .changed
+      return created
     }
   }
 
-  func deleteDesktop() async throws(AtelierError) -> Outcome {
-    try await run { observation async throws(AtelierError) in
+  /// Check the caller's selection before leaving the Desktop. The dispatches
+  /// below also guard against macOS changing the selection mid-command.
+  func deleteDesktop(expecting id: UInt64?) async throws(AtelierError) -> UInt64 {
+    try await runReporting { observation async throws(AtelierError) in
       let (display, doomed) = try desktopTarget(observation, to: "delete")
+      if let id, id != doomed.id {
+        throw .targetChanged("The current Desktop changed. List Spaces and check its ID again.")
+      }
       let desktops = display.desktops
       guard desktops.count > 1, let place = desktops.firstIndex(of: doomed) else {
-        throw .failed("The only Desktop cannot be deleted.")
+        throw .refused("The only Desktop cannot be deleted.")
       }
       let destination = desktops[place + 1 < desktops.count ? place + 1 : place - 1]
       try await go(to: destination.id, on: display.id, in: [display])
@@ -131,7 +141,14 @@ extension Workspace {
       // Only the Desktop just left, still where it was, is deleted.
       let left = DisplaySpaces(
         id: display.id, currentSpace: destination.id, spaces: display.spaces)
-      try check(await mac.destroySpace(doomed.id, expecting: [left]), "deleted")
+      // The switch has already taken effect. A subsequent guard may stop
+      // deletion, but cannot promise a caller that nothing changed.
+      do throws(AtelierError) {
+        try check(await mac.destroySpace(doomed.id, expecting: [left]), "deleted")
+      } catch {
+        if case .uncertain = error { throw error }
+        throw .incomplete("Switched to Desktop ID \(destination.id). \(error.message)")
+      }
       let expected = DisplaySpaces(
         id: display.id, currentSpace: destination.id,
         spaces: display.spaces.filter { $0 != doomed })
@@ -139,7 +156,7 @@ extension Workspace {
         throw .uncertain("macOS did not confirm the deletion. Check Mission Control.")
       }
       forgetList(of: doomed.id)
-      return .changed
+      return destination.id
     }
   }
 }

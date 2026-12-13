@@ -44,20 +44,20 @@ public struct Windows: Sendable {
   /// minimized or hidden, brings exactly that window forward, and confirms it
   /// has the keyboard. Nothing to do for an empty slot or off a Desktop.
   public func select(_ slot: Int) async throws(AtelierError) -> Outcome {
-    try await workspace.selectWindow(slot)
+    try await workspace.selectWindow(slot, expecting: nil).outcome
   }
 
   /// `windows.cycle`: the listed window after or before the focused one,
   /// wrapping. With no listed window focused, next is the first and previous
   /// the last.
   public func cycle(_ direction: CycleDirection) async throws(AtelierError) -> Outcome {
-    try await workspace.cycleWindow(direction)
+    try await workspace.cycleWindow(direction).outcome
   }
 
   /// `windows.move`: gives the focused window another slot, held within the
   /// list. Only the numbering changes: no window moves, and focus stays put.
   public func move(_ move: WindowMove) async throws(AtelierError) -> Outcome {
-    try await workspace.moveFocusedWindow(move)
+    try await workspace.moveFocusedWindow(move).outcome
   }
 
   /// Yields after the windows of any Desktop, their order, or the focused
@@ -67,21 +67,40 @@ public struct Windows: Sendable {
   }
 }
 
+/// Keep the native command outcomes for shortcuts, but tell RPC callers
+/// whether a missing target, an edge or existing focus prevented a change.
+enum WindowAction: Sendable {
+  case changed, alreadyFocused, unchanged, missing, notDesktop
+
+  var outcome: Outcome {
+    switch self {
+    case .changed, .alreadyFocused: .changed
+    case .unchanged, .missing, .notDesktop: .unchanged
+    }
+  }
+}
+
 extension Workspace {
-  func selectWindow(_ slot: Int) async throws(AtelierError) -> Outcome {
-    try await run { observation async throws(AtelierError) in
-      guard slot >= 1, let list = lists.byDesktop[observation.space.id],
-        list.indices.contains(slot - 1)
-      else { return .unchanged }
-      try await focus(list[slot - 1], from: observation)
+  func selectWindow(_ slot: Int, expecting id: UInt32?) async throws(AtelierError) -> WindowAction {
+    try await runReporting { observation async throws(AtelierError) in
+      let list = lists.byDesktop[observation.space.id] ?? []
+      let target = slot >= 1 && list.indices.contains(slot - 1) ? list[slot - 1] : nil
+      if let id, !observation.space.isDesktop || target?.id != id {
+        throw .targetChanged("The window in slot \(slot) changed. List windows and check its ID again.")
+      }
+      guard observation.space.isDesktop else { return .notDesktop }
+      guard let target else { return .missing }
+      if observation.focusedWindow(in: [target]) != nil { return .alreadyFocused }
+      try await focus(target, from: observation)
       return .changed
     }
   }
 
-  func cycleWindow(_ direction: CycleDirection) async throws(AtelierError) -> Outcome {
-    try await run { observation async throws(AtelierError) in
+  func cycleWindow(_ direction: CycleDirection) async throws(AtelierError) -> WindowAction {
+    try await runReporting { observation async throws(AtelierError) in
+      guard observation.space.isDesktop else { return .notDesktop }
       guard let list = lists.byDesktop[observation.space.id], !list.isEmpty else {
-        return .unchanged
+        return .missing
       }
       let focused = observation.focusedWindow(in: list).flatMap(list.firstIndex)
       let index =
@@ -89,18 +108,20 @@ extension Workspace {
         case .next: focused.map { ($0 + 1) % list.count } ?? 0
         case .previous: focused.map { ($0 + list.count - 1) % list.count } ?? list.count - 1
         }
+      if focused == index { return .alreadyFocused }
       try await focus(list[index], from: observation)
       return .changed
     }
   }
 
-  func moveFocusedWindow(_ move: WindowMove) async throws(AtelierError) -> Outcome {
-    try await run { observation async throws(AtelierError) in
+  func moveFocusedWindow(_ move: WindowMove) async throws(AtelierError) -> WindowAction {
+    try await runReporting { observation async throws(AtelierError) in
+      guard observation.space.isDesktop else { return .notDesktop }
       let desktop = observation.space.id
-      guard let window = observation.focusedWindow(in: lists.byDesktop[desktop] ?? []),
-        moveWindow(window, on: desktop, move)
-      else { return .unchanged }
-      return .changed
+      guard let window = observation.focusedWindow(in: lists.byDesktop[desktop] ?? []) else {
+        return .missing
+      }
+      return moveWindow(window, on: desktop, move) ? .changed : .unchanged
     }
   }
 
@@ -122,7 +143,7 @@ extension Workspace {
       observation.snapshot.windows.first { WindowIdentity($0) == window }?.appName ?? "the app"
     switch await mac.raise(window: window.id, of: window.app) {
     case .asked: break
-    case .closed: throw .failed("The selected window closed.")
+    case .closed: throw .targetChanged("The selected window closed.")
     case .unanswered: throw .failed("\(name) is not responding.")
     }
     let hasFocus = await wait(patience.focus) {
@@ -130,6 +151,6 @@ extension Workspace {
       return focus.app == window.app
         && (focus.window == window.id || focus.window != nil && !focus.windowIsOrdinary)
     }
-    guard hasFocus else { throw .failed("Could not bring the window in \(name) forward.") }
+    guard hasFocus else { throw .uncertain("Could not bring the window in \(name) forward.") }
   }
 }

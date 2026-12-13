@@ -51,6 +51,8 @@ final class FakeMac: Mac, Sendable {
     var reloadGate: Gate?
     /// Held at, when set, before the signature on disk is checked.
     var signingGate: Gate?
+    var hotKeyGate: Gate?
+    var launchGate: Gate?
     var displays: [DisplaySpaces] = []
     /// The full-screen and Split View Spaces whose apps could be named.
     var spaceNames: [UInt64: String] = [:]
@@ -67,6 +69,7 @@ final class FakeMac: Mac, Sendable {
     var refusesCensus = false
     var frozenApps: Set<Int32> = []
     var ignoresRaise = false
+    var losesMenuPressReply = false
     var isMissionControlOpen: Bool? = false
     /// Says it switched Spaces and stays where it is.
     var ignoresSwitches = false
@@ -515,12 +518,13 @@ extension FakeMac {
       guard item.isEnabled else { return .disabled }
       guard state.focusedWindow == window else { return .windowChanged }
       state.requests.append("arrange \(arrangement.rawValue)")
-      return .pressed
+      return state.losesMenuPressReply ? .unconfirmed : .pressed
     }
   }
 
   func registerHotKeys(_ chords: [Chord]) async -> [Chord: String] {
-    state.withLock { state in
+    await state.withLock(\.hotKeyGate)?.pass()
+    return state.withLock { state in
       let refused = state.refusedHotKeys.filter { chords.contains($0.key) }
       state.hotKeys = chords.filter { refused[$0] == nil }
       return refused
@@ -550,7 +554,8 @@ extension FakeMac {
   }
 
   func launch(_ app: AppReference) async -> Int32? {
-    state.withLock { state in
+    await state.withLock(\.launchGate)?.pass()
+    return state.withLock { state in
       state.launches.append(app.name)
       guard !state.refusesLaunch else { return nil }
       if let pid = state.apps.first(where: { $0.value.app == app })?.key {

@@ -107,8 +107,15 @@ func (m methodCommand) arguments() (string, string) {
 			repeat = "..."
 		}
 		label := strings.ToUpper(field.Type)
+		// Long enums would push every summary in the command tree off
+		// screen. Keep their complete choices in the parameter help.
+		var detail string
 		if values := choices(field); len(values) != 0 {
-			label = strings.Join(values, "|")
+			if joined := strings.Join(values, "|"); len(joined) <= 60 {
+				label = joined
+			} else {
+				detail = "Allowed values are " + strings.Join(values, ", ") + "."
+			}
 		}
 		arg := key + "=" + label + repeat
 		switch {
@@ -132,7 +139,8 @@ func (m methodCommand) arguments() (string, string) {
 		if field.Maximum != nil {
 			desc += fmt.Sprintf(", maximum %d", *field.Maximum)
 		}
-		descriptions = append(descriptions, strings.TrimSpace(fmt.Sprintf("%s (%s)  %s", key, desc, p.Description)))
+		description := strings.TrimSpace(p.Description + " " + detail)
+		descriptions = append(descriptions, strings.TrimSpace(fmt.Sprintf("%s (%s)  %s", key, desc, description)))
 	}
 	var help string
 	if len(alternatives) > 0 {

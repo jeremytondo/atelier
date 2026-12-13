@@ -41,6 +41,24 @@ case $channel in
     ' "$mac/Sources/AtelierKit/Provider/provider-register.json") ||
       die "could not check mac.* schemas against $latest"
     [[ -z $missing ]] || die "$latest lacks mac.* schema keywords ($missing); cut a compatible core release first"
+    access=$(git -C "$repo" cat-file blob "refs/tags/$latest:internal/server/provider-access.json" 2>/dev/null) ||
+      die "$latest lacks provider access checks; cut a compatible core release first"
+    jq -e --argjson core "$access" '
+      ($core.api_revision >= 7 and $core.api_min_revision <= 7) and
+      all(.methods[]; .access as $a | $core.access | index($a) != null)
+    ' "$mac/Sources/AtelierKit/Provider/provider-register.json" >/dev/null ||
+      die "$latest cannot enforce mac.* access; cut a compatible core release first"
+    # The bundled CLI derives its offline commands from the core tag.
+    # Ignore documentation and method order when comparing contracts.
+    registration=Sources/AtelierKit/Provider/provider-register.json
+    git -C "$repo" cat-file blob "refs/tags/$latest:mac/$registration" |
+      jq -es '
+        def contract:
+          {namespace, methods: [.methods[] | {name, safety, access, params_schema, result_schema}]
+            | sort_by(.name) | walk(if type == "object" and has("type") then del(.description) else . end)};
+        length == 2 and (.[0] | contract) == (.[1] | contract)
+      ' - "$mac/$registration" >/dev/null ||
+      die "$latest has a different mac.* command contract; cut a compatible core release first"
     printf '%s\n' "${latest#core/}"
     ;;
   dev)

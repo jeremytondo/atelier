@@ -123,7 +123,19 @@ When the machine runs T3 Code (the `t3` capability), `atelier api call t3.status
 
 ## Mac actions
 
-On a Mac running `Atelier.app`, the app provides `mac.*` methods (the `mac` capability, present only while the app is connected): `atelier -S mac api list` shows them, and they're called like any other method, from the Mac or from a peer. They fail with `not_found` (3) when the app isn't running, `timeout` (6) if it doesn't answer in time, and `unavailable` (7) if it's busy or quits mid-call. Only local clients register methods (`provider.register`); agents call them, never register them.
+Use `atelier -S mini mac window list`, `atelier -S mini mac window focus slot=2 --json`, `atelier -S mini mac app open bundle_id=com.apple.Safari`, `atelier mac notify title=Done`, `atelier mac space list` or `atelier mac space focus desktop=1`. The selected Mac needs API revision 7 with Atelier.app connected. Check `atelier -S mini api list` for live methods and access. Run local-only actions on the Mac with `-S local`. Only providers register methods.
+
+Use listed IDs to guard changes. After `mac window list`, pass both `slot=2 id=42` to `mac window focus`. A changed slot fails before focus changes. Use `mac window move offset=-1` to reorder and `mac window arrange --help` for the native layouts.
+
+`mac space list` counts every Mission Control position, including full-screen and Split View. Only Desktops have a Desktop number. `mac space move from=1 to=3` reorders positions and `mac space shift offset=-1` moves the current Space. `mac desktop delete id=17` requires the current Desktop's listed ID. Windows go to the next Desktop or the previous one at the end. If `mac desktop create` returns `switched=false`, the new ID already exists. Inspect Spaces before continuing.
+
+`mac quick-app list` shows configured references for `mac quick-app toggle app=Notes`. `mac config path`, `show` and `check` inspect the running app's configuration. Only the Mac's own socket accepts `mac config init` and `mac config reload`. An invalid check or a partial Desktop creation prints the result and exits 1, including with `--json`.
+
+A stale window or Desktop ID, an attempt to delete a non-Desktop or the only Desktop, and a rejected configuration reload return `refused` (5) before the requested change. List the targets again or correct the configuration. A rejected reload keeps the previous settings in effect. A missing slot without an ID returns `not_found` (3).
+
+If macOS cannot confirm a change or only part of a command took effect, the app can return `internal` (1) on standard error. For example, a Desktop switch may have completed before deletion stopped. Check the same Mac's current state before deciding what to do. Never replay the change automatically.
+
+When the app is absent, `atelier mac` reports `not_supported` (4) and raw RPC reports `not_found` (3). A busy app or mid-call disconnect can return `unavailable` (7), and a late reply can return `timeout` (6). Check state before repeating any change.
 
 If a provider returns a result that violates its advertised schema, the server reports `internal`. A mutating call may already have taken effect. Check the current state before retrying. For example, use `mac.window.list` to check which window has focus after a bad `mac.window.focus` reply.
 

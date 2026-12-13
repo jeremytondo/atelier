@@ -55,7 +55,7 @@ public struct Atelier: Sendable {
     permissions = Permissions(mac: mac)
     login = Login(mac: mac, stateFolder: stateFolder)
     spaceOrder = SpaceOrder(mac: mac)
-    config = Config(store: store, installation: Task { await store.start() })
+    config = Config(store: store, workspace: workspace)
     notices = Notices()
     let ops = serverOps ?? ServerOps(link: serverLink)
     serverAgent = ServerAgent(mac: mac, core: core, ops: ops, notices: notices)
@@ -145,18 +145,21 @@ public struct Atelier: Sendable {
       // upgrade that left it running, is reloaded from the app once it runs
       // no op, which may take a while: the connection goes on meanwhile, and
       // the next one is to the new server.
-      if let status = try? await link.call("server.status"),
-        case .string(let version)? = status["atelier_version"]
+      let status = try? await link.call("server.status")
+      if case .string(let version)? = status?["atelier_version"]
       {
         serverAgent.follow(version: version)
       }
       do throws(RPCError) {
-        _ = try await link.call("provider.register", params: MacProvider.registration)
+        let doc = try await link.call("help.method", params: ["method": "provider.register"])
+        let registration = try MacProvider.registration(for: status, method: doc)
+        _ = try await link.call("provider.register", params: registration)
       } catch {
         // The connection is gone, so it ends here and the next one tries again.
         if error.code == .unavailable { throw error }
         // Refused: no mac.* on this connection, and the fleet is still worth following.
         let why = error.message
+        atelier.notices.post("Mac commands unavailable. " + why)
         log.error("The Atelier server refused mac.*: \(why, privacy: .public)")
       }
       // Never throws: a server without a fleet still takes mac.* calls.

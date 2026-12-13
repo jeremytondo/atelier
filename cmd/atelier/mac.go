@@ -14,14 +14,14 @@ var macHelper = macapp.Local
 func macCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mac",
-		Short: "Manage the Mac app",
+		Short: "Control the Mac workspace or recover the local app",
 		RunE:  g.group,
 	}
 	cmd.AddCommand(
 		macRecoveryCmd(g, "quit", "Quit the local Mac app once its current command finishes"),
 		macRecoveryCmd(g, "restart", "Restart the local Mac app as the installed build, leaving a closed app closed"),
 	)
-	// Add live, server-backed workspace commands here.
+	addMacLiveCommands(cmd, g)
 	return cmd
 }
 

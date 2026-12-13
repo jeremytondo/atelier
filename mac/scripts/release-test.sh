@@ -28,7 +28,9 @@ sha256_file() {
 contract=internal/rpc/schema-keywords.json
 registration=Sources/AtelierKit/Provider/provider-register.json
 stage_provider() {
-  mkdir -p "$1/internal/rpc" "$1/mac/Sources/AtelierKit/Provider"
+  mkdir -p "$1/internal/server" "$1/internal/rpc" "$1/mac/Sources/AtelierKit/Provider"
+  cp "$root/../internal/server/provider-access.json" "$1/internal/server/"
+  git -C "$1" add internal/server/provider-access.json
   cp "$root/../$contract" "$1/$contract"
   cp "$root/$registration" "$1/mac/$registration"
   git -C "$1" add "$contract" "mac/$registration"
@@ -120,6 +122,14 @@ git -C "$core_repo" tag mac/v0.3.0
 [[ $("$core_repo/mac/scripts/core-version.sh" stable) == 'v0.4.1' ]] ||
   fail 'stable core did not select core/v0.4.1'
 
+# The tagged core embeds its own command definitions, even when it supports
+# every keyword and access level the newer app uses.
+jq 'del(.methods[0])' "$root/$registration" >"$core_repo/mac/$registration"
+expect_failure "$core_repo/mac/scripts/core-version.sh" stable
+grep -Fq 'different mac.* command contract' "$temporary/expected-failure.out" ||
+  fail 'accepted a command missing from the app registration'
+cp "$root/$registration" "$core_repo/mac/$registration"
+
 # Unmerged side-branch tag must not confuse dev core version on main.
 git -C "$core_repo" checkout -q -b side
 jq '. - ["oneOf", "minimum", "maximum"]' "$root/../$contract" >"$core_repo/$contract"
@@ -152,6 +162,18 @@ git -C "$core_repo" tag core/v0.3.9
 git -C "$core_repo" checkout -q -
 git -C "$core_repo" tag -d core/v0.3.9 >/dev/null
 git -C "$core_repo" branch -q -D exact-lower
+
+# A core with all schema keywords can still predate access enforcement.
+git -C "$core_repo" checkout -q -b no-access
+git -C "$core_repo" rm -q internal/server/provider-access.json
+git -C "$core_repo" commit -q -m 'Missing provider access contract'
+git -C "$core_repo" tag core/v0.8.0
+git -C "$core_repo" checkout -q -
+expect_failure "$core_repo/mac/scripts/core-version.sh" stable
+grep -Fq 'lacks provider access checks' "$temporary/expected-failure.out" ||
+  fail 'accepted core without provider access checks'
+git -C "$core_repo" tag -d core/v0.8.0 >/dev/null
+git -C "$core_repo" branch -q -D no-access
 
 # Add a direct commit plus a merged branch commit (3 commits total since core/v0.4.1,
 # 5 commits total on HEAD). Both counts use full rev-list (not --first-parent).

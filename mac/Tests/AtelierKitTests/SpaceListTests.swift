@@ -74,7 +74,7 @@ import Testing
     ) { try await Atelier(mac).spaces.move(to: 2) }
     mac.change {
       $0.ignoresSpaceChanges = false
-      $0.moveResult = .refused("Moving a Space is unavailable on this macOS")
+      $0.moveResult = .unsupported("Moving a Space is unavailable on this macOS")
     }
     await #expect(throws: AtelierError.unsupported("Moving a Space is unavailable on this macOS")) {
       try await Atelier(mac).spaces.move(to: 2)
