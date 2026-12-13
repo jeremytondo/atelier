@@ -40,7 +40,7 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 	if err != nil {
 		return Status{}, s.runErr(err)
 	}
-	all, err := mise.ParseGlobal([]byte(raw))
+	all, err := mise.ParseGlobal([]byte(raw), p.Tools)
 	if err != nil {
 		return Status{}, s.runErr(err)
 	}

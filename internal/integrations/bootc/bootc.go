@@ -78,6 +78,8 @@ func (b Bootc) Status(ctx context.Context) (Host, error) {
 	output := command.Output
 	if b.Runner != nil {
 		output = b.Runner.Output
+	} else if !b.NoPrompt {
+		output = b.Streams.Capture
 	}
 	out, err := output(ctx, "sudo", b.sudo("bootc", "status", "--json")...)
 	if err != nil {
