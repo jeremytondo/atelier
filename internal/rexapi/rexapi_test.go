@@ -307,16 +307,24 @@ func TestFocus(t *testing.T) {
 	fake.answers[focusEditor] = nil
 	c := start(t, fake)
 
-	res, e := testclient.Call(t, c, "rex.focus", `{"session":"`+work+`","block":"`+shell+`"}`)
-	if e != nil {
-		t.Fatal(e)
+	raw, e := testclient.Call(t, c, "help.method", `{"method":"rex.focus"}`)
+	var doc rpc.MethodDoc
+	if e != nil || json.Unmarshal(raw, &doc) != nil {
+		t.Fatalf("help.method rex.focus = %s, %v", raw, e)
 	}
-	testutil.SameJSON(t, "rex.focus block", res, `{"focused":true,"target":{"session":"`+work+`","block":"`+shell+`"}}`)
-	res, e = testclient.Call(t, c, "rex.focus", `{"session":"`+work+`","window":"`+editor+`"}`)
-	if e != nil {
-		t.Fatal(e)
+	if !slices.Equal(doc.Params.Required, []string{"session"}) || len(doc.Params.OneOf) != 2 {
+		t.Fatalf("rex.focus schema = %+v", doc.Params)
 	}
-	testutil.SameJSON(t, "rex.focus window", res, `{"focused":true,"target":{"session":"`+work+`","window":"`+editor+`"}}`)
+	values := map[string]string{"window": editor, "block": shell}
+	for _, branch := range doc.Params.OneOf {
+		field := branch.Required[0]
+		params := fmt.Sprintf(`{"session":%q,%q:%q}`, work, field, values[field])
+		res, e := testclient.Call(t, c, "rex.focus", params)
+		if e != nil {
+			t.Fatal(e)
+		}
+		testutil.SameJSON(t, "rex.focus "+field, res, `{"focused":true,"target":`+params+`}`)
+	}
 
 	calls := slices.DeleteFunc(fake.Calls(), func(k string) bool { return k == key(rex.MethodServerVersion, nil) })
 	if want := []string{focusShell, focusEditor}; !slices.Equal(calls, want) {
@@ -332,6 +340,7 @@ func TestFocusRefusesBadTargets(t *testing.T) {
 		{`{"session":"work","block":"` + shell + `"}`, "session"},
 		{`{"session":"` + work + `"}`, "block"},
 		{`{"session":"` + work + `","window":"` + editor + `","block":"` + shell + `"}`, "window"},
+		{`{"session":"` + work + `","window":"` + editor + `","block":""}`, "window"},
 		{`{"session":"` + work + `","block":"logs"}`, "block"},
 		{`{"session":"` + work + `","block":"--wrap"}`, "block"},
 		{`{"session":"` + work + `","block":"block:a b"}`, "block"},

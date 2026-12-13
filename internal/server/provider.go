@@ -157,7 +157,7 @@ func (s *Server) registerProviders() {
 		Notes: []string{
 			"A peer gets refused. A local POST fails with not_supported because the provider answers calls on the same WebSocket.",
 			"The namespace must be one snake_case segment that no built-in namespace (server, help, host, events, op, os, fleet, mise, service, rex, t3, provider, ...) or other provider uses; otherwise it's refused. A connection provides one namespace at a time.",
-			"Params schemas are closed objects: unknown params are rejected before a call is forwarded. Schemas may use only type, format (date-time), description, properties, required, additionalProperties, items and nullable.",
+			"Params schemas are closed objects: unknown params are rejected before a call is forwarded. Schemas may use type, format (date-time), description, properties, required, additionalProperties, items, nullable, enum (distinct strings), minimum and maximum (signed 64-bit integer bounds), and oneOf (each branch requires one distinct optional property).",
 			fmt.Sprintf("The provider's own calls over its connection are limited to %d in flight; past that they fail with unavailable rather than wait, so its answers keep being read.", wsMaxCalls),
 			fmt.Sprintf("A provider answers at most %d forwarded calls at once, with %d more queued; past that, calls fail with unavailable. A call not answered within %s, or its caller's deadline, fails with timeout.", providerInFlight, providerQueue, providerTimeout),
 			"Every successful reply is checked against result_schema. A mismatch fails with internal. A mutation may already have taken effect, so check before retrying.",

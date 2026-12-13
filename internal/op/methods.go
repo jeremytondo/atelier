@@ -3,7 +3,6 @@ package op
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -24,7 +23,24 @@ const (
 
 // ListParams is op.list's params.
 type ListParams struct {
-	State State `json:"state,omitempty" doc:"Only ops in this state: running, succeeded, failed or canceled."`
+	State State `json:"state,omitempty" doc:"Only ops in this state."`
+}
+
+// JSONSchema lists the same states as the CLI's --state flag.
+func (ListParams) JSONSchema() *rpc.Schema {
+	type fields ListParams
+	s := rpc.SchemaFor[fields]()
+	s.Properties["state"].Enum = StateNames()
+	return s
+}
+
+// StateNames returns the wire names of the allowed op states.
+func StateNames() []string {
+	names := make([]string, len(States))
+	for i, state := range States {
+		names[i] = string(state)
+	}
+	return names
 }
 
 // List is op.list's result.
@@ -85,9 +101,6 @@ func Register(reg *rpc.Registry, e *Engine) {
 		Safety:     rpc.ReadOnly,
 		Capability: Capability,
 	}, func(_ context.Context, p ListParams) (List, error) {
-		if p.State != "" && !slices.Contains(States, p.State) {
-			return List{}, rpc.Errorf(rpc.CodeBadRequest, "state %q must be running, succeeded, failed or canceled", p.State).WithField("state")
-		}
 		return List{Ops: e.List(p.State)}, nil
 	})
 

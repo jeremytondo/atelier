@@ -29,6 +29,18 @@ case $channel in
     tags=$(git -C "$repo" tag --list 'core/v*') || die 'could not list the core tags'
     latest=$(grep -E "$semver" <<<"$tags" | sort -V | tail -n 1 || true)
     [[ -n $latest ]] || die 'no core/vX.Y.Z tag found; cut a core release first'
+    # The app registers mac.* in one call. One unsupported schema keyword
+    # loses the whole namespace. Read the released core's contract as data,
+    # including when package.sh runs with signing credentials.
+    supported=$(git -C "$repo" cat-file blob "refs/tags/$latest:internal/rpc/schema-keywords.json" 2>/dev/null) ||
+      die "$latest has no provider schema contract; cut a compatible core release first"
+    missing=$(jq -er --argjson supported "$supported" '
+      def keywords:
+        keys[], ((.properties[]?, .items, .additionalProperties, .oneOf[]?) | objects | keywords);
+      [.methods[] | (.params_schema, .result_schema) | objects | keywords] | unique - $supported | join(", ")
+    ' "$mac/Sources/AtelierKit/Provider/provider-register.json") ||
+      die "could not check mac.* schemas against $latest"
+    [[ -z $missing ]] || die "$latest lacks mac.* schema keywords ($missing); cut a compatible core release first"
     printf '%s\n' "${latest#core/}"
     ;;
   dev)

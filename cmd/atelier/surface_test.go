@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -520,8 +521,18 @@ func compactObject(s *rpc.Schema, withTypes bool) string {
 	for _, r := range s.Required {
 		reqSet[r] = true
 	}
+	var choices []string
+	choiceSet := map[string]bool{}
+	for _, branch := range s.OneOf {
+		name := branch.Required[0]
+		choiceSet[name] = true
+		choices = append(choices, name+": "+compactType(s.Properties[name]))
+	}
 	var reqNames, optNames []string
 	for name := range s.Properties {
+		if choiceSet[name] {
+			continue
+		}
 		if reqSet[name] {
 			reqNames = append(reqNames, name)
 		} else {
@@ -552,6 +563,9 @@ func compactObject(s *rpc.Schema, withTypes bool) string {
 			parts = append(parts, name+suffix+opt)
 		}
 	}
+	if len(choices) > 0 {
+		parts = append(parts, "exactly one of ("+strings.Join(choices, ", ")+")")
+	}
 	return "{" + strings.Join(parts, ", ") + "}"
 }
 
@@ -561,11 +575,24 @@ func compactType(s *rpc.Schema) string {
 	}
 	switch s.Type {
 	case "string":
+		if len(s.Enum) > 0 {
+			return strings.Join(s.Enum, " | ")
+		}
 		if s.Format == "date-time" {
 			return "time"
 		}
 		return "str"
 	case "integer":
+		switch {
+		case s.Minimum != nil && *s.Minimum == 1 && s.Maximum != nil && *s.Maximum == math.MaxInt64:
+			return "positive int64"
+		case s.Minimum != nil && s.Maximum != nil:
+			return fmt.Sprintf("int[%d..%d]", *s.Minimum, *s.Maximum)
+		case s.Minimum != nil:
+			return fmt.Sprintf("int >= %d", *s.Minimum)
+		case s.Maximum != nil:
+			return fmt.Sprintf("int <= %d", *s.Maximum)
+		}
 		return "int"
 	case "number":
 		return "num"

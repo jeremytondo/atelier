@@ -141,11 +141,11 @@ Capability: `mac` · CLI: `atelier api call` (separate `atelier-mac` CLI on Mac)
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
-| `mac.app.open` | `mutating` | `{bundle_id?: str, name?: str}` → `{name, opened, bundle_id?}` | Launch a Mac app, or reopen it if it's running. |
+| `mac.app.open` | `mutating` | `{exactly one of (bundle_id: str, name: str)}` → `{name, opened, bundle_id?}` | Launch a Mac app, or reopen it if it's running. |
 | `mac.notify` | `mutating` | `{title: str, body?: str, subtitle?: str}` → `{delivered, reason?}` | Show a macOS notification from Atelier. |
-| `mac.space.focus` | `mutating` | `{desktop?: int, position?: int}` → `{changed}` | Switch to a Space of the display with the keyboard. |
+| `mac.space.focus` | `mutating` | `{exactly one of (position: positive int64, desktop: positive int64)}` → `{changed}` | Switch to a Space of the display with the keyboard. |
 | `mac.space.list` | `read_only` | `{}` → `{display, spaces[]}` | List the Spaces of the display with the keyboard, in Mission Control order. |
-| `mac.window.focus` | `mutating` | `{slot: int}` → `{focused}` | Bring the current Desktop's window in a numbered slot forward. |
+| `mac.window.focus` | `mutating` | `{slot: positive int64}` → `{focused}` | Bring the current Desktop's window in a numbered slot forward. |
 | `mac.window.list` | `read_only` | `{}` → `{on_desktop, windows[]}` | List the current Desktop's windows in Atelier's numbered order. |
 
 ### `mise.*`
@@ -165,7 +165,7 @@ Capability: `op` · CLI: `atelier op`
 | --- | --- | --- | --- |
 | `op.cancel` | `mutating` | `{op_id: str}` → `op` | Ask an op to stop. |
 | `op.get` | `read_only` | `{op_id: str, include_logs?: bool}` → `op` | Describe an op: its state, progress, result or error, and optionally its log. |
-| `op.list` | `read_only` | `{state?: str}` → `{ops[]}` | List the ops this server is running or has recently finished. |
+| `op.list` | `read_only` | `{state?: running \| succeeded \| failed \| canceled}` → `{ops[]}` | List the ops this server is running or has recently finished. |
 | `op.wait` | `read_only` | `{op_id: str, timeout?: str}` → `op` | Wait for an op to end, up to a timeout, and describe it. |
 
 ### `os.*`
@@ -195,7 +195,7 @@ Capability: `rex` · CLI: `atelier api call`
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
-| `rex.focus` | `mutating` | `{session: str, block?: str, window?: str}` → `{focused, target{}}` | Focus a Rex window or block, bringing it forward for whoever is attached to its session. |
+| `rex.focus` | `mutating` | `{session: str, exactly one of (block: str, window: str)}` → `{focused, target{}}` | Focus a Rex window or block, bringing it forward for whoever is attached to its session. |
 | `rex.sessions` | `read_only` | `{}` → `{sessions[]}` | List Rex's sessions, their windows and blocks, with each terminal's title, cwd and OSC 7501 agent status. |
 | `rex.status` | `read_only` | `{}` → `{agents{}, api_revision, blocks, sessions, version, windows, pid?, platform?, started_at?}` | Report the Rex server's version, how many sessions, windows and blocks it has, and its terminals' agents by state. |
 

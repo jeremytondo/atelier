@@ -23,6 +23,10 @@ type Schema struct {
 	Description string             `json:"description,omitempty"`
 	Properties  map[string]*Schema `json:"properties,omitempty"`
 	Required    []string           `json:"required,omitempty"`
+	OneOf       []PropertyChoice   `json:"oneOf,omitempty"`
+	Enum        []string           `json:"enum,omitempty"`
+	Minimum     *int64             `json:"minimum,omitempty"`
+	Maximum     *int64             `json:"maximum,omitempty"`
 	// AdditionalProperties is false for a struct, which rejects unknown
 	// fields, or the schema of a map's values.
 	AdditionalProperties any     `json:"additionalProperties,omitempty"`
@@ -30,6 +34,12 @@ type Schema struct {
 	// Nullable allows null for a typed value, including pointer elements of
 	// arrays and maps. It's OpenAPI's keyword, as Type holds one name.
 	Nullable bool `json:"nullable,omitempty"`
+}
+
+// PropertyChoice is the only supported oneOf branch. Each branch requires
+// one distinct property declared by the enclosing object.
+type PropertyChoice struct {
+	Required [1]string `json:"required"`
 }
 
 // JSONSchema describes Schema itself, which is recursive, wherever the
@@ -221,6 +231,14 @@ func (s *Schema) Matches(data []byte) bool {
 // validate reads the original JSON, including opaque subtrees. Decoding
 // directly to a map would silently keep only the last value for each key.
 func (s *Schema) validate(data []byte) *Error {
+	v, err := decodeValue(data)
+	if err != nil {
+		return err
+	}
+	return s.check(v, "", true)
+}
+
+func decodeValue(data []byte) (any, *Error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	// Token alone doesn't enforce encoding/json's nesting limit. Check the
@@ -228,16 +246,12 @@ func (s *Schema) validate(data []byte) *Error {
 	if !json.Valid(data) {
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
-			return NewError(CodeBadRequest, "invalid JSON: "+err.Error())
+			return nil, NewError(CodeBadRequest, "invalid JSON: "+err.Error())
 		}
-		return NewError(CodeBadRequest, "invalid JSON: unexpected data after the value")
+		return nil, NewError(CodeBadRequest, "invalid JSON: unexpected data after the value")
 	}
 	var path bytes.Buffer
-	v, err := readValue(dec, &path)
-	if err != nil {
-		return err
-	}
-	return s.check(v, "", true)
+	return readValue(dec, &path)
 }
 
 // readValue consumes one value of syntactically valid JSON. Token unescapes
@@ -320,19 +334,29 @@ func (s *Schema) check(v any, path string, strictNull bool) *Error {
 		return Errorf(CodeBadRequest, "%s must be %s %s", at, article(s.Type), s.Type).WithField(path)
 	}
 	switch v := v.(type) {
+	case json.Number:
+		if s.Minimum != nil || s.Maximum != nil {
+			// Int64 saturates on overflow. An integer beyond one end of
+			// int64 still satisfies a bound at the opposite end.
+			n, err := v.Int64()
+			if s.Minimum != nil && (n < *s.Minimum || err != nil && n < 0) {
+				return Errorf(CodeBadRequest, "%s must be at least %d", at, *s.Minimum).WithField(path)
+			}
+			if s.Maximum != nil && (n > *s.Maximum || err != nil && n > 0) {
+				return Errorf(CodeBadRequest, "%s must be at most %d", at, *s.Maximum).WithField(path)
+			}
+		}
 	case string:
+		if len(s.Enum) != 0 && !slices.Contains(s.Enum, v) {
+			return Errorf(CodeBadRequest, "%s must be one of %s", at, strings.Join(s.Enum, ", ")).WithField(path)
+		}
 		if s.Format == "date-time" {
 			if err := new(time.Time).UnmarshalText([]byte(v)); err != nil {
 				return Errorf(CodeBadRequest, "%s must be an RFC 3339 date-time", at).WithField(path)
 			}
 		}
 	case map[string]any:
-		keys := make([]string, 0, len(v))
-		for k := range v {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
+		for _, k := range sortedKeys(v) {
 			field := joinPath(path, k)
 			prop, ok := s.Properties[k]
 			if !ok {
@@ -351,10 +375,35 @@ func (s *Schema) check(v any, path string, strictNull bool) *Error {
 				return err
 			}
 		}
+		present := func(name string) bool {
+			value, ok := v[name]
+			return ok && (strictNull || value != nil)
+		}
 		for _, k := range s.Required {
-			if value, ok := v[k]; !ok || !strictNull && value == nil {
+			if !present(k) {
 				field := joinPath(path, k)
 				return Errorf(CodeBadRequest, "missing required field %q", field).WithField(field)
+			}
+		}
+		if len(s.OneOf) != 0 {
+			field := s.OneOf[0].Required[0]
+			count := 0
+			for _, branch := range s.OneOf {
+				name := branch.Required[0]
+				if present(name) {
+					count++
+					if count == 2 {
+						field = name
+						break
+					}
+				}
+			}
+			if count != 1 {
+				names := make([]string, len(s.OneOf))
+				for i, branch := range s.OneOf {
+					names[i] = branch.Required[0]
+				}
+				return Errorf(CodeBadRequest, "%s must include exactly one of %s", at, strings.Join(names, ", ")).WithField(joinPath(path, field))
 			}
 		}
 	case []any:
@@ -412,19 +461,14 @@ const maxSchemaDepth = 32
 
 // ParseSchema reads a JSON Schema that comes from outside the server, such
 // as one a provider registers, strictly: it may use only the keywords Schema
-// has (type, format, description, properties, required,
-// additionalProperties, items and nullable), with values of the right types.
+// has, with values of the right types.
 // Property names must be snake_case, required must name properties, and
 // additionalProperties must be false or a schema. Anything else fails with
 // bad_request, as a keyword the validator would ignore can't be enforced.
 func ParseSchema(data []byte) (*Schema, *Error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		return nil, NewError(CodeBadRequest, "invalid JSON: "+err.Error())
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, NewError(CodeBadRequest, "invalid JSON: unexpected data after the value")
+	v, err := decodeValue(data)
+	if err != nil {
+		return nil, err
 	}
 	if err := checkSchema(v, "", 0); err != nil {
 		return nil, err
@@ -434,6 +478,16 @@ func ParseSchema(data []byte) (*Schema, *Error) {
 		return nil, Errorf(CodeBadRequest, "invalid schema: %v", err)
 	}
 	return &s, nil
+}
+
+// Visit JSON fields in a stable order so the same error is reported first.
+func sortedKeys(obj map[string]any) []string {
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func checkSchema(v any, path string, depth int) *Error {
@@ -449,12 +503,8 @@ func checkSchema(v any, path string, depth int) *Error {
 		return Errorf(CodeBadRequest, "%s must be an object", at)
 	}
 	typ, _ := obj["type"].(string)
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
+	var minimum, maximum *int64
+	for _, k := range sortedKeys(obj) {
 		val := obj[k]
 		bad := func(format string, args ...any) *Error {
 			return Errorf(CodeBadRequest, "%s: %q %s", at, k, fmt.Sprintf(format, args...))
@@ -470,6 +520,60 @@ func checkSchema(v any, path string, depth int) *Error {
 			}
 			if typ != "string" {
 				return bad("needs type string")
+			}
+		case "enum":
+			values, ok := val.([]any)
+			if typ != "string" || !ok || len(values) == 0 {
+				return bad("needs type string and a nonempty array of strings")
+			}
+			seen := map[string]bool{}
+			for _, value := range values {
+				name, ok := value.(string)
+				if !ok || seen[name] {
+					return bad("must contain distinct strings")
+				}
+				seen[name] = true
+			}
+		case "minimum", "maximum":
+			n, ok := val.(json.Number)
+			bound, err := n.Int64()
+			if typ != "integer" || !ok || err != nil {
+				return bad("needs type integer and a signed 64-bit integer bound")
+			}
+			if k == "minimum" {
+				minimum = &bound
+			} else {
+				maximum = &bound
+			}
+		case "oneOf":
+			branches, ok := val.([]any)
+			if typ != "object" || !ok || len(branches) < 2 {
+				return bad("needs type object and at least two alternatives")
+			}
+			props, _ := obj["properties"].(map[string]any)
+			required, _ := obj["required"].([]any)
+			seen := map[string]bool{}
+			for _, item := range required {
+				if name, ok := item.(string); ok {
+					seen[name] = true
+				}
+			}
+			for i, branch := range branches {
+				arm, _ := branch.(map[string]any)
+				for _, key := range sortedKeys(arm) {
+					if key != "required" {
+						return bad("branch %d uses unsupported keyword %q", i, key)
+					}
+				}
+				names, _ := arm["required"].([]any)
+				if len(names) != 1 {
+					return bad("branch %d must require a single property", i)
+				}
+				name, _ := names[0].(string)
+				if _, ok := props[name]; !ok || seen[name] {
+					return bad("branch %d must name a distinct optional property, got %q", i, name)
+				}
+				seen[name] = true
 			}
 		case "description":
 			if _, ok := val.(string); !ok {
@@ -487,11 +591,11 @@ func checkSchema(v any, path string, depth int) *Error {
 			if !ok {
 				return bad("must be an object")
 			}
-			for name, prop := range props {
+			for _, name := range sortedKeys(props) {
 				if !snakeCase.MatchString(name) {
 					return bad("names %q, which isn't snake_case", name)
 				}
-				if err := checkSchema(prop, joinPath(path, "properties."+name), depth+1); err != nil {
+				if err := checkSchema(props[name], joinPath(path, "properties."+name), depth+1); err != nil {
 					return err
 				}
 			}
@@ -536,8 +640,11 @@ func checkSchema(v any, path string, depth int) *Error {
 				return err
 			}
 		default:
-			return Errorf(CodeBadRequest, "%s uses %q, which isn't supported; use only type, format, description, properties, required, additionalProperties, items and nullable", at, k)
+			return Errorf(CodeBadRequest, "%s uses unsupported keyword %q", at, k)
 		}
+	}
+	if minimum != nil && maximum != nil && *minimum > *maximum {
+		return Errorf(CodeBadRequest, "%s: minimum exceeds maximum", at)
 	}
 	return nil
 }

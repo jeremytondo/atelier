@@ -115,6 +115,52 @@ import Testing
     #expect(examples > 0)
   }
 
+  @Test func registeredChoicesAndBoundsAreCheckedBeforeActing() async throws {
+    guard case .array(let methods)? = MacProvider.registration["methods"] else {
+      Issue.record("no methods")
+      return
+    }
+    func schema(_ name: String) throws -> JSONValue {
+      try #require(methods.first { $0["name"] == .string(name) }?["params_schema"])
+    }
+    func reject(_ method: String, _ params: JSONValue, field: String) async {
+      guard case .failure(let error) = await call(method, params) else {
+        Issue.record("accepted invalid \(method) params \(params)")
+        return
+      }
+      #expect(error.code == .badRequest)
+      #expect(error.field == field)
+    }
+
+    let safari = AppReference(
+      url: URL(filePath: "/Applications/Safari.app"), bundleID: "com.apple.Safari", name: "Safari")
+    mac.change { $0.installed = [safari] }
+    let choices: [(String, String, JSONValue, String, JSONValue)] = [
+      ("mac.app.open", "bundle_id", "com.apple.Safari", "name", "Safari"),
+      ("mac.space.focus", "position", 2, "desktop", 2),
+    ]
+    for (method, a, first, b, second) in choices {
+      let choice = try schema(method)["oneOf"]
+      let expected: JSONValue = [["required": [.string(a)]], ["required": [.string(b)]]]
+      #expect(choice == expected)
+      await reject(method, [:], field: a)
+      await reject(method, [a: first, b: second], field: b)
+      await reject(method, [a: first, b: .null], field: b)
+    }
+    for (method, field) in [
+      ("mac.space.focus", "desktop"), ("mac.space.focus", "position"), ("mac.window.focus", "slot"),
+    ] {
+      let property = try schema(method)["properties"]?[field]
+      #expect(property?["minimum"] == 1)
+      #expect(property?["maximum"] == .int(Int.max))
+      await reject(method, [field: 0], field: field)
+      await reject(method, [field: -1], field: field)
+    }
+    #expect(mac.state.withLock(\.launches).isEmpty)
+    #expect(mac.currentSpace == 1)
+    #expect(mac.focusedWindow == 1)
+  }
+
   @Test func notificationsPastABurstWaitForTheBucketToRefill() async {
     let seconds = Mutex(0.0)
     let provider = MacProvider(
@@ -127,10 +173,17 @@ import Testing
     #expect(notifier.posted.count == 6)
   }
 
-  @Test func nullParamsAreLeftOut() async throws {
-    #expect(
-      try await call("mac.notify", ["title": "hi", "subtitle": .null]).get() == ["delivered": true])
+  @Test func notificationTextCanBeOmitted() async throws {
+    #expect(try await call("mac.notify", ["title": "hi"]).get() == ["delivered": true])
     #expect(notifier.posted == [["hi", nil, nil]])
+  }
+
+  @Test(arguments: ["subtitle", "body"])
+  func nullNotificationTextIsRejectedBeforePosting(field: String) async {
+    let result = await call("mac.notify", ["title": "hi", field: .null])
+    #expect(code(result) == .badRequest)
+    if case .failure(let error) = result { #expect(error.field == field) }
+    #expect(notifier.posted.isEmpty)
   }
 
   @Test func anUndeliveredNotificationSaysWhy() async throws {

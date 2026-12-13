@@ -7,8 +7,8 @@ import Synchronization
 /// their answers. Each runs the same command the keys and `atelier-mac` do,
 /// so a remote host or an agent calling `mac.window.focus` gets what
 /// `atelier-mac windows select` would. The server checks params against the
-/// closed schemas in `registration` before forwarding a call, so only what a
-/// schema cannot say, such as "exactly one of", is checked here.
+/// closed schemas in `registration` before forwarding a call. The provider
+/// also checks its arguments before looking up targets on the Mac.
 ///
 /// Any device on the tailnet its owner admits can call these, and the server
 /// does not say which, so each call is taken as coming from any of them.
@@ -223,14 +223,14 @@ extension MacProvider {
   }()
 }
 
-/// A forwarded call's params. A null is taken for a param left out.
+/// Keep explicit nulls so typed fields reject them even when optional.
 private struct Params {
   let values: [String: JSONValue]
 
   init(_ params: JSONValue?) throws(RPCError) {
     switch params {
     case nil, .null?: values = [:]
-    case .object(let object)?: values = object.filter { $0.value != .null }
+    case .object(let object)?: values = object
     default: throw RPCError(.badRequest, "params must be an object")
     }
   }
@@ -261,7 +261,8 @@ private struct Params {
     switch (first, second) {
     case (let value?, .none): return (a, value)
     case (.none, let value?): return (b, value)
-    default: throw RPCError(.badRequest, "give exactly one of \(a) and \(b)", field: a)
+    default:
+      throw RPCError(.badRequest, "give exactly one of \(a) and \(b)", field: first == nil ? a : b)
     }
   }
 }

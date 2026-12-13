@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -446,7 +448,7 @@ func TestCatalogIsDeterministic(t *testing.T) {
 }
 
 // Every key in help.all's output is snake_case, apart from JSON Schema's own
-// additionalProperties keyword.
+// additionalProperties and oneOf keywords.
 func TestHelpOutputIsSnakeCase(t *testing.T) {
 	r, _ := newTestRegistry(t)
 	resp := r.Handle(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"help.all"}`))
@@ -459,7 +461,7 @@ func TestHelpOutputIsSnakeCase(t *testing.T) {
 		switch v := v.(type) {
 		case map[string]any:
 			for k, child := range v {
-				if k != "additionalProperties" && !snakeCase.MatchString(k) {
+				if k != "additionalProperties" && k != "oneOf" && !snakeCase.MatchString(k) {
 					t.Errorf("key %q at %s isn't snake_case", k, path)
 				}
 				walk(child, path+"."+k)
@@ -637,6 +639,29 @@ func TestParamsMayBeOmitted(t *testing.T) {
 		if e := r.Handle(context.Background(), []byte(body)).Error; e != nil {
 			t.Errorf("Handle(%s): %+v", body, e)
 		}
+	}
+}
+
+func TestResultExampleChoiceTreatsNullAsAbsent(t *testing.T) {
+	result, err := ParseSchema([]byte(`{
+		"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}},
+		"oneOf":[{"required":["a"]},{"required":["b"]}]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Method{
+		Spec:   Spec{Name: "test.choice", Summary: "Choose a or b.", Safety: ReadOnly},
+		Params: SchemaFor[struct{}](), Result: result,
+		Handler: func(context.Context, json.RawMessage) (any, error) { return nil, nil },
+	}
+	m.Examples = []Example{{Result: json.RawMessage(`{"a":null}`)}}
+	if err := New(nil).Add(m); err == nil || !strings.Contains(err.Error(), "exactly one of a, b") {
+		t.Errorf("registering a null choice: got %v, want a missing choice", err)
+	}
+	m.Examples = []Example{{Result: json.RawMessage(`{"a":null,"b":"chosen"}`)}}
+	if err := New(nil).Add(m); err != nil {
+		t.Errorf("a null optional field should leave b as the only choice: %v", err)
 	}
 }
 
@@ -957,6 +982,26 @@ func TestCatalogDoesNotAlias(t *testing.T) {
 	}
 }
 
+// Stable Mac packaging reads this contract from the selected core tag.
+func TestSchemaKeywords(t *testing.T) {
+	data, err := os.ReadFile("schema-keywords.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var declared, keywords []string
+	if err := json.Unmarshal(data, &declared); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[Schema]()) {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		keywords = append(keywords, name)
+	}
+	slices.Sort(keywords)
+	if diff := cmp.Diff(declared, keywords); diff != "" {
+		t.Errorf("update schema-keywords.json (-declared +Schema):\n%s", diff)
+	}
+}
+
 func TestParseSchema(t *testing.T) {
 	s, err := ParseSchema([]byte(`{"type":"object","description":"d","properties":{"when":{"type":"string","format":"date-time"},"tags":{"type":"array","items":{"type":"string"},"nullable":true},"env":{"type":"object","additionalProperties":{"type":"string"}}},"required":["when"],"additionalProperties":false}`))
 	if err != nil {
@@ -980,7 +1025,23 @@ func TestParseSchema(t *testing.T) {
 		`{"type":"string","format":"byte"}`,
 		`{"type":"integer","format":"date-time"}`,
 		`{"type":"object","properties":{"fooBar":{}}}`,
-		`{"type":"object","properties":{"a":{"type":"string","enum":["x"]}}}`,
+		`{"type":"integer","enum":["x"]}`,
+		`{"type":"string","enum":[]}`,
+		`{"type":"string","enum":[null]}`,
+		`{"type":"number","minimum":1}`,
+		`{"type":"integer","minimum":1.5}`,
+		`{"type":"integer","maximum":"1"}`,
+		`{"type":"integer","maximum":9223372036854775808}`,
+		`{"type":"integer","minimum":10,"maximum":0}`,
+		`{"type":"integer","minimum":1,"minim\u0075m":0}`,
+		`{"type":"object","properties":{"a":{"pattern":"x"}},"properties":{"a":{}}}`,
+		`{"type":"object","oneOf":[]}`,
+		`{"type":"object","properties":{"a":{}},"oneOf":[{"required":["a"]}]}`,
+		`{"type":"object","properties":{"a":{}},"oneOf":[{"required":["a"]},{"required":["a"]}]}`,
+		`{"type":"object","properties":{"a":{}},"oneOf":[{"required":["a"]},{"required":["b"]}]}`,
+		`{"type":"object","properties":{"a":{},"b":{}},"oneOf":[{"required":["a","b"]},{"required":["b"]}]}`,
+		`{"type":"object","properties":{"a":{},"b":{}},"required":["b"],"oneOf":[{"required":["a"]},{"required":["b"]}]}`,
+		`{"type":"object","properties":{"a":{"type":"string","enum":["x","x"]}}}`,
 		`{"type":"object","properties":{"a":{}},"required":["a","a"]}`,
 		`{"type":"object","required":["a"]}`,
 		`{"type":"object","additionalProperties":true}`,
@@ -994,6 +1055,39 @@ func TestParseSchema(t *testing.T) {
 	} {
 		if _, err := ParseSchema([]byte(bad)); err == nil || err.Data.Code != CodeBadRequest {
 			t.Errorf("ParseSchema(%s) = %v, want bad_request", bad, err)
+		}
+	}
+}
+
+func TestOneSidedIntegerBounds(t *testing.T) {
+	const below, above = "-9223372036854775809", "9223372036854775808"
+	for _, tt := range []struct{ schema, edge, allowed, rejected string }{
+		{`{"type":"integer","minimum":-9223372036854775808}`, "-9223372036854775808", above, below},
+		{`{"type":"integer","maximum":9223372036854775807}`, "9223372036854775807", below, above},
+	} {
+		s, err := ParseSchema([]byte(tt.schema))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range []string{tt.edge, tt.allowed} {
+			if err := s.validate([]byte(value)); err != nil {
+				t.Errorf("%s rejected %s: %v", tt.schema, value, err)
+			}
+		}
+		if err := s.validate([]byte(tt.rejected)); err == nil || err.Data.Code != CodeBadRequest {
+			t.Errorf("%s with %s: got %v, want bad_request", tt.schema, tt.rejected, err)
+		}
+	}
+}
+
+func TestUnsupportedConstraintNamesTheKeyword(t *testing.T) {
+	for keyword, schema := range map[string]string{
+		"pattern":   `{"type":"string","pattern":"x"}`,
+		"minLength": `{"type":"object","properties":{"z":{"type":"string","pattern":"x"},"a":{"type":"string","minLength":1}}}`,
+		"not":       `{"type":"object","properties":{"a":{},"b":{}},"oneOf":[{"required":["a"],"pattern":"x","not":{}},{"required":["b"]}]}`,
+	} {
+		if _, e := ParseSchema([]byte(schema)); e == nil || !strings.Contains(e.Message, keyword) || !strings.Contains(e.Message, "unsupported") {
+			t.Errorf("ParseSchema(%s) should identify unsupported %q, got %v", schema, keyword, e)
 		}
 	}
 }

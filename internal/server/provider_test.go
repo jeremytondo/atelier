@@ -644,11 +644,14 @@ func TestProviderRegisterValidation(t *testing.T) {
 		"params not an object":      {method(`,"params_schema":{"type":"string"}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"open params":               {method(`,"params_schema":{"type":"object","additionalProperties":{"type":"string"}}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"additionalProperties true": {method(`,"params_schema":{"type":"object","additionalProperties":true}`), rpc.CodeBadRequest, "methods[0].params_schema"},
-		"unsupported keyword":       {method(`,"params_schema":{"type":"object","properties":{"n":{"type":"integer","minimum":1}}}`), rpc.CodeBadRequest, "methods[0].params_schema"},
+		"unsupported keyword":       {method(`,"params_schema":{"type":"object","properties":{"n":{"type":"integer","multipleOf":2}}}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"camelCase property":        {method(`,"params_schema":{"type":"object","properties":{"fooBar":{"type":"string"}}}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"required not a property":   {method(`,"params_schema":{"type":"object","required":["x"]}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"example with typed null":   {method(`,"params_schema":{"type":"object","properties":{"count":{"type":"integer"}}},"examples":[{"params":{"count":null}}]`), rpc.CodeBadRequest, "methods[0]"},
 		"example off schema":        {method(`,"examples":[{"params":{"x":1}}]`), rpc.CodeBadRequest, "methods[0]"},
+		"example missing choice":    {method(`,"params_schema":{"type":"object","properties":{"a":{},"b":{}},"oneOf":[{"required":["a"]},{"required":["b"]}]},"examples":[{"params":{}}]`), rpc.CodeBadRequest, "methods[0]"},
+		"example bad enum":          {method(`,"params_schema":{"type":"object","properties":{"s":{"type":"string","enum":["yes","no"]}}},"examples":[{"params":{"s":"maybe"}}]`), rpc.CodeBadRequest, "methods[0]"},
+		"example below minimum":     {method(`,"params_schema":{"type":"object","properties":{"n":{"type":"integer","minimum":1}}},"examples":[{"params":{"n":0}}]`), rpc.CodeBadRequest, "methods[0]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := p.register(tt.params)

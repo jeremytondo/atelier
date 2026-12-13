@@ -133,6 +133,14 @@ type FocusParams struct {
 	Block   string `json:"block,omitempty" doc:"The block to focus, block:<uuid>; its window becomes active. Give window or block."`
 }
 
+// JSONSchema keeps session required independently of the target choice.
+func (FocusParams) JSONSchema() *rpc.Schema {
+	type fields FocusParams
+	s := rpc.SchemaFor[fields]()
+	s.OneOf = []rpc.PropertyChoice{{Required: [1]string{"block"}}, {Required: [1]string{"window"}}}
+	return s
+}
+
 // Focused is rex.focus's result.
 type Focused struct {
 	Focused bool        `json:"focused"`
@@ -445,8 +453,6 @@ func validateFocus(p FocusParams) error {
 	switch {
 	case p.Window == "" && p.Block == "":
 		return rpc.NewError(rpc.CodeBadRequest, "give window or block to focus").WithField("block")
-	case p.Window != "" && p.Block != "":
-		return rpc.NewError(rpc.CodeBadRequest, "give window or block to focus, not both").WithField("window")
 	case p.Window != "" && !windowID.MatchString(p.Window):
 		return rpc.Errorf(rpc.CodeBadRequest, "window must be a window's ID, window:<uuid>, from rex.sessions; not %q", p.Window).WithField("window")
 	case p.Block != "" && !blockID.MatchString(p.Block):

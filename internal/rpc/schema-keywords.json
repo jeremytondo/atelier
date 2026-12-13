@@ -1,0 +1,14 @@
+[
+  "additionalProperties",
+  "description",
+  "enum",
+  "format",
+  "items",
+  "maximum",
+  "minimum",
+  "nullable",
+  "oneOf",
+  "properties",
+  "required",
+  "type"
+]
