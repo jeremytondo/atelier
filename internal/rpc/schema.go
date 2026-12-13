@@ -350,12 +350,7 @@ func (s *Schema) check(v any, path string, strictNull bool) *Error {
 			}
 		}
 	case map[string]any:
-		keys := make([]string, 0, len(v))
-		for k := range v {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
+		for _, k := range sortedKeys(v) {
 			field := joinPath(path, k)
 			prop, ok := s.Properties[k]
 			if !ok {
@@ -479,6 +474,16 @@ func ParseSchema(data []byte) (*Schema, *Error) {
 	return &s, nil
 }
 
+// Visit JSON fields in a stable order so the same error is reported first.
+func sortedKeys(obj map[string]any) []string {
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func checkSchema(v any, path string, depth int) *Error {
 	at := "the schema"
 	if path != "" {
@@ -493,12 +498,7 @@ func checkSchema(v any, path string, depth int) *Error {
 	}
 	typ, _ := obj["type"].(string)
 	var minimum, maximum *int64
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
+	for _, k := range sortedKeys(obj) {
 		val := obj[k]
 		bad := func(format string, args ...any) *Error {
 			return Errorf(CodeBadRequest, "%s: %q %s", at, k, fmt.Sprintf(format, args...))
@@ -554,7 +554,7 @@ func checkSchema(v any, path string, depth int) *Error {
 			}
 			for i, branch := range branches {
 				arm, _ := branch.(map[string]any)
-				for key := range arm {
+				for _, key := range sortedKeys(arm) {
 					if key != "required" {
 						return bad("branch %d uses unsupported keyword %q", i, key)
 					}
@@ -585,11 +585,11 @@ func checkSchema(v any, path string, depth int) *Error {
 			if !ok {
 				return bad("must be an object")
 			}
-			for name, prop := range props {
+			for _, name := range sortedKeys(props) {
 				if !snakeCase.MatchString(name) {
 					return bad("names %q, which isn't snake_case", name)
 				}
-				if err := checkSchema(prop, joinPath(path, "properties."+name), depth+1); err != nil {
+				if err := checkSchema(props[name], joinPath(path, "properties."+name), depth+1); err != nil {
 					return err
 				}
 			}

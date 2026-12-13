@@ -970,8 +970,9 @@ func TestOneSidedIntegerBounds(t *testing.T) {
 
 func TestUnsupportedConstraintNamesTheKeyword(t *testing.T) {
 	for keyword, schema := range map[string]string{
-		"pattern": `{"type":"string","pattern":"x"}`,
-		"not":     `{"type":"object","properties":{"a":{},"b":{}},"oneOf":[{"required":["a"],"not":{}},{"required":["b"]}]}`,
+		"pattern":   `{"type":"string","pattern":"x"}`,
+		"minLength": `{"type":"object","properties":{"z":{"type":"string","pattern":"x"},"a":{"type":"string","minLength":1}}}`,
+		"not":       `{"type":"object","properties":{"a":{},"b":{}},"oneOf":[{"required":["a"],"pattern":"x","not":{}},{"required":["b"]}]}`,
 	} {
 		if _, e := ParseSchema([]byte(schema)); e == nil || !strings.Contains(e.Message, keyword) || !strings.Contains(e.Message, "unsupported") {
 			t.Errorf("ParseSchema(%s) should identify unsupported %q, got %v", schema, keyword, e)
