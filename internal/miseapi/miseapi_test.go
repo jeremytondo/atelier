@@ -638,6 +638,23 @@ func TestStatusShared(t *testing.T) {
 	}
 }
 
+func TestStatusPanicReleasesRead(t *testing.T) {
+	fake := &fakeMise{outdated: []string{"{}"}}
+	var first sync.Once
+	c := start(t, miseapi.Config{Find: found, Runner: func(o *op.Op) command.Runner {
+		first.Do(func() { panic("runner initialization failed") })
+		return fake.runner(o)
+	}})
+	const params = `{"tools":["node"]}`
+	if _, e := testclient.Call(t, c, "mise.status", params); e == nil || e.Data.Code != rpc.CodeInternal {
+		t.Fatalf("panicking read = %v, want internal", e)
+	}
+	// The same key must start a fresh read after the failed one.
+	if res, e := testclient.Call(t, c, "mise.status", params); e != nil || !strings.Contains(string(res), `"name":"node"`) {
+		t.Fatalf("next read = %s %v", res, e)
+	}
+}
+
 func TestVerificationGaps(t *testing.T) {
 	for _, tc := range []struct {
 		name, after, outdated string
@@ -645,6 +662,7 @@ func TestVerificationGaps(t *testing.T) {
 	}{
 		{"inventory malformed", "not json", "{}", false},
 		{"inventory absent", "null", "{}", false},
+		{"inactive after install", `{"node":[{"version":"26.14.1","requested_version":"latest","installed":true,"active":false}]}`, "{}", false},
 		{"tool disappeared", "{}", "{}", false},
 		{"outdated blank", inventory("node=26.14.1"), "", true},
 		{"outdated null", inventory("node=26.14.1"), "null", true},
@@ -653,7 +671,7 @@ func TestVerificationGaps(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeMise{outdated: []string{outdatedJSON("node=26.13.1=26.14.0"), tc.outdated}, after: tc.after}
 			c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
-			snap := testclient.Wait(t, c, startUpgrade(t, c, "{}"))
+			snap := testclient.Wait(t, c, startUpgrade(t, c, `{"tools":["node"]}`))
 			var result miseapi.Result
 			if err := json.Unmarshal(snap.Result, &result); err != nil || snap.State != op.Failed || result.VerificationError == "" || result.Outdated != nil || strings.Contains(string(snap.Result), `"outdated":`) ||
 				(len(result.Upgraded) == 1) != tc.verified || (len(result.Unverified) == 1) == tc.verified {
@@ -680,19 +698,68 @@ func TestUpgradeOnlyGlobalRequests(t *testing.T) {
 	}
 }
 
+func TestTargetedInventory(t *testing.T) {
+	for _, tc := range []struct{ name, selector string }{
+		{"node", "node"},
+		{"node", "node@latest"},
+		{"npm:@org/tool", "npm:@org/tool"},
+		{"npm:@org/tool", "npm:@org/tool@latest"},
+	} {
+		t.Run(tc.selector, func(t *testing.T) {
+			// Other requests can be incomplete both before and after mise runs.
+			const unrelated = `"empty":[],"inactive":[{"version":"1","requested_version":"latest","installed":true,"active":false}],"incomplete":[{"version":"1","installed":true,"active":true}]`
+			withBrokenRows := func(version string) string {
+				return "{" + unrelated + "," + inventory(tc.name + "=" + version)[1:]
+			}
+			update := outdatedJSON(tc.name + "=1=2")
+			fake := &fakeMise{before: withBrokenRows("1"), after: withBrokenRows("2"), outdated: []string{update, update, "{}"}}
+			c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
+			params := fmt.Sprintf(`{"tools":[%q]}`, tc.selector)
+			raw, e := testclient.Call(t, c, "mise.status", params)
+			var st miseapi.Status
+			if e != nil || json.Unmarshal(raw, &st) != nil || len(st.Tools) != 1 || st.Tools[0].Name != tc.name || len(st.Outdated) != 1 || st.Outdated[0].Latest != "2" {
+				t.Errorf("targeted status %s %v", raw, e)
+			}
+			snap := testclient.Wait(t, c, startUpgrade(t, c, params))
+			var res miseapi.Result
+			if snap.State != op.Succeeded || json.Unmarshal(snap.Result, &res) != nil || len(res.Upgraded) != 1 || res.Upgraded[0].Name != tc.name || res.Upgraded[0].To != "2" || res.Outdated == nil || len(*res.Outdated) != 0 {
+				t.Errorf("targeted upgrade %s %s %+v", snap.State, snap.Result, snap.Error)
+			}
+			ls := misePath + " --cd /home/me ls --global --json"
+			check := misePath + " --cd /home/me outdated --json --global -- " + tc.name
+			run := misePath + " --cd /home/me --yes upgrade --global -- " + tc.name
+			if calls := fake.Calls(); !slices.Equal(calls, []string{ls, check, ls, check, run, ls, check}) {
+				t.Errorf("mise calls %v", calls)
+			}
+		})
+	}
+}
+
 // A qualified selector must not broaden to another request for the same
 // tool. A malformed inventory is never a successful empty selection.
-func TestUpgradeRejectsAmbiguousInventory(t *testing.T) {
-	for _, before := range []string{
-		`{"node":[]}`,
-		`{"node":[{"requested_version":"20","version":"20.1","installed":true,"active":false}]}`,
-		`{"node":[{"requested_version":"20","version":"20.1","installed":true,"active":true},{"requested_version":"22","version":"22.1","installed":true,"active":true}]}`,
+func TestInvalidSelectedInventory(t *testing.T) {
+	const mixed = `{"node":[{"version":"20","requested_version":"20","installed":true,"active":false}],"go":[{"version":"1","requested_version":"latest","installed":true,"active":true}]}`
+	for _, tc := range []struct{ before, params string }{
+		{`{"node":[]}`, `{"tools":["node@20"]}`},
+		{`{"node":[{"requested_version":"20","version":"20.1","installed":true,"active":true},{"requested_version":"22","version":"22.1","installed":true,"active":true}]}`, `{"tools":["node@20"]}`},
+		{mixed, `{"tools":["node"]}`},
+		{mixed, `{"tools":["go","node@20"]}`},
+		{mixed, "{}"},
+		{`{"node":[{"version":"20","installed":true,"active":true}]}`, `{"tools":["node@20"]}`},
+		{`{"node":[]}`, "{}"},
+		{`{"other":`, `{"tools":["node"]}`},
+		{`null`, `{"tools":["node"]}`},
+		{`[]`, `{"tools":["node"]}`},
 	} {
-		fake := &fakeMise{before: before}
+		fake := &fakeMise{before: tc.before}
 		c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
-		snap := testclient.Wait(t, c, startUpgrade(t, c, `{"tools":["node@20"]}`))
-		if snap.State != op.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeUnavailable || len(fake.Calls()) != 1 {
-			t.Fatalf("inventory %s: op %+v, calls %v", before, snap, fake.Calls())
+		if _, e := testclient.Call(t, c, "mise.status", tc.params); e == nil || e.Data.Code != rpc.CodeUnavailable {
+			t.Errorf("status %s with %s = %v", tc.params, tc.before, e)
+		}
+		snap := testclient.Wait(t, c, startUpgrade(t, c, tc.params))
+		ls := misePath + " --cd /home/me ls --global --json"
+		if snap.State != op.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeUnavailable || !slices.Equal(fake.Calls(), []string{ls, ls}) {
+			t.Errorf("upgrade %s with %s: %+v, calls %v", tc.params, tc.before, snap, fake.Calls())
 		}
 	}
 }
