@@ -54,7 +54,7 @@ func (w *testWorkspace) connect(t *testing.T, socket string) {
 				w.attempts.Add(1)
 				p := req.Params
 				if p.Slot < 1 || p.Slot > 2 || p.ID != p.Slot+40 {
-					reply = `"error":{"code":-32003,"message":"Slot changed. List windows again.","data":{"code":"unavailable"}}`
+					reply = `"error":{"code":-32001,"message":"Slot changed. List windows again.","data":{"code":"refused"}}`
 					break
 				}
 				changed := w.focused.Swap(p.ID) != p.ID
@@ -173,8 +173,8 @@ func TestWorkspaceRecovery(t *testing.T) {
 
 	checkPeerError(t, rpc("mac.config.init", "{}"), -32001, "refused", "")
 	checkPeerError(t, cli(peer, 5, "mac", "config", "init"), -32001, "refused", "")
-	checkPeerError(t, rpc(focus, `{"slot":1,"id":42}`), -32003, "unavailable", "")
-	checkPeerError(t, cli(peer, 7, "mac", "window", "focus", "slot=1", "id=42"), -32003, "unavailable", "")
+	checkPeerError(t, rpc(focus, `{"slot":1,"id":42}`), -32001, "refused", "")
+	checkPeerError(t, cli(peer, 5, "mac", "window", "focus", "slot=1", "id=42"), -32001, "refused", "")
 	check(42, 5, 3)
 
 	// The mutation succeeded. The client cannot know that from its reply.
