@@ -162,7 +162,7 @@ struct SupportReport: Encodable {
     if versions.running == nil {
       for name in ["Accessibility", "Login Items", "Space order", "Configuration", "Update"] {
         check(
-          name, d.isRestartingAsThisBuild,
+          name, false,
           "Unavailable until Atelier.app answers. Run atelier doctor again after opening it.")
       }
     }

@@ -18,6 +18,9 @@ struct Restarting {
   var open: (String) -> Bool
   /// Check again after the old process exits. The bundle can change while waiting.
   var verify: (InstalledApp) -> String? = { _ in nil }
+  /// A closed socket alone does not prove that an older app without a
+  /// reported PID has released its single-instance lock.
+  var instanceReleased: () -> Bool = { true }
   /// Waits for the process with this pid to end, for at most so many
   /// seconds; false when it was still running then.
   var waitForExit: (pid_t, Int) -> Bool = { Restarting.waitForExit($0, seconds: $1) }
@@ -140,6 +143,11 @@ struct Restarting {
           code: "timeout")
       }
     }
+    guard wait(until: instanceReleased) else {
+      throw Failure(
+        message: "Atelier still holds the app lock. Check atelier doctor before retrying.",
+        code: "timeout")
+    }
     // The old app has ended: only now is there no app to ask, as doctor is told.
     marker?.move(to: .opening)
     if let problem = verify(app) {
@@ -254,6 +262,7 @@ extension Restarting {
         guard !Build.team.isEmpty else { return nil }
         return InstalledBuild.signingProblem(url, team: Build.team)?.text
       },
+      instanceReleased: { RestartMarker.instanceReleased() },
       mark: { app in
         switch RestartMarker.hold(for: app) {
         case .held(let marker): .held(marker)

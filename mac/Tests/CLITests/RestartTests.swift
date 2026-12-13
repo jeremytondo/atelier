@@ -153,6 +153,21 @@ import Testing
     }
   }
 
+  @Test func aLostSocketDoesNotOverrideTheSingleInstanceLock() throws {
+    let path = try folder().appending(path: "atelier.sock.lock").path
+    let lock = open(path, O_RDWR | O_CREAT, 0o600)
+    try #require(lock >= 0)
+    defer { close(lock) }
+    try #require(flock(lock, LOCK_EX | LOCK_NB) == 0)
+    let world = World([agreed, gone, app()])
+    var restart = world.restarting()
+    restart.instanceReleased = { RestartMarker.instanceReleased(at: path) }
+    #expect(Recovery.perform(.restart, using: restart).code == "timeout")
+    #expect(world.openedApps.isEmpty)
+    #expect(flock(lock, LOCK_UN) == 0)
+    #expect(RestartMarker.instanceReleased(at: path))
+  }
+
   @Test func anAtelierThatWasClosedStaysClosed() throws {
     let world = World([gone])
     #expect(
