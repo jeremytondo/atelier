@@ -24,6 +24,16 @@ sha256_file() {
   fi
 }
 
+# Test the real app registration against the contract in each fake core tag.
+contract=internal/rpc/schema-keywords.json
+registration=Sources/AtelierKit/Provider/provider-register.json
+stage_provider() {
+  mkdir -p "$1/internal/rpc" "$1/mac/Sources/AtelierKit/Provider"
+  cp "$root/../$contract" "$1/$contract"
+  cp "$root/$registration" "$1/mac/$registration"
+  git -C "$1" add "$contract" "mac/$registration"
+}
+
 # Stable planning uses only final SemVer mac/ tags, commit-count builds, and
 # core/v* tags for the bundled core. Every bump starts from the greatest mac/
 # tag rather than from whichever tag Git happens to list last.
@@ -34,7 +44,8 @@ cp "$root/scripts/release-plan.sh" "$root/scripts/core-version.sh" \
 git init -q "$plan"
 git -C "$plan" config user.name 'Release Test'
 git -C "$plan" config user.email 'release-test@example.invalid'
-git -C "$plan" commit -q --allow-empty -m Initial
+stage_provider "$plan"
+git -C "$plan" commit -q -m Initial
 
 # Before any core/v* tag, stable core resolution fails and dev core starts at v0.1.0-dev.<count>+<sha>.
 init_sha=$(git -C "$plan" rev-parse --short=7 HEAD)
@@ -95,7 +106,11 @@ git -C "$core_repo" config user.name 'Release Test'
 git -C "$core_repo" config user.email 'release-test@example.invalid'
 git -C "$core_repo" commit -q --allow-empty -m 'Commit 1'
 git -C "$core_repo" tag core/v0.4.0
-git -C "$core_repo" commit -q --allow-empty -m 'Commit 2'
+stage_provider "$core_repo"
+expect_failure "$core_repo/mac/scripts/release-plan.sh" patch
+grep -Fq 'core/v0.4.0 has no provider schema contract' "$temporary/expected-failure.out" ||
+  fail 'stable planning accepted a core without a schema contract'
+git -C "$core_repo" commit -q -m 'Commit 2'
 git -C "$core_repo" tag core/v0.4.1
 git -C "$core_repo" tag core/v0.5.0-rc.1
 git -C "$core_repo" tag core/v00.9.0
@@ -107,11 +122,23 @@ git -C "$core_repo" tag mac/v0.3.0
 
 # Unmerged side-branch tag must not confuse dev core version on main.
 git -C "$core_repo" checkout -q -b side
-git -C "$core_repo" commit -q --allow-empty -m 'Side commit'
+jq '. - ["oneOf", "minimum", "maximum"]' "$root/../$contract" >"$core_repo/$contract"
+git -C "$core_repo" commit -q -am 'Side commit'
 git -C "$core_repo" tag core/v0.9.0
 git -C "$core_repo" checkout -q -
 [[ $("$core_repo/mac/scripts/core-version.sh" dev) == 'v0.4.1' ]] ||
   fail 'unmerged core tag affected dev core version'
+# Never fall back to the older compatible release. Direct local packaging
+# must stop at the same check, before consulting a keychain or fetching.
+cp "$root/scripts/package.sh" "$core_repo/mac/scripts/"
+expect_incompatible_core() {
+  expect_failure "$@"
+  grep -Fq 'core/v0.9.0 lacks mac.* schema keywords (maximum, minimum, oneOf)' "$temporary/expected-failure.out" ||
+    fail "did not reject the incompatible newest core: $*"
+}
+expect_incompatible_core "$core_repo/mac/scripts/release-plan.sh" patch
+expect_incompatible_core env -i PATH="$PATH" ATELIER_SIGN_IDENTITY=fixture \
+  "$core_repo/mac/scripts/package.sh" stable 0.0.0 1
 git -C "$core_repo" tag -d core/v0.9.0 >/dev/null
 git -C "$core_repo" branch -q -D side
 

@@ -130,10 +130,17 @@ import Testing
     #expect(notifier.posted.count == 6)
   }
 
-  @Test func nullParamsAreLeftOut() async throws {
-    #expect(
-      try await call("mac.notify", ["title": "hi", "subtitle": .null]).get() == ["delivered": true])
+  @Test func notificationTextCanBeOmitted() async throws {
+    #expect(try await call("mac.notify", ["title": "hi"]).get() == ["delivered": true])
     #expect(notifier.posted == [["hi", nil, nil]])
+  }
+
+  @Test(arguments: ["subtitle", "body"])
+  func nullNotificationTextIsRejectedBeforePosting(field: String) async {
+    let result = await call("mac.notify", ["title": "hi", field: .null])
+    #expect(code(result) == .badRequest)
+    if case .failure(let error) = result { #expect(error.field == field) }
+    #expect(notifier.posted.isEmpty)
   }
 
   @Test func anUndeliveredNotificationSaysWhy() async throws {

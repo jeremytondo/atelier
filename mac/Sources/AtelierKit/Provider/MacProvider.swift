@@ -42,7 +42,7 @@ final class MacProvider: Sendable {
   private func run(_ method: String, _ params: JSONValue?) async throws(RPCError) -> JSONValue {
     switch method {
     case "mac.notify":
-      let p = try Params(params, omittingNulls: true)
+      let p = try Params(params)
       let title = try p.string("title")
       guard let title, !title.isEmpty else {
         throw RPCError(.badRequest, "title must not be empty", field: "title")
@@ -223,15 +223,14 @@ extension MacProvider {
   }()
 }
 
-/// Preserve field presence for choices. Only notifications treat null as absent.
+/// Keep explicit nulls so typed fields reject them even when optional.
 private struct Params {
   let values: [String: JSONValue]
 
-  init(_ params: JSONValue?, omittingNulls: Bool = false) throws(RPCError) {
+  init(_ params: JSONValue?) throws(RPCError) {
     switch params {
     case nil, .null?: values = [:]
-    case .object(let object)?:
-      values = omittingNulls ? object.filter { $0.value != .null } : object
+    case .object(let object)?: values = object
     default: throw RPCError(.badRequest, "params must be an object")
     }
   }

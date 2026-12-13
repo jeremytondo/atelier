@@ -122,6 +122,11 @@ func TestMacAppProvider(t *testing.T) {
 			t.Fatal("no response to invalid call")
 		}
 	}
+	checkForward("mac.notify", `{"title":"hi"}`, `{"delivered":true}`)
+	for _, field := range []string{"subtitle", "body"} {
+		reject("mac.notify", fmt.Sprintf(`{"title":"hi",%q:null}`, field), field)
+	}
+
 	for method, values := range map[string]map[string]string{
 		"mac.app.open":    {"bundle_id": `"com.apple.Safari"`, "name": `"Safari"`},
 		"mac.space.focus": {"position": "2", "desktop": "2"},

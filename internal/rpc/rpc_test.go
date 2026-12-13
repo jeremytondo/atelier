@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -865,6 +867,26 @@ func TestCatalogDoesNotAlias(t *testing.T) {
 	}
 	if diff := cmp.Diff(before, r.Catalog(ctx)); diff != "" {
 		t.Errorf("changing a catalog changed the registry (-before +after):\n%s", diff)
+	}
+}
+
+// Stable Mac packaging reads this contract from the selected core tag.
+func TestSchemaKeywords(t *testing.T) {
+	data, err := os.ReadFile("schema-keywords.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var declared, keywords []string
+	if err := json.Unmarshal(data, &declared); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[Schema]()) {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		keywords = append(keywords, name)
+	}
+	slices.Sort(keywords)
+	if diff := cmp.Diff(declared, keywords); diff != "" {
+		t.Errorf("update schema-keywords.json (-declared +Schema):\n%s", diff)
 	}
 }
 
