@@ -686,6 +686,11 @@ func (m *Manager) Inspect(ctx context.Context, joined bool) (Status, *server.Sta
 	// An older server listens through Tailscale Serve's serve.sock, also
 	// for the owner, but at tailnet-serve://.
 	s.Tailnet.Problem = "the running server is an older atelier, with no tailnet:// listener; restart it, with `atelier server install` or, beside Atelier.app, `atelier mac restart`"
+	// Since revision 7 an explicitly local server advertises only its
+	// private socket. Even an offline tailnet normally has a listener entry.
+	if st.APIRevision >= 7 && len(st.Listeners) == 1 && st.Listeners[0].Admission == server.PeerCredentials {
+		s.Tailnet.Problem = "the server was started with --local-only"
+	}
 	for _, l := range st.Listeners {
 		if strings.HasPrefix(l.Endpoint, "tailnet://") {
 			s.Tailnet.Endpoint, s.Tailnet.Addresses, s.Tailnet.Problem, s.Tailnet.Warning = l.Endpoint, l.Addresses, l.Problem, l.Warning

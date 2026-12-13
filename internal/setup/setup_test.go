@@ -1631,7 +1631,7 @@ func TestCheckHealthWaitsForWhatSetupStarted(t *testing.T) {
 }
 
 func TestMacCommandUpgrade(t *testing.T) {
-	for _, kind := range []string{"clean", "absolute", "relative", "file", "foreign", "indirect", "dangling"} {
+	for _, kind := range []string{"clean", "no public link", "absolute", "relative", "file", "foreign", "indirect", "dangling"} {
 		t.Run(kind, func(t *testing.T) {
 			f := macFixture(t)
 			f.done(t)
@@ -1645,6 +1645,10 @@ func TestMacCommandUpgrade(t *testing.T) {
 			f.touch(t, helper, "signed helper")
 			target := helper
 			switch kind {
+			case "no public link":
+				if err := os.Remove(filepath.Join(homebrewBin, "atelier")); err != nil {
+					t.Fatal(err)
+				}
 			case "clean", "file":
 				target = ""
 				if kind == "file" {
@@ -1677,7 +1681,7 @@ func TestMacCommandUpgrade(t *testing.T) {
 				t.Fatal(err)
 			}
 			switch kind {
-			case "absolute", "relative", "clean":
+			case "absolute", "relative", "clean", "no public link":
 				if _, err := os.Lstat(old); !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("obsolete link remains: %v", err)
 				}
@@ -1692,6 +1696,12 @@ func TestMacCommandUpgrade(t *testing.T) {
 			}
 			if data, err := os.ReadFile(helper); err != nil || string(data) != "signed helper" {
 				t.Errorf("private helper: %q %v", data, err)
+			}
+			if kind == "no public link" {
+				if _, err := os.Lstat(filepath.Join(homebrewBin, "atelier")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("unexpected public link: %v", err)
+				}
+				return
 			}
 			if got, err := os.Readlink(filepath.Join(homebrewBin, "atelier")); err != nil || got != filepath.Join(filepath.Dir(helper), "atelier") {
 				t.Errorf("public command: %q %v", got, err)

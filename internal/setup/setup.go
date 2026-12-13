@@ -679,12 +679,6 @@ func (s *setup) removeBootstrapCore(ctx context.Context) error {
 	if !m.AppRunsServer() {
 		return fmt.Errorf("Atelier.app, which runs a desktop's server, isn't in %s; the dotfiles' desktop module installs it with mise's brew-cask:. Check `mise bootstrap packages status`, then run setup again", m.AppPath)
 	}
-	link := filepath.Join(homebrewBin, "atelier")
-	resolved, err := filepath.EvalSymlinks(link)
-	app, appErr := filepath.EvalSymlinks(m.AppPath)
-	if err != nil || appErr != nil || resolved != filepath.Join(app, "Contents", "Helpers", "atelier") {
-		return fmt.Errorf("%s isn't Atelier.app's atelier, so setup keeps any bootstrap copy; the desktop module's brew-cask: links it there. Check `mise bootstrap packages status`, then run setup again", link)
-	}
 	if err := removeOldMacLink(homebrewBin, m.AppPath); err != nil {
 		return err
 	}
@@ -695,6 +689,12 @@ func (s *setup) removeBootstrapCore(ctx context.Context) error {
 	if version == "" {
 		s.ui.Already("only Atelier.app's atelier is installed")
 		return nil
+	}
+	link := filepath.Join(homebrewBin, "atelier")
+	resolved, err := filepath.EvalSymlinks(link)
+	app, appErr := filepath.EvalSymlinks(m.AppPath)
+	if err != nil || appErr != nil || resolved != filepath.Join(app, "Contents", "Helpers", "atelier") {
+		return fmt.Errorf("%s isn't Atelier.app's atelier, so setup keeps any bootstrap copy; the desktop module's brew-cask: links it there. Check `mise bootstrap packages status`, then run setup again", link)
 	}
 	return s.mise.Uninstall(ctx, CoreTool)
 }

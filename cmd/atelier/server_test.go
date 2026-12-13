@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremytondo/atelier/internal/server"
+	"github.com/jeremytondo/atelier/internal/service"
 	"github.com/jeremytondo/atelier/internal/testutil"
 )
 
@@ -96,12 +98,20 @@ exit "$APP_EXIT"
 		if err != nil {
 			t.Fatal(err)
 		}
-		var status struct {
-			Capabilities []string
-			Listeners    []struct{ Endpoint, Admission string }
-		}
+		var status server.Status
 		if json.Unmarshal(b, &status) != nil || slices.Contains(status.Capabilities, "fleet") || len(status.Listeners) != 1 || status.Listeners[0].Admission != "peer_credentials" {
 			t.Fatalf("development server: %s", b)
+		}
+		// Report this server through the service CLI without probing the
+		// machine's real service manager or tailnet.
+		_, cfg := fakeService(t, service.MacOS)
+		cfg.ServerStatus = func(context.Context, string) (server.Status, error) { return status, nil }
+		serviceConfig = func(bool) (service.Config, error) { return cfg, nil }
+		output, stderr, code := cli(t, "", "server", "status", "--json")
+		var report service.Status
+		oneLine(t, output, &report)
+		if code != 0 || !strings.Contains(report.Tailnet.Problem, "--local-only") {
+			t.Fatalf("development service status: %s %s", output, stderr)
 		}
 		endpoint := status.Listeners[0].Endpoint
 		if !strings.HasPrefix(endpoint, "unix:///tmp/atelier-dev.") || !strings.Contains(string(out), endpoint) {

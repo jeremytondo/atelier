@@ -481,6 +481,24 @@ import Testing
     #expect(code(await provider.answer("mac.config.reload", nil)) == .unavailable)
     #expect(try await config("show")["theme"] == "dark")
     #expect(mac.hotKeys == bindings)
+
+    // A bad setting is reported while the other bindings stay active.
+    try "theme = \"sepia\"\n".write(to: file, atomically: true, encoding: .utf8)
+    _ = try await config("reload")
+    let unchanged = try await config("reload")
+    #expect(unchanged["changed"] == false)
+    let shown = try await config("show")
+    #expect(shown["theme"] == "system")
+    #expect(shown["problems"] == unchanged["problems"])
+    guard case .array(let warnings)? = shown["problems"],
+      case .string(let report)? = shown["report"]
+    else {
+      Issue.record("missing effective configuration or warnings")
+      return
+    }
+    #expect(warnings.first?["location"] == "theme")
+    #expect(warnings.first?["message"] != nil)
+    #expect(report.contains("not shown in the menu"))
   }
 
   @Test func quickAppSelectorsOnlyResolveConfiguredApps() async throws {
