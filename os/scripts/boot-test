@@ -48,7 +48,9 @@ chpasswd:
 users:
   - default
 EOF
-printf 'instance-id: boot-test-%s\nlocal-hostname: boot-test\n' "$(date +%s)" >"$work/seed/meta-data"
+# Proxmox supplies the hostname in user-data. Duplicating it in meta-data
+# makes cloud-init-local try hostnamectl before D-Bus is available.
+printf 'instance-id: boot-test-%s\n' "$(date +%s)" >"$work/seed/meta-data"
 xorriso -as mkisofs -quiet -o "$work/seed.iso" -V cidata -J -r "$work/seed"
 
 qemu-system-x86_64 \
@@ -91,10 +93,11 @@ check() {
 # JSON. Only DEPRECATED notices are acceptable.
 cloud_init=$(vm sudo cloud-init status --wait --format json || true)
 echo "$cloud_init" | jq '{status, extended_status, errors, recoverable_errors}'
-check "cloud-init finished" "$(jq -r .status <<<"$cloud_init")" done
+check "cloud-init finished" "$(jq -r .status <<<"$cloud_init")" "done"
 check "cloud-init errors" "$(jq -c .errors <<<"$cloud_init")" "[]"
 check "cloud-init warnings other than DEPRECATED" \
     "$(jq -c '.recoverable_errors | del(.DEPRECATED)' <<<"$cloud_init")" "{}"
+check "hostname" "$(vm hostname)" boot-test.local
 
 bootc=$(vm sudo bootc status --json)
 check "bootc tracks :stable" "$(jq -r .spec.image.image <<<"$bootc")" "$stable"
@@ -105,6 +108,7 @@ if [[ $qcow2 =~ atelier-os-(.+)\.qcow2$ ]]; then
 fi
 echo "      booted $(jq -r .status.booted.image.imageDigest <<<"$bootc")"
 
+# shellcheck disable=SC2016 # the guest shell expands both commands
 read -r disk sysroot < <(vm 'echo $(lsblk -bndo SIZE /dev/vda) $(findmnt -bno SIZE /sysroot)')
 echo "      disk $disk bytes, /sysroot $sysroot bytes"
 check "/sysroot fills the disk (over 90%)" "$((sysroot * 10 > disk * 9))" 1
@@ -125,13 +129,52 @@ check "update timer is download-only" \
 # never start it.
 check "qrencode" "$(vm command -v qrencode)" /usr/bin/qrencode
 check "atelier-setup" "$(vm command -v atelier-setup)" /usr/bin/atelier-setup
-check "setup without a terminal or --dotfiles stops" \
-    "$(vm 'atelier-setup </dev/null >/dev/null 2>&1; echo $?')" 2
 echo scp-ok >"$work/scp-test"
 scp -q "${ssh_opts[@]}" -P "$port" "$work/scp-test" "$user@127.0.0.1":
 check "scp is unaffected" "$(vm cat scp-test)" scp-ok
 check "commands don't start setup (no setup state or mise)" \
-    "$(vm 'ls -d ~/.local/state/atelier ~/.local/bin/mise 2>/dev/null')" ""
+    "$(vm 'test ! -e ~/.local/state/atelier && test ! -e ~/.local/bin/mise && echo clean')" clean
+
+# Exercise the installed bootstrap without downloading tools or logging in.
+# Fake mise reports both tools installed and locates the stand-in core.
+setup_status=0
+vm bash -se <<'GUEST' || setup_status=$?
+HOME=$(mktemp -d)
+bin=$HOME/.local/bin
+mkdir -p "$bin"
+cat >"$bin/mise" <<'EOF'
+#!/bin/sh
+case $1 in
+    ls) echo '[{"version":"1.0.0"}]' ;;
+    exec) command -v atelier ;;
+    *) exit 1 ;;
+esac
+EOF
+cat >"$bin/atelier" <<'EOF'
+#!/bin/bash
+if [[ -v ATELIER_HOST || -v ATELIER_SERVER ]]; then
+    echo "atelier setup inherited a server override" >&2
+    exit 1
+fi
+printf '%s\0' "$@" >"$HOME/args"
+cat >"$HOME/stdin"
+EOF
+chmod +x "$bin/mise" "$bin/atelier"
+
+status=0
+atelier-setup --dotfiles </dev/null >/dev/null 2>&1 || status=$?
+if [ "$status" != 2 ]; then
+    echo "Missing --dotfiles value: expected exit 2, got $status" >&2
+    exit 1
+fi
+
+export ATELIER_HOST=stale ATELIER_SERVER=stale
+printf 'test-token\n' >"$HOME/token"
+atelier-setup --token-stdin <"$HOME/token"
+cmp "$HOME/token" "$HOME/stdin"
+printf '%s\0' setup --token-stdin | cmp - "$HOME/args"
+GUEST
+check "setup rejects invalid usage, clears server overrides and forwards arguments and stdin" "$setup_status" 0
 
 # The interactive trigger, with a sentinel in place of setup. The overlay keeps
 # /usr writable until the VM stops, so this comes last.
