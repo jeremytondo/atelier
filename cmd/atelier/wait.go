@@ -74,6 +74,9 @@ func (g *globalFlags) checkedWait(cmd *cobra.Command, start job.Snapshot, wait t
 		}
 		for {
 			if !r.retry(reconnectCtx, err) {
+				if ctx.Err() == context.Canceled {
+					err = ctx.Err()
+				}
 				return nil, job.Snapshot{}, g.waitError(start, err)
 			}
 			probe, stop := context.WithDeadline(reconnectCtx, r.until)
@@ -89,9 +92,14 @@ func (g *globalFlags) checkedWait(cmd *cobra.Command, start job.Snapshot, wait t
 }
 
 func (g *globalFlags) waitError(start job.Snapshot, err error) *rpc.Error {
-	e := rpc.AsError(err)
 	target, check := g.targetName(), stateCheck(start.Kind)
-	report := rpc.Errorf(e.Data.Code, "lost job %s on %s (%s). The outcome is unknown. Check atelier -S %s job wait job_id=%s or atelier -S %s %s after reconnecting", start.JobID, target, e.Message, target, start.JobID, target, check)
+	var report *rpc.Error
+	if errors.Is(err, context.Canceled) {
+		report = rpc.Errorf(rpc.CodeUnavailable, "interrupted wait for job %s on %s. The CLI left the job alone. Check atelier -S %s job wait job_id=%s or atelier -S %s %s", start.JobID, target, target, start.JobID, target, check)
+	} else {
+		e := rpc.AsError(err)
+		report = rpc.Errorf(e.Data.Code, "lost job %s on %s (%s). The outcome is unknown. Check atelier -S %s job wait job_id=%s or atelier -S %s %s after reconnecting", start.JobID, target, e.Message, target, start.JobID, target, check)
+	}
 	report.Data.JobID, report.Data.Target, report.Data.HostID, report.Data.StateCheck = start.JobID, target, g.hostID, check
 	return report
 }

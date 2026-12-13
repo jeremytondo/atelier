@@ -132,6 +132,8 @@ func (g *globalFlags) checkMethod(cmd *cobra.Command, m methodCommand, params ma
 		switch live.UnavailableReason {
 		case "local_only":
 			return rpc.Errorf(rpc.CodeRefused, "%s is local only. Run it on the selected machine with -S local", def.Name)
+		case "incompatible_revision":
+			return rpc.Errorf(rpc.CodeNotSupported, "%s requires a compatible API revision. %s", def.Name, rpc.RevisionNote)
 		case "websocket_required":
 			return rpc.Errorf(rpc.CodeNotSupported, "%s requires a WebSocket", def.Name)
 		default:

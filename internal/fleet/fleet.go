@@ -1027,6 +1027,11 @@ func (f *manager) snapshots(host string) ([]Snapshot, bool) {
 // not_found for a host that isn't a member and unavailable for one that
 // isn't online.
 func (f *manager) call(ctx context.Context, host, method string, params json.RawMessage) (json.RawMessage, error) {
+	if job.StartsChange(method) {
+		if err := rpc.CheckRevision(ctx, method); err != nil {
+			return nil, err
+		}
+	}
 	f.mu.RLock()
 	shown := f.selfShownLocked()
 	self := shown != nil && shown.Host == host

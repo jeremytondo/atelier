@@ -51,6 +51,8 @@ type Spec struct {
 	// By default any admitted caller can use POST or WebSocket.
 	LocalOnly     bool
 	WebSocketOnly bool
+	// RequireRevision checks the caller's wire contract before dispatch.
+	RequireRevision bool
 	// Capability, if set, must also be live for the call.
 	Capability string
 }
@@ -383,7 +385,13 @@ func (r *Registry) check(ctx context.Context, m *Method) (string, *Error) {
 		return "local_only", Errorf(CodeRefused, "%s only takes local callers on server.sock", m.Name)
 	case m.WebSocketOnly && !conn.WebSocket:
 		return "websocket_required", Errorf(CodeNotSupported, "%s only works over GET /ws", m.Name)
-	case m.Capability != "" && !r.hasCapability(ctx, m.Capability):
+	}
+	if m.RequireRevision {
+		if err := CheckRevision(ctx, m.Name); err != nil {
+			return "incompatible_revision", err
+		}
+	}
+	if m.Capability != "" && !r.hasCapability(ctx, m.Capability) {
 		return "capability_unavailable", Errorf(CodeNotSupported, "%s needs capability %q, which isn't available here", m.Name, m.Capability)
 	}
 	return "", nil

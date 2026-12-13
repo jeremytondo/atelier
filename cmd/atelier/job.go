@@ -448,7 +448,12 @@ func printJob(w io.Writer, s job.Snapshot) error {
 		rows = append(rows, [2]string{"Verification", string(b)})
 	}
 	if s.EndedAt != nil {
-		rows = append(rows, [2]string{"Ended", fmt.Sprintf("%s (took %s)", s.EndedAt.Local().Format(time.RFC3339), s.EndedAt.Sub(s.StartedAt).Round(time.Millisecond))})
+		ended := s.EndedAt.Local().Format(time.RFC3339)
+		if s.State == job.Unknown {
+			rows = append(rows, [2]string{"Recorded unknown", ended})
+		} else {
+			rows = append(rows, [2]string{"Ended", fmt.Sprintf("%s (took %s)", ended, s.EndedAt.Sub(s.StartedAt).Round(time.Millisecond))})
+		}
 	}
 	if p := s.Progress; p != nil {
 		progress := p.Message

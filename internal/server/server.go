@@ -42,13 +42,10 @@ import (
 	"github.com/jeremytondo/atelier/internal/socket"
 )
 
-// The API revision this server speaks, and the oldest a client may assume.
-// APIRevision grows whenever the API gains something a client might depend
-// on; APIMinRevision grows only when something is taken away or changed.
-// Revision 8 changes the job namespace, identifiers, events and result contract.
+// Keep the server status and the wire contract in sync.
 const (
-	APIRevision    = 8
-	APIMinRevision = 8
+	APIRevision    = rpc.APIRevision
+	APIMinRevision = rpc.APIMinRevision
 )
 
 // maxRequest bounds a request body or WebSocket message.
@@ -472,7 +469,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := rpc.WithClientRevision(r.Context(), r.Header.Values(rpc.RevisionHeader))
+		mux.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {

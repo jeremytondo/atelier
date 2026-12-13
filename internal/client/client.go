@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -263,6 +264,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(rpc.RevisionHeader, strconv.Itoa(rpc.APIRevision))
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, c.transportError(ctx, err, connected.Load())

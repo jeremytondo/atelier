@@ -51,7 +51,7 @@ const (
 var errorCodes = []ErrorCodeDoc{
 	{CodeBadRequest, rpcInvalidParams, "The request or its params are malformed, have an unknown field, miss a required one, or hold a value of the wrong type. Fix the call; data.field names the field."},
 	{CodeNotFound, rpcNotFound, "The method, or the thing it was asked about, doesn't exist. An unknown method uses JSON-RPC code -32601."},
-	{CodeNotSupported, rpcNotSupported, "The method needs another transport or a capability that isn't live for this caller."},
+	{CodeNotSupported, rpcNotSupported, "The method requires a compatible API revision, another transport or a capability that is unavailable to this caller."},
 	{CodeRefused, rpcRefused, "The call is supported but not allowed, for example from this listener."},
 	{CodeTimeout, rpcTimeout, "The call timed out. Before retrying a change, check whether it took effect."},
 	{CodeUnavailable, rpcUnavailable, "The server or a dependency was unreachable, or the reply was invalid. Before retrying a change, check whether it took effect."},

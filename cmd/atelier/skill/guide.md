@@ -49,7 +49,7 @@ atelier api call help.method @params.json                 # params from a file
 echo '{"method": "host.status"}' | atelier api call help.method -   # params from standard input
 ```
 
-`api call` prints the method's `result` as JSON: indented on a terminal, on a single line when piped. Params are always a JSON object with `snake_case` fields. On API revision 5 and newer, `available` reports whether you can dispatch over POST /rpc. Check `unavailable_reason` for `local_only` (use the server's own socket), `websocket_required` (use GET /ws or `atelier events` for subscriptions) or `capability_unavailable`. Over a WebSocket, `help.all` and `help.method` evaluate that session. Safety describes effects. Runtime checks such as Mac Accessibility permission can still fail.
+`api call` prints the method's `result` as JSON: indented on a terminal, on a single line when piped. Params are always a JSON object with `snake_case` fields. On API revision 5 and newer, `available` reports whether you can dispatch over POST /rpc. Check `unavailable_reason` for `local_only` (use the server's own socket), `websocket_required` (use GET /ws or `atelier events` for subscriptions), `incompatible_revision` or `capability_unavailable`. Over a WebSocket, `help.all` and `help.method` evaluate that session. Safety describes effects. Runtime checks such as Mac Accessibility permission can still fail.
 
 ## The whole fleet
 
@@ -168,7 +168,7 @@ atelier events --topic 'fleet.*' --topic job.event --json
 
 ## Jobs and recovery
 
-Start with `atelier -S ws1 status --json`. Save the target and its stable `host_id`. Check that `api_min_revision <= 8 <= api_revision` and inspect the method on that server before changing anything. RPC and `api call` return a running job on acceptance. The service, OS and tools commands wait by default. Use `--no-wait --json` to save the accepted `job_id` immediately. Acceptance says nothing about completion.
+Start with `atelier -S ws1 status --json`. Save the target and its stable `host_id`. Check that `api_min_revision <= 8 <= api_revision` and inspect the method on that server before changing anything. Independent clients starting changes must send `Atelier-API-Revision: 8` on each POST or the WebSocket handshake, including when calling through `fleet.call`. The CLI supplies this header automatically. RPC and `api call` return a running job on acceptance. The service, OS and tools commands wait by default. Use `--no-wait --json` to save the accepted `job_id` immediately. Acceptance says nothing about completion.
 
 The CLI waits up to 2m for a service restart, 3m for repair, 15m for tools or a plain reboot and 24h for other OS changes. A separate `job wait` defaults to 10m. Its `timeout` can range from 0s (check once) to 24h. The RPC default is 30s. Allow time for the reply beyond that duration. During a wait, the CLI retries reads for up to two minutes after losing contact, within the original wait. A timeout or interruption leaves the work alone.
 

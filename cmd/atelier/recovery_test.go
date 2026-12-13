@@ -249,6 +249,9 @@ func TestRecoveryInterrupt(t *testing.T) {
 	if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != 7 || out.Len() != 0 {
 		t.Fatalf("interrupt %v %s %s", err, out.String(), stderr.String())
 	}
+	if !strings.Contains(stderr.String(), "interrupted wait") || strings.Contains(stderr.String(), "lost job") {
+		t.Fatalf("local interruption: %s", stderr.String())
+	}
 	list := ts.Jobs().List(job.Running)
 	if len(list) != 1 || list[0].CancelRequested || !strings.Contains(stderr.String(), list[0].JobID) || !strings.Contains(stderr.String(), proxy.host) {
 		t.Fatalf("wait changed job or failed to retain identity: %v %s", list, stderr.String())

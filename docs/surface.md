@@ -124,6 +124,8 @@ atelier                                                                        T
 
 Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-S <host>`). All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. `job` denotes an async `job.Snapshot` (wait with `job.wait` or `atelier job wait`). Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.
 
+Independent clients must check `server.status` and send `Atelier-API-Revision: 8` on each `POST /rpc` or the `GET /ws` handshake for `mise.upgrade`, `os.reboot`, `os.rollback`, `os.switch`, `os.update`, `service.repair`, `service.restart`, including through `fleet.call`. The CLI supplies this header. Missing or incompatible declarations return `not_supported` before dispatch. Reads and discovery remain available. Discovery marks affected methods with `unavailable_reason=incompatible_revision`.
+
 This reference lists requirements. `admitted` includes local callers and admitted peers. `local_only` requires `server.sock`. Safety describes effects and grants no access. Check live availability with `atelier api list` or `GET /api/help` for `post` (POST /rpc), or call `help.all` on a `websocket` (GET /ws) for that session. Dispatch checks access, transport and live capability again. Runtime checks such as Mac Accessibility permission can still fail.
 
 | Method | Access | Transports |
@@ -291,7 +293,7 @@ Capability: `t3` · CLI: `atelier api call`
 | --- | --- | --- | --- |
 | `bad_request` | `-32602` | `2` | The request or its params are malformed, have an unknown field, miss a required one, or hold a value of the wrong type. Fix the call; data.field names the field. |
 | `not_found` | `-32004` | `3` | The method, or the thing it was asked about, doesn't exist. An unknown method uses JSON-RPC code -32601. |
-| `not_supported` | `-32005` | `4` | The method needs another transport or a capability that isn't live for this caller. |
+| `not_supported` | `-32005` | `4` | The method requires a compatible API revision, another transport or a capability that is unavailable to this caller. |
 | `refused` | `-32001` | `5` | The call is supported but not allowed, for example from this listener. |
 | `timeout` | `-32002` | `6` | The call timed out. Before retrying a change, check whether it took effect. |
 | `unavailable` | `-32003` | `7` | The server or a dependency was unreachable, or the reply was invalid. Before retrying a change, check whether it took effect. |
@@ -303,6 +305,6 @@ Capability: `t3` · CLI: `atelier api call`
 | --- | --- | --- |
 | `succeeded` | `0` | The job succeeded; `result` holds what it did. |
 | `failed` | `8` | The job failed; `error.code` and `error.message` say why, and `atelier job logs job_id=<job_id>` shows its output. |
-| `canceled` | `9` | The job was canceled, by `atelier job cancel` or the server shutting down. |
-| `unknown` | `11` | The server could not verify the outcome. Inspect the same host before any further change. |
+| `canceled` | `9` | The job stopped after a cancellation request. Inspect any partial result. |
 | `running` | `10` | Still running when the wait ended. Use `job wait` with the same `job_id` on the same server. |
+| `unknown` | `11` | The server could not verify the outcome. Inspect the same host before any further change. |

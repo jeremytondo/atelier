@@ -359,7 +359,7 @@ var exitCodes = []struct {
 }{
 	{rpc.CodeBadRequest, 2, "Fix the command or params; `error.data.field` names the bad param. Check `atelier api describe <method>`."},
 	{rpc.CodeNotFound, 3, "The method, or what it was asked about, doesn't exist. Check `atelier api list`."},
-	{rpc.CodeNotSupported, 4, "The method exists, but its capability isn't live on that machine or over this connection."},
+	{rpc.CodeNotSupported, 4, "Check the API revision, transport and capabilities on that machine."},
 	{rpc.CodeRefused, 5, "Understood but not allowed, for example from this listener or caller. Don't retry as is."},
 	{rpc.CodeTimeout, 6, "No answer within `--timeout`. Before retrying a change, check whether it took effect."},
 	{rpc.CodeUnavailable, 7, "The server or a dependency was unreachable, or the reply was invalid. Before retrying a change, check whether it took effect."},
@@ -374,9 +374,9 @@ var jobExits = []struct {
 }{
 	{job.Succeeded, 0, "The job succeeded; `result` holds what it did."},
 	{job.Failed, 8, "The job failed; `error.code` and `error.message` say why, and `atelier job logs job_id=<job_id>` shows its output."},
-	{job.Canceled, 9, "The job was canceled, by `atelier job cancel` or the server shutting down."},
-	{job.Unknown, 11, "The server could not verify the outcome. Inspect the same host before any further change."},
+	{job.Canceled, 9, "The job stopped after a cancellation request. Inspect any partial result."},
 	{job.Running, 10, "Still running when the wait ended. Use `job wait` with the same `job_id` on the same server."},
+	{job.Unknown, 11, "The server could not verify the outcome. Inspect the same host before any further change."},
 }
 
 // jobExit is the exit status for a job that's in state.

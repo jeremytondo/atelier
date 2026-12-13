@@ -125,6 +125,7 @@ func (f *manager) register(r *rpc.Registry) {
 			"It fails with not_found for a host that isn't in the fleet, and unavailable for a peer that isn't online; see fleet.list.",
 			"The member checks its own capabilities, so a method it lacks fails there with not_supported.",
 			"Only the caller's own timeout bounds the call, so a forwarded job.wait can wait as long as it asks to. events.subscribe doesn't forward: use atelier -S <peer> events, or this server's fleet.peer.updated events.",
+			"When forwarding a job change to this server or a peer, the original caller must declare its revision. " + rpc.RevisionNote,
 			"It's tagged mutating because it may forward a mutating method.",
 		},
 		Examples: []rpc.Example{

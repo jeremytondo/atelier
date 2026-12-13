@@ -137,6 +137,9 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 		defer cancel()
 		cmd.SetContext(ctx)
 		ended, err := g.streamLogs(cmd, s.JobID, out)
+		if ended == nil && ctx.Err() == context.Canceled {
+			return g.waitError(s, ctx.Err())
+		}
 		if err != nil {
 			return g.waitError(s, err)
 		}
