@@ -107,7 +107,7 @@ func Register(reg *rpc.Registry, e *Engine) {
 	rpc.Register(reg, rpc.Spec{
 		Name:        "op.get",
 		Summary:     "Describe an op: its state, progress, result or error, and optionally its log.",
-		Description: "state is running until the op ends as succeeded (with result), failed (with error and any partial result) or canceled.",
+		Description: "state is running until the op ends as succeeded (with result), failed (with error) or canceled. Failed or canceled ops can include a partial result.",
 		Notes:       []string{eventNote, lifetime},
 		Examples: []rpc.Example{
 			{Title: "A finished op", Params: GetParams{OpID: exampleID}, Result: succeeded},

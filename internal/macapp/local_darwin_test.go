@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -24,8 +25,13 @@ func signedTool(t *testing.T, id string) string {
 	t.Helper()
 	const source = `
 #include <stdio.h>
+#include <signal.h>
 int main(int argc, char **argv) {
     if (argc != 2) return 1;
+    sigset_t mask;
+    struct sigaction action;
+    if (sigprocmask(SIG_BLOCK, NULL, &mask) || sigismember(&mask, SIGTERM)) return 3;
+    if (sigaction(SIGPIPE, NULL, &action) || action.sa_handler != SIG_DFL) return 4;
     FILE *marker = fopen(argv[1], "w");
     if (!marker || fclose(marker)) return 2;
     puts("verified");
@@ -67,6 +73,10 @@ func inspectChild(t *testing.T, ctx context.Context, object, wantID string) {
 		t.Errorf("cannot find suspended PID %d in process table: %v", pid, err)
 	} else {
 		p := proc.Proc
+		const stopped = 4 // SSTOP in Darwin sys/proc.h
+		if p.P_stat != stopped {
+			t.Errorf("expected suspended child %d, got state %d", pid, p.P_stat)
+		}
 		t.Logf("child pid=%d comm=%s state=%d exit_status=%#x", pid, unix.ByteSliceToString(p.P_comm[:]), p.P_stat, p.P_xstat)
 	}
 	if wantID != "" {
@@ -160,6 +170,31 @@ func TestDarwinRefuseHelperReplacement(t *testing.T) {
 			}
 			if err := v.check(t.Context(), path); err == nil {
 				t.Fatal("accepted the replacement on disk")
+			}
+		})
+	}
+}
+
+// Keeping our copy of the write end open simulates a descendant inheriting
+// stdout. The helper itself has exited successfully.
+func TestHelperOutputWithInheritedPipe(t *testing.T) {
+	for _, reply := range []string{`{"ok":true}`, `{"ok":`} {
+		t.Run(reply, func(t *testing.T) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			defer w.Close()
+			child, err := os.StartProcess("/bin/echo", []string{"echo", reply}, &os.ProcAttr{
+				Files: []*os.File{nil, w, nil},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := waitForOutput(child, r, 100*time.Millisecond)
+			if string(out) != reply+"\n" || (err == nil) != (reply == `{"ok":true}`) {
+				t.Fatalf("reply %q, err %v", out, err)
 			}
 		})
 	}
