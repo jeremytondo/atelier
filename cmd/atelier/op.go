@@ -220,7 +220,7 @@ stream is stdout, stderr or info.
 // followLogs prints op id's log and then streams new lines until the op ends,
 // then exits as op wait would, reporting whether it ended in ended.
 func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (ended bool, err error) {
-	final, err := g.streamLogs(cmd, id, cmd.OutOrStdout(), nil)
+	final, err := g.streamLogs(cmd, id, cmd.OutOrStdout())
 	if final == nil {
 		return false, err
 	}
@@ -232,16 +232,10 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (ended bool, err
 
 // streamLogs prints op id's log to out and then streams new lines until the
 // op ends, returning how it ended in final, which is nil if it didn't. It
-// hands each line it prints to seen, if not nil. It subscribes before
-// fetching the log, so no line falls between the two, and prints each line
-// once, by its line_no.
-func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer, seen func(op.LogLine)) (final *op.Snapshot, err error) {
+// subscribes before fetching the log, so no line falls between the two,
+// and prints each line once, by its line_no.
+func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer) (final *op.Snapshot, err error) {
 	show := func(lines []op.LogLine) error {
-		if seen != nil {
-			for _, l := range lines {
-				seen(l)
-			}
-		}
 		return printLogs(out, g.json, lines)
 	}
 	var endpoint string

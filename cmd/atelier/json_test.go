@@ -36,7 +36,7 @@ func TestPlainTextRefusesJSON(t *testing.T) {
 		if cmd.Hidden {
 			return
 		}
-		// A command with subcommands that names --json, as os does, prints
+		// A command with subcommands that names --json prints
 		// JSON itself; the rest are groups.
 		if cmd.HasSubCommands() && !strings.Contains(cmd.Use, "--json") {
 			paths = append(paths, strings.Join(path, " "))

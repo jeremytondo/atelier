@@ -16,7 +16,7 @@ API revision: `5` (min supported: `5`) · Namespaces: `13` · Methods: `40`
 | [`mac.*`](#mac) | 6 | `mac` | `atelier api call` (separate `atelier-mac` CLI on Mac) |
 | [`mise.*`](#mise) | 2 | `mise` | `atelier api call` |
 | [`op.*`](#op) | 4 | `op` | `atelier op` |
-| [`os.*`](#os) | 5 | `os` | `atelier os` (`local` through bootc, other servers through `os.*`) |
+| [`os.*`](#os) | 5 | `os` | `atelier os` (selected server through `os.*`, `--direct` for local bootc recovery) |
 | [`provider.*`](#provider) | 2 | none | local `/ws` only (providers like `Atelier.app`) |
 | [`rex.*`](#rex) | 3 | `rex` | `atelier api call` |
 | [`server.*`](#server) | 3 | none | `atelier status`, `atelier whoami` |
@@ -34,11 +34,12 @@ Plain-text commands, which refuse `--json` with `bad_request`: `setup`, `server 
 ```text
 atelier                                                                       The Atelier CLI and server
   setup [--role desktop|workstation] [--token-stdin] [--dotfiles OWNER/REPO]  Set up this machine for its owner, and wire the whole stack
-  os [-S SERVER] [--json]                                                     Show and manage a machine's Atelier OS system
-    update [--reboot] [--json]                                                Apply the downloaded update, downloading one first if none is waiting
-    channel [stable|dev|vX.Y.Z] [--reboot] [--json]                           Show the channel the machine follows, or switch it
-    rollback [--reboot] [--json]                                              Boot the previous version
-    reboot [--json]                                                           Reboot now, into whatever is staged for the next boot
+  os                                                                          Show and manage a machine's Atelier OS system
+    status [--json] [--direct]                                                Show the version this machine runs, any update waiting, the rollback version and the channel it follows.
+    update [reboot=true|false] [--json] [--direct]                            Apply the downloaded update, downloading one first if none is waiting, as an op.
+    switch channel=STRING [reboot=true|false] [--json] [--direct]             Switch the channel this machine follows, as an op.
+    rollback [reboot=true|false] [--json] [--direct]                          Queue the previous version for the next boot, as an op.
+    reboot [--json] [--direct]                                                Reboot the machine now, as an op, into whatever is staged for the next boot.
   version [-S SERVER] [--json]                                                Show the local CLI build or the selected server build
   server                                                                      Run the Atelier server, which serves the API on this machine, or manage its service
     run [--socket PATH] [--fleet=false] [--log] [--json]                      Run the server in the foreground until interrupted
@@ -170,7 +171,7 @@ Capability: `op` · CLI: `atelier op`
 
 ### `os.*`
 
-Capability: `os` · CLI: `atelier os` (`local` through bootc, other servers through `os.*`)
+Capability: `os` · CLI: `atelier os` (selected server through `os.*`, `--direct` for local bootc recovery)
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
@@ -249,4 +250,4 @@ Capability: `t3` · CLI: `atelier api call`
 | `succeeded` | `0` | The op succeeded; `result` holds what it did. |
 | `failed` | `8` | The op failed; `error.code` and `error.message` say why, and `atelier op logs <op_id>` shows its output. |
 | `canceled` | `9` | The op was canceled, by `atelier op cancel` or the server shutting down. |
-| `running` | `10` | Still running after `--for` (`op wait` only). Wait again with the same `op_id`; nothing was lost. |
+| `running` | `10` | Still running when the wait ended. Use `op wait` with the same `op_id` on the same server. |

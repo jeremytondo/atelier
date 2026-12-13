@@ -7,7 +7,7 @@ This guide comes from the `atelier` binary ({{version}}), so it always matches t
 - Never guess a method's params. Run `atelier api describe <method>` first; unknown fields are rejected.
 - Add `--json` to every command whose output you parse. Results go to standard output; errors go to standard error. Commands whose output is only plain text, such as `atelier skill show`, refuse `--json` with `bad_request` (exit 2).
 - Branch on the exit code or `error.data.code`, never on message text.
-- Commands never prompt for input, so they can't hang waiting for you. `--timeout` (default `{{default_timeout}}`) bounds connecting and each call.
+- With `--json`, commands never prompt for input. `--timeout` (default `{{default_timeout}}`) bounds connecting and each call.
 - Check a method's `safety` before calling it. `read_only` methods change nothing; `mutating` ones change the machine, so call them only when the user asked for that change.
 
 ## Choose one server
@@ -67,18 +67,19 @@ Each snapshot's `services` is what that machine's `service.list` says of its ser
 
 ## Atelier OS
 
-For another machine running Atelier OS (the `os` capability), `atelier -S <host> os` shows and changes its system through its server's `os.*` methods; `$ATELIER_SERVER` works too. With `local` selected, `atelier os` runs `sudo bootc` on this machine itself, which may ask for a password. The tailnet listener refuses calls from the machine itself. For this machine’s own server use `atelier -S local api call os.*` and `atelier -S local op wait`.
+Use the same commands for a local or remote machine with the `os` capability. Both use the selected server's `os.*` methods. The server runs `sudo -n` and returns `refused` if it lacks privileges.
 
 ```sh
-atelier -S ws1 os --json                  # os.status: channel, booted, downloaded, staged, rollback, reboot_required
-atelier -S ws1 os channel                 # the channel it follows: stable, dev or a release such as v0.2.1
-atelier -S ws1 os update --json           # os.update: waits for the op, prints it as op wait does
-atelier -S ws1 os channel dev --json      # os.switch to another channel
-atelier -S ws1 os rollback --json         # os.rollback: queue the previous version
-atelier -S ws1 os reboot --json           # os.reboot: prints the op as op wait does, or fails with 8
+atelier os status --json                         # channel, booted, downloaded, staged, rollback, reboot_required
+atelier -S ws1 os update --json                  # stage for the next boot
+atelier -S ws1 os switch channel=dev --json      # stable, dev or a release such as v0.2.1
+atelier -S ws1 os rollback reboot=false --json   # queue the previous version
+atelier -S ws1 os reboot --json                  # request an immediate reboot
 ```
 
-`update`, `channel <channel>` and `rollback` are `mutating`: they stage the change for the next boot, and reboot into it only with `--reboot`. With `--json` they exit as `op wait` does (below); without it they print the op's log as it runs, then the machine's status. With `--reboot`, once the op's log says `Rebooting into …`, a server that goes away went down with the machine: they exit 0, and `--json` prints the op as last seen, often `"done": false` and `running`. So does an op that then ends `failed` or `canceled` when its server no longer answers; one whose server still answers exits as `op wait` does. Losing the server before that fails with `unavailable` (7), naming the op, which may still be running: wait for it with `atelier -S ws1 op wait <op_id>`. `os reboot` exits 0 unless the reboot fails (8): `"done": false` means the server went down with the machine. Once the machine is back, `atelier -S ws1 os --json` shows what it booted.
+Only `status` is read-only. `update`, `switch` and `rollback` reboot only with `reboot=true`. Changes wait for the op and `--json` prints its `op.wait` reply with the same exit codes. A running op (10), a lost connection or a reboot log leaves the outcome uncertain. Never repeat a change on that evidence. Use `atelier -S ws1 op wait <op_id>` on the same server when possible. Even a successful reboot request needs a later `atelier -S ws1 os status --json` to verify `booted`.
+
+If the local server is down or lacks permission, inspect this machine with `atelier -S local os status --direct --json`. Only an explicit `--direct` uses local bootc without a server. It rejects other targets, including peers selected by `ATELIER_SERVER`. Direct changes return the result without an op. Only interactive direct use without `--json` can prompt for sudo.
 
 ## Tools (mise)
 

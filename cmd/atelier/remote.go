@@ -336,7 +336,7 @@ var opExits = []struct {
 	{op.Succeeded, 0, "The op succeeded; `result` holds what it did."},
 	{op.Failed, 8, "The op failed; `error.code` and `error.message` say why, and `atelier op logs <op_id>` shows its output."},
 	{op.Canceled, 9, "The op was canceled, by `atelier op cancel` or the server shutting down."},
-	{op.Running, 10, "Still running after `--for` (`op wait` only). Wait again with the same `op_id`; nothing was lost."},
+	{op.Running, 10, "Still running when the wait ended. Use `op wait` with the same `op_id` on the same server."},
 }
 
 // opExit is the exit status for an op that's in state.

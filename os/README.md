@@ -32,7 +32,7 @@ Atelier CLI  vX.Y.Z
 Atelier OS   vX.Y.Z
 ```
 
-Production images report `vX.Y.Z`. `dev` images report `dev-<commit>`. `atelier os` and `bootc status` show it too, and `grep IMAGE_VERSION /etc/os-release` works before setup has installed the core.
+Production images report `vX.Y.Z`. `dev` images report `dev-<commit>`. `atelier os status` and `bootc status` show it too, and `grep IMAGE_VERSION /etc/os-release` works before setup has installed the core.
 
 ## Releases
 
@@ -80,7 +80,7 @@ To run first-login setup for real as well, name the dotfiles repository (setup's
 BOOT_TEST_DOTFILES=jeremytondo/dotfiles mise run os:boot-test <qcow2>
 ```
 
-The VM's user then has the host's user name, since the dotfiles declare their owner's account. It logs in with the host's gh login, adopts the dotfiles, and checks that `atelier version` runs from the tools they list and names the image, and that `atelier os` reads bootc and names the booted version. These use the core release the dotfiles list, so a new core command is checked once it's released. The dotfiles' history watcher may push from the VM until it stops.
+The VM's user then has the host's user name, since the dotfiles declare their owner's account. It logs in with the host's gh login, adopts the dotfiles, and checks that `atelier version` runs from the tools they list and names the image, and that `atelier os status --direct` reads bootc and names the booted version. These use the core release the dotfiles list, so a new core command is checked once it's released. The dotfiles' history watcher may push from the VM until it stops.
 
 ## Installing on bare metal
 
@@ -164,27 +164,28 @@ Setup uses gh's login. Revoking a shared token invalidates it on every machine t
 
 The examples below assume `ATELIER_SERVER` is unset. Use `-S local` to override a configured peer.
 
-Machines follow `:stable`. Every 8 hours or so, the update timer downloads any newer version without applying it. `atelier os` shows what the machine runs:
+Machines follow `:stable`. Every 8 hours or so, the update timer downloads any newer version without applying it. To see what the machine runs, use `atelier os status`.
 
 ```console
-$ atelier os
-Channel     stable
-Booted      vX.Y.Z
-Downloaded  vX.Y.(Z+1)
-Rollback    vX.Y.(Z-1)
+$ atelier os status
+Channel          stable
+Booted           vX.Y.Z
+Downloaded       vX.Y.(Z+1)
+Rollback         vX.Y.(Z-1)
+Reboot required  false
 ```
 
-To apply the downloaded update, run:
+Both local and remote commands use the selected server, which needs the sudoers rule in [OS updates over the API](../docs/setup.md#os-updates-over-the-api). Use `atelier -S <host> os status` to check another machine.
 
-```sh
-atelier os update
-```
+Run `atelier os update` to stage the downloaded update for the next boot. If no update is waiting, it downloads one first. A download left unapplied is discarded at reboot and downloaded again afterwards. Once staged, the new version appears under `Staged` and `Reboot required` becomes `true`.
 
-When no update is waiting, it downloads one first. Then it asks before rebooting into the new version. `--reboot` reboots without asking. Without a terminal, as in `ssh <host> atelier os update`, it never reboots unless `--reboot` is given, and the new version starts at the next reboot. A downloaded update that's never applied is discarded at the next reboot and downloaded again afterwards.
+Updates, switches and rollbacks stage by default. Add `reboot=true` to reboot into a change immediately, or use `atelier os reboot` to request a reboot now, even if nothing is staged. These commands never ask for confirmation.
 
-To reboot into whatever is staged, without asking, run `atelier os reboot`.
+The CLI waits for the server's operation. If you lose contact, check the operation on that server with `atelier -S <host> op wait <op_id>` before repeating a change. A reboot request can interrupt the connection. Once the machine is back, verify `Booted` with `atelier -S <host> os status`.
 
-From another machine, `atelier -S <host> os` and its subcommands do the same through that machine's server, which needs the sudoers rule in [OS updates over the API](../docs/setup.md#os-updates-over-the-api). They never ask: a change reboots only with `--reboot`, and prints the change's log as it runs. `atelier -S <host> os reboot` returns once the machine is rebooting, or fails if it can't reboot.
+### Local recovery
+
+If the server is stopped or lacks sudo access, run `atelier -S local os status --direct` to inspect this machine. All five OS commands accept `--direct` for local use only. Direct mode runs bootc through sudo without contacting a server. It can prompt for a password on an interactive terminal. With `--json` or noninteractive input it uses `sudo -n` and fails if a password is needed. Check for work still in progress before making another change.
 
 Updates and rollbacks never touch home directories, mise tools or project files.
 
@@ -196,12 +197,12 @@ To return to the previous version, run:
 atelier os rollback
 ```
 
-Like `update`, it asks before rebooting. The update timer then downloads the newer version again, and `atelier os update` would bring it back.
+The rollback takes effect at the next boot unless you pass `reboot=true`. The update timer then downloads the newer version again, and `atelier os update` would bring it back.
 
 bootc keeps one previous version. To go back further, or to stay on an older version, switch to a specific release:
 
 ```sh
-atelier os channel v1.2.3
+atelier os switch channel=v1.2.3
 ```
 
 That machine then stays on `v1.2.3`. Switch back to `stable` to resume updates.
@@ -211,20 +212,20 @@ That machine then stays on `v1.2.3`. Switch back to `stable` to resume updates.
 To test a `dev` build on one machine, run:
 
 ```sh
-atelier os channel dev
+atelier os switch channel=dev
 ```
 
 To return to `:stable`, run:
 
 ```sh
-atelier os channel stable
+atelier os switch channel=stable
 ```
 
-`atelier os channel` on its own shows the channel. A switch downloads the channel's image, then asks before rebooting into it, like `update`.
+`atelier os status` shows the channel. A switch downloads and stages the channel's image for the next boot.
 
 ## Without the core
 
-`atelier os` runs bootc through sudo. If the core is missing or broken, bootc does the same directly:
+If the core is missing or broken, you can use bootc directly. The commands with `--apply` request a reboot.
 
 | Task | Command |
 | -- | -- |
@@ -241,7 +242,7 @@ System packages are never installed on a running machine. dnf refuses to install
 1. Add the package to the `dnf -y install` list in the `Containerfile`.
 2. Run `mise run os:build` to check that it builds and lints.
 3. Commit and push, then run `mise run os:release:dev`.
-4. Switch a machine to `:dev` with `atelier os channel dev`, and check the change.
+4. Switch a machine to `:dev` with `atelier os switch channel=dev`, and check the change.
 5. Run `mise run os:release:patch`, and switch the test machine back to `:stable`.
 
 Weak dependencies are left out of the image, since on a headless machine they're desktop pieces such as PipeWire and Vulkan drivers. If a package needs one of them, add it to the `Containerfile` by name. Watch the qcow2 size in the release summary: GitHub refuses release assets over 2 GiB.

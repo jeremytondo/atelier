@@ -25,6 +25,9 @@ type methodCommand struct {
 	StreamLogs bool
 	Validate   func(map[string]any) error
 	Result     func(*cobra.Command, map[string]any, json.RawMessage) error
+	// Dispatch chooses between a checked RPC and explicit offline recovery
+	// after validation. It receives the encoded params, not a result.
+	Dispatch func(*cobra.Command, map[string]any, json.RawMessage) error
 }
 
 func (m methodCommand) command(g *globalFlags) *cobra.Command {
@@ -58,10 +61,10 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 					return err
 				}
 			}
-			if err := g.checkMethod(cmd, def, params, data); err != nil {
-				return err
+			if m.Dispatch != nil {
+				return m.Dispatch(cmd, params, data)
 			}
-			raw, err := g.call(cmd, def.Name, data)
+			raw, err := g.callMethod(cmd, def, params, data)
 			if err != nil {
 				return err
 			}
@@ -79,6 +82,13 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 		cmd.Flags().Lookup("").Hidden = !g.completingShort
 	}
 	return cmd
+}
+
+func (g *globalFlags) callMethod(cmd *cobra.Command, def rpc.MethodDefinition, params map[string]any, data json.RawMessage) (json.RawMessage, error) {
+	if err := g.checkMethod(cmd, def, params, data); err != nil {
+		return nil, err
+	}
+	return g.call(cmd, def.Name, data)
 }
 
 // checkMethod checks the selected server over the same transport as the

@@ -1,7 +1,7 @@
 // Package osapi serves os.*: an Atelier OS machine's system, which
 // bootc runs, over the API. os.status reads it; os.update, os.switch,
 // os.rollback and os.reboot change it as ops, through the same
-// linux.Machine that runs atelier os.
+// linux.Machine that runs atelier os --direct.
 //
 // The server has no one to answer a prompt, so nothing ever asks: a change
 // reboots only when its call says reboot: true, and sudo runs with -n, so a
@@ -32,11 +32,9 @@ import (
 // its PATH.
 const capability = "os"
 
-// RebootLogPrefix starts the line an os.* op logs once nothing can stop it
-// rebooting: the line then names the version it reboots into. atelier os
-// matches it to tell a server going down for the reboot from a lost
-// connection.
-const RebootLogPrefix = "Rebooting into "
+// RebootLogPrefix announces an attempt, before bootc or systemctl runs.
+// The command can still fail, and only a later status can confirm the boot.
+const RebootLogPrefix = "Requesting reboot into "
 
 // stateTimeout bounds reading the machine's state once a change is made,
 // which happens even if the op was asked to stop meanwhile.
@@ -127,6 +125,19 @@ func Register(srv *server.Server, cfg Config) {
 	srv.AddCapability(capability, func(context.Context) bool { return live() })
 	s := &service{ops: srv.Ops(), runner: cfg.Runner}
 	s.register(srv.Registry())
+}
+
+// CommandMethods shares the OS registry with offline CLI help and validation.
+func CommandMethods() map[string]rpc.MethodDefinition {
+	reg := rpc.New(nil)
+	new(service).register(reg)
+	methods := map[string]rpc.MethodDefinition{}
+	for _, m := range reg.StaticCatalog().Methods {
+		if strings.HasPrefix(m.Name, "os.") {
+			methods[m.Name] = m
+		}
+	}
+	return methods
 }
 
 func (s *service) register(reg *rpc.Registry) {
@@ -287,14 +298,7 @@ func (s *service) start(ctx context.Context, kind string, reboot bool, change fu
 			return nil, mapErr(err)
 		}
 		if ui.rebooting != "" {
-			// The machine is going down, and bootc may no longer answer, so
-			// report what it's rebooting into from what was known before.
-			// It's rebooting into the rollback only when rolling back: a
-			// switch to the rollback's release stages a new deployment. And
-			// what's staged is never also downloaded.
-			after := before
-			after.Next, after.NextIsRollback, after.Downloaded = ui.rebooting, kind == "os.rollback", ""
-			return Result{Status: StatusOf(after), Rebooting: true}, nil
+			return RebootResult(before, kind, ui.rebooting), nil
 		}
 		// The change is made, so the op succeeds even if it was asked to
 		// stop meanwhile; read what it left whatever happens to ctx.
@@ -307,6 +311,14 @@ func (s *service) start(ctx context.Context, kind string, reboot bool, change fu
 		}
 		return Result{Status: StatusOf(state)}, nil
 	})
+}
+
+// RebootResult reports the requested boot from the last known state.
+// Switching to the rollback release stages a new deployment, which is
+// different from rolling back. A staged version is no longer downloaded.
+func RebootResult(before linux.State, kind, version string) Result {
+	before.Next, before.NextIsRollback, before.Downloaded = version, kind == "os.rollback", ""
+	return Result{Status: StatusOf(before), Rebooting: true}
 }
 
 // startJob reads the machine's state, so a call that can't run bootc fails
@@ -366,8 +378,7 @@ type opUI struct {
 
 func (u *opUI) Say(message string) { u.o.Log(op.Info, message) }
 
-// Reboot marks the op uncancelable before it says it's rebooting, so the
-// line is logged only once nothing can stop the reboot. An op already asked
+// Reboot marks the op uncancelable before attempting a reboot. An op already asked
 // to stop doesn't reboot: Reboot waits for its ctx to end, so nothing more
 // runs, and the op ends canceled.
 func (u *opUI) Reboot(version string) bool {
@@ -387,17 +398,25 @@ func (u *opUI) Reboot(version string) bool {
 // sudoRefusals are what sudo -n prints when it would have asked for a
 // password, or won't let the user run the command at all.
 var sudoRefusals = []string{
-	"a password is required", "a terminal is required",
+	"a password is required", "a terminal is required", "no password was provided", "incorrect password attempt",
 	"is not allowed to execute", "not in the sudoers file", "may not run sudo",
+}
+
+// SudoRefused recognizes privilege failures in both the server and direct CLI.
+func SudoRefused(err error) bool {
+	for _, s := range sudoRefusals {
+		if strings.Contains(err.Error(), s) {
+			return true
+		}
+	}
+	return false
 }
 
 // mapErr refuses a command sudo wouldn't run without a password.
 func mapErr(err error) error {
-	for _, s := range sudoRefusals {
-		if strings.Contains(err.Error(), s) {
-			return rpc.Errorf(rpc.CodeRefused, "%v: bootc needs root, and sudo won't run it for the server without a password. "+
-				"Let this user run exactly the commands os.* runs with sudo without a password, or run atelier server as root. %s", err, sudoersHint)
-		}
+	if SudoRefused(err) {
+		return rpc.Errorf(rpc.CodeRefused, "%v: bootc needs root, and sudo won't run it for the server without a password. "+
+			"Let this user run exactly the commands os.* runs with sudo without a password, or run atelier server as root. %s", err, sudoersHint)
 	}
 	return err
 }
