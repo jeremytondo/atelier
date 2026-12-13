@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 )
@@ -35,7 +36,7 @@ var namespaceCLI = map[string]string{
 	"host":     "`atelier version`, `atelier api call`",
 	"mac":      "`atelier mac` (connected Atelier.app)",
 	"mise":     "`atelier tools`",
-	"op":       "`atelier op`",
+	"job":      "`atelier job`",
 	"os":       "`atelier os` (selected server through `os.*`, `--direct` for local bootc recovery)",
 	"provider": "local `/ws` only (providers like `Atelier.app`)",
 	"rex":      "`atelier api call`",
@@ -100,6 +101,7 @@ func TestSurfaceAccess(t *testing.T) {
 
 func TestSurfaceInvariants(t *testing.T) {
 	catalog := fullCatalog(t)
+	root := newRootCmd(nil)
 	seenNS := map[string]bool{}
 	for _, m := range catalog.Methods {
 		ns, _, ok := strings.Cut(m.Name, ".")
@@ -119,6 +121,18 @@ func TestSurfaceInvariants(t *testing.T) {
 		if m.Result == nil {
 			t.Errorf("method %s: result schema is nil", m.Name)
 		}
+		// A new job starter must opt in to all three parts of revision 8.
+		starts := m.Safety == rpc.Mutating && m.Result != nil && m.Result.Properties["job_id"] != nil && m.Name != "job.cancel" && m.Name != "service.logs"
+		if starts != job.StartsChange(m.Name) || starts != slices.Contains(m.Notes, rpc.RevisionNote) {
+			t.Errorf("%s: job acceptance, registration and revision checks disagree", m.Name)
+		}
+		if starts {
+			path := strings.Split(strings.Replace(m.Name, "mise.", "tools.", 1), ".")
+			cmd, rest, err := root.Find(path)
+			if err != nil || len(rest) != 0 || cmd.Flags().Lookup("no-wait") == nil {
+				t.Errorf("%s: missing --no-wait command", m.Name)
+			}
+		}
 		if len(m.Examples) == 0 {
 			t.Errorf("method %s: must define at least one example", m.Name)
 		}
@@ -135,7 +149,6 @@ func TestSurfaceInvariants(t *testing.T) {
 	// CLI tree invariants: every command is documented, leaf commands declare
 	// Args, parent commands reject unknown subcommands, and flags are kebab-case.
 	flagNameRe := regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
-	root := newRootCmd(nil)
 	var checkCmd func(cmd *cobra.Command, isRoot bool)
 	checkCmd = func(cmd *cobra.Command, isRoot bool) {
 		if cmd.Hidden {
@@ -307,8 +320,16 @@ func renderSurface(t *testing.T) string {
 	b.WriteString("\n## RPC API\n\n")
 	b.WriteString("Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-S <host>`). ")
 	b.WriteString("All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. ")
-	b.WriteString("`op` denotes an async `op.Snapshot` (wait with `op.wait` or `atelier op wait`). ")
+	b.WriteString("`job` denotes an async `job.Snapshot` (wait with `job.wait` or `atelier job wait`). ")
 	b.WriteString("Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.\n\n")
+	var changes []string
+	for _, m := range catalog.Methods {
+		if job.StartsChange(m.Name) {
+			changes = append(changes, m.Name)
+		}
+	}
+	fmt.Fprintf(&b, "Independent clients must check `server.status` and send `%s: %d` on each `POST /rpc` or the `GET /ws` handshake for %s, including through `fleet.call`. The CLI supplies this header. Missing or incompatible declarations return `not_supported` before dispatch. Reads and discovery remain available. Discovery marks affected methods with `unavailable_reason=incompatible_revision`.\n\n", rpc.RevisionHeader, rpc.APIRevision, formatCodeList(changes))
+	b.WriteString("The CLI retries only job reads on the same host, for up to 2m per outage or 15m for OS commands requesting a reboot, within the original wait. Log followers allow 2m per outage. A lost change reply can leave acceptance unknown, including through `fleet.call`. Check the destination's history and current state before any further change. See [job recovery](jobs.md) and [revision 7 migration](setup.md#upgrade-a-revision-7-server).\n\n")
 	b.WriteString("This reference lists requirements. `admitted` includes local callers and admitted peers. `local_only` requires `server.sock`. Safety describes effects and grants no access. ")
 	b.WriteString("Check live availability with `atelier api list` or `GET /api/help` for `post` (POST /rpc), or call `help.all` on a `websocket` (GET /ws) for that session. ")
 	b.WriteString("Dispatch checks access, transport and live capability again. Runtime checks such as Mac Accessibility permission can still fail.\n")
@@ -345,10 +366,10 @@ func renderSurface(t *testing.T) string {
 		fmt.Fprintf(&b, "| `%s` | `%d` | `%d` | %s |\n", e.Code, e.RPCCode, exitCode(e.Code), escapeTable(e.Meaning))
 	}
 
-	b.WriteString("\n`atelier op wait` and `atelier op logs -f` exit codes:\n\n")
-	b.WriteString("| Op `state` | CLI exit | Meaning |\n")
+	b.WriteString("\n`atelier job wait` and `atelier job logs -f` exit codes:\n\n")
+	b.WriteString("| Job `state` | CLI exit | Meaning |\n")
 	b.WriteString("| --- | --- | --- |\n")
-	for _, e := range opExits {
+	for _, e := range jobExits {
 		fmt.Fprintf(&b, "| `%s` | `%d` | %s |\n", e.state, e.exit, escapeTable(e.advice))
 	}
 
@@ -478,11 +499,11 @@ func normalizeCapability(cap string) string {
 	}
 }
 
-func isOpSnapshot(s *rpc.Schema) bool {
+func isJobSnapshot(s *rpc.Schema) bool {
 	if s == nil || s.Type != "object" {
 		return false
 	}
-	for _, k := range []string{"op_id", "kind", "state", "started_at"} {
+	for _, k := range []string{"job_id", "kind", "state", "started_at"} {
 		if !slices.Contains(s.Required, k) {
 			return false
 		}
@@ -495,8 +516,8 @@ func compactParams(s *rpc.Schema) string {
 }
 
 func compactResult(s *rpc.Schema) string {
-	if isOpSnapshot(s) {
-		return "op"
+	if isJobSnapshot(s) {
+		return "job"
 	}
 	return compactObject(s, false)
 }

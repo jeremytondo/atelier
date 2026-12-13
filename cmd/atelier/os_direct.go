@@ -110,9 +110,9 @@ type osUI struct {
 
 func (u *osUI) Say(message string) { fmt.Fprintln(u.out, message) }
 
-func (u *osUI) Reboot(version string) bool {
+func (u *osUI) Reboot(entry *bootc.Entry) (bool, error) {
 	if u.reboot {
-		u.rebooting = version
+		u.rebooting = entry.Version()
 	}
-	return u.reboot
+	return u.reboot, nil
 }

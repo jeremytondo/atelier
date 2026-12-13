@@ -84,7 +84,7 @@ Use fleet to inspect several machines through the selected server.`,
 	root.AddCommand(newSetupCmd(g))
 	g.attach(root,
 		newOSCmd(g), newVersionCmd(g), newServerCmd(g), newStatusCmd(g), newWhoamiCmd(g),
-		newAPICmd(g), newEventsCmd(g), newOpCmd(g), newFleetCmd(g), newServiceCmd(g),
+		newAPICmd(g), newEventsCmd(g), newJobCmd(g), newFleetCmd(g), newServiceCmd(g),
 		newToolsCmd(g), macCmd(g), newDoctorCmd(g), newSkillCmd(g),
 	)
 	g.attachBuiltins(root)

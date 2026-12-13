@@ -181,7 +181,7 @@ Run `atelier os update` to stage the downloaded update for the next boot. If no 
 
 Updates, switches and rollbacks stage by default. Add `reboot=true` to reboot into a change immediately, or use `atelier os reboot` to request a reboot now, even if nothing is staged. These commands never ask for confirmation.
 
-The CLI waits for the server's operation. If you lose contact, check the operation on that server with `atelier -S <host> op wait <op_id>` before repeating a change. A reboot request can interrupt the connection. Once the machine is back, verify `Booted` with `atelier -S <host> os status`.
+The CLI waits for the job unless you pass `--no-wait`. After a disconnect use `atelier -S "$host" job wait job_id="$id" --json` on the original machine. Inspect the boot IDs, deployment digests and channel in `verification`. A version label alone cannot verify a reboot. See [job recovery](../docs/jobs.md) for lost replies and partial effects.
 
 ### Local recovery
 

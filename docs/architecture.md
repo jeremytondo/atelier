@@ -11,7 +11,7 @@ Every machine runs the same Go server for its user. The Mac is a control center 
 
 ## Fleet
 
-By default each server keeps its own in-memory view of the fleet. Persistent WebSockets carry peer events so dashboards can read a snapshot without waiting on every machine. An offline peer's snapshot can be stale. The server reads its own state in process for the local member (`self`). Servers exclude other servers' `fleet.*` events to prevent loops and `op.log` to keep job output off the fleet stream.
+By default each server keeps its own in-memory view of the fleet. Persistent WebSockets carry peer events so dashboards can read a snapshot without waiting on every machine. An offline peer's snapshot can be stale. The server reads its own state in process for the local member (`self`). Servers exclude other servers' `fleet.*` events to prevent loops and `job.log` to keep job output off the fleet stream.
 
 ## Transport & trust
 
@@ -35,22 +35,40 @@ The bundled core uses the same private helper for local recovery and for the rea
 
 Each launch checks the installed helper against that team's Developer ID and `com.elevenideas.Atelier.cli`. As in the app's update handoff, the core starts the helper suspended and checks the child PID against the same requirement before resuming it. A replacement during launch must pass in its own right. The core kills and reaps a refused child. This trusts releases signed by the same team across versions, including downgrades. It assumes the OS and the user's process control are trusted. A local actor able to signal or debug the suspended child is outside this boundary.
 
-## Migrating to API revision 7
+## Migrating to API revision 8
 
-Upgrade the core and provider together. Registration rejects the entire namespace if any method lacks a valid access declaration. Before registering on each new connection, Atelier.app checks revision compatibility and verifies that `help.method` for `provider.register` requires access and supports both values. Older servers must be restarted with the new core before Mac actions become available.
+Upgrade the CLI, server and Mac app together. Revision 8 uses the `job` namespace and `job_id` throughout. Older clients must upgrade before starting changes. Registration rejects the entire namespace if any method lacks a valid access declaration. Before registering on each new connection, Atelier.app checks revision compatibility and verifies that `help.method` for `provider.register` requires access and supports both values. Older servers must be restarted with the new core before Mac actions become available. The app cannot infer idleness from an unreadable job list. See [revision 7 migration](setup.md#upgrade-a-revision-7-server).
 
-`server.status` reports both `api_revision` and `api_min_revision` as 7. Revision 6 changed managed tool selection and upgrade results. Servers advertising `mac_version` provide `host.mac_version` for the installed and running Mac builds, including pending updates. The native helper keeps permissions, configuration details and lifecycle actions local. The minimum is the oldest contract this server promises to honor. It does not gate connections. Clients can still talk to older peers using each peer's reported revision and capabilities.
+`server.status` reports both `api_revision` and `api_min_revision` as 8. Revision 6 changed managed tool selection and upgrade results. Servers advertising `mac_version` provide `host.mac_version` for the installed and running Mac builds, including pending updates. The native helper keeps permissions, configuration details and lifecycle actions local. The minimum is the oldest contract this server promises to honor. It does not gate connections. Clients can still talk to older peers using each peer's reported revision and capabilities.
+
+Independent clients should check `server.status` and select a supported revision they implement. Send exactly one `Atelier-API-Revision: 8` header on each `POST /rpc` or the `GET /ws` handshake to start a job with `service.restart`, `service.repair`, `mise.upgrade`, `os.update`, `os.switch`, `os.rollback` or `os.reboot`. The WebSocket declaration covers that session. The CLI supplies the header automatically. A missing, malformed, repeated or unsupported revision returns `not_supported` before dispatch. The header declares compatibility and grants no permissions.
+
+Reads and discovery remain available without a declaration. Send the same header on `GET /api/help` or `GET /llms.txt` to see availability for that revision. Otherwise affected methods report `unavailable_reason=incompatible_revision`. For a change through `fleet.call`, the local server checks the original caller before invoking itself or contacting a peer. It also checks the peer's revision and identity before sending a change under its own revision.
 
 - **Managed tools.** Omit `tools` for all global requests. An empty array is invalid. A version selector such as `node@22` matches the configured request and never overrides it. Check the advertised upgrade result schema before acting.
 - **Clients.** On older peers, `available` only reports capability. From revision 5 it accounts for the caller and transport too. Check `unavailable_reason` and query discovery over the transport you plan to use. Follow the method's schema for string choices (`enum`), inclusive integer bounds (`minimum`, `maximum`) and mutually exclusive arguments (`oneOf` requires exactly one of the listed fields).
 - **Providers.** Include a `result_schema` with an explicit top-level `type` for every method in `provider.register`. Check example results and successful replies against it before upgrading. When declaring `oneOf`, have each branch require one distinct optional property. Older servers may reject these new schema keywords.
+
+## Jobs and recovery
+
+A job belongs to the host that accepted it. The server records acceptance before starting work and returns the running snapshot. The CLI normally waits and can return immediately with `--no-wait`. After a disconnect, it checks the same target and stable host identity before retrying reads. The first request is never replayed. If its reply is lost, recent jobs and current state can inform an investigation but cannot identify that request.
+
+The server holds an exclusive lock on `jobs.json.lock` from restoration through worker shutdown, even when another socket is selected. Unreadable history blocks changes and `job.list` while leaving diagnostic reads available. See [history recovery](setup.md#recover-private-job-history). The server keeps private `jobs.json` beside `host_id`, replacing and syncing it on acceptance, before a requested restart, at completion and during eviction. It stores at most 200 finished changes for up to 24 hours. Only explicit structured results survive. Subprocess diagnostics, logs, progress and service log streams stay in memory.
+
+A lost `fleet.call` reply names the destination even when the relay's own reply was lost. If the relay shuts down after connecting to the peer but before receiving its reply, acceptance is unknown. Only a verified peer identity may be reported as the destination's `host_id`. Use the same relay for follow-up reads.
+
+The CLI allows up to two minutes per outage, or 15 minutes when an OS command requests a reboot, within the original wait. A status probe alone does not reset the budget. Log followers have no overall deadline and allow two minutes per outage. They can reconnect after the documented slow-consumer overflow and report gaps from retained line numbers.
+
+A change interrupted by server shutdown has an unknown outcome. The worker may return a cancellation error or finish after the server stops. Neither proves the outcome. While it owns history, the server saves the same verdict it reports to waiters and subscribers, including any safe partial results. Shutdown does not undo a completion already decided. A worker that outlives the history lock cannot change the replacement's record.
+
+While restart verification is pending, shutdown leaves the saved job running and sends no terminal event. The old server reports progress after 30 seconds of waiting for reboot. The verification deadline (`verify_by`) is 15 minutes from the reboot checkpoint or two minutes from the managed restart checkpoint. Later observations cannot prove the requested change. After acquiring the socket and before serving calls, the replacement resolves interrupted records once. A new managed server must have a different instance ID and its service manager must name this process. A reboot needs a changed Linux boot ID. For a deployment it also needs the full digest and, where relevant, the intended channel. The original job carries that evidence. An observed mismatch fails, insufficient evidence leaves the outcome unknown. No work resumes. See the [recovery walkthrough](jobs.md).
 
 ## CLI design
 
 Start server-backed capabilities as RPC methods reachable through `atelier api call`. Keep flag parsing and terminal output in the CLI. A dedicated subcommand should meet at least one of these criteria.
 
 - People run it frequently by hand.
-- It needs controls for streaming or waiting, such as `-f` or `op wait`.
+- It needs controls for streaming or waiting, such as `-f` or `job wait`.
 - It must work locally without a running server.
 
 Use the registry for validation, schemas and discovery. Reject unknown fields. Clients should check the target's API revision and live capabilities, use `host_id` for persistent identity and `instance_id` to detect server restarts. Choose one server in order of precedence with `-S`/`--server`, `ATELIER_SERVER`, then `local`. A connection failure must never redirect a command to a different server. Keep automation predictable with JSON results or NDJSON streams where supported, stable error codes and bounded waits for long-running operations.

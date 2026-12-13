@@ -221,8 +221,8 @@ func TestEventsFilteredDelivery(t *testing.T) {
 	}{
 		{"exact", ts.socket, nil, []string{"host.changed"}, []string{"host.changed", "host.changed"}},
 		{"prefix", ts.serve, nil, []string{"host.*"}, []string{"host.changed", "host.disk.full", "host.changed"}},
-		{"several", ts.socket, nil, []string{"op.*", "fleet.peer.updated"}, []string{"op.event", "fleet.peer.updated", "op.event"}},
-		{"all", ts.socket, nil, []string{"*"}, []string{"host.changed", "op.event", "host.disk.full", "fleet.peer.updated", "fleet.peer.removed", "host", "hostname.changed", "op.event", "host.changed"}},
+		{"several", ts.socket, nil, []string{"job.*", "fleet.peer.updated"}, []string{"job.event", "fleet.peer.updated", "job.event"}},
+		{"all", ts.socket, nil, []string{"*"}, []string{"host.changed", "job.event", "host.disk.full", "fleet.peer.updated", "fleet.peer.removed", "host", "hostname.changed", "job.event", "host.changed"}},
 	}
 	type sub struct {
 		ec         *eventClient
@@ -234,7 +234,7 @@ func TestEventsFilteredDelivery(t *testing.T) {
 		subs[i] = sub{ec: ec, main: ec.subscribe(tt.filters...), sync: ec.subscribe("sync")}
 	}
 
-	topics := []string{"host.changed", "op.event", "host.disk.full", "fleet.peer.updated", "fleet.peer.removed", "host", "hostname.changed", "op.event", "host.changed"}
+	topics := []string{"host.changed", "job.event", "host.disk.full", "fleet.peer.updated", "fleet.peer.removed", "host", "hostname.changed", "job.event", "host.changed"}
 	for n, topic := range topics {
 		publish(t, ts.Server, topic, payload{N: n})
 	}
@@ -431,7 +431,7 @@ func TestEventsDisconnectCleansUp(t *testing.T) {
 		clients = append(clients, ec)
 	}
 	ws := dialEvents(t, ts.serve, nil)
-	ws.subscribe("op.*")
+	ws.subscribe("job.*")
 	clients = append(clients, ws)
 	for _, n := range ts.busConns() {
 		if n == 0 {
@@ -679,11 +679,11 @@ func TestWatch(t *testing.T) {
 		ts.Watch(context.Background(), []string{"Not.Valid"})
 	}()
 	ctx, cancel := context.WithCancel(context.Background())
-	events := ts.Watch(ctx, []string{"host.*", "op.event"})
-	for _, topic := range []string{"host.changed", "op.log", "fleet.peer.updated", "op.event"} {
+	events := ts.Watch(ctx, []string{"host.*", "job.event"})
+	for _, topic := range []string{"host.changed", "job.log", "fleet.peer.updated", "job.event"} {
 		publish(t, ts.Server, topic, map[string]string{"topic": topic})
 	}
-	for i, want := range []string{"host.changed", "op.event"} {
+	for i, want := range []string{"host.changed", "job.event"} {
 		ev := <-events
 		if ev.Topic != want || ev.SubscriptionID != "" || ev.Time.IsZero() || string(ev.Data) != `{"topic":"`+want+`"}` {
 			t.Errorf("event %d = %+v, want %s", i+1, ev, want)

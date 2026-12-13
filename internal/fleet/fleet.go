@@ -34,6 +34,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/host"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/serviceapi"
@@ -56,9 +57,9 @@ const (
 
 // topics are the topic filters followed on each peer. They never include
 // fleet.*: two servers that follow each other would otherwise echo each
-// other's fleet events forever. Nor op.log: an op's log lines are for those
+// other's fleet events forever. Nor job.log: a job's log lines are for those
 // who ask the peer for them, not for every server in the fleet.
-var topics = []string{"host.*", "op.event", "os.*", "mise.*", "service.*", "rex.*", "t3.*"}
+var topics = []string{"host.*", "job.event", "os.*", "mise.*", "service.*", "rex.*", "t3.*"}
 
 // followed reports whether topic is one of topics, so an event a peer sends
 // that wasn't asked for is dropped.
@@ -182,7 +183,7 @@ const (
 
 // Event is the last event a peer sent.
 type Event struct {
-	Topic string          `json:"topic" doc:"The event's topic on the peer, such as op.event."`
+	Topic string          `json:"topic" doc:"The event's topic on the peer, such as job.event."`
 	Time  time.Time       `json:"time" doc:"When the peer published it."`
 	Data  json.RawMessage `json:"data" doc:"The event's payload, as the peer sent it, or {\"truncated\": true, \"bytes\": N} if it was larger than 16 KiB."`
 }
@@ -1026,6 +1027,11 @@ func (f *manager) snapshots(host string) ([]Snapshot, bool) {
 // not_found for a host that isn't a member and unavailable for one that
 // isn't online.
 func (f *manager) call(ctx context.Context, host, method string, params json.RawMessage) (json.RawMessage, error) {
+	if job.StartsChange(method) {
+		if err := rpc.CheckRevision(ctx, method); err != nil {
+			return nil, err
+		}
+	}
 	f.mu.RLock()
 	shown := f.selfShownLocked()
 	self := shown != nil && shown.Host == host
@@ -1050,5 +1056,42 @@ func (f *manager) call(ctx context.Context, host, method string, params json.Raw
 		}
 		return nil, rpc.NewError(rpc.CodeUnavailable, msg)
 	}
-	return p.client.Call(ctx, method, params)
+	if job.StartsChange(method) {
+		raw, err := p.client.Call(ctx, "server.status", nil)
+		if err != nil {
+			return nil, err
+		}
+		var live server.Status
+		if json.Unmarshal(raw, &live) != nil || live.Compatibility() != "compatible" {
+			return nil, rpc.Errorf(rpc.CodeNotSupported, "incompatible API revision on %s. Update before starting a job", host)
+		}
+		if live.HostID == "" || live.HostID != snap.HostID {
+			return nil, rpc.Errorf(rpc.CodeRefused, "host identity changed for %s", host)
+		}
+	}
+	result, err := p.client.Call(ctx, method, params)
+	if job.StartsChange(method) {
+		var lost *client.LostReply
+		if errors.As(err, &lost) {
+			return nil, UnknownAcceptance(host, method, snap.HostID, err)
+		}
+		if err == nil && !job.ValidAcceptance(result, method, snap.HostID) {
+			return nil, UnknownAcceptance(host, method, snap.HostID, rpc.NewError(rpc.CodeUnavailable, "invalid acceptance reply"))
+		}
+	}
+	return result, err
+}
+
+// UnknownAcceptance names the destination even when the relay itself lost
+// contact. Use fleet.call again only for reads, including for the self member.
+func UnknownAcceptance(host, method, hostID string, err error) *rpc.Error {
+	cause := rpc.AsError(err)
+	check := job.StateCheck(method)
+	read := strings.Replace(check, " ", ".", 1)
+	if method == "mise.upgrade" {
+		read = "mise.status"
+	}
+	report := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. On the same relay, check fleet call %s job.list and fleet call %s %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, host, host, host, read, cause.Message)
+	report.Data.Acceptance, report.Data.Target, report.Data.HostID, report.Data.StateCheck = "unknown", host, hostID, check
+	return report
 }

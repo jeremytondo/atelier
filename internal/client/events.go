@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"strconv"
 
 	"github.com/coder/websocket"
 
@@ -24,7 +26,9 @@ type Stream struct {
 // filters. ctx bounds connecting and subscribing only; the stream lasts until
 // Close, or until the server ends it.
 func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error) {
-	conn, resp, err := websocket.Dial(ctx, c.target.base+"/ws", &websocket.DialOptions{HTTPClient: c.http})
+	header := http.Header{}
+	header.Set(rpc.RevisionHeader, strconv.Itoa(rpc.APIRevision))
+	conn, resp, err := websocket.Dial(ctx, c.target.base+"/ws", &websocket.DialOptions{HTTPClient: c.http, HTTPHeader: header})
 	if err != nil {
 		if resp != nil {
 			// The server refused the upgrade, and says why in the body.
@@ -126,7 +130,7 @@ func (s *Stream) ended(err error) error {
 			reason = fmt.Sprintf("close code %d", ce.Code)
 		}
 		report := rpc.Errorf(rpc.CodeUnavailable, "%s closed the event stream: %s", s.endpoint, reason)
-		if ce.Code == websocket.StatusGoingAway {
+		if ce.Code == websocket.StatusGoingAway || ce.Code == websocket.StatusPolicyViolation && ce.Reason == rpc.SlowConsumerReason {
 			return &ConnectionError{Err: report}
 		}
 		return report

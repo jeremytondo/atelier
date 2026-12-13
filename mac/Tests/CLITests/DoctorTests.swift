@@ -61,7 +61,7 @@ import Testing
     report.update = AppReport.Update(
       version: version, build: build,
       summary:
-        "Atelier restarts as \(Build.description) once the Atelier server's ops are done: op_1 (os.update).",
+        "Atelier restarts as \(Build.description) once the Atelier server's jobs are done: job_1 (os.update).",
       inProgress: inProgress)
     return report
   }

@@ -82,23 +82,23 @@ func TestServiceCommands(t *testing.T) {
 	if _, stderr, code = cli(t, "", "-S", host, "service", "restart", "name=sshd"); code != exitCode(rpc.CodeBadRequest) {
 		t.Errorf("service restart name=sshd = %d %q, want bad_request", code, stderr)
 	}
-	// Restarting the server says so on stdout, or prints only the op with
+	// Restarting the server says so on stdout, or prints only the job with
 	// --json.
-	stdout, stderr, code = cli(t, "", "-S", host, "--json", "service", "restart", "name=atelier")
+	stdout, stderr, code = cli(t, "", "-S", host, "--json", "service", "restart", "name=atelier", "--no-wait")
 	var snap struct {
-		OpID string `json:"op_id"`
+		JobID string `json:"job_id"`
 	}
-	if err := json.Unmarshal([]byte(stdout), &snap); code != 0 || err != nil || snap.OpID == "" {
+	if err := json.Unmarshal([]byte(stdout), &snap); code != 0 || err != nil || snap.JobID == "" {
 		t.Errorf("service restart name=atelier --json = %d %q %q", code, stdout, stderr)
 	}
-	if _, stderr, code = cli(t, "", "-S", host, "op", "cancel", snap.OpID); code != 0 {
-		t.Errorf("op cancel = %d %q", code, stderr)
+	if _, stderr, code = cli(t, "", "-S", host, "job", "cancel", "job_id="+snap.JobID); code != 0 {
+		t.Errorf("job cancel = %d %q", code, stderr)
 	}
 	t.Setenv("ATELIER_SOCKET", ts.Socket)
 	t.Setenv("ATELIER_SERVER", "unix://"+t.TempDir()+"/peer.sock")
-	stdout, stderr, code = cli(t, "", "-S", "local", "service", "restart", "name=atelier")
-	if code != 0 || !strings.HasPrefix(stdout, "Restarting the server (op op_") || strings.Contains(stdout, "{") || stderr != "" ||
-		!strings.Contains(stdout, "atelier -S local status") {
+	stdout, stderr, code = cli(t, "", "-S", "local", "service", "restart", "name=atelier", "--no-wait")
+	if code != 0 || !strings.HasPrefix(stdout, "Accepted service.restart as job job_") || strings.Contains(stdout, "{") || stderr != "" ||
+		!strings.Contains(stdout, "atelier -S local job wait job_id=") {
 		t.Errorf("service restart name=atelier = %d %q %q", code, stdout, stderr)
 	}
 	runner.mu.Lock()

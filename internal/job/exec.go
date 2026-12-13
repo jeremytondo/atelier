@@ -1,4 +1,4 @@
-package op
+package job
 
 import (
 	"bytes"
@@ -15,13 +15,13 @@ import (
 	"github.com/jeremytondo/atelier/internal/command"
 )
 
-// Runner is a command.Runner that runs programs in Op: Run as Exec does, so
-// their output streams as Op's log lines, and Output as command.Output does,
-// so Op may be nil when only reading.
-type Runner struct{ Op *Op }
+// Runner is a command.Runner that runs programs in Job: Run as Exec does, so
+// their output streams as Job's log lines, and Output as command.Output does,
+// so Job may be nil when only reading.
+type Runner struct{ Job *Job }
 
 func (r Runner) Run(ctx context.Context, name string, args ...string) error {
-	return r.Op.Exec(ctx, name, args...)
+	return r.Job.Exec(ctx, name, args...)
 }
 
 func (Runner) Output(ctx context.Context, name string, args ...string) (string, error) {
@@ -29,7 +29,7 @@ func (Runner) Output(ctx context.Context, name string, args ...string) (string, 
 }
 
 // execGrace is how long a program has to exit after SIGTERM, and its
-// children to let go of its output, once the op is canceled.
+// children to let go of its output, once the job is canceled.
 const execGrace = 5 * time.Second
 
 // Exec runs a program directly, in its own process group, with no terminal
@@ -40,7 +40,7 @@ const execGrace = 5 * time.Second
 // signal, such as one sudo runs as root, is left to finish, and Exec waits
 // for it. A program that fails returns an error naming it, with its exit
 // status and the last line it wrote to stderr.
-func (o *Op) Exec(ctx context.Context, name string, args ...string) error {
+func (o *Job) Exec(ctx context.Context, name string, args ...string) error {
 	cmdline := strings.Join(append([]string{filepath.Base(name)}, args...), " ")
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%s: %w", cmdline, err)
@@ -74,7 +74,7 @@ func (o *Op) Exec(ctx context.Context, name string, args ...string) error {
 // the group gets SIGTERM, then SIGKILL after execGrace, unless it may not be
 // signaled, which is logged. Nothing is signaled once Wait has returned,
 // when the group's ID may name another one.
-func (o *Op) runGroup(ctx context.Context, cmd *exec.Cmd) error {
+func (o *Job) runGroup(ctx context.Context, cmd *exec.Cmd) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -125,7 +125,7 @@ func (o *Op) runGroup(ctx context.Context, cmd *exec.Cmd) error {
 // lineWriter logs what's written to it a line at a time. A line longer
 // than maxLine is cut, rather than held whole.
 type lineWriter struct {
-	o      *Op
+	o      *Job
 	stream Stream
 	buf    []byte
 	// last is the last non-blank line.

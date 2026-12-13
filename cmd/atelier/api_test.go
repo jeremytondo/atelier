@@ -147,7 +147,7 @@ func TestStatusAndWhoamiForHumans(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("status: exit %d: %s", code, stderr)
 	}
-	for _, want := range []string{"Atelier server  v0.4.0\n", "API revision    7 (oldest supported 7)\n", "Capabilities    server, help, host, events, op\n", "unix://" + ts.Socket + " (peer_credentials, primary)", "admitted by peer_credentials"} {
+	for _, want := range []string{"Atelier server  v0.4.0\n", "API revision    8 (oldest supported 8)\n", "Capabilities    server, help, host, events, job\n", "unix://" + ts.Socket + " (peer_credentials, primary)", "admitted by peer_credentials"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("status doesn't say %q:\n%s", want, stdout)
 		}
@@ -186,7 +186,7 @@ func TestStatusAndWhoamiForHumans(t *testing.T) {
 			}
 			var st server.Status
 			oneLine(t, jsonOut, &st)
-			if st.APIRevision != 7 || st.APIMinRevision != 7 || st.Commit != tt.info.Commit || st.Dirty != tt.info.Dirty {
+			if st.APIRevision != 8 || st.APIMinRevision != 8 || st.Commit != tt.info.Commit || st.Dirty != tt.info.Dirty {
 				t.Errorf("status --json = %+v, want api=7/7 commit=%q dirty=%v", st, tt.info.Commit, tt.info.Dirty)
 			}
 		})
@@ -299,9 +299,9 @@ func TestAPIListAndDescribe(t *testing.T) {
 		t.Errorf("api describe --json = %+v", doc)
 	}
 	t.Setenv("ATELIER_SOCKET", ts.Socket)
-	stdout, stderr, code = cli(t, "", "api", "describe", "op.list")
+	stdout, stderr, code = cli(t, "", "api", "describe", "job.list")
 	if code != 0 || !strings.Contains(stdout, `"enum": [`) {
-		t.Errorf("api describe op.list omitted the state enum (exit %d): %s%s", code, stderr, stdout)
+		t.Errorf("api describe job.list omitted the state enum (exit %d): %s%s", code, stderr, stdout)
 	}
 }
 
@@ -499,7 +499,7 @@ func TestEventsNDJSON(t *testing.T) {
 	go func() {
 		defer close(published)
 		for i := 0; ; i++ {
-			ts.Publish("op.event", map[string]int{"n": i})
+			ts.Publish("job.event", map[string]int{"n": i})
 			ts.Publish("host.changed", map[string]int{"n": i})
 			select {
 			case <-stop:

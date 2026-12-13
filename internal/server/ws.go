@@ -203,7 +203,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 			s.log.Warn("dropped a WebSocket client that fell behind on events", "listener", call.Listener.Endpoint())
 			cancelCalls()
-			closeWithin(conn, hj.conn, websocket.StatusPolicyViolation, slowConsumerReason)
+			closeWithin(conn, hj.conn, websocket.StatusPolicyViolation, rpc.SlowConsumerReason)
 			cancelConn()
 		case <-connCtx.Done():
 		}

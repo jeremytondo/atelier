@@ -38,6 +38,11 @@ type peerReply struct {
 
 func peerPOST(t *testing.T, target, method, params string) peerReply {
 	t.Helper()
+	return peerPOSTRevision(t, target, method, params, "8")
+}
+
+func peerPOSTRevision(t *testing.T, target, method, params string, revisions ...string) peerReply {
+	t.Helper()
 	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"app","method":%q,"params":%s}`, method, params)
 	transport := &http.Transport{}
 	if socket, ok := strings.CutPrefix(target, "unix://"); ok {
@@ -48,7 +53,15 @@ func peerPOST(t *testing.T, target, method, params string) peerReply {
 	}
 	client := http.Client{Timeout: 5 * time.Second, Transport: transport}
 	defer client.CloseIdleConnections()
-	resp, err := client.Post(target+"/rpc", "application/json", strings.NewReader(body))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, target+"/rpc", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for _, revision := range revisions {
+		req.Header.Add("Atelier-API-Revision", revision)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +161,7 @@ func TestFoundations(t *testing.T) {
 		t.Fatal(err)
 	}
 	if who.Host != "ws1" || who.You.Admission != "tailscale_owner" || who.HostID == "" || who.HostID != status.HostID ||
-		status.InstanceID == "" || status.Revision < 7 || status.Minimum < 1 || status.Minimum > 7 || !slices.Contains(status.Capabilities, "mac") {
+		status.InstanceID == "" || status.Revision < 8 || status.Minimum < 1 || status.Minimum > 8 || !slices.Contains(status.Capabilities, "mac") {
 		t.Fatalf("unexpected peer: %+v %+v", who, status)
 	}
 

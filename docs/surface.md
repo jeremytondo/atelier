@@ -3,7 +3,7 @@
 > Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.
 > Do not edit by hand — run `mise run core:surface` to update.
 
-API revision: `7` (min supported: `7`) · Namespaces: `13` · Methods: `57`
+API revision: `8` (min supported: `8`) · Namespaces: `13` · Methods: `57`
 
 ## Namespace overview
 
@@ -13,9 +13,9 @@ API revision: `7` (min supported: `7`) · Namespaces: `13` · Methods: `57`
 | [`fleet.*`](#fleet) | 3 | `fleet` | `atelier fleet` |
 | [`help.*`](#help) | 2 | none | `atelier api list`, `atelier api describe` |
 | [`host.*`](#host) | 2 | `mac_version`, none | `atelier version`, `atelier api call` |
+| [`job.*`](#job) | 4 | `job` | `atelier job` |
 | [`mac.*`](#mac) | 22 | `mac` | `atelier mac` (connected Atelier.app) |
 | [`mise.*`](#mise) | 2 | `mise` | `atelier tools` |
-| [`op.*`](#op) | 4 | `op` | `atelier op` |
 | [`os.*`](#os) | 5 | `os` | `atelier os` (selected server through `os.*`, `--direct` for local bootc recovery) |
 | [`provider.*`](#provider) | 2 | none | local `/ws` only (providers like `Atelier.app`) |
 | [`rex.*`](#rex) | 3 | `rex` | `atelier api call` |
@@ -32,97 +32,101 @@ Use `-S local` to override a configured peer. These commands reject any other se
 Plain-text commands, which refuse `--json` with `bad_request`: `setup`, `server logs`, `skill show`, `help`, `completion bash`, `completion zsh`, `completion fish`, `completion powershell`, and every command group, `atelier` included, run without a subcommand. The `--help` flag still shows help with `--json`, since help was asked for.
 
 ```text
-atelier                                                                       The Atelier CLI and server
-  setup [--role desktop|workstation] [--token-stdin] [--dotfiles OWNER/REPO]  Set up this machine for its owner, and wire the whole stack
-  os                                                                          Show and manage a machine's Atelier OS system
-    status [--json] [--direct]                                                Show the version this machine runs, any update waiting, the rollback version and the channel it follows.
-    update [reboot=true|false] [--json] [--direct]                            Apply the downloaded update, downloading one first if none is waiting, as an op.
-    switch channel=STRING [reboot=true|false] [--json] [--direct]             Switch the channel this machine follows, as an op.
-    rollback [reboot=true|false] [--json] [--direct]                          Queue the previous version for the next boot, as an op.
-    reboot [--json] [--direct]                                                Reboot the machine now, as an op, into whatever is staged for the next boot.
-  version [-S SERVER] [--json]                                                Show the CLI build and the selected machine's server, OS and Mac app builds
-  server                                                                      Run the Atelier server, which serves the API on this machine, or manage its service
-    run [--socket PATH] [--local-only] [--fleet=false] [--log] [--json]       Run the server in the foreground until interrupted
-    install [--no-serve] [--json]                                             Run the server as a service, now and at every login
-    uninstall [--no-serve] [--json]                                           Stop the service and remove it
-    start [--json]                                                            Start the installed service, or the server Atelier.app runs
-    stop [--json]                                                             Stop the installed service, or the server Atelier.app runs, until start or the next login
-    restart [--json]                                                          Restart the local server through systemd or launchd, even if it cannot answer
-    status [--json]                                                           Show the service's state, whether server.sock answers, and where it listens on the tailnet
-    logs [-n LINES] [-f]                                                      Show the service's log
-  status [-S SERVER] [--json]                                                 Describe the server: versions, identity, capabilities and listeners
-  whoami [-S SERVER] [--json]                                                 Show which machine you're talking to, its role, and who you are
-  api                                                                         Explore and call the server's API
-    list [--json]                                                             List the methods the server offers
-    describe METHOD [--json]                                                  Describe a method: its params and result schemas, notes and examples
-    call METHOD [JSON | @FILE | -] [--json]                                   Call any method and print its result as JSON
-  events [--topic FILTER]... [--json]                                         Stream live events from the server until interrupted
-  op                                                                          Inspect, wait for and cancel long-running operations
-    list [--state STATE] [--json]                                             List the server's running and recently finished ops, newest first
-    get OP_ID [--logs] [--json]                                               Describe an op: its state, progress, and result or error
-    logs OP_ID [-f] [--json]                                                  Print an op's log, or follow it until the op ends
-    cancel OP_ID [--json]                                                     Ask an op to stop
-    wait OP_ID [--for DURATION] [--json]                                      Wait for an op to end, and exit with a code that says how it ended
-  fleet                                                                       See and call the fleet: this machine and the tailnet's other Atelier servers
-    list [--json]                                                             List the fleet's members and whether the server is connected to each
-    status [HOST] [--json]                                                    Show the fleet's cached snapshots, this machine's and every peer's, or one member's
-    call HOST METHOD [JSON | @FILE | -] [--json]                              Call any method on a member of the fleet, through the server
-  service                                                                     Show, restart, repair and read the logs of the user services Atelier manages
-    list [--json]                                                             List the user services Atelier manages (atelier, rex, t3), their state in systemd or launchd, and their versions.
-    restart name=atelier|rex|t3 [force=true|false] [--json]                   Restart one of the user services Atelier manages (atelier, rex or t3), as an op.
-    repair name=t3 [--json]                                                   Repair t3's service, as T3's own status says to, as an op.
-    logs name=atelier|rex|t3 [lines=INTEGER] [-f] [--json]                    Stream one managed service's log (atelier, rex or t3) as an op's log lines.
-  tools                                                                       Inspect and upgrade global mise tools on the selected server
-    status [bump=true|false] [tools=STRING...] [--json]                       Show global mise tools and available upgrades.
-    upgrade [bump=true|false] [tools=STRING...] [--json]                      Upgrade global mise tools and verify the installed versions.
-  mac                                                                         Control the Mac workspace or recover the local app
-    quit [--json]                                                             Quit the local Mac app once its current command finishes
-    restart [--json]                                                          Restart the local Mac app as the installed build, leaving a closed app closed
-    app                                                                       Open a Mac app
-      open (bundle_id=STRING | name=STRING) [--json]                          Launch a Mac app, or reopen it if it's running.
-    window                                                                    Inspect and manage numbered windows on the current Desktop
-      list [--json]                                                           List the current Desktop's windows in Atelier's numbered order.
-      focus slot=INTEGER [id=INTEGER] [--json]                                Bring the current Desktop's window in a numbered slot forward.
-      cycle direction=next|previous [--json]                                  Focus the next or previous numbered window, wrapping at the ends.
-      move (offset=INTEGER | slot=INTEGER) [--json]                           Reorder the focused window without moving its frame.
-      arrange arrangement=STRING [--json]                                     Apply a native arrangement to the focused window.
-    space                                                                     Navigate Spaces by Mission Control position or Desktop number
-      list [--json]                                                           List the Spaces of the display with the keyboard, in Mission Control order.
-      focus (desktop=INTEGER | position=INTEGER) [--json]                     Switch to a Space of the display with the keyboard.
-      next [--json]                                                           Switch to the next Space in Mission Control order, wrapping at the end.
-      previous [--json]                                                       Switch to the previous Space in Mission Control order, wrapping at the end.
-      move from=INTEGER to=INTEGER [--json]                                   Move a Space between two Mission Control positions.
-      shift (offset=INTEGER | position=INTEGER) [--json]                      Move the current Space by offset or to a Mission Control position.
-    desktop                                                                   Create or delete a Desktop on a single display
-      create [--json]                                                         Create a Desktop after the last Space and switch to it.
-      delete id=INTEGER [--json]                                              Delete the current Desktop only if its listed ID still matches.
-    quick-app                                                                 List and toggle configured Quick Apps
-      list [--json]                                                           List configured Quick Apps and their visibility.
-      toggle app=STRING [--json]                                              Show or hide a configured Quick App.
-    config                                                                    Inspect or maintain the running app's configuration
-      show [--json]                                                           Show the running app’s active configuration.
-      check [--json]                                                          Check the running app’s configuration file without applying it.
-      path [--json]                                                           Print the configuration path used by the running app.
-      init [--json]                                                           Create a starter configuration if the file is missing.
-      reload [--json]                                                         Reload configuration, keeping active settings if reading fails.
-    notify title=STRING [body=STRING] [subtitle=STRING] [--json]              Show a macOS notification from Atelier.
-  doctor [--json]                                                             Check how this machine's parts of Atelier fit together
-  skill                                                                       Show the agent guide, and install it as a skill for coding agents
-    show                                                                      Print the agent guide, as Markdown
-    setup [--agent AGENT]... [--json]                                         Install or update the skill for coding agents
-    status [--json]                                                           Show where the skill is installed, and whether it's current
-    remove [--agent AGENT]... [--json]                                        Delete the skill setup installed
-  completion                                                                  Generate the autocompletion script for the specified shell
-    bash [--no-descriptions]                                                  Generate the autocompletion script for bash
-    zsh [--no-descriptions]                                                   Generate the autocompletion script for zsh
-    fish [--no-descriptions]                                                  Generate the autocompletion script for fish
-    powershell [--no-descriptions]                                            Generate the autocompletion script for powershell
-  help [command]                                                              Help about any command
+atelier                                                                        The Atelier CLI and server
+  setup [--role desktop|workstation] [--token-stdin] [--dotfiles OWNER/REPO]   Set up this machine for its owner, and wire the whole stack
+  os                                                                           Show and manage a machine's Atelier OS system
+    status [--json] [--direct]                                                 Show the version this machine runs, any update waiting, the rollback version and the channel it follows.
+    update [reboot=true|false] [--no-wait] [--json] [--direct]                 Apply the downloaded update, downloading one first if none is waiting, as a job.
+    switch channel=STRING [reboot=true|false] [--no-wait] [--json] [--direct]  Switch the channel this machine follows, as a job.
+    rollback [reboot=true|false] [--no-wait] [--json] [--direct]               Queue the previous version for the next boot, as a job.
+    reboot [--no-wait] [--json] [--direct]                                     Reboot the machine now, as a job, into whatever is staged for the next boot.
+  version [-S SERVER] [--json]                                                 Show the CLI build and the selected machine's server, OS and Mac app builds
+  server                                                                       Run the Atelier server, which serves the API on this machine, or manage its service
+    run [--socket PATH] [--local-only] [--fleet=false] [--log] [--json]        Run the server in the foreground until interrupted
+    install [--no-serve] [--json]                                              Run the server as a service, now and at every login
+    uninstall [--no-serve] [--json]                                            Stop the service and remove it
+    start [--json]                                                             Start the installed service, or the server Atelier.app runs
+    stop [--json]                                                              Stop the installed service, or the server Atelier.app runs, until start or the next login
+    restart [--json]                                                           Restart the local server through systemd or launchd, even if it cannot answer
+    status [--json]                                                            Show the service's state, whether server.sock answers, and where it listens on the tailnet
+    logs [-n LINES] [-f]                                                       Show the service's log
+  status [-S SERVER] [--json]                                                  Describe the server: versions, identity, capabilities and listeners
+  whoami [-S SERVER] [--json]                                                  Show which machine you're talking to, its role, and who you are
+  api                                                                          Explore and call the server's API
+    list [--json]                                                              List the methods the server offers
+    describe METHOD [--json]                                                   Describe a method: its params and result schemas, notes and examples
+    call METHOD [JSON | @FILE | -] [--json]                                    Call any method and print its result as JSON
+  events [--topic FILTER]... [--json]                                          Stream live events from the server until interrupted
+  job                                                                          List, inspect, follow or cancel jobs on the selected server
+    cancel job_id=STRING [--json]                                              Ask a job to stop.
+    get job_id=STRING [include_logs=true|false] [--json]                       Describe a job: its state, progress, result or error, and optionally its log.
+    list [state=running|succeeded|failed|canceled|unknown] [--json]            List the jobs this server is running or has recently finished.
+    wait job_id=STRING [timeout=STRING] [--json]                               Wait for a job to end, up to a timeout, and describe it.
+    logs job_id=STRING [-f] [--json]                                           Print a job's log, or follow it until the job ends
+  fleet                                                                        See and call the fleet: this machine and the tailnet's other Atelier servers
+    list [--json]                                                              List the fleet's members and whether the server is connected to each
+    status [HOST] [--json]                                                     Show the fleet's cached snapshots, this machine's and every peer's, or one member's
+    call HOST METHOD [JSON | @FILE | -] [--json]                               Call any method on a member of the fleet, through the server
+  service                                                                      Show, restart, repair and read the logs of the user services Atelier manages
+    list [--json]                                                              List the user services Atelier manages (atelier, rex, t3), their state in systemd or launchd, and their versions.
+    restart name=atelier|rex|t3 [force=true|false] [--no-wait] [--json]        Restart one of the user services Atelier manages (atelier, rex or t3), as a job.
+    repair name=t3 [--no-wait] [--json]                                        Repair t3's service, as T3's own status says to, as a job.
+    logs name=atelier|rex|t3 [lines=INTEGER] [-f] [--json]                     Stream one managed service's log (atelier, rex or t3) as a job's log lines.
+  tools                                                                        Inspect and upgrade global mise tools on the selected server
+    status [bump=true|false] [tools=STRING...] [--json]                        Show global mise tools and available upgrades.
+    upgrade [bump=true|false] [tools=STRING...] [--no-wait] [--json]           Upgrade global mise tools and verify the installed versions.
+  mac                                                                          Control the Mac workspace or recover the local app
+    quit [--json]                                                              Quit the local Mac app once its current command finishes
+    restart [--json]                                                           Restart the local Mac app as the installed build, leaving a closed app closed
+    app                                                                        Open a Mac app
+      open (bundle_id=STRING | name=STRING) [--json]                           Launch a Mac app, or reopen it if it's running.
+    window                                                                     Inspect and manage numbered windows on the current Desktop
+      list [--json]                                                            List the current Desktop's windows in Atelier's numbered order.
+      focus slot=INTEGER [id=INTEGER] [--json]                                 Bring the current Desktop's window in a numbered slot forward.
+      cycle direction=next|previous [--json]                                   Focus the next or previous numbered window, wrapping at the ends.
+      move (offset=INTEGER | slot=INTEGER) [--json]                            Reorder the focused window without moving its frame.
+      arrange arrangement=STRING [--json]                                      Apply a native arrangement to the focused window.
+    space                                                                      Navigate Spaces by Mission Control position or Desktop number
+      list [--json]                                                            List the Spaces of the display with the keyboard, in Mission Control order.
+      focus (desktop=INTEGER | position=INTEGER) [--json]                      Switch to a Space of the display with the keyboard.
+      next [--json]                                                            Switch to the next Space in Mission Control order, wrapping at the end.
+      previous [--json]                                                        Switch to the previous Space in Mission Control order, wrapping at the end.
+      move from=INTEGER to=INTEGER [--json]                                    Move a Space between two Mission Control positions.
+      shift (offset=INTEGER | position=INTEGER) [--json]                       Move the current Space by offset or to a Mission Control position.
+    desktop                                                                    Create or delete a Desktop on a single display
+      create [--json]                                                          Create a Desktop after the last Space and switch to it.
+      delete id=INTEGER [--json]                                               Delete the current Desktop only if its listed ID still matches.
+    quick-app                                                                  List and toggle configured Quick Apps
+      list [--json]                                                            List configured Quick Apps and their visibility.
+      toggle app=STRING [--json]                                               Show or hide a configured Quick App.
+    config                                                                     Inspect or maintain the running app's configuration
+      show [--json]                                                            Show the running app’s active configuration.
+      check [--json]                                                           Check the running app’s configuration file without applying it.
+      path [--json]                                                            Print the configuration path used by the running app.
+      init [--json]                                                            Create a starter configuration if the file is missing.
+      reload [--json]                                                          Reload configuration, keeping active settings if reading fails.
+    notify title=STRING [body=STRING] [subtitle=STRING] [--json]               Show a macOS notification from Atelier.
+  doctor [--json]                                                              Check how this machine's parts of Atelier fit together
+  skill                                                                        Show the agent guide, and install it as a skill for coding agents
+    show                                                                       Print the agent guide, as Markdown
+    setup [--agent AGENT]... [--json]                                          Install or update the skill for coding agents
+    status [--json]                                                            Show where the skill is installed, and whether it's current
+    remove [--agent AGENT]... [--json]                                         Delete the skill setup installed
+  completion                                                                   Generate the autocompletion script for the specified shell
+    bash [--no-descriptions]                                                   Generate the autocompletion script for bash
+    zsh [--no-descriptions]                                                    Generate the autocompletion script for zsh
+    fish [--no-descriptions]                                                   Generate the autocompletion script for fish
+    powershell [--no-descriptions]                                             Generate the autocompletion script for powershell
+  help [command]                                                               Help about any command
 ```
 
 ## RPC API
 
-Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-S <host>`). All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. `op` denotes an async `op.Snapshot` (wait with `op.wait` or `atelier op wait`). Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.
+Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-S <host>`). All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. `job` denotes an async `job.Snapshot` (wait with `job.wait` or `atelier job wait`). Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.
+
+Independent clients must check `server.status` and send `Atelier-API-Revision: 8` on each `POST /rpc` or the `GET /ws` handshake for `mise.upgrade`, `os.reboot`, `os.rollback`, `os.switch`, `os.update`, `service.repair`, `service.restart`, including through `fleet.call`. The CLI supplies this header. Missing or incompatible declarations return `not_supported` before dispatch. Reads and discovery remain available. Discovery marks affected methods with `unavailable_reason=incompatible_revision`.
+
+The CLI retries only job reads on the same host, for up to 2m per outage or 15m for OS commands requesting a reboot, within the original wait. Log followers allow 2m per outage. A lost change reply can leave acceptance unknown, including through `fleet.call`. Check the destination's history and current state before any further change. See [job recovery](jobs.md) and [revision 7 migration](setup.md#upgrade-a-revision-7-server).
 
 This reference lists requirements. `admitted` includes local callers and admitted peers. `local_only` requires `server.sock`. Safety describes effects and grants no access. Check live availability with `atelier api list` or `GET /api/help` for `post` (POST /rpc), or call `help.all` on a `websocket` (GET /ws) for that session. Dispatch checks access, transport and live capability again. Runtime checks such as Mac Accessibility permission can still fail.
 
@@ -174,6 +178,17 @@ Capability: `mac_version`, none · CLI: `atelier version`, `atelier api call`
 | `host.mac_version` | `read_only` | `{}` → `{state, installed{}?, restart_phase?, restarting_as{}?, running{}?, update?}` | Read the installed and running Atelier.app builds and pending update or restart on a Mac. |
 | `host.status` | `read_only` | `{}` → `{arch, atelier_version, host_id, hostname, os, role, tailscale{}, vm, os_image_version?}` | Describe this machine: identity, OS, role, versions and Tailscale state. |
 
+### `job.*`
+
+Capability: `job` · CLI: `atelier job`
+
+| Method | Safety | Params → Result | Summary |
+| --- | --- | --- | --- |
+| `job.cancel` | `mutating` | `{job_id: str}` → `job` | Ask a job to stop. |
+| `job.get` | `read_only` | `{job_id: str, include_logs?: bool}` → `job` | Describe a job: its state, progress, result or error, and optionally its log. |
+| `job.list` | `read_only` | `{state?: running \| succeeded \| failed \| canceled \| unknown}` → `{jobs[]}` | List the jobs this server is running or has recently finished. |
+| `job.wait` | `read_only` | `{job_id: str, timeout?: str}` → `job` | Wait for a job to end, up to a timeout, and describe it. |
+
 ### `mac.*`
 
 Capability: `mac` · CLI: `atelier mac` (connected Atelier.app)
@@ -210,18 +225,7 @@ Capability: `mise` · CLI: `atelier tools`
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
 | `mise.status` | `read_only` | `{bump?: bool, tools?: str[]}` → `{outdated[], tools[]}` | Show global mise tools and available upgrades. |
-| `mise.upgrade` | `mutating` | `{bump?: bool, tools?: str[]}` → `op` | Upgrade global mise tools and verify the installed versions. |
-
-### `op.*`
-
-Capability: `op` · CLI: `atelier op`
-
-| Method | Safety | Params → Result | Summary |
-| --- | --- | --- | --- |
-| `op.cancel` | `mutating` | `{op_id: str}` → `op` | Ask an op to stop. |
-| `op.get` | `read_only` | `{op_id: str, include_logs?: bool}` → `op` | Describe an op: its state, progress, result or error, and optionally its log. |
-| `op.list` | `read_only` | `{state?: running \| succeeded \| failed \| canceled}` → `{ops[]}` | List the ops this server is running or has recently finished. |
-| `op.wait` | `read_only` | `{op_id: str, timeout?: str}` → `op` | Wait for an op to end, up to a timeout, and describe it. |
+| `mise.upgrade` | `mutating` | `{bump?: bool, tools?: str[]}` → `job` | Upgrade global mise tools and verify the installed versions. |
 
 ### `os.*`
 
@@ -229,11 +233,11 @@ Capability: `os` · CLI: `atelier os` (selected server through `os.*`, `--direct
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
-| `os.reboot` | `mutating` | `{}` → `op` | Reboot the machine now, as an op, into whatever is staged for the next boot. |
-| `os.rollback` | `mutating` | `{reboot?: bool}` → `op` | Queue the previous version for the next boot, as an op. |
+| `os.reboot` | `mutating` | `{}` → `job` | Reboot the machine now, as a job, into whatever is staged for the next boot. |
+| `os.rollback` | `mutating` | `{reboot?: bool}` → `job` | Queue the previous version for the next boot, as a job. |
 | `os.status` | `read_only` | `{}` → `{booted, channel, reboot_required, downloaded?, rollback?, staged?, staged_is_rollback?}` | Show the version this machine runs, any update waiting, the rollback version and the channel it follows. |
-| `os.switch` | `mutating` | `{channel: str, reboot?: bool}` → `op` | Switch the channel this machine follows, as an op. |
-| `os.update` | `mutating` | `{reboot?: bool}` → `op` | Apply the downloaded update, downloading one first if none is waiting, as an op. |
+| `os.switch` | `mutating` | `{channel: str, reboot?: bool}` → `job` | Switch the channel this machine follows, as a job. |
+| `os.update` | `mutating` | `{reboot?: bool}` → `job` | Apply the downloaded update, downloading one first if none is waiting, as a job. |
 
 ### `provider.*`
 
@@ -271,9 +275,9 @@ Capability: `systemd` / `launchd` · CLI: `atelier service`
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
 | `service.list` | `read_only` | `{}` → `{services[]}` | List the user services Atelier manages (atelier, rex, t3), their state in systemd or launchd, and their versions. |
-| `service.logs` | `read_only` | `{name: str, follow?: bool, lines?: int}` → `op` | Stream one managed service's log (atelier, rex or t3) as an op's log lines. |
-| `service.repair` | `mutating` | `{name: str}` → `op` | Repair t3's service, as T3's own status says to, as an op. |
-| `service.restart` | `mutating` | `{name: str, force?: bool}` → `op` | Restart one of the user services Atelier manages (atelier, rex or t3), as an op. |
+| `service.logs` | `read_only` | `{name: str, follow?: bool, lines?: int}` → `job` | Stream one managed service's log (atelier, rex or t3) as a job's log lines. |
+| `service.repair` | `mutating` | `{name: str}` → `job` | Repair t3's service, as T3's own status says to, as a job. |
+| `service.restart` | `mutating` | `{name: str, force?: bool}` → `job` | Restart one of the user services Atelier manages (atelier, rex or t3), as a job. |
 
 ### `t3.*`
 
@@ -291,17 +295,18 @@ Capability: `t3` · CLI: `atelier api call`
 | --- | --- | --- | --- |
 | `bad_request` | `-32602` | `2` | The request or its params are malformed, have an unknown field, miss a required one, or hold a value of the wrong type. Fix the call; data.field names the field. |
 | `not_found` | `-32004` | `3` | The method, or the thing it was asked about, doesn't exist. An unknown method uses JSON-RPC code -32601. |
-| `not_supported` | `-32005` | `4` | The method needs another transport or a capability that isn't live for this caller. |
+| `not_supported` | `-32005` | `4` | The method requires a compatible API revision, another transport or a capability that is unavailable to this caller. |
 | `refused` | `-32001` | `5` | The call is supported but not allowed, for example from this listener. |
 | `timeout` | `-32002` | `6` | The call timed out. Before retrying a change, check whether it took effect. |
 | `unavailable` | `-32003` | `7` | The server or a dependency was unreachable, or the reply was invalid. Before retrying a change, check whether it took effect. |
 | `internal` | `-32603` | `1` | The server failed in a way the caller can't fix. |
 
-`atelier op wait` and `atelier op logs -f` exit codes:
+`atelier job wait` and `atelier job logs -f` exit codes:
 
-| Op `state` | CLI exit | Meaning |
+| Job `state` | CLI exit | Meaning |
 | --- | --- | --- |
-| `succeeded` | `0` | The op succeeded; `result` holds what it did. |
-| `failed` | `8` | The op failed; `error.code` and `error.message` say why, and `atelier op logs <op_id>` shows its output. |
-| `canceled` | `9` | The op was canceled, by `atelier op cancel` or the server shutting down. |
-| `running` | `10` | Still running when the wait ended. Use `op wait` with the same `op_id` on the same server. |
+| `succeeded` | `0` | The job succeeded; `result` holds what it did. |
+| `failed` | `8` | The job failed; `error.code` and `error.message` say why, and `atelier job logs job_id=<job_id>` shows its output. |
+| `canceled` | `9` | The job stopped after a cancellation request. Inspect any partial result. |
+| `running` | `10` | Still running when the wait ended. Use `job wait` with the same `job_id` on the same server. |
+| `unknown` | `11` | The server could not verify the outcome. Inspect the same host before any further change. |

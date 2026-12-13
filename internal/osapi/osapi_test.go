@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,9 +17,10 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/command"
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
@@ -62,12 +64,12 @@ type fakeBootc struct {
 }
 
 // runner is the fake's osapi.Config.Runner.
-func (f *fakeBootc) runner(o *op.Op) command.Runner { return fakeRunner{f, o} }
+func (f *fakeBootc) runner(o *job.Job) command.Runner { return fakeRunner{f, o} }
 
 // fakeRunner runs the fake's commands in o.
 type fakeRunner struct {
 	*fakeBootc
-	o *op.Op
+	o *job.Job
 }
 
 func (r fakeRunner) Run(ctx context.Context, name string, args ...string) error {
@@ -91,9 +93,9 @@ func (r fakeRunner) Run(ctx context.Context, name string, args ...string) error 
 		}
 	}
 	for _, out := range []struct {
-		stream op.Stream
+		stream job.Stream
 		lines  []string
-	}{{op.Stdout, s.stdout}, {op.Stderr, s.stderr}} {
+	}{{job.Stdout, s.stdout}, {job.Stderr, s.stderr}} {
 		w := o.Writer(out.stream)
 		for _, l := range out.lines {
 			fmt.Fprintln(w, l)
@@ -139,7 +141,7 @@ func (f *fakeBootc) Calls() []string {
 func start(t *testing.T, available func() bool, fake *fakeBootc) (*client.Client, *testserver.Server) {
 	t.Helper()
 	ts := testserver.Start(t)
-	osapi.Register(ts.Server, osapi.Config{Available: available, Runner: fake.runner})
+	osapi.Register(ts.Server, osapi.Config{RebootWindow: time.Millisecond, BootID: func() string { return "before" }, Available: available, Runner: fake.runner})
 	return testclient.New(t, ts), ts
 }
 
@@ -203,11 +205,11 @@ func TestCapabilityGating(t *testing.T) {
 				}
 				if m.method != "os.status" {
 					// Let the change finish before the next one starts.
-					res, _ := testclient.Call(t, c, "op.list", `{"state":"running"}`)
-					var l op.List
+					res, _ := testclient.Call(t, c, "job.list", `{"state":"running"}`)
+					var l job.List
 					json.Unmarshal(res, &l)
-					for _, s := range l.Ops {
-						testclient.Wait(t, c, s.OpID)
+					for _, s := range l.Jobs {
+						testclient.Wait(t, c, s.JobID)
 					}
 				}
 			}
@@ -240,28 +242,28 @@ func TestUpdateStreamsAndNeverRebootsByDefault(t *testing.T) {
 	c, _ := start(t, yes, fake)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	stream, err := c.Subscribe(ctx, []string{"op.*"})
+	stream, err := c.Subscribe(ctx, []string{"job.*"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stream.Close()
 
-	id := testclient.StartOp(t, c, "os.update", `{}`)
+	id := testclient.StartJob(t, c, "os.update", `{}`)
 	var logs []string
-	var done op.Event
-	for done.Kind != op.EventDone {
+	var done job.Event
+	for done.Kind != job.EventDone {
 		ev, err := stream.Next(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var data op.Event
-		if err := json.Unmarshal(ev.Data, &data); err != nil || ev.Topic != data.Topic() || data.OpID != id {
+		var data job.Event
+		if err := json.Unmarshal(ev.Data, &data); err != nil || ev.Topic != data.Topic() || data.JobID != id {
 			t.Fatalf("event %s %s", ev.Topic, ev.Data)
 		}
 		switch data.Kind {
-		case op.EventLog:
+		case job.EventLog:
 			logs = append(logs, string(data.Stream)+": "+data.Line)
-		case op.EventDone:
+		case job.EventDone:
 			done = data
 		}
 	}
@@ -275,7 +277,7 @@ func TestUpdateStreamsAndNeverRebootsByDefault(t *testing.T) {
 		t.Errorf("logs:\n%s\nwant:\n%s", strings.Join(logs, "\n"), strings.Join(wantLogs, "\n"))
 	}
 	wantResult := `{"channel":"stable","booted":"v0.9.2","staged":"v0.9.3","rollback":"v0.9.1","reboot_required":true,"rebooting":false}`
-	if done.State != op.Succeeded || string(done.Result) != wantResult {
+	if done.State != job.Succeeded || string(done.Result) != wantResult {
 		t.Errorf("done = %s %s %+v\nwant result %s", done.State, done.Result, done.Error, wantResult)
 	}
 	if got, want := fake.Calls(), []string{downloadOnly, applyStaged}; !slices.Equal(got, want) {
@@ -286,9 +288,9 @@ func TestUpdateStreamsAndNeverRebootsByDefault(t *testing.T) {
 func TestUpdateRebootsWhenAsked(t *testing.T) {
 	fake := updatable()
 	c, _ := start(t, yes, fake)
-	s := testclient.Wait(t, c, testclient.StartOp(t, c, "os.update", `{"reboot":true}`))
-	if s.State != op.Succeeded {
-		t.Fatalf("op = %+v", s)
+	s := testclient.Wait(t, c, testclient.StartJob(t, c, "os.update", `{"reboot":true}`))
+	if s.State != job.Unknown || s.Verification == nil {
+		t.Fatalf("job = %+v", s)
 	}
 	var r osapi.Result
 	json.Unmarshal(s.Result, &r)
@@ -304,11 +306,11 @@ func TestUpToDateNeverReboots(t *testing.T) {
 	fake := updatable()
 	fake.steps[downloadOnly] = step{}
 	c, _ := start(t, yes, fake)
-	s := testclient.Wait(t, c, testclient.StartOp(t, c, "os.update", `{"reboot":true}`))
+	s := testclient.Wait(t, c, testclient.StartJob(t, c, "os.update", `{"reboot":true}`))
 	var r osapi.Result
 	json.Unmarshal(s.Result, &r)
-	if s.State != op.Succeeded || r.Rebooting || r.RebootRequired {
-		t.Errorf("op = %s %s", s.State, s.Result)
+	if s.State != job.Succeeded || r.Rebooting || r.RebootRequired {
+		t.Errorf("job = %s %s", s.State, s.Result)
 	}
 	if got, want := fake.Calls(), []string{downloadOnly}; !slices.Equal(got, want) {
 		t.Errorf("bootc ran %q, want %q", got, want)
@@ -350,11 +352,15 @@ func TestSwitchRollbackAndReboot(t *testing.T) {
 		t.Run(tt.method+tt.params, func(t *testing.T) {
 			fake := &fakeBootc{status: hostJSON("stable", "v0.9.2", "", false, "v0.9.1"), steps: tt.steps}
 			c, _ := start(t, yes, fake)
-			s := testclient.Wait(t, c, testclient.StartOp(t, c, tt.method, tt.params))
+			s := testclient.Wait(t, c, testclient.StartJob(t, c, tt.method, tt.params))
 			var r osapi.Result
 			json.Unmarshal(s.Result, &r)
-			if s.State != op.Succeeded || r.Rebooting != tt.rebooting {
-				t.Errorf("op = %s %s %+v, want rebooting %v", s.State, s.Result, s.Error, tt.rebooting)
+			want := job.Succeeded
+			if tt.rebooting {
+				want = job.Unknown
+			}
+			if s.State != want || r.Rebooting != tt.rebooting {
+				t.Errorf("job = %s %s %+v, want rebooting %v", s.State, s.Result, s.Error, tt.rebooting)
 			}
 			if got := fake.Calls(); !slices.Equal(got, tt.calls) {
 				t.Errorf("bootc ran %q, want %q", got, tt.calls)
@@ -386,23 +392,23 @@ func TestBadParams(t *testing.T) {
 	}
 }
 
-func TestFailedCommandFailsTheOp(t *testing.T) {
+func TestFailedCommandFailsTheJob(t *testing.T) {
 	fake := updatable()
 	fake.steps[downloadOnly] = step{
 		stderr: []string{"error: pulling image: connection refused"},
 		err:    errors.New("sudo -n bootc upgrade --download-only: exit status 1: error: pulling image: connection refused"),
 	}
 	c, _ := start(t, yes, fake)
-	s := testclient.Wait(t, c, testclient.StartOp(t, c, "os.update", `{}`))
-	if s.State != op.Failed || s.Error == nil || !strings.Contains(s.Error.Message, "exit status 1: error: pulling image") {
-		t.Errorf("op = %s %+v, want failed with bootc's error", s.State, s.Error)
+	s := testclient.Wait(t, c, testclient.StartJob(t, c, "os.update", `{}`))
+	if s.State != job.Failed || s.Error == nil || !strings.Contains(s.Error.Message, "exit status 1: error: pulling image") {
+		t.Errorf("job = %s %+v, want failed with bootc's error", s.State, s.Error)
 	}
 	if got, want := fake.Calls(), []string{downloadOnly}; !slices.Equal(got, want) {
 		t.Errorf("bootc ran %q, want %q", got, want)
 	}
 	// A failed change frees the machine for the next.
 	fake.steps[downloadOnly] = step{}
-	if s := testclient.Wait(t, c, testclient.StartOp(t, c, "os.update", `{}`)); s.State != op.Succeeded {
+	if s := testclient.Wait(t, c, testclient.StartJob(t, c, "os.update", `{}`)); s.State != job.Succeeded {
 		t.Errorf("the next update = %s %+v", s.State, s.Error)
 	}
 }
@@ -417,18 +423,18 @@ func TestSudoPasswordRefuses(t *testing.T) {
 			t.Errorf("%s = %+v, want refused", m, e)
 		}
 	}
-	res, _ := testclient.Call(t, c, "op.list", "")
-	if string(res) != `{"ops":[]}` {
-		t.Errorf("op.list = %s, want no op started", res)
+	res, _ := testclient.Call(t, c, "job.list", "")
+	if string(res) != `{"jobs":[]}` {
+		t.Errorf("job.list = %s, want no job started", res)
 	}
 
 	// sudo may allow bootc status, but not the change.
 	fake = updatable()
 	fake.steps["sudo -n systemctl reboot"] = step{err: errors.New("sudo -n systemctl reboot: exit status 1: sudo: a password is required")}
 	c, _ = start(t, yes, fake)
-	s := testclient.Wait(t, c, testclient.StartOp(t, c, "os.reboot", ""))
-	if s.State != op.Failed || s.Error == nil || s.Error.Code != rpc.CodeRefused {
-		t.Errorf("os.reboot op = %s %+v, want failed as refused", s.State, s.Error)
+	s := testclient.Wait(t, c, testclient.StartJob(t, c, "os.reboot", ""))
+	if s.State != job.Failed || s.Error == nil || s.Error.Code != rpc.CodeRefused {
+		t.Errorf("os.reboot job = %s %+v, want failed as refused", s.State, s.Error)
 	}
 }
 
@@ -439,8 +445,8 @@ func TestOneChangeAtATime(t *testing.T) {
 	s.block = release
 	fake.steps[downloadOnly] = s
 	c, _ := start(t, yes, fake)
-	id := testclient.StartOp(t, c, "os.update", `{}`)
-	// The op has started once bootc runs.
+	id := testclient.StartJob(t, c, "os.update", `{}`)
+	// The job has started once bootc runs.
 	running(t, fake)
 	statuses := fake.Statuses()
 	_, e := testclient.Call(t, c, "os.rollback", `{}`)
@@ -451,7 +457,7 @@ func TestOneChangeAtATime(t *testing.T) {
 		t.Errorf("the refused os.rollback ran bootc status %d times", n-statuses)
 	}
 	close(release)
-	if s := testclient.Wait(t, c, id); s.State != op.Succeeded {
+	if s := testclient.Wait(t, c, id); s.State != job.Succeeded {
 		t.Errorf("os.update = %s %+v", s.State, s.Error)
 	}
 }
@@ -479,9 +485,9 @@ func TestConcurrentChanges(t *testing.T) {
 				errs[i] = rpc.AsError(err)
 				return
 			}
-			var snap op.Snapshot
+			var snap job.Snapshot
 			json.Unmarshal(res, &snap)
-			ids[i] = snap.OpID
+			ids[i] = snap.JobID
 		}()
 	}
 	wg.Wait()
@@ -502,14 +508,14 @@ func TestConcurrentChanges(t *testing.T) {
 			t.Errorf("call %d = %+v, want unavailable naming %s", i, errs[i], id)
 		}
 	}
-	// The started op's job reads the status once more, then blocks in its
+	// The started job's job reads the status once more, then blocks in its
 	// download; the refused calls never read it.
 	running(t, fake)
 	if n := fake.Statuses(); n != 2 {
 		t.Errorf("bootc status ran %d times, want 2: the started call's and its job's", n)
 	}
 	close(release)
-	if s := testclient.Wait(t, c, id); s.State != op.Succeeded {
+	if s := testclient.Wait(t, c, id); s.State != job.Succeeded {
 		t.Errorf("os.update = %s %+v", s.State, s.Error)
 	}
 }
@@ -540,9 +546,9 @@ func TestRebootResult(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := &fakeBootc{status: tt.status, steps: tt.steps}
 			c, _ := start(t, yes, fake)
-			s := testclient.Wait(t, c, testclient.StartOp(t, c, tt.method, tt.params))
-			if s.State != op.Succeeded || string(s.Result) != tt.want {
-				t.Errorf("op = %s %s %+v\nwant result %s", s.State, s.Result, s.Error, tt.want)
+			s := testclient.Wait(t, c, testclient.StartJob(t, c, tt.method, tt.params))
+			if s.State != job.Unknown || string(s.Result) != tt.want {
+				t.Errorf("job = %s %s %+v\nwant result %s", s.State, s.Result, s.Error, tt.want)
 			}
 		})
 	}
@@ -565,19 +571,21 @@ func TestSudoDenialRefuses(t *testing.T) {
 }
 
 // TestUncancelable checks a change can't be canceled once bootc runs, and
-// that one bootc finishes after the server began shutting down still
-// succeeds, with the state read afterwards.
+// that a late bootc readback can describe effects but cannot change the
+// verdict after the server handed history to its replacement.
 func TestUncancelable(t *testing.T) {
 	fake := updatable()
 	release := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
 	s := fake.steps[downloadOnly]
 	s.block, s.stubborn = release, true
 	fake.steps[downloadOnly] = s
 	c, ts := start(t, yes, fake)
-	id := testclient.StartOp(t, c, "os.update", `{}`)
+	id := testclient.StartJob(t, c, "os.update", `{}`)
 	running(t, fake)
-	if _, e := testclient.Call(t, c, "op.cancel", `{"op_id":"`+id+`"}`); e == nil || e.Data.Code != rpc.CodeRefused {
-		t.Errorf("op.cancel once bootc runs = %+v, want refused", e)
+	if _, e := testclient.Call(t, c, "job.cancel", `{"job_id":"`+id+`"}`); e == nil || e.Data.Code != rpc.CodeRefused {
+		t.Errorf("job.cancel once bootc runs = %+v, want refused", e)
 	}
 
 	// Shutdown doesn't wait for bootc, which carries on.
@@ -595,14 +603,26 @@ func TestUncancelable(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Shutdown waited for bootc")
 	}
-	close(release)
+	next := testserver.StartWith(t, testserver.Options{Dir: ts.Dir})
+	replacement := testclient.New(t, next)
+	before := testclient.Wait(t, replacement, id)
+	if before.State != job.Unknown || before.Error == nil || before.EndedAt == nil {
+		t.Fatalf("replacement before late completion = %+v, want unknown", before)
+	}
+	finish()
 	testutil.WaitFor(t, 5*time.Second, func() bool {
-		s, _ := ts.Ops().Get(id, false)
+		s, _ := ts.Jobs().Get(id, false)
 		return s.Done()
 	})
-	snap, _ := ts.Ops().Get(id, false)
-	if snap.State != op.Succeeded || !strings.Contains(string(snap.Result), `"staged":"v0.9.3"`) {
-		t.Errorf("op after shutdown = %s %s %+v, want succeeded with the state read after", snap.State, snap.Result, snap.Error)
+	snap, _ := ts.Jobs().Get(id, false)
+	if snap.State != job.Unknown || snap.Error == nil || *snap.Error != *before.Error || !strings.Contains(string(snap.Result), `"staged":"v0.9.3"`) {
+		t.Errorf("late completion = %s %s %+v, want unknown with the observed staged version", snap.State, snap.Result, snap.Error)
+	}
+	next.Stop(t)
+	again := testserver.StartWith(t, testserver.Options{Dir: ts.Dir})
+	after := testclient.Wait(t, testclient.New(t, again), id)
+	if after.State != job.Unknown || after.Error == nil || *after.Error != *before.Error || after.EndedAt == nil || !after.EndedAt.Equal(*before.EndedAt) {
+		t.Errorf("late worker altered recovered history: before %+v after %+v", before, after)
 	}
 }
 
@@ -642,7 +662,7 @@ func TestSudoRules(t *testing.T) {
 	var ran []string
 	run := func(method, params string, fake *fakeBootc) {
 		c, _ := start(t, yes, fake)
-		testclient.Wait(t, c, testclient.StartOp(t, c, method, params))
+		testclient.Wait(t, c, testclient.StartJob(t, c, method, params))
 		ran = append(ran, fake.Calls()...)
 	}
 	run("os.update", `{}`, updatable())
@@ -684,5 +704,116 @@ func TestSudoRules(t *testing.T) {
 	}
 	if want := "NOPASSWD: " + strings.Join(osapi.SudoRules, ", "); !strings.Contains(string(docs), want) {
 		t.Errorf("docs/setup.md doesn't list the sudoers rules:\n%s", want)
+	}
+}
+
+// The old server goes away while the reboot command is blocked. The next
+// server sees only a private history file and independently read machine state.
+func TestVerifyReboot(t *testing.T) {
+	const short = "sha256:0123456789abcdef"
+	image := "sha256:" + strings.Repeat("a", 64)
+	other := "sha256:" + strings.Repeat("b", 64)
+	status := func(channel, digest string) string {
+		return strings.ReplaceAll(hostJSON(channel, "same-label", "", false, ""), short, digest)
+	}
+	for _, tc := range []struct {
+		name, method, boot, observed string
+		state                        job.State
+	}{
+		{"plain reboot", "os.reboot", "new", "", job.Succeeded},
+		{"same boot", "os.reboot", "old", "", job.Unknown},
+		{"missing boot", "os.reboot", "", "", job.Unknown},
+		{"update", "os.update", "new", status("stable", image), job.Succeeded},
+		{"same label wrong digest", "os.update", "new", status("stable", other), job.Failed},
+		{"unavailable status", "os.update", "new", "", job.Unknown},
+		{"missing full digest", "os.update", "new", status("stable", short), job.Unknown},
+		{"same image new channel", "os.switch", "new", status("dev", image), job.Succeeded},
+		{"same image wrong channel", "os.switch", "new", status("stable", image), job.Failed},
+		{"staged channel differs from booted", "os.switch", "new", strings.Replace(status("stable", image), ":stable", ":dev", 1), job.Failed},
+		{"rollback", "os.rollback", "new", status("stable", image), job.Succeeded},
+		{"previously staged", "os.reboot", "new", status("stable", other), job.Failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := updatable()
+			fake.status = strings.ReplaceAll(hostJSON("stable", "same-label", "", false, "previous"), short, image)
+			reboot := "sudo -n systemctl reboot"
+			params := "{}"
+			switch tc.method {
+			case "os.update":
+				fake.status = strings.ReplaceAll(hostJSON("stable", "same-label", "same-label", true, ""), short, image)
+				params = `{"reboot":true}`
+				reboot = applyStaged + " --apply"
+			case "os.switch":
+				params = `{"channel":"dev","reboot":true}`
+				fake.steps["sudo -n bootc switch --download-only ghcr.io/jeremytondo/atelier-os:dev"] = step{then: strings.ReplaceAll(hostJSON("stable", "same-label", "same-label", true, ""), short, image)}
+				reboot = applyStaged + " --apply"
+			case "os.rollback":
+				params = `{"reboot":true}`
+				reboot = "sudo -n bootc rollback --apply"
+			}
+			if tc.name == "previously staged" {
+				fake.status = strings.ReplaceAll(hostJSON("stable", "same-label", "same-label", false, ""), short, image)
+			}
+			fake.steps[reboot] = step{block: make(chan struct{})}
+			launch := func(dir, id string, machine *fakeBootc) *testserver.Server {
+				return testserver.StartWith(t, testserver.Options{Dir: dir, Configure: func(srv *server.Server) {
+					osapi.Register(srv, osapi.Config{Available: yes, Runner: machine.runner, BootID: func() string { return id }})
+				}})
+			}
+			first := launch("", "old", fake)
+			id := testclient.StartJob(t, testclient.New(t, first), tc.method, params)
+			testutil.WaitFor(t, 5*time.Second, func() bool { return slices.Contains(fake.Calls(), reboot) })
+			first.Stop(t)
+			after := &fakeBootc{status: tc.observed}
+			next := launch(first.Dir, tc.boot, after)
+			got := testclient.Wait(t, testclient.New(t, next), id)
+			v := got.Verification
+			if got.JobID != id || got.State != tc.state || v == nil || v.PreviousBoot != "old" || v.Boot != tc.boot || !got.LogsUnavailable || got.EndedAt == nil || tc.state != job.Succeeded && got.Error == nil {
+				t.Fatalf("recovered %+v evidence %+v", got, v)
+			}
+			if v.Deployment && (v.ExpectedDigest != image || tc.observed != "" && v.ObservedDigest == "" && tc.name != "missing full digest") {
+				t.Fatalf("missing deployment evidence %+v", v)
+			}
+			count := 0
+			for _, call := range fake.Calls() {
+				if call == reboot {
+					count++
+				}
+			}
+			if count != 1 || len(after.Calls()) != 0 {
+				t.Fatalf("dispatches %v after restart %v", fake.Calls(), after.Calls())
+			}
+			next.Stop(t)
+			// Later boots cannot overwrite an already resolved job.
+			last := launch(first.Dir, "later", &fakeBootc{status: status("stable", other)})
+			again := testclient.Wait(t, testclient.New(t, last), id)
+			if again.State != got.State || *again.Verification != *v {
+				t.Fatalf("changed after another restart: %+v", again)
+			}
+		})
+	}
+}
+
+func TestVerificationWriteAfterDownload(t *testing.T) {
+	f := updatable()
+	release := make(chan struct{})
+	step := f.steps[downloadOnly]
+	step.block = release
+	f.steps[downloadOnly] = step
+	c, ts := start(t, yes, f)
+	id := testclient.StartJob(t, c, "os.update", `{"reboot":true}`)
+	running(t, f)
+	path := filepath.Join(ts.Dir, "jobs.json")
+	if err := os.Rename(path, path+".backup"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	s := testclient.Wait(t, c, id)
+	var r osapi.Result
+	if s.State != job.Failed || s.Error == nil || !strings.Contains(s.Error.Message, "withheld") || strings.Contains(s.Error.Message, "No change started") || json.Unmarshal(s.Result, &r) != nil || r.Downloaded != "v0.9.3" || r.Rebooting || !slices.Equal(f.Calls(), []string{downloadOnly}) {
+		t.Fatalf("calls %v state %s result %s error %+v", f.Calls(), s.State, s.Result, s.Error)
 	}
 }

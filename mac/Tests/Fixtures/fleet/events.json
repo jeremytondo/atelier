@@ -31,13 +31,13 @@
         "instance_id": "00000000-0000-4000-8000-000000000005",
         "last_seen": "2026-12-02T20:00:04.123456789Z",
         "host_id": "00000000-0000-4000-8000-000000000006",
-        "api_revision": 7,
+        "api_revision": 8,
         "capabilities": [
           "server",
           "help",
           "host",
           "events",
-          "op"
+          "job"
         ],
         "atelier_version": "v0.4.0",
         "commit": "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90",
@@ -89,13 +89,13 @@
         "instance_id": "00000000-0000-4000-8000-000000000007",
         "last_seen": "2026-12-02T20:00:07.123456789Z",
         "host_id": "00000000-0000-4000-8000-000000000004",
-        "api_revision": 7,
+        "api_revision": 8,
         "capabilities": [
           "server",
           "help",
           "host",
           "events",
-          "op",
+          "job",
           "systemd"
         ],
         "atelier_version": "v0.4.0",
@@ -151,10 +151,10 @@
           }
         ],
         "last_event": {
-          "topic": "op.event",
+          "topic": "job.event",
           "time": "2026-12-02T20:00:08.123456789Z",
           "data": {
-            "op_id": "op_01J",
+            "job_id": "job_01J",
             "state": "done"
           }
         }
@@ -195,13 +195,13 @@
         "instance_id": "00000000-0000-4000-8000-000000000001",
         "last_seen": "2026-12-02T20:00:11.123456789Z",
         "host_id": "00000000-0000-4000-8000-000000000002",
-        "api_revision": 7,
+        "api_revision": 8,
         "capabilities": [
           "server",
           "help",
           "host",
           "events",
-          "op",
+          "job",
           "fleet"
         ],
         "atelier_version": "v0.4.0",

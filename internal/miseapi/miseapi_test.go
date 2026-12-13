@@ -16,8 +16,8 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/command"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/miseapi"
-	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
@@ -71,7 +71,7 @@ type fakeMise struct {
 	calls    []string
 }
 
-func (f *fakeMise) runner(o *op.Op) command.Runner { return fakeRunner{f, o} }
+func (f *fakeMise) runner(o *job.Job) command.Runner { return fakeRunner{f, o} }
 
 func (f *fakeMise) Calls() []string {
 	f.mu.Lock()
@@ -89,14 +89,14 @@ func (f *fakeMise) record(name string, args []string) string {
 
 type fakeRunner struct {
 	*fakeMise
-	o *op.Op
+	o *job.Job
 }
 
 func (r fakeRunner) Run(ctx context.Context, name string, args ...string) error {
 	f, o := r.fakeMise, r.o
 	f.record(name, args)
 	if o == nil {
-		return errors.New("mise upgrade ran outside an op")
+		return errors.New("mise upgrade ran outside a job")
 	}
 	if f.block != nil {
 		select {
@@ -109,9 +109,9 @@ func (r fakeRunner) Run(ctx context.Context, name string, args ...string) error 
 	f.upgraded = true
 	f.mu.Unlock()
 	for _, out := range []struct {
-		stream op.Stream
+		stream job.Stream
 		lines  []string
-	}{{op.Stdout, f.stdout}, {op.Stderr, f.stderr}} {
+	}{{job.Stdout, f.stdout}, {job.Stderr, f.stderr}} {
 		w := o.Writer(out.stream)
 		for _, l := range out.lines {
 			fmt.Fprintln(w, l)
@@ -175,10 +175,10 @@ func startIn(t *testing.T, homeDir string, cfg miseapi.Config) (*testserver.Serv
 	return ts, testclient.New(t, ts)
 }
 
-// startUpgrade starts mise.upgrade, and returns its op_id.
+// startUpgrade starts mise.upgrade, and returns its job_id.
 func startUpgrade(t *testing.T, c *client.Client, params string) string {
 	t.Helper()
-	return testclient.StartOp(t, c, "mise.upgrade", params)
+	return testclient.StartJob(t, c, "mise.upgrade", params)
 }
 
 func TestCapabilityGating(t *testing.T) {
@@ -212,9 +212,9 @@ func TestCapabilityGating(t *testing.T) {
 					t.Fatalf("%s with mise = %v", method, e)
 				}
 				if method == "mise.upgrade" {
-					var snap op.Snapshot
+					var snap job.Snapshot
 					json.Unmarshal(res, &snap)
-					testclient.Wait(t, c, snap.OpID)
+					testclient.Wait(t, c, snap.JobID)
 				}
 			}
 			if !available && len(fake.Calls()) != 0 {
@@ -310,7 +310,7 @@ func TestUpgradeStreams(t *testing.T) {
 	c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	stream, err := c.Subscribe(ctx, []string{"op.*"})
+	stream, err := c.Subscribe(ctx, []string{"job.*"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,24 +318,24 @@ func TestUpgradeStreams(t *testing.T) {
 
 	id := startUpgrade(t, c, `{"bump":true}`)
 	var logs []string
-	var done op.Event
-	for done.Kind != op.EventDone {
+	var done job.Event
+	for done.Kind != job.EventDone {
 		ev, err := stream.Next(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var data op.Event
-		if err := json.Unmarshal(ev.Data, &data); err != nil || ev.Topic != data.Topic() || data.OpID != id {
+		var data job.Event
+		if err := json.Unmarshal(ev.Data, &data); err != nil || ev.Topic != data.Topic() || data.JobID != id {
 			t.Fatalf("event %s %s", ev.Topic, ev.Data)
 		}
 		switch data.Kind {
-		case op.EventLog:
-			if ev.Topic != op.LogTopic {
+		case job.EventLog:
+			if ev.Topic != job.LogTopic {
 				t.Errorf("a log line on %s", ev.Topic)
 			}
 			logs = append(logs, string(data.Stream)+": "+data.Line)
-		case op.EventDone:
-			if ev.Topic != op.Topic {
+		case job.EventDone:
+			if ev.Topic != job.Topic {
 				t.Errorf("done on %s", ev.Topic)
 			}
 			done = data
@@ -350,7 +350,7 @@ func TestUpgradeStreams(t *testing.T) {
 		t.Errorf("logs:\n%s\nwant:\n%s", strings.Join(logs, "\n"), strings.Join(wantLogs, "\n"))
 	}
 	var result miseapi.Result
-	if err := json.Unmarshal(done.Result, &result); err != nil || done.State != op.Failed || done.Error == nil ||
+	if err := json.Unmarshal(done.Result, &result); err != nil || done.State != job.Failed || done.Error == nil ||
 		len(result.Upgraded) != 3 || result.Upgraded[1].To != "26.14.1" || result.Upgraded[2].To != "0.2.0" ||
 		result.Outdated == nil || len(*result.Outdated) != 1 || (*result.Outdated)[0].Name != "rex" {
 		t.Errorf("done = %s %s %+v", done.State, done.Result, done.Error)
@@ -375,8 +375,8 @@ func TestUpgradeFails(t *testing.T) {
 	}
 	c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
 	snap := testclient.Wait(t, c, startUpgrade(t, c, `{"tools":["node"]}`))
-	if snap.State != op.Failed || snap.Error == nil || !strings.Contains(snap.Error.Message, "failed to install node@26.14.0") || !strings.Contains(string(snap.Result), `"unchanged":[{"name":"node"`) {
-		t.Errorf("op = %+v, want failed with mise's error", snap)
+	if snap.State != job.Failed || snap.Error == nil || !strings.Contains(snap.Error.Message, "failed to install node@26.14.0") || !strings.Contains(string(snap.Result), `"unchanged":[{"name":"node"`) {
+		t.Errorf("job = %+v, want failed with mise's error", snap)
 	}
 	if got := fake.Calls(); len(got) != 5 || got[2] != misePath+" --cd /home/me --yes upgrade --global -- node" {
 		t.Errorf("mise ran %q, want a readback after a failed upgrade", got)
@@ -398,8 +398,8 @@ func TestOneUpgradeAtATime(t *testing.T) {
 		t.Errorf("mise.status during an upgrade = %v", e)
 	}
 	close(fake.block)
-	if snap := testclient.Wait(t, c, id); snap.State != op.Failed || !strings.Contains(string(snap.Result), `"unchanged":[{"name":"node"`) {
-		t.Fatalf("op = %+v", snap)
+	if snap := testclient.Wait(t, c, id); snap.State != job.Failed || !strings.Contains(string(snap.Result), `"unchanged":[{"name":"node"`) {
+		t.Fatalf("job = %+v", snap)
 	}
 	testclient.Wait(t, c, startUpgrade(t, c, "{}"))
 }
@@ -417,17 +417,17 @@ func TestUpgradeCanceled(t *testing.T) {
 	fake.mu.Lock()
 	fake.upgraded = true
 	fake.mu.Unlock()
-	res, e := testclient.Call(t, c, "op.cancel", `{"op_id":"`+id+`"}`)
+	res, e := testclient.Call(t, c, "job.cancel", `{"job_id":"`+id+`"}`)
 	if e != nil {
 		t.Fatal(e)
 	}
-	var snap op.Snapshot
+	var snap job.Snapshot
 	json.Unmarshal(res, &snap)
 	var result miseapi.Result
-	if snap.State != op.Canceled || json.Unmarshal(snap.Result, &result) != nil ||
+	if snap.State != job.Canceled || json.Unmarshal(snap.Result, &result) != nil ||
 		!result.Attempted || len(result.Upgraded) != 1 || result.Upgraded[0].To != "26.14.0" ||
 		result.Outdated == nil || len(*result.Outdated) != 0 {
-		t.Errorf("op.cancel = %s, want canceled with verified change", res)
+		t.Errorf("job.cancel = %s, want canceled with verified change", res)
 	}
 	// The lock is free again.
 	close(fake.block)
@@ -451,8 +451,8 @@ func TestShutdownDuringReread(t *testing.T) {
 	if took := time.Since(begin); took > 2*time.Second {
 		t.Errorf("Shutdown took %v, want it prompt", took)
 	}
-	if snap, err := ts.Ops().Get(id, false); err != nil || snap.State == op.Running {
-		t.Errorf("op after shutdown = %+v, %v; want it done", snap, err)
+	if snap, err := ts.Jobs().Get(id, false); err != nil || snap.State == job.Running {
+		t.Errorf("job after shutdown = %+v, %v; want it done", snap, err)
 	}
 }
 
@@ -488,14 +488,14 @@ esac
 	}
 	id := startUpgrade(t, c, `{"tools":["node"]}`)
 	snap := testclient.Wait(t, c, id)
-	if snap.State != op.Succeeded || string(snap.Result) != `{"attempted":true,"upgraded":[{"name":"node","from":"26.13.1","to":"26.14.0","requested_before":"latest","requested_after":"latest"}],"unchanged":[],"unverified":[],"outdated":[]}` {
-		t.Fatalf("op = %s %s %+v", snap.State, snap.Result, snap.Error)
+	if snap.State != job.Succeeded || string(snap.Result) != `{"attempted":true,"upgraded":[{"name":"node","from":"26.13.1","to":"26.14.0","requested_before":"latest","requested_after":"latest"}],"unchanged":[],"unverified":[],"outdated":[]}` {
+		t.Fatalf("job = %s %s %+v", snap.State, snap.Result, snap.Error)
 	}
-	res, e = testclient.Call(t, c, "op.get", `{"op_id":"`+id+`","include_logs":true}`)
+	res, e = testclient.Call(t, c, "job.get", `{"job_id":"`+id+`","include_logs":true}`)
 	if e != nil {
 		t.Fatal(e)
 	}
-	var got op.Snapshot
+	var got job.Snapshot
 	json.Unmarshal(res, &got)
 	var lines []string
 	for _, l := range got.Logs {
@@ -514,15 +514,15 @@ esac
 		t.Errorf("logs %q, want %q", lines, want)
 	}
 
-	// A failing mise fails the op as unavailable, with its last stderr
+	// A failing mise fails the job as unavailable, with its last stderr
 	// line; go, which isn't outdated, isn't asked about.
 	os.Remove(state)
 	if err := os.WriteFile(fail, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	snap = testclient.Wait(t, c, startUpgrade(t, c, `{"tools":["node","go"]}`))
-	if snap.State != op.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeUnavailable || !strings.Contains(snap.Error.Message, "exit status 2: unexpected: --cd "+dir+" --yes upgrade --global -- node") {
-		t.Errorf("op = %+v, want failed as unavailable with exit status 2", snap)
+	if snap.State != job.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeUnavailable || !strings.Contains(snap.Error.Message, "exit status 2: unexpected: --cd "+dir+" --yes upgrade --global -- node") {
+		t.Errorf("job = %+v, want failed as unavailable with exit status 2", snap)
 	}
 }
 
@@ -540,7 +540,7 @@ func TestUnknownSelectorRejectsEntireSelection(t *testing.T) {
 			t.Errorf("status %s = %v", tc.params, e)
 		}
 		snap := testclient.Wait(t, c, startUpgrade(t, c, tc.params))
-		if snap.State != op.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeNotFound || snap.Error.Field != "tools" || !strings.Contains(snap.Error.Message, tc.missing) || snap.Result != nil {
+		if snap.State != job.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeNotFound || snap.Error.Field != "tools" || !strings.Contains(snap.Error.Message, tc.missing) || snap.Result != nil {
 			t.Errorf("upgrade %s = %s %+v %s", tc.params, snap.State, snap.Error, snap.Result)
 		}
 		ls := misePath + " --cd /home/me ls --global --json"
@@ -554,8 +554,8 @@ func TestNothingToUpgrade(t *testing.T) {
 	fake := &fakeMise{before: inventory("uv=1"), outdated: []string{"{}"}}
 	c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
 	snap := testclient.Wait(t, c, startUpgrade(t, c, `{"tools":["uv"]}`))
-	if snap.State != op.Succeeded || string(snap.Result) != `{"attempted":false,"upgraded":[],"unchanged":[{"name":"uv","requested":"latest","current":"1"}],"unverified":[],"outdated":[]}` {
-		t.Errorf("op = %s %s %+v, want verified no-op", snap.State, snap.Result, snap.Error)
+	if snap.State != job.Succeeded || string(snap.Result) != `{"attempted":false,"upgraded":[],"unchanged":[{"name":"uv","requested":"latest","current":"1"}],"unverified":[],"outdated":[]}` {
+		t.Errorf("job = %s %s %+v, want verified no-op", snap.State, snap.Result, snap.Error)
 	}
 	if got, want := fake.Calls(), []string{misePath + " --cd /home/me ls --global --json", misePath + " --cd /home/me outdated --json --global -- uv"}; !slices.Equal(got, want) {
 		t.Errorf("mise ran %q, want %q", got, want)
@@ -565,8 +565,8 @@ func TestNothingToUpgrade(t *testing.T) {
 	fake = &fakeMise{before: inventory("node=26.13.1", "uv=1"), after: inventory("node=26.14.0", "uv=1"), outdated: []string{outdatedJSON("node=26.13.1=26.14.0"), "{}"}}
 	c = start(t, miseapi.Config{Find: found, Runner: fake.runner})
 	snap = testclient.Wait(t, c, startUpgrade(t, c, `{"tools":["node@latest","uv"]}`))
-	if snap.State != op.Succeeded {
-		t.Errorf("op = %+v", snap)
+	if snap.State != job.Succeeded {
+		t.Errorf("job = %+v", snap)
 	}
 	if got := fake.Calls(); len(got) != 5 || got[2] != misePath+" --cd /home/me --yes upgrade --global -- node" {
 		t.Errorf("mise ran %q, want only the configured node request upgraded", got)
@@ -578,7 +578,7 @@ func TestSelectionDisappearsOnReadback(t *testing.T) {
 	c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
 	snap := testclient.Wait(t, c, startUpgrade(t, c, `{"tools":["node","uv"]}`))
 	var result miseapi.Result
-	if json.Unmarshal(snap.Result, &result) != nil || snap.State != op.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeUnavailable ||
+	if json.Unmarshal(snap.Result, &result) != nil || snap.State != job.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeUnavailable ||
 		!result.Attempted || len(result.Upgraded) != 1 || result.Upgraded[0].To != "26.14.1" || len(result.Unverified) != 1 || result.Unverified[0].Name != "uv" || result.Outdated != nil || result.VerificationError == "" {
 		t.Fatalf("readback %s %+v %s", snap.State, snap.Error, snap.Result)
 	}
@@ -652,7 +652,7 @@ func TestStatusShared(t *testing.T) {
 func TestStatusPanicReleasesRead(t *testing.T) {
 	fake := &fakeMise{outdated: []string{"{}"}}
 	var first sync.Once
-	c := start(t, miseapi.Config{Find: found, Runner: func(o *op.Op) command.Runner {
+	c := start(t, miseapi.Config{Find: found, Runner: func(o *job.Job) command.Runner {
 		first.Do(func() { panic("runner initialization failed") })
 		return fake.runner(o)
 	}})
@@ -684,9 +684,9 @@ func TestVerificationGaps(t *testing.T) {
 			c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
 			snap := testclient.Wait(t, c, startUpgrade(t, c, `{"tools":["node"]}`))
 			var result miseapi.Result
-			if err := json.Unmarshal(snap.Result, &result); err != nil || snap.State != op.Failed || result.VerificationError == "" || result.Outdated != nil || strings.Contains(string(snap.Result), `"outdated":`) ||
+			if err := json.Unmarshal(snap.Result, &result); err != nil || snap.State != job.Failed || result.VerificationError == "" || result.Outdated != nil || strings.Contains(string(snap.Result), `"outdated":`) ||
 				(len(result.Upgraded) == 1) != tc.verified || (len(result.Unverified) == 1) == tc.verified {
-				t.Fatalf("op %s %s %+v", snap.State, snap.Result, snap.Error)
+				t.Fatalf("job %s %s %+v", snap.State, snap.Result, snap.Error)
 			}
 		})
 	}
@@ -695,7 +695,7 @@ func TestVerificationGaps(t *testing.T) {
 func TestUpgradeOnlyGlobalRequests(t *testing.T) {
 	fake := &fakeMise{outdated: []string{outdatedJSON("node=26.13.1=26.14.0", "skill:demo=1=2"), "{}"}, after: inventory("node=26.14.1")}
 	c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
-	if snap := testclient.Wait(t, c, startUpgrade(t, c, "{}")); snap.State != op.Succeeded {
+	if snap := testclient.Wait(t, c, startUpgrade(t, c, "{}")); snap.State != job.Succeeded {
 		t.Fatalf("unfiltered: %+v", snap)
 	}
 	var changes []string
@@ -733,7 +733,7 @@ func TestTargetedInventory(t *testing.T) {
 			}
 			snap := testclient.Wait(t, c, startUpgrade(t, c, params))
 			var res miseapi.Result
-			if snap.State != op.Succeeded || json.Unmarshal(snap.Result, &res) != nil || len(res.Upgraded) != 1 || res.Upgraded[0].Name != tc.name || res.Upgraded[0].To != "2" || res.Outdated == nil || len(*res.Outdated) != 0 {
+			if snap.State != job.Succeeded || json.Unmarshal(snap.Result, &res) != nil || len(res.Upgraded) != 1 || res.Upgraded[0].Name != tc.name || res.Upgraded[0].To != "2" || res.Outdated == nil || len(*res.Outdated) != 0 {
 				t.Errorf("targeted upgrade %s %s %+v", snap.State, snap.Result, snap.Error)
 			}
 			ls := misePath + " --cd /home/me ls --global --json"
@@ -769,7 +769,7 @@ func TestInvalidSelectedInventory(t *testing.T) {
 		}
 		snap := testclient.Wait(t, c, startUpgrade(t, c, tc.params))
 		ls := misePath + " --cd /home/me ls --global --json"
-		if snap.State != op.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeUnavailable || !slices.Equal(fake.Calls(), []string{ls, ls}) {
+		if snap.State != job.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeUnavailable || !slices.Equal(fake.Calls(), []string{ls, ls}) {
 			t.Errorf("upgrade %s with %s: %+v, calls %v", tc.params, tc.before, snap, fake.Calls())
 		}
 	}

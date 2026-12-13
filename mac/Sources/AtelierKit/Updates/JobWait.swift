@@ -1,9 +1,9 @@
 import Foundation
 
-/// A wait with a time limit, as for the Atelier server's ops before a reload
+/// A wait with a time limit, as for the Atelier server's jobs before a reload
 /// or a restart: past `limit` it is overdue, and says so once, for a notice.
 /// It waits on after that; nothing is ever cut short for it.
-struct OpWait: Sendable {
+struct JobWait: Sendable {
   /// How long a wait goes on before it is overdue.
   static let limit: TimeInterval = 15 * 60
 

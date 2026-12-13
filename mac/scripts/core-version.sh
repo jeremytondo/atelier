@@ -44,7 +44,7 @@ case $channel in
     access=$(git -C "$repo" cat-file blob "refs/tags/$latest:internal/server/provider-access.json" 2>/dev/null) ||
       die "$latest lacks provider access checks; cut a compatible core release first"
     jq -e --argjson core "$access" '
-      ($core.api_revision >= 7 and $core.api_min_revision <= 7) and
+      ($core.api_revision >= 8 and $core.api_min_revision <= 8) and
       all(.methods[]; .access as $a | $core.access | index($a) != null)
     ' "$mac/Sources/AtelierKit/Provider/provider-register.json" >/dev/null ||
       die "$latest cannot enforce mac.* access; cut a compatible core release first"

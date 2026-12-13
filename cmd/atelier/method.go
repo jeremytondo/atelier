@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 )
@@ -18,12 +21,12 @@ import (
 // methodCommand opts one registry method into the CLI. Keep the wire values
 // until dispatch so explicit false, zero and empty strings survive omitempty.
 type methodCommand struct {
-	Method      rpc.MethodDefinition
-	MinRevision int // Defaults to revision 5 (caller-aware discovery).
-	Missing     func(*cobra.Command, string) error
-	Detail      string
-	Example     string
-	// StreamLogs handles the op instead of Result, reserving follow for -f.
+	Method rpc.MethodDefinition
+
+	Missing func(*cobra.Command, string) error
+	Detail  string
+	Example string
+	// StreamLogs handles the job instead of Result, reserving follow for -f.
 	StreamLogs bool
 	Validate   func(map[string]any) error
 	Result     func(*cobra.Command, map[string]any, json.RawMessage) error
@@ -36,6 +39,9 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 	def := m.Method
 	use, help := m.arguments()
 	var follow bool
+	if job.StartsChange(def.Name) {
+		use += " [--no-wait]"
+	}
 	if m.StreamLogs {
 		use += " [-f]"
 	}
@@ -63,6 +69,11 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 					return err
 				}
 			}
+			if job.StartsChange(def.Name) || def.Name == "job.wait" {
+				ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+				defer stop()
+				cmd.SetContext(ctx)
+			}
 			if m.Dispatch != nil {
 				return m.Dispatch(cmd, params, data)
 			}
@@ -70,11 +81,17 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if noWait(cmd) {
+				return g.accepted(cmd, raw)
+			}
 			if m.StreamLogs {
 				return g.streamResult(cmd, def.Name, raw, follow)
 			}
 			return m.Result(cmd, params, raw)
 		},
+	}
+	if job.StartsChange(def.Name) {
+		cmd.Flags().Bool("no-wait", false, "return the accepted job immediately, before completion")
 	}
 	if m.StreamLogs {
 		// pflag requires a long name. An empty name is unreachable
@@ -97,14 +114,8 @@ func (g *globalFlags) callMethod(cmd *cobra.Command, m methodCommand, params map
 // action. Availability is advisory. Dispatch enforces policy again.
 func (g *globalFlags) checkMethod(cmd *cobra.Command, m methodCommand, params map[string]any, data json.RawMessage) error {
 	def := m.Method
-	minimum := max(5, m.MinRevision)
-	var status server.Status
-	if err := g.callInto(cmd, "server.status", &status); err != nil {
+	if err := g.checkRevision(cmd, def.Name); err != nil {
 		return err
-	}
-	if status.APIRevision < minimum || status.APIMinRevision > server.APIRevision ||
-		status.APIMinRevision < 1 || status.APIMinRevision > status.APIRevision {
-		return rpc.Errorf(rpc.CodeNotSupported, "%s requires compatible API revisions (CLI %d–%d, server %d–%d). Update the older build", def.Name, minimum, server.APIRevision, status.APIMinRevision, status.APIRevision)
 	}
 	raw, err := g.call(cmd, "help.method", rpc.HelpMethodParams{Method: def.Name})
 	if err != nil && m.Missing != nil && rpc.AsError(err).Data.Code == rpc.CodeNotFound {
@@ -121,6 +132,8 @@ func (g *globalFlags) checkMethod(cmd *cobra.Command, m methodCommand, params ma
 		switch live.UnavailableReason {
 		case "local_only":
 			return rpc.Errorf(rpc.CodeRefused, "%s is local only. Run it on the selected machine with -S local", def.Name)
+		case "incompatible_revision":
+			return rpc.Errorf(rpc.CodeNotSupported, "%s requires a compatible API revision. %s", def.Name, rpc.RevisionNote)
 		case "websocket_required":
 			return rpc.Errorf(rpc.CodeNotSupported, "%s requires a WebSocket", def.Name)
 		default:
@@ -150,10 +163,10 @@ func (g *globalFlags) checkMethod(cmd *cobra.Command, m methodCommand, params ma
 	if !acceptsType(def.Result, live.Result) {
 		return incompatible("changed result type or required fields")
 	}
-	// A running op omits its terminal result. If the CLI relies on a
+	// A running job omits its terminal result. If the CLI relies on a
 	// typed result at completion, the server must advertise it now.
-	if result := def.Result.Properties["result"]; def.Result.Properties["op_id"] != nil && result != nil && result.Type != "" && live.Result.Properties["result"] == nil {
-		return incompatible("missing op result schema")
+	if result := def.Result.Properties["result"]; def.Result.Properties["job_id"] != nil && result != nil && result.Type != "" && live.Result.Properties["result"] == nil {
+		return incompatible("missing job result schema")
 	}
 	return nil
 }
@@ -180,48 +193,52 @@ func acceptsType(want, got *rpc.Schema) bool {
 	return true
 }
 
-func startedOp(method string, raw json.RawMessage) (op.Snapshot, error) {
+func startedJob(method string, raw json.RawMessage) (job.Snapshot, error) {
 	s, err := decodeSnapshot(method, raw)
-	if err != nil || s.OpID == "" || s.Kind != method {
-		return op.Snapshot{}, rpc.Errorf(rpc.CodeUnavailable, "invalid op from %s. Check op list on the same server before retrying", method)
+	if err != nil || s.JobID == "" || s.Kind != method {
+		return job.Snapshot{}, rpc.Errorf(rpc.CodeUnavailable, "invalid job from %s. Check job list on the same server before retrying", method)
 	}
 	return s, nil
 }
 
-// waitResult prints the complete op.wait reply for automation and hands
-// successful results to the human formatter. Preserve op wait's exit codes.
-func (g *globalFlags) waitResult(cmd *cobra.Command, start op.Snapshot, wait time.Duration, show func(json.RawMessage) error) error {
+// waitResult prints the complete job.wait reply for automation and hands
+// successful results to the human formatter. Preserve job wait's exit codes.
+func (g *globalFlags) waitResult(cmd *cobra.Command, start job.Snapshot, wait time.Duration, show func(json.RawMessage) error) error {
 	raw, s, err := g.checkedWait(cmd, start, wait)
 	if err != nil {
 		return err
 	}
 	if g.json {
-		if err := printJSON(cmd.OutOrStdout(), raw); err != nil {
+		if err := g.printWait(cmd, raw, s); err != nil {
 			return err
 		}
-	} else if s.State == op.Succeeded {
+	} else if s.State == job.Succeeded {
 		return show(s.Result)
+	} else if len(s.Result) > 0 {
+		if err := printJob(cmd.OutOrStdout(), s); err != nil {
+			return err
+		}
 	}
-	return g.opEnded(cmd, s, fmt.Sprintf("is still running after %s", wait))
+	return g.jobEnded(cmd, s, fmt.Sprintf("is still running after %s", wait))
 }
 
-// streamResult follows a log op and stops a requested follow on interruption.
+// streamResult follows a log job and stops a requested follow on interruption.
 func (g *globalFlags) streamResult(cmd *cobra.Command, method string, raw json.RawMessage, follow bool) error {
-	s, err := startedOp(method, raw)
+	s, err := startedJob(method, raw)
 	if err != nil {
 		return err
 	}
-	ended, err := g.followLogs(cmd, s.OpID)
+	ended, err := g.followLogs(cmd, s.JobID, serviceLogs)
 	if follow && !ended {
 		// Interrupted, or failed: stop following on the server too.
-		g.cancelOp(cmd, s.OpID)
+		g.cancelJob(cmd, s.JobID)
 	}
 	return err
 }
 
-// cancelOp asks the server to cancel op id, for up to cancelWait, even once
+// cancelJob asks the server to cancel job id, for up to cancelWait, even once
 // the command's context has ended, and ignores how that goes.
-func (g *globalFlags) cancelOp(cmd *cobra.Command, id string) {
+func (g *globalFlags) cancelJob(cmd *cobra.Command, id string) {
 	const cancelWait = 5 * time.Second
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), cancelWait)
 	defer cancel()
@@ -230,6 +247,49 @@ func (g *globalFlags) cancelOp(cmd *cobra.Command, id string) {
 		return
 	}
 	defer c.Close()
-	params, _ := json.Marshal(op.CancelParams{OpID: id})
-	c.Call(ctx, "op.cancel", params)
+	raw, err := c.Call(ctx, "server.status", nil)
+	var st server.Status
+	if err != nil || json.Unmarshal(raw, &st) != nil || st.HostID != g.hostID || st.Compatibility() != "compatible" {
+		return
+	}
+	params, _ := json.Marshal(job.CancelParams{JobID: id})
+	c.Call(ctx, "job.cancel", params)
+}
+
+func (g *globalFlags) checkRevision(cmd *cobra.Command, method string) error {
+	var status server.Status
+	if err := g.callInto(cmd, "server.status", &status); err != nil {
+		return err
+	}
+	if status.Compatibility() != "compatible" {
+		advice := "Update the older build"
+		if status.APIRevision > 0 && status.APIRevision < server.APIMinRevision {
+			advice += ". On the server machine, confirm all active work has finished before running atelier -S local server restart. Verify with atelier -S local status --json"
+		}
+		return rpc.Errorf(rpc.CodeNotSupported, "%s requires compatible API revisions (CLI %d–%d, server %d–%d). %s", method, server.APIMinRevision, server.APIRevision, status.APIMinRevision, status.APIRevision, advice)
+	}
+	if job.StartsChange(method) || strings.HasPrefix(method, "job.") || method == "service.logs" {
+		if status.HostID == "" || g.hostID != "" && g.hostID != status.HostID {
+			return rpc.NewError(rpc.CodeRefused, "missing or different host identity. Check the selected server")
+		}
+		g.hostID = status.HostID
+	}
+	return nil
+}
+
+func noWait(cmd *cobra.Command) bool {
+	skip, _ := cmd.Flags().GetBool("no-wait")
+	return skip
+}
+
+func (g *globalFlags) accepted(cmd *cobra.Command, raw json.RawMessage) error {
+	if g.json {
+		return printJSON(cmd.OutOrStdout(), raw)
+	}
+	var s job.Snapshot
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Accepted %s as job %s on %s. Follow with atelier -S %s job wait job_id=%s\n", s.Kind, s.JobID, g.targetName(), g.targetName(), s.JobID)
+	return err
 }

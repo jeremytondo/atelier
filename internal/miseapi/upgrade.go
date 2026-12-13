@@ -7,7 +7,7 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/command"
 	"github.com/jeremytondo/atelier/internal/integrations/mise"
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -78,7 +78,7 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 	for _, selector := range p.Tools {
 		if !matched[selector] {
 			// Keep the observed versions if a request disappeared during
-			// readback. Before an upgrade any mismatch stops the entire op.
+			// readback. Before an upgrade any mismatch stops the entire job.
 			return st, rpc.Errorf(rpc.CodeNotFound, "%q matches no global mise request. Check tools status without filters on this server", selector).WithField("tools")
 		}
 	}
@@ -114,7 +114,7 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 	return st, nil
 }
 
-func (s *service) run(ctx context.Context, o *op.Op, path string, p Params) (any, error) {
+func (s *service) run(ctx context.Context, o *job.Job, path string, p Params) (any, error) {
 	r := s.runner(o)
 	before, err := s.inspect(ctx, r, path, p)
 	if err != nil {
@@ -132,7 +132,7 @@ func (s *service) run(ctx context.Context, o *op.Op, path string, p Params) (any
 	runErr := r.Run(ctx, path, mise.UpgradeArgs(s.dir, p.Bump, names)...)
 
 	// Even a canceled or failed install may have changed some tools. Keep the
-	// exclusive op until readback ends and use names in case requests moved.
+	// exclusive job until readback ends and use names in case requests moved.
 	rctx, cancel := context.WithTimeout(s.life, rereadTimeout)
 	defer cancel()
 	if len(p.Tools) > 0 {
@@ -151,7 +151,7 @@ func (s *service) run(ctx context.Context, o *op.Op, path string, p Params) (any
 	case res.VerificationError != "":
 		return res, rpc.Errorf(rpc.CodeUnavailable, "upgrade verification failed. Check tools status on this server. %s", res.VerificationError)
 	case len(after.Outdated) > 0:
-		return res, rpc.NewError(rpc.CodeUnavailable, "some tools remain outdated. Check the op logs and tools status on this server")
+		return res, rpc.NewError(rpc.CodeUnavailable, "some tools remain outdated. Check the job logs and tools status on this server")
 	}
 	return res, nil
 }
@@ -183,4 +183,12 @@ func compare(before, after Status, checkErr error) Result {
 		res.Outdated = nil
 	}
 	return res
+}
+
+// HistoryResult keeps observed versions without command diagnostics.
+func (r Result) HistoryResult() any {
+	if r.VerificationError != "" {
+		r.VerificationError = "verification failed. Check tools status"
+	}
+	return r
 }

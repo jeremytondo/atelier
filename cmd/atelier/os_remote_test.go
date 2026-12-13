@@ -22,7 +22,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/command"
 	"github.com/jeremytondo/atelier/internal/integrations/bootc"
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
@@ -64,8 +64,8 @@ type fakeOS struct {
 	statusErr error
 	steps     map[string]osStep
 	calls     []string
-	// holdStatus makes every bootc status an op runs wait for its ctx to
-	// end, so the op can be canceled before it changes anything; then it
+	// holdStatus makes every bootc status a job runs wait for its ctx to
+	// end, so the job can be canceled before it changes anything; then it
 	// fails, or with answerCanceled, answers anyway.
 	holdStatus     bool
 	answerCanceled bool
@@ -101,7 +101,7 @@ func updatableOS() *fakeOS {
 	}
 }
 
-func (f *fakeOS) runner(o *op.Op) command.Runner { return fakeOSRunner{f, o} }
+func (f *fakeOS) runner(o *job.Job) command.Runner { return fakeOSRunner{f, o} }
 
 func (f *fakeOS) Calls() []string {
 	f.mu.Lock()
@@ -122,7 +122,7 @@ func (f *fakeOS) changes() []string {
 
 type fakeOSRunner struct {
 	*fakeOS
-	o *op.Op
+	o *job.Job
 }
 
 // call records a command line, and returns it as the server would run it.
@@ -153,7 +153,7 @@ func (r fakeOSRunner) Run(ctx context.Context, name string, args ...string) erro
 	}
 	if r.o != nil {
 		for _, l := range s.lines {
-			r.o.Log(op.Stdout, l)
+			r.o.Log(job.Stdout, l)
 		}
 	}
 	time.Sleep(s.delay)
@@ -203,7 +203,7 @@ func osServer(t *testing.T, available bool, fake *fakeOS) (*testserver.Server, s
 	notAtelierOS(t)
 	t.Setenv("HOME", t.TempDir())
 	ts := startServer(t)
-	osapi.Register(ts.Server, osapi.Config{Available: func() bool { return available }, Runner: fake.runner})
+	osapi.Register(ts.Server, osapi.Config{RebootWindow: time.Millisecond, BootID: func() string { return "before" }, Available: func() bool { return available }, Runner: fake.runner})
 	return ts, "unix://" + ts.Socket
 }
 
@@ -277,7 +277,7 @@ func TestOSRemoteUpdate(t *testing.T) {
 		t.Fatalf("os update: exit %d: %s", code, stderr)
 	}
 	for _, want := range []string{
-		"Started os.update as op op_", " on " + host + ".\n",
+		"Started os.update as job job_", " on " + host + ".\n",
 		"Pulling manifest...\nFetched layers: 3/3\nv0.9.3 starts at the next reboot.\n",
 		"\nChannel          stable\nBooted           v0.9.2\nStaged           v0.9.3\nRollback         v0.9.1\nReboot required  true\n",
 	} {
@@ -289,16 +289,16 @@ func TestOSRemoteUpdate(t *testing.T) {
 		t.Errorf("os update ran %q, want %q: no reboot without reboot=true", got, want)
 	}
 
-	// --json waits for the op and prints it, as op wait does.
+	// --json waits for the job and prints it, as job wait does.
 	fake = updatableOS()
 	_, host = osServer(t, true, fake)
 	stdout, stderr, code = cli(t, "", "-S", host, "os", "update", "--json")
 	if code != 0 || stderr != "" {
 		t.Fatalf("os update --json: exit %d: %s", code, stderr)
 	}
-	var w op.Waited
+	var w job.Waited
 	oneLine(t, stdout, &w)
-	if !w.Done || w.Kind != "os.update" || w.State != op.Succeeded ||
+	if !w.Done || w.Kind != "os.update" || w.State != job.Succeeded ||
 		string(w.Result) != `{"channel":"stable","booted":"v0.9.2","staged":"v0.9.3","rollback":"v0.9.1","reboot_required":true,"rebooting":false}` {
 		t.Errorf("os update --json = %s", stdout)
 	}
@@ -336,9 +336,9 @@ func TestOSRemoteChannelAndRollback(t *testing.T) {
 			fake := updatableOS()
 			_, host := osServer(t, true, fake)
 			stdout, stderr, code := cli(t, "", append([]string{"-S", host, "--json"}, tt.args...)...)
-			var w op.Waited
+			var w job.Waited
 			oneLine(t, stdout, &w)
-			if code != 0 || stderr != "" || !w.Done || w.Kind != tt.kind || w.State != op.Succeeded || !strings.Contains(string(w.Result), tt.result) {
+			if code != 0 || stderr != "" || !w.Done || w.Kind != tt.kind || w.State != job.Succeeded || !strings.Contains(string(w.Result), tt.result) {
 				t.Errorf("exit %d, stdout %s, stderr %q", code, stdout, stderr)
 			}
 			if got := fake.changes(); !slices.Equal(got, tt.changes) {
@@ -370,18 +370,18 @@ func TestOSRemoteReboot(t *testing.T) {
 	fake.status = bootcJSON("stable", "v0.9.2", "v0.9.3", false, "v0.9.1")
 	_, host := osServer(t, true, fake)
 	stdout, stderr, code := cli(t, "", "-S", host, "os", "reboot")
-	if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "Reboot requested on "+host+" (op op_") || !strings.Contains(stdout, "atelier -S "+host+" os status") {
+	if code != 11 || !strings.Contains(stderr, "unknown") || !strings.Contains(stdout, "previous_boot_id") {
 		t.Errorf("os reboot: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	stdout, stderr, code = cli(t, "", "-S", host, "os", "reboot", "--json")
-	var w op.Waited
+	var w job.Waited
 	oneLine(t, stdout, &w)
-	if code != 0 || stderr != "" || w.Kind != "os.reboot" || w.OpID == "" || w.State != op.Succeeded || !w.Done {
+	if code != 11 || stderr != "" || w.Kind != "os.reboot" || w.JobID == "" || w.State != job.Unknown || !w.Done {
 		t.Errorf("os reboot --json: exit %d, stdout %s, stderr %q", code, stdout, stderr)
 	}
-	// --timeout past op.wait's longest doesn't make the wait a bad request.
+	// --timeout past job.wait's longest doesn't make the wait a bad request.
 	stdout, stderr, code = cli(t, "", "-S", host, "--timeout", "25h", "os", "reboot", "--json")
-	if code != 0 || stderr != "" || !strings.Contains(stdout, `"kind":"os.reboot"`) {
+	if code != 11 || stderr != "" || !strings.Contains(stdout, `"kind":"os.reboot"`) {
 		t.Errorf("os reboot --timeout 25h: exit %d, stdout %s, stderr %q", code, stdout, stderr)
 	}
 	if got := fake.changes(); !slices.Equal(got, []string{rebootNow, rebootNow, rebootNow}) {
@@ -394,12 +394,12 @@ func TestOSRemoteReboot(t *testing.T) {
 	fake.steps[rebootNow] = osStep{err: errors.New("sudo -n systemctl reboot: sudo: a password is required")}
 	_, host = osServer(t, true, fake)
 	stdout, stderr, code = cli(t, "", "-S", host, "os", "reboot")
-	if code != 8 || stdout != "" || !strings.HasPrefix(stderr, "atelier: op op_") || !strings.Contains(stderr, " failed: refused: ") {
+	if code != 8 || stdout != "" || !strings.HasPrefix(stderr, "atelier: job job_") || !strings.Contains(stderr, " failed: refused: ") {
 		t.Errorf("os reboot failing: exit %d, stdout %q, stderr %q; want 8", code, stdout, stderr)
 	}
 	stdout, stderr, code = cli(t, "", "-S", host, "os", "reboot", "--json")
 	oneLine(t, stdout, &w)
-	if code != 8 || stderr != "" || w.State != op.Failed || w.Error == nil || w.Error.Code != "refused" {
+	if code != 8 || stderr != "" || w.State != job.Failed || w.Error == nil || w.Error.Code != "refused" {
 		t.Errorf("os reboot --json failing: exit %d, stdout %s, stderr %q; want 8", code, stdout, stderr)
 	}
 }
@@ -414,25 +414,26 @@ func TestOSRebootStillRunning(t *testing.T) {
 	ts, host := osServer(t, true, fake)
 	defer close(release)
 	out, stderr, code := cli(t, "", "-S", host, "os", "reboot", "--json")
-	var w op.Waited
+	var w job.Waited
 	oneLine(t, out, &w)
-	if code != 10 || stderr != "" || w.Done || w.State != op.Running || w.Kind != "os.reboot" || w.OpID == "" {
+	if code != 10 || stderr != "" || w.Done || w.State != job.Running || w.Kind != "os.reboot" || w.JobID == "" {
 		t.Fatalf("unfinished reboot: exit %d, stdout %s, stderr %s", code, out, stderr)
 	}
-	if _, err := ts.Ops().Get(w.OpID, false); err != nil || !slices.Equal(fake.changes(), []string{rebootNow}) {
-		t.Fatalf("op %s: %v, ran %q", w.OpID, err, fake.Calls())
+	if _, err := ts.Jobs().Get(w.JobID, false); err != nil || !slices.Equal(fake.changes(), []string{rebootNow}) {
+		t.Fatalf("job %s: %v, ran %q", w.JobID, err, fake.Calls())
 	}
 }
 
-// A disconnection during op.wait cannot confirm the reboot.
+// A disconnection during job.wait cannot confirm the reboot.
 func TestOSRemoteRebootGoesDown(t *testing.T) {
+	shortReconnect(t, 300*time.Millisecond, 300*time.Millisecond)
 	fake := updatableOS()
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	fake.steps[rebootNow] = osStep{release: release}
 	ts, _ := osServer(t, true, fake)
 	// A graceful shutdown can still return a valid error. Cut the
-	// connection while op.wait is pending instead.
+	// connection while job.wait is pending instead.
 	waiting := make(chan struct{})
 	proxy := newOSProxy(t, ts, func(_ http.ResponseWriter, r *http.Request) {
 		close(waiting)
@@ -447,7 +448,7 @@ func TestOSRemoteRebootGoesDown(t *testing.T) {
 	select {
 	case <-waiting:
 	case <-time.After(5 * time.Second):
-		t.Fatal("os reboot never waited for its op")
+		t.Fatal("os reboot never waited for its job")
 	}
 	proxy.close()
 	ts.Stop(t)
@@ -470,8 +471,9 @@ func TestOSRemoteRebootGoesDown(t *testing.T) {
 }
 
 func TestOSRemoteRebootWaitReply(t *testing.T) {
+	shortReconnect(t, 300*time.Millisecond, 300*time.Millisecond)
 	t.Run("wrong operation", func(t *testing.T) {
-		checkRebootWait(t, `{"jsonrpc":"2.0","id":1,"result":{"op_id":"op_other","kind":"os.reboot","state":"succeeded","done":true}}`, 7, "different op")
+		checkRebootWait(t, `{"jsonrpc":"2.0","id":1,"result":{"job_id":"job_other","kind":"os.reboot","state":"succeeded","done":true}}`, 7, "different job")
 	})
 	t.Run("incomplete outcome", func(t *testing.T) {
 		checkRebootWait(t, `{"jsonrpc":"2.0","id":1,"result":{"state":"succeeded","done":false}}`, 7, "inconsistent outcome")
@@ -486,11 +488,11 @@ func TestOSRemoteRebootWaitReply(t *testing.T) {
 		checkRebootWait(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32003,"message":"the server is shutting down","data":{"code":"unavailable"}}}`, 7, "the server is shutting down")
 	})
 	t.Run("timeout", func(t *testing.T) {
-		checkRebootWait(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"op timed out","data":{"code":"timeout"}}}`, 6, "op timed out")
+		checkRebootWait(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"job timed out","data":{"code":"timeout"}}}`, 6, "job timed out")
 	})
 }
 
-// Let os.reboot through once, then substitute reply for op.wait or stall it.
+// Let os.reboot through once, then substitute reply for job.wait or stall it.
 func checkRebootWait(t *testing.T, reply string, wantExit int, wantMessage string) {
 	t.Helper()
 	fake := updatableOS()
@@ -509,29 +511,29 @@ func checkRebootWait(t *testing.T, reply string, wantExit int, wantMessage strin
 	}
 	var report jsonError
 	oneLine(t, errOut, &report)
-	if code != wantExit || out != "" || !strings.Contains(report.Error.Message, wantMessage) || !strings.Contains(report.Error.Message, "op wait op_") {
+	if code != wantExit || out != "" || !strings.Contains(report.Error.Message, wantMessage) || !strings.Contains(report.Error.Message, "job wait job_id=job_") {
 		t.Errorf("os reboot: exit %d, stdout %q, stderr %q; want exit %d and %q", code, out, errOut, wantExit, wantMessage)
 	}
 }
 
-func TestOSRemoteOpFails(t *testing.T) {
+func TestOSRemoteJobFails(t *testing.T) {
 	fake := updatableOS()
 	fake.steps[downloadOnly] = osStep{lines: []string{"Pulling manifest..."}, err: errors.New("sudo bootc upgrade --download-only: exit status 1: error: no space left on device")}
 	_, host := osServer(t, true, fake)
 	stdout, stderr, code := cli(t, "", "-S", host, "os", "update", "--json")
-	var w op.Waited
+	var w job.Waited
 	oneLine(t, stdout, &w)
-	if code != 8 || stderr != "" || w.State != op.Failed || w.Error == nil || !strings.Contains(w.Error.Message, "no space left") {
+	if code != 8 || stderr != "" || w.State != job.Failed || w.Error == nil || !strings.Contains(w.Error.Message, "no space left") {
 		t.Errorf("os update --json: exit %d, stdout %s, stderr %q; want 8", code, stdout, stderr)
 	}
 	stdout, stderr, code = cli(t, "", "-S", host, "os", "update")
 	if code != 8 || !strings.Contains(stdout, "Pulling manifest...\n") || strings.Contains(stdout, "Channel") ||
-		!strings.HasPrefix(stderr, "atelier: op op_") || !strings.Contains(stderr, " failed: internal: ") {
+		!strings.HasPrefix(stderr, "atelier: job job_") || !strings.Contains(stderr, " failed: internal: ") {
 		t.Errorf("os update: exit %d, stdout %q, stderr %q; want 8", code, stdout, stderr)
 	}
 }
 
-func TestOSRemoteOpCanceled(t *testing.T) {
+func TestOSRemoteJobCanceled(t *testing.T) {
 	fake := updatableOS()
 	fake.holdStatus = true
 	ts, host := osServer(t, true, fake)
@@ -543,9 +545,9 @@ func TestOSRemoteOpCanceled(t *testing.T) {
 		}()
 		var id string
 		testutil.WaitFor(t, 5*time.Second, func() bool {
-			running := ts.Ops().List(op.Running)
+			running := ts.Jobs().List(job.Running)
 			if len(running) == 1 {
-				id = running[0].OpID
+				id = running[0].JobID
 			}
 			return id != ""
 		})
@@ -553,20 +555,20 @@ func TestOSRemoteOpCanceled(t *testing.T) {
 			// Cancel once it's following the log.
 			testutil.WaitFor(t, 5*time.Second, func() bool { return strings.Contains(stdout.String(), "Started os.update") })
 		}
-		if _, stderr, code := cli(t, "", "-S", host, "op", "cancel", id); code != 0 {
-			t.Fatalf("op cancel: exit %d: %s", code, stderr)
+		if _, stderr, code := cli(t, "", "-S", host, "job", "cancel", "job_id="+id); code != 0 {
+			t.Fatalf("job cancel: exit %d: %s", code, stderr)
 		}
 		var exit exitError
 		if err := <-done; !errors.As(err, &exit) || exit.code != 9 {
 			t.Errorf("atelier %s = %v, stdout %q, stderr %q; want exit 9", strings.Join(args, " "), err, stdout.String(), stderr.String())
 		}
 		if args[len(args)-1] == "--json" {
-			var w op.Waited
+			var w job.Waited
 			oneLine(t, stdout.String(), &w)
-			if w.State != op.Canceled || w.OpID != id {
+			if w.State != job.Canceled || w.JobID != id {
 				t.Errorf("os update --json = %s", stdout.String())
 			}
-		} else if stderr.String() != "atelier: op "+id+" was canceled\n" {
+		} else if stderr.String() != "atelier: job "+id+" was canceled\n" {
 			t.Errorf("os update: stderr %q", stderr.String())
 		}
 	}
@@ -575,13 +577,24 @@ func TestOSRemoteOpCanceled(t *testing.T) {
 	}
 }
 
-// osProxy substitutes an op.wait handler after dispatch through a private socket.
+// osProxy substitutes a job.wait handler after dispatch through a private socket.
 type osProxy struct {
 	host  string
 	close func()
 }
 
 func newOSProxy(t *testing.T, ts *testserver.Server, wait http.HandlerFunc) *osProxy {
+	t.Helper()
+	return recoveryProxy(t, ts, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
+		if method == "job.wait" && wait != nil {
+			wait(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func recoveryProxy(t *testing.T, ts *testserver.Server, intercept func(http.ResponseWriter, *http.Request, string, http.Handler)) *osProxy {
 	t.Helper()
 	p := &osProxy{}
 	socket := filepath.Join(testutil.SocketDir(t), "proxy.sock")
@@ -602,12 +615,8 @@ func newOSProxy(t *testing.T, ts *testserver.Server, wait http.HandlerFunc) *osP
 			body, _ := io.ReadAll(r.Body)
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			json.Unmarshal(body, &call)
-			if call.Method == "op.wait" && wait != nil {
-				wait(w, r)
-				return
-			}
 		}
-		rp.ServeHTTP(w, r)
+		intercept(w, r, call.Method, rp)
 	})}
 	go srv.Serve(ln)
 	p.close = func() { srv.Close() }
@@ -616,7 +625,7 @@ func newOSProxy(t *testing.T, ts *testserver.Server, wait http.HandlerFunc) *osP
 	return p
 }
 
-// TestOSRemoteCanceledBeforeReboot: an op canceled before it reboots, as a
+// TestOSRemoteCanceledBeforeReboot: a job canceled before it reboots, as a
 // rollback can be, which runs nothing before its reboot, never says it's
 // rebooting, and doesn't reboot.
 func TestOSRemoteCanceledBeforeReboot(t *testing.T) {
@@ -630,13 +639,13 @@ func TestOSRemoteCanceledBeforeReboot(t *testing.T) {
 	}()
 	var id string
 	testutil.WaitFor(t, 5*time.Second, func() bool {
-		if running := ts.Ops().List(op.Running); len(running) == 1 {
-			id = running[0].OpID
+		if running := ts.Jobs().List(job.Running); len(running) == 1 {
+			id = running[0].JobID
 		}
 		return id != ""
 	})
-	if _, errOut, code := cli(t, "", "-S", host, "op", "cancel", id); code != 0 {
-		t.Fatalf("op cancel: exit %d: %s", code, errOut)
+	if _, errOut, code := cli(t, "", "-S", host, "job", "cancel", "job_id="+id); code != 0 {
+		t.Fatalf("job cancel: exit %d: %s", code, errOut)
 	}
 	var err error
 	select {
@@ -645,15 +654,15 @@ func TestOSRemoteCanceledBeforeReboot(t *testing.T) {
 		t.Fatal("os rollback reboot=true hung")
 	}
 	var exit exitError
-	var w op.Waited
+	var w job.Waited
 	oneLine(t, stdout.String(), &w)
-	if !errors.As(err, &exit) || exit.code != 9 || w.State != op.Canceled || w.OpID != id {
+	if !errors.As(err, &exit) || exit.code != 9 || w.State != job.Canceled || w.JobID != id {
 		t.Errorf("os rollback reboot=true --json = %v, stdout %q, stderr %q; want exit 9", err, stdout.String(), stderr.String())
 	}
 	if changes := fake.changes(); len(changes) != 0 {
 		t.Errorf("a canceled rollback ran %q", changes)
 	}
-	s, _ := ts.Ops().Get(id, true)
+	s, _ := ts.Jobs().Get(id, true)
 	for _, l := range s.Logs {
 		if strings.HasPrefix(l.Line, osapi.RebootLogPrefix) {
 			t.Errorf("a canceled rollback logged %q", l.Line)
@@ -674,9 +683,9 @@ func TestOSRemoteRebootFails(t *testing.T) {
 		}
 		stdout, stderr, code := cli(t, "", args...)
 		if asJSON {
-			var w op.Waited
+			var w job.Waited
 			oneLine(t, stdout, &w)
-			if code != 8 || stderr != "" || w.State != op.Failed || !w.Done || w.Error == nil || !strings.Contains(w.Error.Message, "failed to reboot") {
+			if code != 8 || stderr != "" || w.State != job.Failed || !w.Done || w.Error == nil || !strings.Contains(w.Error.Message, "failed to reboot") {
 				t.Errorf("os update reboot=true --json: exit %d, stdout %s, stderr %q; want 8", code, stdout, stderr)
 			}
 			continue
@@ -687,9 +696,10 @@ func TestOSRemoteRebootFails(t *testing.T) {
 	}
 }
 
-// TestOSRemoteLostBeforeReboot: losing the server before the op reaches its
-// reboot isn't a reboot: the op may still be running.
+// TestOSRemoteLostBeforeReboot: losing the server before the job reaches its
+// reboot isn't a reboot: the job may still be running.
 func TestOSRemoteLostBeforeReboot(t *testing.T) {
+	shortReconnect(t, 300*time.Millisecond, 300*time.Millisecond)
 	for _, asJSON := range []bool{false, true} {
 		for _, reboot := range []bool{false, true} {
 			t.Run(fmt.Sprintf("json=%v/reboot=%v", asJSON, reboot), func(t *testing.T) {
@@ -735,9 +745,9 @@ func TestOSRemoteLostBeforeReboot(t *testing.T) {
 					msg = "atelier: unavailable: " + e.Error.Message
 				}
 				if !errors.As(err, &exit) || exit.code != 7 || strings.Contains(stdout.String(), "{") ||
-					!strings.HasPrefix(msg, "atelier: unavailable: lost op op_") || !strings.Contains(msg, " on "+host+" (") ||
-					!strings.Contains(msg, "outcome is unknown") || !strings.Contains(msg, "atelier -S "+host+" op wait op_") || !strings.Contains(msg, "atelier -S "+host+" os status") {
-					t.Errorf("= %v, stdout %q, stderr %q; want exit 7, naming the op", err, stdout.String(), stderr.String())
+					!strings.HasPrefix(msg, "atelier: unavailable: lost job job_") || !strings.Contains(msg, " on "+host+" (") ||
+					!strings.Contains(msg, "outcome is unknown") || !strings.Contains(msg, "atelier -S "+host+" job wait job_id=job_") || !strings.Contains(msg, "atelier -S "+host+" os status") {
+					t.Errorf("= %v, stdout %q, stderr %q; want exit 7, naming the job", err, stdout.String(), stderr.String())
 				}
 			})
 		}

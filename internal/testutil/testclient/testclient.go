@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/client"
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
@@ -45,32 +45,32 @@ func Call(t testing.TB, c *client.Client, method, params string) (json.RawMessag
 	return res, nil
 }
 
-// StartOp calls a method that starts an op of its own kind, and returns
-// the op's op_id. It fails the test unless the op is returned running.
-func StartOp(t testing.TB, c *client.Client, method, params string) string {
+// StartJob calls a method that starts a job of its own kind, and returns
+// the job's job_id. It fails the test unless the job is returned running.
+func StartJob(t testing.TB, c *client.Client, method, params string) string {
 	t.Helper()
 	res, e := Call(t, c, method, params)
 	if e != nil {
 		t.Fatalf("%s %s = %v", method, params, e)
 	}
-	var snap op.Snapshot
-	if err := json.Unmarshal(res, &snap); err != nil || snap.OpID == "" || snap.State != op.Running || snap.Kind != method {
-		t.Fatalf("%s returned %s, want a running op", method, res)
+	var snap job.Snapshot
+	if err := json.Unmarshal(res, &snap); err != nil || snap.JobID == "" || snap.State != job.Running || snap.Kind != method {
+		t.Fatalf("%s returned %s, want a running job", method, res)
 	}
-	return snap.OpID
+	return snap.JobID
 }
 
-// Wait waits up to 5 seconds for op id to end and returns it, failing the
+// Wait waits up to 5 seconds for job id to end and returns it, failing the
 // test if it doesn't.
-func Wait(t testing.TB, c *client.Client, id string) op.Snapshot {
+func Wait(t testing.TB, c *client.Client, id string) job.Snapshot {
 	t.Helper()
-	res, e := Call(t, c, "op.wait", `{"op_id":"`+id+`","timeout":"5s"}`)
+	res, e := Call(t, c, "job.wait", `{"job_id":"`+id+`","timeout":"5s"}`)
 	if e != nil {
 		t.Fatal(e)
 	}
-	var w op.Waited
+	var w job.Waited
 	if err := json.Unmarshal(res, &w); err != nil || !w.Done {
-		t.Fatalf("op.wait = %s", res)
+		t.Fatalf("job.wait = %s", res)
 	}
 	return w.Snapshot
 }

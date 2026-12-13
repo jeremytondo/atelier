@@ -49,7 +49,7 @@ atelier api call help.method @params.json                 # params from a file
 echo '{"method": "host.status"}' | atelier api call help.method -   # params from standard input
 ```
 
-`api call` prints the method's `result` as JSON: indented on a terminal, on a single line when piped. Params are always a JSON object with `snake_case` fields. On API revision 5 and newer, `available` reports whether you can dispatch over POST /rpc. Check `unavailable_reason` for `local_only` (use the server's own socket), `websocket_required` (use GET /ws or `atelier events` for subscriptions) or `capability_unavailable`. Over a WebSocket, `help.all` and `help.method` evaluate that session. Safety describes effects. Runtime checks such as Mac Accessibility permission can still fail.
+`api call` prints the method's `result` as JSON: indented on a terminal, on a single line when piped. Params are always a JSON object with `snake_case` fields. On API revision 5 and newer, `available` reports whether you can dispatch over POST /rpc. Check `unavailable_reason` for `local_only` (use the server's own socket), `websocket_required` (use GET /ws or `atelier events` for subscriptions), `incompatible_revision` or `capability_unavailable`. Over a WebSocket, `help.all` and `help.method` evaluate that session. Safety describes effects. Runtime checks such as Mac Accessibility permission can still fail.
 
 ## The whole fleet
 
@@ -65,7 +65,7 @@ atelier fleet call ws1 os.update '{"reboot": false}'
 
 The selected server’s own host is flagged `"self": true`, with endpoint `local`; it's always `online`, and the CLI shows it first, marked `(this machine)`, or `(server)` when `-S` names another machine's server. `fleet status` answers from memory, so it's quick even when peers are slow. `fleet call` returns the member's result, or its error with the matching exit code; for this machine it runs the method on the local server, as `api call` would, so every entry of `fleet list` is called the same way. It fails with `not_found` (3) for a host not in the fleet and `unavailable` (7) for a peer that isn't online. It works only on the local server, never with `-S` to a peer. `atelier events --topic 'fleet.*' --json` streams changes: `fleet.peer.added`, `fleet.peer.updated` and `fleet.peer.removed` carry the member's snapshot, `fleet.peer.restarted` a peer's old and new `instance_id`, and `fleet.ready`, sent once when `fleet.*` goes live, has no data. This machine is added once it's first read, just after `fleet.ready` (until then `fleet status` doesn't list it), and updated as its own events come, such as `service.versions`. It's named as its peers know it, by its MagicDNS name, so if Tailscale comes up after the server, it's removed under its hostname and added again under that name. Until then, a peer with the same name is listed in its place.
 
-Each snapshot's `services` is what that machine's `service.list` says of its services' versions (see Services), so `fleet status` shows every machine's Atelier server, OS, Rex and T3 versions and channels, what needs a restart, repair or update, and marks with `≠` a running version or channel that differs from the rest of the fleet. An offline machine's needs aren't shown, and it isn't compared. To repair a peer's T3: `atelier fleet call ws1 service.repair '{"name":"t3"}'`, then `fleet call ws1 op.wait` on its `op_id`.
+Each snapshot's `services` is what that machine's `service.list` says of its services' versions (see Services), so `fleet status` shows every machine's Atelier server, OS, Rex and T3 versions and channels, what needs a restart, repair or update, and marks with `≠` a running version or channel that differs from the rest of the fleet. An offline machine's needs aren't shown, and it isn't compared. To repair a peer's T3: `atelier fleet call ws1 service.repair '{"name":"t3"}'`, then `fleet call ws1 job.wait` on its `job_id`.
 
 ## Atelier OS
 
@@ -79,9 +79,9 @@ atelier -S ws1 os rollback reboot=false --json   # queue the previous version
 atelier -S ws1 os reboot --json                  # request an immediate reboot
 ```
 
-Only `status` is read-only. `update`, `switch` and `rollback` reboot only with `reboot=true`. Changes wait for the op and `--json` prints its `op.wait` reply with the same exit codes. A running op (10), a lost connection or a reboot log leaves the outcome uncertain. Never repeat a change on that evidence. Use `atelier -S ws1 op wait <op_id>` on the same server when possible. Even a successful reboot request needs a later `atelier -S ws1 os status --json` to verify `booted`.
+Only `status` is read-only. `update`, `switch` and `rollback` reboot only with `reboot=true`. Changes wait for the job and `--json` prints its `job.wait` reply with the same exit codes. A running job (10), a lost connection or a reboot log leaves the outcome uncertain. Never repeat a change on that evidence. Use `atelier -S ws1 job wait job_id=<job_id>` on the same server when possible. Check the job’s `verification` evidence and compare with `atelier -S ws1 os status --json` after reboot.
 
-If the local server is down or lacks permission, inspect this machine with `atelier -S local os status --direct --json`. Only an explicit `--direct` uses local bootc without a server. It rejects other targets, including peers selected by `ATELIER_SERVER`. Direct changes return the result without an op. Only interactive direct use without `--json` can prompt for sudo.
+If the local server is down or lacks permission, inspect this machine with `atelier -S local os status --direct --json`. Only an explicit `--direct` uses local bootc without a server. It rejects other targets, including peers selected by `ATELIER_SERVER`. Direct changes return the result without a job. Only interactive direct use without `--json` can prompt for sudo.
 
 ## Tools (mise)
 
@@ -90,10 +90,10 @@ Use `atelier tools` on a server with the `mise` capability. Omit the filter for 
 ```sh
 atelier tools status --json                              # mise.status
 atelier -S mini tools status tools=node bump=true        # preview a possible request change
-atelier -S mini tools upgrade tools=node tools=go --json # mise.upgrade and op.wait
+atelier -S mini tools upgrade tools=node tools=go --json # mise.upgrade and job.wait
 ```
 
-Only use `bump=true` on an upgrade when you intend to rewrite requests. One upgrade runs at a time. The CLI waits up to 15 minutes and uses the exit codes of `op wait`. Even on failure, inspect `result` for verified `upgraded` and `unchanged` versions, `unverified` tools and `verification_error`. A missing `outdated` means unknown, while `[]` means no remaining updates were reported. After losing contact, use `op list`, `op wait` and `tools status` on the same server before another change.
+Only use `bump=true` on an upgrade when you intend to rewrite requests. One upgrade runs at a time. The CLI waits up to 15 minutes and uses the exit codes of `job wait`. Even on failure, inspect `result` for verified `upgraded` and `unchanged` versions, `unverified` tools and `verification_error`. A missing `outdated` means unknown, while `[]` means no remaining updates were reported. After losing contact, use `job list`, `job wait` and `tools status` on the same server before another change.
 
 ## Services
 
@@ -101,7 +101,7 @@ The server manages three user services, `atelier`, `rex` and `t3` (systemd units
 
 ```sh
 atelier service list --json                  # each one's state, active, pid and since, and its versions
-atelier service restart name=rex --json      # restarts it, and waits for the op, as op wait does
+atelier service restart name=rex --json      # restarts it, and waits for the job, as job wait does
 atelier service repair name=t3 --json        # repairs T3's service, as t3 service status says to, and waits
 atelier service logs name=t3 lines=100       # its latest lines
 atelier -S ws1 service logs name=rex lines=20 -f --json  # follow as NDJSON
@@ -109,7 +109,7 @@ atelier -S ws1 service logs name=rex lines=20 -f --json  # follow as NDJSON
 
 Use `key=value` for service parameters. The CLI splits at the first `=`, preserves quoted text, and expects `true` or `false` for booleans. Only arrays accept repeated keys. Use `-f` to follow logs. Interrupting the stream asks the server to stop it. Use `atelier service logs --help` offline or `atelier api describe service.logs` on your target to inspect the API. Before dispatch the CLI checks the selected server's API revision, availability and schema.
 
-Invalid CLI arguments fail with `bad_request` (2). `service restart name=atelier` restarts the server you're talking to: it returns at once, and the server goes away a second later, so reconnect and check that `atelier status --json` shows a new `instance_id`. It's refused (5) when that server doesn't run as the atelier service, and fails with `unavailable` (7), naming them, while other ops run; wait for those, or pass `force=true` (`atelier service restart name=atelier force=true`) to cut them short.
+Invalid CLI arguments fail with `bad_request` (2). `service restart name=atelier` waits for a replacement managed instance on the same host. Use `--no-wait` to return on acceptance. It's refused (5) when that server doesn't run as the atelier service, and fails with `unavailable` (7), naming them, while other jobs run; wait for those, or pass `force=true` (`atelier service restart name=atelier force=true`) to cut them short.
 
 Each service's `versions` sit beside its state: `running` (what runs now), `installed` (what a restart would start), `needs_restart` (they differ), `behind` (a newer version is out, from `mise outdated`, Linux only), `latest`, `checked_at` and `channel` (`stable`, `dev`, `preview`, `snapshot`, `nightly`, or `unknown`). A field that can't be known is left out rather than guessed, so a missing `needs_restart` or `behind` means unknown, not false. `rex` on macOS is `unsupported` as a service but still has versions. `t3` also has `verdict`, T3's own: `installed`, `not_installed`, `needs_repair` or `unknown`. `needs_repair` is fixed by `service repair name=t3`, which restarts T3's server and interrupts its running threads, so ask before running it. The server publishes the versions as a `service.versions` event whenever they change.
 
@@ -125,7 +125,7 @@ When the machine runs T3 Code (the `t3` capability), `atelier api call t3.status
 
 Start with `atelier -S mini whoami --json` and check `host_id` before selecting any window. Use only `atelier` for live actions, diagnostics and recovery. `atelier -S local doctor`, `version`, `mac quit` and `mac restart` work with the server down. Restart leaves a closed app closed. Open Atelier.app to reconnect and verify the provider with `mac window list`.
 
-Use `atelier -S mini mac window list`, `atelier -S mini mac window focus slot=2 --json`, `atelier -S mini mac app open bundle_id=com.apple.Safari`, `atelier mac notify title=Done`, `atelier mac space list` or `atelier mac space focus desktop=1`. The selected Mac needs API revision 7 with Atelier.app connected. Check `atelier -S mini api list` for live methods and access. Run local-only actions on the Mac with `-S local`. Only providers register methods.
+Use `atelier -S mini mac window list`, `atelier -S mini mac window focus slot=2 --json`, `atelier -S mini mac app open bundle_id=com.apple.Safari`, `atelier mac notify title=Done`, `atelier mac space list` or `atelier mac space focus desktop=1`. The selected Mac needs API revision 8 with Atelier.app connected. Check `atelier -S mini api list` for live methods and access. Run local-only actions on the Mac with `-S local`. Only providers register methods.
 
 Use listed IDs to guard changes. After `mac window list`, pass both `slot=2 id=42` to `mac window focus`. A changed slot fails before focus changes. Use `mac window move offset=-1` to reorder and `mac window arrange --help` for the native layouts.
 
@@ -161,30 +161,40 @@ Errors that come from the CLI itself, such as invalid JSON params or a malformed
 
 ```sh
 atelier events --json                              # every topic
-atelier events --topic 'fleet.*' --topic op.event --json
+atelier events --topic 'fleet.*' --topic job.event --json
 ```
 
-`events --json` prints one JSON object per line (NDJSON) as each event arrives, flushed immediately: `{"subscription_id", "topic", "seq", "time", "data"}`. Topics are dotted names; a filter is a topic, a prefix ending in `.*`, or `*`. Only `op.*`, `fleet.*`, `provider.*` and `service.versions` events are published today: read mise's, the services' state, Rex's and T3 Code's with their methods when you need it. `seq` counts from 1, so a gap means events were missed. The command runs until interrupted (exit 0) or the server ends the stream (exit 7, `unavailable`, unless it closed normally). `--timeout` bounds only connecting and subscribing. Read it from a background process, or bound it with `timeout 30s atelier events --json`.
+`events --json` prints one JSON object per line (NDJSON) as each event arrives, flushed immediately: `{"subscription_id", "topic", "seq", "time", "data"}`. Topics are dotted names; a filter is a topic, a prefix ending in `.*`, or `*`. Only `job.*`, `fleet.*`, `provider.*` and `service.versions` events are published today: read mise's, the services' state, Rex's and T3 Code's with their methods when you need it. `seq` counts from 1, so a gap means events were missed. The command runs until interrupted (exit 0) or the server ends the stream (exit 7, `unavailable`, unless it closed normally). `--timeout` bounds only connecting and subscribing. Read it from a background process, or bound it with `timeout 30s atelier events --json`.
 
-## Long-running operations
+## Jobs and recovery
 
-Methods that take a while, such as `os.update`, return at once with an op: `{"op_id": "op_01J...", "state": "running", ...}`. Never poll with `sleep`; wait for it:
+Start with `atelier -S ws1 status --json`. Save the target and its stable `host_id`. Check that `api_min_revision <= 8 <= api_revision` and inspect the method on that server before changing anything. Independent clients starting changes must send `Atelier-API-Revision: 8` on each POST or the WebSocket handshake, including when calling through `fleet.call`. The CLI supplies this header automatically. RPC and `api call` return a running job on acceptance. The service, OS and tools commands wait by default. Use `--no-wait --json` to save the accepted `job_id` immediately. Acceptance says nothing about completion.
+
+The CLI waits up to 2m for a service restart, 3m for repair, 15m for tools or a plain reboot and 24h for other OS changes. A separate `job wait` defaults to 10m. Its `timeout` can range from 0s (check once) to 24h. The RPC default is 30s. Allow time for the reply beyond that duration. After a disconnect, the CLI retries reads on the same host for up to 2m per outage, or 15m during an OS command requesting a reboot. The original wait deadline still applies. An immediate dropped read after a status probe uses the same budget. A timeout or interruption leaves the work alone.
+
+**Known ID.** Recheck `host_id` on the original target. Stop if it differs. Use the saved ID even after the server's `instance_id` changes. For example, with the actual ID in `$id`:
 
 ```sh
-atelier op wait op_01J... --for 15m --json   # waits until the op ends or 15m pass
-atelier op logs op_01J... -f --json          # its output as NDJSON, until it ends
-atelier op get op_01J... --json              # its state, progress, result or error
-atelier op list --state running --json       # what's running
-atelier op cancel op_01J...                  # ask it to stop
+atelier -S ws1 job get job_id="$id" --json
+atelier -S ws1 job wait job_id="$id" timeout=15m --json
+atelier -S ws1 job logs job_id="$id" -f --json
 ```
 
-`op wait` prints one JSON object with `op_id`, `kind`, `state` (`running`, `succeeded`, `failed` or `canceled`) and `done`. Check `result` even on failure for partial effects. A failed op includes `error` with `code`, `message` and an optional `field` naming the parameter responsible. `--for` may be up to `24h`. `--timeout` bounds connection time and the time allowed beyond `--for`. The exit code tells you how the op ended.
+Check `kind`, `state`, `result`, `verification` and `error` together. Even failed or canceled jobs can have partial effects. A wait returns `done=false` on expiry. A connection failure or interruption during a wait puts `job_id` and `target` in `error.data` on stderr. If the job is missing, check the target and current state. Missing history cannot prove the change never ran.
+
+**Lost first reply.** With `error.data.acceptance="unknown"`, there is no confirmed job ID. Run `atelier -S ws1 job list --json` and the relevant read on that same host (`service list`, `os status` or `tools status`). For a relayed change, keep the same relay and destination, for example `atelier -S local fleet call ws1 job.list` and `atelier -S local fleet call ws1 os.status`. A missing peer ID stays unknown even if you know the relay ID. Report what is known and what is uncertain. Similar entries cannot identify the request. Never guess an ID, retry the change automatically or fall back to local.
+
+**Verification.** A plain reboot needs a new Linux boot ID. The replacement checks evidence by `verification.verify_by`, 15m after the reboot checkpoint or 2m after a managed server restart checkpoint. A later unrelated boot cannot establish success. For a staged deployment, compare the full expected and observed image digests and the requested channel. Matching version labels are insufficient. A managed Atelier restart needs a new instance on the same host and confirmation from its service manager. If evidence is missing, report `unknown`. Check the current state independently before deciding what to do next.
+
+**Cancellation.** Only ask to cancel when requested. Use `atelier -S ws1 job cancel job_id="$id" --json`. A running job with `cancel_requested=true` may still finish successfully. A refusal leaves it alone. Only `state=canceled` confirms it stopped due to cancellation.
 
 | Exit | `state` | What to do |
 | --- | --- | --- |
-{{op_exit_codes}}
+{{job_exit_codes}}
 
-Any other exit code is an error from the table above, with nothing on standard output. `op logs -f` exits the same way when the op ends. Live op events also arrive through `atelier events --topic op.event --json`, with `data.kind` `progress` or `done` and `data.op_kind` the op's kind, such as `os.update`; add `--topic op.log` for their log lines, `data.kind` `log`. Finished ops, and each op's log, are kept within bounds `atelier api describe op.get` states.
+These exits apply to waits and completed log follows. Other failures use the earlier error table. `job list state=running` filters the newest-first list. Each server keeps up to 200 finished changes for 24 hours at most. Service log streams, progress and output are memory only. After restart `logs_unavailable=true` distinguishes missing logs from empty output.
+
+Follow `job.event` for progress and completion, and `job.log` for output. Match `data.job_id` and `data.job_kind`. Log followers have no overall time limit. Reconnects allow up to 2m per outage. A reconnected `job logs -f` resumes by `line_no` and warns on stderr about dropped lines (`gap_from`, `gap_to` with `--json`). Interrupting this view exits 7 and leaves the job alone. Interrupting `service logs -f` stops the stream it started.
 
 ## Keep this skill current
 

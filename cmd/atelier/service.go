@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -46,10 +45,9 @@ restart would start, and NEEDS what the service needs, as the server says.
 		methodCommand{
 			Method: methods["service.restart"],
 			Detail: `Waits up to 2m, then prints the service state.
---json prints the op with the same exit codes as op wait.
+--json prints the job with the same exit codes as job wait.
 
-Restarting atelier returns at once because it restarts the server itself.
-Reconnect and check for a new instance ID with atelier status on the same server.`,
+For atelier, wait for a replacement managed server on this host.`,
 			Example: "  atelier -S mini service restart name=rex --json",
 			Validate: func(params map[string]any) error {
 				return serviceapi.RestartParams{Name: serviceapi.Name(params["name"].(string)), Force: params["force"] == true}.Validate()
@@ -59,7 +57,7 @@ Reconnect and check for a new instance ID with atelier status on the same server
 		methodCommand{
 			Method: methods["service.repair"],
 			Detail: `Waits up to 3m and reports T3's verdict.
---json prints the op with the same exit codes as op wait.
+--json prints the job with the same exit codes as job wait.
 
 If T3 needs repair, t3 service install restarts its server and interrupts
 running threads. Use -S local to repair T3 on this machine.`,
@@ -69,7 +67,7 @@ running threads. Use -S local to repair T3 on this machine.`,
 		methodCommand{
 			Method: methods["service.logs"],
 			Detail: `Prints the latest lines. With -f, follows new lines
-for up to an hour and cancels the op when interrupted.
+for up to an hour and cancels the job when interrupted.
 --json prints one JSON object per line (NDJSON) with line_no, time, stream and line.`,
 			Example:    "  atelier service logs name=rex lines=20 -f",
 			StreamLogs: true,
@@ -105,15 +103,8 @@ func (g *globalFlags) serviceList(cmd *cobra.Command, _ map[string]any, raw json
 }
 
 func (g *globalFlags) serviceRestart(cmd *cobra.Command, params map[string]any, raw json.RawMessage) error {
-	s, err := startedOp("service.restart", raw)
+	s, err := startedJob("service.restart", raw)
 	if err != nil {
-		return err
-	}
-	if params["name"] == string(serviceapi.Atelier) {
-		if g.json {
-			return printJSON(cmd.OutOrStdout(), raw)
-		}
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Restarting the server (op %s): it goes away in a moment, so reconnect and check that atelier -S %s status shows a new instance ID.\n", s.OpID, cmp.Or(g.server, "local"))
 		return err
 	}
 	return g.waitResult(cmd, s, restartWait, func(data json.RawMessage) error {
@@ -134,7 +125,7 @@ func (g *globalFlags) serviceRestart(cmd *cobra.Command, params map[string]any, 
 }
 
 func (g *globalFlags) serviceRepair(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
-	s, err := startedOp("service.repair", raw)
+	s, err := startedJob("service.repair", raw)
 	if err != nil {
 		return err
 	}

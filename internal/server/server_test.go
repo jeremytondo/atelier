@@ -260,11 +260,11 @@ func TestEndpoints(t *testing.T) {
 			var names []string
 			for _, m := range catalog.Methods {
 				names = append(names, m.Name)
-				if wantSafety := map[bool]rpc.Safety{true: rpc.Mutating, false: rpc.ReadOnly}[m.Name == "op.cancel" || strings.HasPrefix(m.Name, "provider.")]; m.Safety != wantSafety {
+				if wantSafety := map[bool]rpc.Safety{true: rpc.Mutating, false: rpc.ReadOnly}[m.Name == "job.cancel" || strings.HasPrefix(m.Name, "provider.")]; m.Safety != wantSafety {
 					t.Errorf("%s is %s, want %s", m.Name, m.Safety, wantSafety)
 				}
 			}
-			want := []string{"events.subscribe", "events.unsubscribe", "help.all", "help.method", "host.status", "op.cancel", "op.get", "op.list", "op.wait", "provider.register", "provider.unregister", "server.ping", "server.status", "server.whoami"}
+			want := []string{"events.subscribe", "events.unsubscribe", "help.all", "help.method", "host.status", "job.cancel", "job.get", "job.list", "job.wait", "provider.register", "provider.unregister", "server.ping", "server.status", "server.whoami"}
 			if diff := cmp.Diff(want, names); diff != "" {
 				t.Errorf("/api/help methods (-want +got):\n%s", diff)
 			}
@@ -318,13 +318,13 @@ func TestServerStatus(t *testing.T) {
 	if st.InstanceID == "" || st.InstanceID == st.HostID {
 		t.Errorf("instance_id = %q", st.InstanceID)
 	}
-	if st.APIRevision != 7 || st.APIMinRevision != 7 {
-		t.Errorf("api_revision = %d, api_min_revision = %d; want 7, 7", st.APIRevision, st.APIMinRevision)
+	if st.APIRevision != 8 || st.APIMinRevision != 8 {
+		t.Errorf("api_revision = %d, api_min_revision = %d; want 8, 8", st.APIRevision, st.APIMinRevision)
 	}
 	if st.AtelierVersion != "v0.4.0" || st.Commit != testCommit || st.Dirty || st.PID != os.Getpid() || st.StartedAt.IsZero() {
 		t.Errorf("atelier_version = %q, commit = %q, dirty = %v, pid = %d, started_at = %v", st.AtelierVersion, st.Commit, st.Dirty, st.PID, st.StartedAt)
 	}
-	if diff := cmp.Diff([]string{"server", "help", "host", "events", "op"}, st.Capabilities); diff != "" {
+	if diff := cmp.Diff([]string{"server", "help", "host", "events", "job"}, st.Capabilities); diff != "" {
 		t.Errorf("capabilities (-want +got):\n%s", diff)
 	}
 	wantListeners := []ListenerInfo{
@@ -365,7 +365,7 @@ func TestServerStatus(t *testing.T) {
 		})
 		_, r := dts.socket.call(t, "server.status", nil, nil)
 		st := result[Status](t, r)
-		if st.Commit != testCommit || !st.Dirty || st.APIRevision != 7 || st.APIMinRevision != 7 {
+		if st.Commit != testCommit || !st.Dirty || st.APIRevision != 8 || st.APIMinRevision != 8 {
 			t.Errorf("dirty server.status = %+v", st)
 		}
 	})
@@ -1131,9 +1131,9 @@ func TestRequestParams(t *testing.T) {
 			}
 			before := calls.Load()
 			for _, tc := range []struct{ method, params, field string }{
-				{"op.list", `{"state":null}`, "state"},
-				{"op.list", `{"state":"failed","state":"running"}`, "state"},
-				{"op.list", `{"State":"running"}`, "State"},
+				{"job.list", `{"state":null}`, "state"},
+				{"job.list", `{"state":"failed","state":"running"}`, "state"},
+				{"job.list", `{"State":"running"}`, "State"},
 				{"test.save", `{"rows":[{},{"x":null,"\u0078":1}],"raw":{}}`, "rows[1].x"},
 				{"test.save", `{"rows":[],"raw":{"data":[{"x":1,"x":2}]}}`, "raw.data[0].x"},
 			} {
@@ -1146,8 +1146,8 @@ func TestRequestParams(t *testing.T) {
 				t.Error("invalid params reached the handler")
 			}
 			for _, body := range []string{`{}`, `{"state":"running"}`} {
-				if r := call("op.list", body); r.Error != nil {
-					t.Errorf("op.list %s: %v", body, r.Error)
+				if r := call("job.list", body); r.Error != nil {
+					t.Errorf("job.list %s: %v", body, r.Error)
 				}
 			}
 			const valid = `{"rows":[{"x":null},{"x":1}],"raw":null}`
@@ -1479,5 +1479,34 @@ func TestCapabilityProbesRunAtOnce(t *testing.T) {
 	}
 	if slices.Contains(caps, "stuck") {
 		t.Errorf("capabilities %v list a probe that never answered", caps)
+	}
+}
+
+func TestHistorySingleWriter(t *testing.T) {
+	dir := testutil.SocketDir(t)
+	open := func(socket string) *Server {
+		s, err := New(Config{SocketPath: filepath.Join(dir, socket), HostIDPath: filepath.Join(dir, "host_id"), LocalOnly: true, Probes: fakeProbes()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Shutdown(context.Background()) })
+		return s
+	}
+	first := open("one.sock")
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	second := open("two.sock")
+	if err := second.Start(); err == nil || !strings.Contains(err.Error(), "job history") {
+		t.Fatalf("second server: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "two.sock")); !os.IsNotExist(err) {
+		t.Fatal("failed start left a socket")
+	}
+	if err := first.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Start(); err != nil {
+		t.Fatal(err)
 	}
 }

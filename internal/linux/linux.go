@@ -46,13 +46,16 @@ func channelOf(ref *bootc.ImageRef) string {
 type UI interface {
 	// Say shows a message.
 	Say(message string)
-	// Reboot reports whether to reboot now into version, which the next boot
+	// Reboot reports whether to reboot now into the deployment the next boot
 	// starts.
-	Reboot(version string) bool
+	Reboot(*bootc.Entry) (bool, error)
 }
 
 // State is what the machine runs, and what it will run.
 type State struct {
+	// Keep the exact deployments behind the display labels. A version
+	// string alone cannot identify what a reboot must start.
+	BootedEntry, StagedEntry, RollbackEntry *bootc.Entry
 	// Channel is stable, dev or a release, or the image's whole reference
 	// when the machine follows another image.
 	Channel string
@@ -84,7 +87,8 @@ func (m Machine) State(ctx context.Context) (State, error) {
 func stateOf(host bootc.Host) State {
 	status := host.Status
 	state := State{
-		Channel:  channelOf(host.Spec.Image),
+		Channel:     channelOf(host.Spec.Image),
+		BootedEntry: status.Booted, StagedEntry: status.Staged, RollbackEntry: status.Rollback,
 		Booted:   status.Booted.Version(),
 		Rollback: status.Rollback.Version(),
 	}
@@ -111,7 +115,7 @@ func (m Machine) Update(ctx context.Context) error {
 		return nil
 	}
 	if state.Next != "" && !state.NextIsRollback {
-		return m.applyDownloaded(ctx, state.Next)
+		return m.applyDownloaded(ctx, state.StagedEntry)
 	}
 	if state.Downloaded == "" {
 		if err := m.Bootc.Download(ctx, ""); err != nil {
@@ -125,7 +129,7 @@ func (m Machine) Update(ctx context.Context) error {
 			return nil
 		}
 	}
-	return m.applyDownloaded(ctx, state.Downloaded)
+	return m.applyDownloaded(ctx, state.StagedEntry)
 }
 
 // Channel returns the channel the machine follows.
@@ -155,7 +159,7 @@ func (m Machine) Switch(ctx context.Context, channel string) error {
 	if state.Downloaded == "" {
 		return fmt.Errorf("bootc staged nothing for %s", channel)
 	}
-	return m.applyDownloaded(ctx, state.Downloaded)
+	return m.applyDownloaded(ctx, state.StagedEntry)
 }
 
 // Rollback boots the previous version.
@@ -169,7 +173,11 @@ func (m Machine) Rollback(ctx context.Context) error {
 	}
 	if state.NextIsRollback {
 		// Rolling back again would undo it.
-		if m.UI.Reboot(state.Next) {
+		reboot, err := m.UI.Reboot(state.RollbackEntry)
+		if err != nil {
+			return err
+		}
+		if reboot {
 			return m.Bootc.Reboot(ctx)
 		}
 		m.startsNextBoot(state.Next)
@@ -178,7 +186,10 @@ func (m Machine) Rollback(ctx context.Context) error {
 	if pending := state.Downloaded + state.Next; pending != "" {
 		m.UI.Say(fmt.Sprintf("Rolling back discards %s, which was waiting for the next boot.", pending))
 	}
-	reboot := m.UI.Reboot(state.Rollback)
+	reboot, err := m.UI.Reboot(state.RollbackEntry)
+	if err != nil {
+		return err
+	}
 	if err := m.Bootc.Rollback(ctx, reboot); err != nil {
 		return err
 	}
@@ -190,13 +201,16 @@ func (m Machine) Rollback(ctx context.Context) error {
 
 // applyDownloaded unlocks the staged version, which may already be unlocked,
 // for the next boot.
-func (m Machine) applyDownloaded(ctx context.Context, version string) error {
-	reboot := m.UI.Reboot(version)
+func (m Machine) applyDownloaded(ctx context.Context, entry *bootc.Entry) error {
+	reboot, err := m.UI.Reboot(entry)
+	if err != nil {
+		return err
+	}
 	if err := m.Bootc.ApplyDownloaded(ctx, reboot); err != nil {
 		return err
 	}
 	if !reboot {
-		m.startsNextBoot(version)
+		m.startsNextBoot(entry.Version())
 	}
 	return nil
 }

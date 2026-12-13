@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,7 +22,8 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/jeremytondo/atelier/internal/client"
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/fleet"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -29,6 +31,8 @@ import (
 // any subcommand.
 type globalFlags struct {
 	server          string
+	hostID          string
+	expectReboot    bool
 	target          *client.Target // resolve once for discovery, dispatch and any follow-up
 	timeout         time.Duration
 	json            bool
@@ -222,7 +226,7 @@ func encodeParams(params any) (json.RawMessage, error) {
 }
 
 // callWithin makes one non-streaming call to the target that may take extra
-// longer than --timeout, as op.wait does by design. Resolving the target
+// longer than --timeout, as job.wait does by design. Resolving the target
 // and connecting to it, including TLS, still must take at most --timeout;
 // the whole call, at most --timeout plus extra.
 func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method string, params any) (json.RawMessage, error) {
@@ -256,7 +260,39 @@ func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method
 	if err != nil && !connected.Load() && errors.Is(connectCtx.Err(), context.DeadlineExceeded) {
 		return nil, &client.ConnectionError{Err: rpc.Errorf(rpc.CodeTimeout, "%s didn't answer in time", c.Target().Endpoint)}
 	}
+	var lost *client.LostReply
+	uncertain := errors.As(err, &lost)
+	if method == "fleet.call" {
+		var call fleet.CallParams
+		if json.Unmarshal(raw, &call) == nil && job.StartsChange(call.Method) {
+			if err == nil && !job.ValidAcceptance(result, call.Method, "") {
+				err = rpc.NewError(rpc.CodeUnavailable, "invalid acceptance reply")
+				uncertain = true
+			}
+			if uncertain {
+				// At this hop the only known server identity is the relay's.
+				return nil, fleet.UnknownAcceptance(call.Host, call.Method, "", err)
+			}
+		}
+	} else if job.StartsChange(method) {
+		if uncertain {
+			return nil, g.unknownAcceptance(method, err)
+		}
+		if err == nil && !job.ValidAcceptance(result, method, g.hostID) {
+			return nil, g.unknownAcceptance(method, rpc.NewError(rpc.CodeUnavailable, "invalid acceptance reply"))
+		}
+	}
 	return result, err
+}
+
+func (g *globalFlags) targetName() string { return cmp.Or(g.server, "local") }
+
+func (g *globalFlags) unknownAcceptance(method string, err error) *rpc.Error {
+	cause := rpc.AsError(err)
+	target, check := g.targetName(), job.StateCheck(method)
+	e := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. Check atelier -S %s job list and atelier -S %s %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, target, target, target, check, cause.Message)
+	e.Data.Acceptance, e.Data.Target, e.Data.HostID, e.Data.StateCheck = "unknown", target, g.hostID, check
+	return e
 }
 
 // follow streams the events on topics. It connects and subscribes within
@@ -269,8 +305,11 @@ func (g *globalFlags) follow(cmd *cobra.Command, topics []string, start func(con
 	defer stop()
 	// interrupted drops the error an interrupt causes.
 	interrupted := func(err error) error {
-		if ctx.Err() != nil {
+		if ctx.Err() == context.Canceled {
 			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		return err
 	}
@@ -323,28 +362,29 @@ var exitCodes = []struct {
 }{
 	{rpc.CodeBadRequest, 2, "Fix the command or params; `error.data.field` names the bad param. Check `atelier api describe <method>`."},
 	{rpc.CodeNotFound, 3, "The method, or what it was asked about, doesn't exist. Check `atelier api list`."},
-	{rpc.CodeNotSupported, 4, "The method exists, but its capability isn't live on that machine or over this connection."},
+	{rpc.CodeNotSupported, 4, "Check the API revision, transport and capabilities on that machine."},
 	{rpc.CodeRefused, 5, "Understood but not allowed, for example from this listener or caller. Don't retry as is."},
 	{rpc.CodeTimeout, 6, "No answer within `--timeout`. Before retrying a change, check whether it took effect."},
 	{rpc.CodeUnavailable, 7, "The server or a dependency was unreachable, or the reply was invalid. Before retrying a change, check whether it took effect."},
 }
 
-// opExits are the exit statuses op wait and op logs -f end with, by the
-// op's state. The agent guide's table is generated from this list.
-var opExits = []struct {
-	state  op.State
+// jobExits are the exit statuses job wait and job logs -f end with, by the
+// job's state. The agent guide's table is generated from this list.
+var jobExits = []struct {
+	state  job.State
 	exit   int
 	advice string
 }{
-	{op.Succeeded, 0, "The op succeeded; `result` holds what it did."},
-	{op.Failed, 8, "The op failed; `error.code` and `error.message` say why, and `atelier op logs <op_id>` shows its output."},
-	{op.Canceled, 9, "The op was canceled, by `atelier op cancel` or the server shutting down."},
-	{op.Running, 10, "Still running when the wait ended. Use `op wait` with the same `op_id` on the same server."},
+	{job.Succeeded, 0, "The job succeeded; `result` holds what it did."},
+	{job.Failed, 8, "The job failed; `error.code` and `error.message` say why, and `atelier job logs job_id=<job_id>` shows its output."},
+	{job.Canceled, 9, "The job stopped after a cancellation request. Inspect any partial result."},
+	{job.Running, 10, "Still running when the wait ended. Use `job wait` with the same `job_id` on the same server."},
+	{job.Unknown, 11, "The server could not verify the outcome. Inspect the same host before any further change."},
 }
 
-// opExit is the exit status for an op that's in state.
-func opExit(state op.State) int {
-	for _, e := range opExits {
+// jobExit is the exit status for a job that's in state.
+func jobExit(state job.State) int {
+	for _, e := range jobExits {
 		if e.state == state {
 			return e.exit
 		}

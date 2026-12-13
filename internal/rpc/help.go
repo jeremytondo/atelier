@@ -20,7 +20,7 @@ type Catalog struct {
 type MethodDoc struct {
 	MethodDefinition
 	Available         bool   `json:"available" doc:"Whether this caller can dispatch over this transport now. Params and runtime permissions are checked separately."`
-	UnavailableReason string `json:"unavailable_reason,omitempty" doc:"When unavailable, local_only (refused), websocket_required or capability_unavailable (not_supported)."`
+	UnavailableReason string `json:"unavailable_reason,omitempty" doc:"When unavailable, local_only (refused), websocket_required, incompatible_revision or capability_unavailable (not_supported)."`
 }
 
 // MethodDefinition describes requirements without evaluating a caller.
@@ -113,6 +113,10 @@ func (m *Method) definition() MethodDefinition {
 	if m.WebSocketOnly {
 		transports = transports[1:]
 	}
+	notes := slices.Clone(m.Notes)
+	if m.RequireRevision {
+		notes = append(notes, RevisionNote)
+	}
 	return MethodDefinition{
 		Name:        m.Name,
 		Summary:     m.Summary,
@@ -121,7 +125,7 @@ func (m *Method) definition() MethodDefinition {
 		Capability:  m.Capability,
 		Access:      access,
 		Transports:  transports,
-		Notes:       slices.Clone(m.Notes),
+		Notes:       notes,
 		Params:      m.Params,
 		Result:      m.Result,
 		Examples:    cloneExamples(m.examples),

@@ -17,7 +17,7 @@ import (
 
 // Runner runs programs: Run those that change something, showing their
 // progress, and Output those run for what they print. Callers such as the
-// server's op-backed methods supply one, and tests replace it.
+// server's job-backed methods supply one, and tests replace it.
 type Runner interface {
 	// Run runs a program that changes something, showing its progress.
 	Run(ctx context.Context, name string, args ...string) error

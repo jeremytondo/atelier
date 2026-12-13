@@ -134,7 +134,7 @@ import Testing
     }
   }
 
-  @Test func aReloadWaitsForTheServersOpsInsteadOfCuttingThemShort() async {
+  @Test func aReloadWaitsForTheServersJobsInsteadOfCuttingThemShort() async {
     let mac = installedMac(.enabled, loaded: true)
     let clock = Clock()
     // Running until the clock passes the limit and a little more.
@@ -142,9 +142,9 @@ import Testing
     let posted = notices.changes()
     let agent = ServerAgent(
       mac: mac, core: core,
-      ops: ServerOps {
-        clock.time.withLock { $0 } < Date(timeIntervalSince1970: 1_000_000 + OpWait.limit + 30)
-          ? ["op_1 (os.update)"] : []
+      jobs: ServerJobs {
+        clock.time.withLock { $0 } < Date(timeIntervalSince1970: 1_000_000 + JobWait.limit + 30)
+          ? ["job_1 (os.update)"] : []
       }, notices: notices, waiting: clock.waiting)
     #expect(await agent.connected(version: "v0.4.1") == true)
     #expect(mac.requests == ["reload server agent"])
@@ -152,29 +152,29 @@ import Testing
     // Past the limit: one notice, and no reload until they were done.
     var iterator = posted.makeAsyncIterator()
     let notice = await iterator.next()?.text
-    #expect(notice?.contains("reloaded once its ops are done: op_1 (os.update)") == true)
+    #expect(notice?.contains("reloaded once its jobs are done: job_1 (os.update)") == true)
     notices.post("(none)")
     #expect(await iterator.next()?.text == "(none)")
   }
 
-  @Test func opsKnownToRunAndThenNoAnswerPastTheLimitStillMeanNoReload() async throws {
-    // The reload's own wait: an op for longer than the limit, then a server
+  @Test func jobsKnownToRunAndThenNoAnswerPastTheLimitStillMeanNoReload() async throws {
+    // The reload's own wait: a job for longer than the limit, then a server
     // that cannot say. Overdue for the menu and doctor, and never reloaded.
     let mac = installedMac(.enabled, loaded: true)
     let clock = Clock()
     let agent = ServerAgent(
       mac: mac, core: core,
-      ops: ServerOps {
-        clock.time.withLock { $0 } < Date(timeIntervalSince1970: 1_000_000 + OpWait.limit + 30)
-          ? ["op_1 (os.update)"] : nil
+      jobs: ServerJobs {
+        clock.time.withLock { $0 } < Date(timeIntervalSince1970: 1_000_000 + JobWait.limit + 30)
+          ? ["job_1 (os.update)"] : nil
       }, waiting: clock.waiting)
     let reloading = Task { await agent.connected(version: "v0.4.1") }
-    let pauses = Int(2 * OpWait.limit / 10)
+    let pauses = Int(2 * JobWait.limit / 10)
     for _ in 0..<2000 where clock.pauses.withLock({ $0 }) < pauses {
       try await Task.sleep(for: .milliseconds(1))
     }
     #expect(clock.pauses.withLock { $0 } >= pauses)
-    #expect(agent.pendingReload?.ops == nil)
+    #expect(agent.pendingReload?.jobs == nil)
     #expect(agent.pendingReload?.isOverdue == true)
     #expect(mac.requests.isEmpty)
     agent.disconnected()
@@ -187,13 +187,14 @@ import Testing
     // not knowing is no answer, and the agent asks again.
     let mac = installedMac(.enabled, loaded: true)
     let clock = Clock()
-    let agent = ServerAgent(mac: mac, core: core, ops: ServerOps { nil }, waiting: clock.waiting)
+    let agent = ServerAgent(mac: mac, core: core, jobs: ServerJobs { nil }, waiting: clock.waiting)
     let reloading = Task { await agent.connected(version: "v0.4.1") }
     for _ in 0..<400 where clock.pauses.withLock({ $0 }) < 50 {
       try await Task.sleep(for: .milliseconds(1))
     }
     #expect(clock.pauses.withLock { $0 } >= 50)
-    #expect(agent.pendingReload?.ops == nil)
+    #expect(agent.pendingReload?.jobs == nil)
+    #expect(agent.pendingReload?.summary.contains("atelier -S local server restart") == true)
     #expect(mac.requests.isEmpty)
     agent.disconnected()
     #expect(await reloading.value == false)
@@ -204,14 +205,14 @@ import Testing
     let mac = installedMac(.enabled, loaded: true)
     let busy = Mutex(true)
     let agent = ServerAgent(
-      mac: mac, core: core, ops: ServerOps { busy.withLock { $0 } ? ["op_1 (os.update)"] : [] },
+      mac: mac, core: core, jobs: ServerJobs { busy.withLock { $0 } ? ["job_1 (os.update)"] : [] },
       waiting: Clock().waiting)
     // Its own task, as the app runs it, which the connection's end cancels.
     agent.follow(version: "v0.4.1")
     for _ in 0..<400 where agent.pendingReload == nil {
       try await Task.sleep(for: .milliseconds(1))
     }
-    #expect(agent.pendingReload?.ops == ["op_1 (os.update)"])
+    #expect(agent.pendingReload?.jobs == ["job_1 (os.update)"])
     agent.disconnected()
     busy.withLock { $0 = false }
     try await Task.sleep(for: .milliseconds(20))
@@ -225,7 +226,7 @@ import Testing
   @Test func quittingEndsTheWaitWithNoReload() async throws {
     let mac = installedMac(.enabled, loaded: true)
     let atelier = Atelier(
-      mac: mac, patience: .short, core: core, serverOps: ServerOps { ["op_1 (os.update)"] })
+      mac: mac, patience: .short, core: core, serverJobs: ServerJobs { ["job_1 (os.update)"] })
     let agent = atelier.serverAgent
     agent.follow(version: "v0.4.1")
     for _ in 0..<400 where agent.pendingReload == nil {
@@ -246,18 +247,18 @@ import Testing
     let release = Mutex(false)
     let atelier = Atelier(
       mac: mac, patience: .short, core: core,
-      serverOps: ServerOps { release.withLock { $0 } ? [] : ["op_1 (os.update)"] })
+      serverJobs: ServerJobs { release.withLock { $0 } ? [] : ["job_1 (os.update)"] })
     let agent = atelier.serverAgent
     let reloading = Task { await agent.connected(version: "v0.4.1") }
     for _ in 0..<200 where agent.pendingReload == nil {
       try await Task.sleep(for: .milliseconds(5))
     }
-    #expect(agent.pendingReload?.ops == ["op_1 (os.update)"])
+    #expect(agent.pendingReload?.jobs == ["job_1 (os.update)"])
     let reply = await atelier.reply(to: Request(name: "doctor"))
     let report = try JSONDecoder().decode(AppReport.self, from: Data(reply.output.utf8))
     #expect(report.update?.version == nil)
     #expect(report.update?.inProgress == true)
-    #expect(report.update?.summary.contains("op_1 (os.update)") == true)
+    #expect(report.update?.summary.contains("job_1 (os.update)") == true)
     // Someone else restarted it as this build meanwhile.
     #expect(await agent.connected(version: core) == false)
     release.withLock { $0 = true }
@@ -272,7 +273,7 @@ import Testing
     let mac = installedMac(.enabled, loaded: true)
     let busy = Mutex(true)
     let agent = ServerAgent(
-      mac: mac, core: core, ops: ServerOps { busy.withLock { $0 } ? ["op_1 (os.update)"] : [] })
+      mac: mac, core: core, jobs: ServerJobs { busy.withLock { $0 } ? ["job_1 (os.update)"] : [] })
     let waiting = Task { await agent.connected(version: "v0.4.1") }
     for _ in 0..<400 where agent.pendingReload == nil { try await Task.sleep(for: .milliseconds(1)) }
     waiting.cancel()
@@ -287,7 +288,7 @@ import Testing
     let mac = installedMac(.enabled, loaded: true)
     let gate = Gate()
     mac.change { $0.reloadGate = gate }
-    let agent = ServerAgent(mac: mac, core: core, ops: ServerOps { [] })
+    let agent = ServerAgent(mac: mac, core: core, jobs: ServerJobs { [] })
     agent.follow(version: "v0.4.1")
     await gate.waitFor()
     // The reload stops the server: the connection ends, and the next one,
@@ -304,13 +305,13 @@ import Testing
   func anEndAtTheMomentOfTheReloadMeansNoReload(end: String) async {
     let mac = installedMac(.enabled, loaded: true)
     let agent = Mutex<ServerAgent?>(nil)
-    // The end lands after the server said it runs no op, before the claim.
-    let ops = ServerOps {
+    // The end lands after the server said it runs no job, before the claim.
+    let jobs = ServerJobs {
       let agent = agent.withLock { $0 }
       if end == "stop" { agent?.stop() } else { agent?.disconnected() }
       return []
     }
-    let made = ServerAgent(mac: mac, core: core, ops: ops)
+    let made = ServerAgent(mac: mac, core: core, jobs: jobs)
     agent.withLock { $0 = made }
     #expect(await made.connected(version: "v0.4.1") == false)
     #expect(made.pendingReload == nil)
@@ -319,7 +320,7 @@ import Testing
 
   @Test func aFollowAfterItsConnectionEndedChangesNothing() async {
     let mac = installedMac(.enabled, loaded: true)
-    let agent = ServerAgent(mac: mac, core: core, ops: ServerOps { [] })
+    let agent = ServerAgent(mac: mac, core: core, jobs: ServerJobs { [] })
     // As onConnect would, once the link has cancelled it at the connection's end.
     let late = Task {
       try? await Task.sleep(for: .seconds(30))

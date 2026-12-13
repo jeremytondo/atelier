@@ -17,7 +17,7 @@ type Bootc struct {
 	command.Streams
 	// Runner, when set, runs the commands instead of Streams and
 	// command.Output, for a caller such as the server, whose commands log
-	// into an op.
+	// into a job.
 	Runner command.Runner
 	// NoPrompt runs sudo with -n, so it fails rather than asks for a
 	// password, for a caller with no one to ask.

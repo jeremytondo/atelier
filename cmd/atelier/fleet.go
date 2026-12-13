@@ -127,11 +127,14 @@ its errors exit with the code their error.data.code maps to. Only a local
 server forwards: over Tailscale, fleet.call is refused.`,
 		Example: `  atelier fleet call ws1 host.status
   atelier fleet call ws1 os.update '{"reboot": false}'
-  atelier fleet call ws1 op.wait '{"op_id": "op_01J...", "timeout": "15m"}' --timeout 16m`,
+  atelier fleet call ws1 job.wait '{"job_id": "job_01J...", "timeout": "15m"}' --timeout 16m`,
 		Args: cobra.RangeArgs(2, 3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			params, err := readParams(args[2:], cmd.InOrStdin())
 			if err != nil {
+				return err
+			}
+			if err := g.checkRevision(cmd, "fleet.call"); err != nil {
 				return err
 			}
 			result, err := g.call(cmd, "fleet.call", fleet.CallParams{Host: args[0], Method: args[1], Params: params})

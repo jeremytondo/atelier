@@ -1,6 +1,6 @@
 // Package miseapi serves mise.*: the tools mise manages on this machine,
 // over the API. mise.status lists the outdated ones; mise.upgrade upgrades
-// them as an op, streaming mise's output as its log lines.
+// them as a job, streaming mise's output as its log lines.
 //
 // The server has no one to answer a prompt, so mise runs with no input, and
 // upgrades with --yes. It runs in the server's user's home directory, when
@@ -19,7 +19,7 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/command"
 	"github.com/jeremytondo/atelier/internal/integrations/mise"
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/probe"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
@@ -37,7 +37,7 @@ const (
 	// is sooner.
 	statusTimeout = 15 * time.Second
 	// rereadTimeout bounds reading the outdated tools once an upgrade is
-	// done, which happens even if the op was asked to stop meanwhile, though
+	// done, which happens even if the job was asked to stop meanwhile, though
 	// not once the server shuts down.
 	rereadTimeout = 2 * time.Minute
 )
@@ -52,9 +52,9 @@ type Config struct {
 	// to mise in ~/.local/bin, where its installer puts it, or else on PATH.
 	Find func() (string, error)
 	// Runner returns what runs mise, logging into o, which is nil when only
-	// reading. It defaults to running it, with op.Exec; tests replace it, so
+	// reading. It defaults to running it, with job.Exec; tests replace it, so
 	// they never run mise.
-	Runner func(o *op.Op) command.Runner
+	Runner func(o *job.Job) command.Runner
 }
 
 // Tool is an outdated tool.
@@ -83,25 +83,15 @@ type Params struct {
 	Bump  bool     `json:"bump,omitempty" doc:"Look past the configured range to the newest release overall. mise.upgrade then updates the config to match."`
 }
 
-// upgradeOp advertises the terminal result in discovery. The initial
-// snapshot still returns immediately, before that result exists.
-type upgradeOp op.Snapshot
-
-func (upgradeOp) JSONSchema() *rpc.Schema {
-	s := rpc.SchemaFor[op.Snapshot]()
-	s.Properties["result"] = rpc.SchemaFor[Result]()
-	return s
-}
-
 // service serves mise.*.
 type service struct {
-	ops *op.Engine
+	jobs *job.Engine
 	// life is the server's lifetime, which bounds every read.
 	life context.Context
 	// dir is where mise runs, whose config it reads: the user's home
 	// directory, or "" when there's none, so mise runs where the server does.
 	dir    string
-	runner func(*op.Op) command.Runner
+	runner func(*job.Job) command.Runner
 	find   func() (string, error)
 	// probe checks that mise can be found.
 	probe *probe.Cached
@@ -151,9 +141,9 @@ func Register(srv *server.Server, cfg Config) {
 		}
 	}
 	if cfg.Runner == nil {
-		cfg.Runner = func(o *op.Op) command.Runner { return op.Runner{Op: o} }
+		cfg.Runner = func(o *job.Job) command.Runner { return job.Runner{Job: o} }
 	}
-	s := &service{ops: srv.Ops(), life: srv.Context(), dir: home, runner: cfg.Runner, find: cfg.Find, reads: map[string]*read{}}
+	s := &service{jobs: srv.Jobs(), life: srv.Context(), dir: home, runner: cfg.Runner, find: cfg.Find, reads: map[string]*read{}}
 	s.probe = &probe.Cached{TTL: probeTTL, Timeout: probeTimeout, Life: s.life, Check: func(context.Context) bool {
 		_, err := s.find()
 		return err == nil
@@ -208,18 +198,18 @@ func (s *service) register(reg *rpc.Registry) {
 		return s.status(ctx, p)
 	})
 
-	rpc.Register(reg, rpc.Spec{
+	job.RegisterStart[Result](reg, rpc.Spec{
 		Name:    "mise.upgrade",
 		Summary: "Upgrade global mise tools and verify the installed versions.",
 		Description: "Runs `mise upgrade --global --yes` for selected outdated tools as the server user. " +
 			"Without bump, a tool stays within its configured range; with bump, it moves to the newest release and the config is updated to match.",
 		Notes: []string{
-			"Returns a running op. Use op.wait or atelier op wait <op_id> --for 15m. Follow op.log for output and op.event for completion.",
+			"Returns a running job. Use job.wait or atelier job wait job_id=<job_id> timeout=15m. Follow job.log for output and job.event for completion.",
 			"Read result even on failure. Check upgraded and unchanged for installed versions and requests, and unverified for tools whose new state is unknown. Missing outdated means verification failed. An empty array means mise reported none.",
-			"An unsuccessful mise exit, failed verification or remaining updates fail the op. Inspect op.get with include_logs=true before another change.",
-			"One upgrade runs at a time: another while one runs fails with unavailable, naming the running op.",
-			"Only outdated tools are upgraded: when none of the tools asked about is, the op succeeds at once with nothing upgraded, and mise isn't asked to install anything.",
-			"op.cancel stops mise, which may leave a tool half-installed until the next upgrade.",
+			"An unsuccessful mise exit, failed verification or remaining updates fail the job. Inspect job.get with include_logs=true before another change.",
+			"One upgrade runs at a time: another while one runs fails with unavailable, naming the running job.",
+			"Only outdated tools are upgraded: when none of the tools asked about is, the job succeeds at once with nothing upgraded, and mise isn't asked to install anything.",
+			"job.cancel stops mise, which may leave a tool half-installed until the next upgrade.",
 		},
 		Examples: []rpc.Example{
 			{Title: "Every tool", Params: Params{}, Result: started()},
@@ -230,8 +220,8 @@ func (s *service) register(reg *rpc.Registry) {
 	}, s.upgrade)
 }
 
-func started() op.Snapshot {
-	return op.Snapshot{OpID: "op_01JE2Y5Q3M8V7K4N6R9T0W1X2Z", Kind: "mise.upgrade", State: op.Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)}
+func started() job.Snapshot {
+	return job.Snapshot{JobID: "job_01JE2Y5Q3M8V7K4N6R9T0W1X2Z", Kind: "mise.upgrade", State: job.Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)}
 }
 
 // Validate refuses a tool that isn't a tool's name, so nothing a caller
@@ -291,16 +281,16 @@ func (s *service) status(ctx context.Context, p Params) (Status, error) {
 
 // upgrade starts an upgrade, unless another is running: one runs at a
 // time, since they'd change the same tools.
-func (s *service) upgrade(_ context.Context, p Params) (upgradeOp, error) {
+func (s *service) upgrade(_ context.Context, p Params) (job.Snapshot, error) {
 	if err := p.Validate(); err != nil {
-		return upgradeOp{}, err
+		return job.Snapshot{}, err
 	}
 	path, err := s.mise()
 	if err != nil {
-		return upgradeOp{}, err
+		return job.Snapshot{}, err
 	}
-	snap, err := s.ops.StartExclusive("mise.upgrade", "mise", nil, func(ctx context.Context, o *op.Op) (any, error) {
+	snap, err := s.jobs.StartExclusive("mise.upgrade", "mise", nil, func(ctx context.Context, o *job.Job) (any, error) {
 		return s.run(ctx, o, path, p)
 	})
-	return upgradeOp(snap), err
+	return snap, err
 }

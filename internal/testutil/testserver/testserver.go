@@ -33,6 +33,8 @@ type Server struct {
 
 // Options adjust a test server. The zero value is Start's.
 type Options struct {
+	// Configure registers test APIs before startup recovery.
+	Configure func(*server.Server)
 	// Dir is where the sockets and host_id go: a new temporary directory if
 	// empty.
 	Dir string
@@ -111,6 +113,9 @@ func StartWith(t testing.TB, opts Options) *Server {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if opts.Configure != nil {
+		opts.Configure(s)
 	}
 	if err := s.Start(); err != nil {
 		t.Fatal(err)

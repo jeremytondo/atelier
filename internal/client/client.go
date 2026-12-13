@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -228,9 +229,16 @@ func (c *Client) Target() Target { return c.target }
 // Close releases the client's idle connections.
 func (c *Client) Close() { c.http.CloseIdleConnections() }
 
+// LostReply marks a POST that may have reached dispatch but for which no
+// trustworthy RPC reply arrived. A method's own error is never a LostReply.
+type LostReply struct{ Err error }
+
+func (e *LostReply) Error() string { return e.Err.Error() }
+func (e *LostReply) Unwrap() error { return e.Err }
+
 // Call calls method over POST /rpc with params, a JSON object or empty for
 // {}, and returns its result.
-func (c *Client) Call(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
+func (c *Client) Call(ctx context.Context, method string, params json.RawMessage) (result json.RawMessage, callErr error) {
 	if len(bytes.TrimSpace(params)) == 0 {
 		params = json.RawMessage("{}")
 	}
@@ -239,9 +247,15 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "encoding the request: %v", err)
 	}
-	// A deadline can return from Do before the writer reports completion.
+	// Cancellation or a deadline can return from Do before the writer reports completion.
 	// Once we have a connection, the POST may have reached the server.
 	var connected atomic.Bool
+	replied := false
+	defer func() {
+		if callErr != nil && !replied && connected.Load() {
+			callErr = &LostReply{callErr}
+		}
+	}()
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
 	})
@@ -250,6 +264,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(rpc.RevisionHeader, strconv.Itoa(rpc.APIRevision))
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, c.transportError(ctx, err, connected.Load())
@@ -266,6 +281,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	if !ok || (r.Error == nil && resp.StatusCode/100 != 2) {
 		return nil, c.invalidReply(fmt.Sprintf("HTTP %d", resp.StatusCode))
 	}
+	replied = true
 	if r.Error != nil {
 		return nil, r.Error
 	}
@@ -352,6 +368,11 @@ func decodeError(raw json.RawMessage) *rpc.Error {
 		e.Data.Code = name
 	}
 	_ = json.Unmarshal(data["field"], &e.Data.Field)
+	_ = json.Unmarshal(data["acceptance"], &e.Data.Acceptance)
+	_ = json.Unmarshal(data["target"], &e.Data.Target)
+	_ = json.Unmarshal(data["host_id"], &e.Data.HostID)
+	_ = json.Unmarshal(data["job_id"], &e.Data.JobID)
+	_ = json.Unmarshal(data["state_check"], &e.Data.StateCheck)
 	return e
 }
 
@@ -371,7 +392,12 @@ func (e *ConnectionError) Unwrap() error { return e.Err }
 // A transport can also fail while parsing a response or enforcing a size
 // limit. Only mark errors that indicate a lost or unreachable connection.
 func connectionFailure(cause error, report *rpc.Error) error {
+	var dns *net.DNSError
+	if errors.As(cause, &dns) && (dns.IsTemporary || dns.IsTimeout) {
+		return &ConnectionError{Err: report}
+	}
 	for _, err := range []error{
+		syscall.EHOSTDOWN, syscall.ENETDOWN, syscall.ENETRESET,
 		io.EOF, io.ErrUnexpectedEOF, net.ErrClosed, os.ErrNotExist,
 		syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.ECONNABORTED,
 		syscall.EPIPE, syscall.ENETUNREACH, syscall.EHOSTUNREACH,

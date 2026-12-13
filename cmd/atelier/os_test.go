@@ -18,7 +18,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/command"
 	"github.com/jeremytondo/atelier/internal/integrations/bootc"
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/testutil"
 )
@@ -35,8 +35,8 @@ func TestCompiledOS(t *testing.T) {
 	run := compiledCLI(t, local.Socket)
 	t.Setenv("HOME", t.TempDir())
 	notAtelierOS(t)
-	osapi.Register(local.Server, osapi.Config{Available: func() bool { return true }, Runner: localFake.runner})
-	osapi.Register(remote.Server, osapi.Config{Available: func() bool { return true }, Runner: remoteFake.runner})
+	osapi.Register(local.Server, osapi.Config{RebootWindow: time.Millisecond, BootID: func() string { return "before" }, Available: func() bool { return true }, Runner: localFake.runner})
+	osapi.Register(remote.Server, osapi.Config{RebootWindow: time.Millisecond, BootID: func() string { return "before" }, Available: func() bool { return true }, Runner: remoteFake.runner})
 	for _, tc := range []struct {
 		args, params string
 		changes      []string
@@ -53,14 +53,18 @@ func TestCompiledOS(t *testing.T) {
 		t.Run(tc.args, func(t *testing.T) {
 			args := append([]string{"os", "--json"}, strings.Fields(tc.args)...)
 			method := "os." + strings.Fields(tc.args)[0]
+			state, exit := job.Succeeded, 0
+			if method == "os.reboot" || strings.Contains(tc.args, "reboot=true") {
+				state, exit = job.Unknown, 11
+			}
 			snapshot := func(raw json.RawMessage) json.RawMessage {
 				t.Helper()
 				if method == "os.status" {
 					return raw
 				}
-				var w op.Waited
-				if err := json.Unmarshal(raw, &w); err != nil || w.Kind != method || w.OpID == "" || !w.Done || w.State != op.Succeeded || w.Result == nil {
-					t.Fatalf("unexpected op %s (%v)", raw, err)
+				var w job.Waited
+				if err := json.Unmarshal(raw, &w); err != nil || w.Kind != method || w.JobID == "" || !w.Done || w.State != state || w.Result == nil {
+					t.Fatalf("unexpected job %s (%v)", raw, err)
 				}
 				return w.Result
 			}
@@ -95,11 +99,11 @@ func TestCompiledOS(t *testing.T) {
 			fresh(remoteFake)
 			rpcResult := post(method, tc.params)
 			if method != "os.status" {
-				var started op.Snapshot
-				if err := json.Unmarshal(rpcResult, &started); err != nil || started.OpID == "" {
+				var started job.Snapshot
+				if err := json.Unmarshal(rpcResult, &started); err != nil || started.JobID == "" {
 					t.Fatalf("start %s: %v", rpcResult, err)
 				}
-				rpcResult = post("op.wait", fmt.Sprintf(`{"op_id":%q,"timeout":"5s"}`, started.OpID))
+				rpcResult = post("job.wait", fmt.Sprintf(`{"job_id":%q,"timeout":"5s"}`, started.JobID))
 			}
 			want := snapshot(rpcResult)
 			check(remoteFake)
@@ -124,7 +128,11 @@ func TestCompiledOS(t *testing.T) {
 					t.Setenv("ATELIER_SOCKET", local.Socket)
 					out, stderr, code = cli(t, "y\n", append(append([]string{"-S", "local"}, args...), "--direct")...)
 				}
-				if code != 0 || stderr != "" {
+				wantExit := exit
+				if route == "direct" {
+					wantExit = 0
+				}
+				if code != wantExit || stderr != "" {
 					t.Fatalf("%s: exit %d, stdout %s, stderr %s", route, code, out, stderr)
 				}
 				var got json.RawMessage
@@ -294,10 +302,10 @@ func TestOSLocalRecoveryHints(t *testing.T) {
 	here.statusErr = nil
 	here.steps[rebootNow] = osStep{err: errors.New("sudo: a password is required")}
 	out, stderr, code = cli(t, "", "-S", "local", "os", "reboot", "--json")
-	var w op.Waited
+	var w job.Waited
 	oneLine(t, out, &w)
 	if code != 8 || stderr != "" || w.Error == nil || w.Error.Code != "refused" || !strings.Contains(w.Error.Message, "--direct") {
-		t.Errorf("op: %d %q %q", code, out, stderr)
+		t.Errorf("job: %d %q %q", code, out, stderr)
 	}
 	ts.Stop(t)
 	t.Setenv(client.ServerEnv, "")
@@ -401,6 +409,7 @@ func TestOSLostMutationReply(t *testing.T) {
 }
 
 func TestOSLostAfterRebootLog(t *testing.T) {
+	shortReconnect(t, 300*time.Millisecond, 300*time.Millisecond)
 	for _, asJSON := range []bool{true, false} {
 		fake := updatableOS()
 		release := make(chan struct{})
