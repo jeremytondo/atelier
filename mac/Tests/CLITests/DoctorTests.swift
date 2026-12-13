@@ -27,6 +27,32 @@ import Testing
     Diagnosis(commandPath: "/opt/homebrew/bin/atelier-mac", installed: installed, app: app)
   }
 
+  @Test func privateReportDistinguishesMissingPermissionFromAnUnobservableOne() throws {
+    let stopped = SupportReport(diagnosis(.notRunning, installed: matching))
+    #expect(stopped.versions.state == "not_running")
+    #expect(
+      stopped.checks.contains {
+        $0.name == "Accessibility" && !$0.ok && $0.detail.contains("Unavailable")
+      })
+    var live = report(
+      hasAccessibility: false, needsAttention: true,
+      problems: [.init(location: "theme", message: "unknown")])
+    live.spaceOrder = .init(rearrangesByUse: true, summary: "Automatic", advice: "Turn it off.")
+    let result = SupportReport(diagnosis(.running(live), installed: matching))
+    for name in ["Accessibility", "Login Items", "Configuration", "Space order"] {
+      #expect(result.checks.contains { $0.name == name && !$0.ok })
+    }
+    #expect(result.checks.contains { $0.name == "Accessibility" && $0.detail.contains("Missing") })
+    #expect(!encoded(result.versions).contains("config-next"))
+    let stalled = SupportReport(
+      diagnosis(.running(switching(inProgress: false)), installed: matching))
+    #expect(stalled.versions.update == "stalled")
+    #expect(stalled.checks.contains { $0.name == "Update" && !$0.ok })
+    let waiting = SupportReport(diagnosis(.running(switching()), installed: matching))
+    #expect(waiting.versions.update == "in_progress")
+    #expect(waiting.checks.contains { $0.name == "Running app" && $0.ok })
+  }
+
   @Test func aHealthyInstallationHasNoProblems() {
     let diagnosis = diagnosis(.running(report()), installed: matching)
     #expect(diagnosis.problems.isEmpty)
@@ -535,9 +561,10 @@ import Testing
 
   @Test func anAtelierThatCannotDescribeTheServerIsAProblem() {
     let (failed, _) = checked(service: nil, status: nil)
-    #expect(failed.problems(core: core) == [
-      "The installed app's atelier could not describe the Atelier server (atelier: it failed). Run atelier server status to see more."
-    ])
+    #expect(
+      failed.problems(core: core) == [
+        "The installed app's atelier could not describe the Atelier server (atelier: it failed). Run atelier server status to see more."
+      ])
     let (unreadable, _) = checked(service: "not json", status: nil)
     #expect(unreadable.failure == "its answer could not be read")
   }
@@ -577,9 +604,10 @@ import Testing
     let diagnosis = Diagnosis(
       commandPath: "/opt/homebrew/bin/atelier-mac", installed: matching, app: .running(appReport),
       server: check, installedAgent: agent)
-    #expect(diagnosis.problems == [
-      "\(agent), from an earlier atelier server install, keeps Atelier from running the Atelier server. Run atelier server install, which removes it, then atelier-mac restart."
-    ])
+    #expect(
+      diagnosis.problems == [
+        "\(agent), from an earlier atelier server install, keeps Atelier from running the Atelier server. Run atelier server install, which removes it, then atelier-mac restart."
+      ])
     #expect(diagnosis.text.contains("Server agent   Server summary."))
     #expect(diagnosis.json.contains("\"server\" :"))
     // Without the app's server, it is not looked at.

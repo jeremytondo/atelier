@@ -119,6 +119,55 @@ import Testing
     #expect(throws: Failure.self) { _ = try body() }?.description
   }
 
+  @Test func supportReportsOutcomesWithoutReplayingAQuit() throws {
+    for action in ["report", "quit", "restart"] {
+      let command = try #require(AtelierCommand.parseAsRoot(["support", action]) as? Support)
+      #expect(command.action.rawValue == action)
+    }
+    #expect(try AtelierCommand.parseAsRoot(["restart"]) is Restart)
+    let closing = World([quitting, agreed])
+    #expect(Recovery.perform(.restart, using: closing.restarting()).outcome == "already_quitting")
+    #expect(closing.requests == ["quit"])
+    #expect(closing.openedApps.isEmpty)
+    #expect(Recovery.perform(.quit, using: World([gone]).restarting()).code == "not_found")
+    #expect(Recovery.perform(.restart, using: World([gone]).restarting()).outcome == "not_running")
+    #expect(Recovery.perform(.quit, using: World([busy]).restarting()).code == "timeout")
+    #expect(
+      Recovery.perform(.quit, using: World([busy, agreedAs]).restarting()).outcome == "quitting")
+  }
+
+  @Test func refuseAnUntrustedReplacementBeforeQuitAndAgainBeforeOpening() {
+    for failAt in [1, 2] {
+      let world = World([agreedAs, app()])
+      var restart = world.restarting()
+      var checks = 0
+      restart.verify = { _ in
+        checks += 1
+        return checks == failAt ? "invalid signature" : nil
+      }
+      let result = Recovery.perform(.restart, using: restart)
+      #expect(result.code == "refused")
+      #expect(result.message.contains("invalid signature"))
+      #expect(world.requests == (failAt == 1 ? [] : ["quit"]))
+      #expect(world.openedApps.isEmpty)
+    }
+  }
+
+  @Test func aLostSocketDoesNotOverrideTheSingleInstanceLock() throws {
+    let path = try folder().appending(path: "atelier.sock.lock").path
+    let lock = open(path, O_RDWR | O_CREAT, 0o600)
+    try #require(lock >= 0)
+    defer { close(lock) }
+    try #require(flock(lock, LOCK_EX | LOCK_NB) == 0)
+    let world = World([agreed, gone, app()])
+    var restart = world.restarting()
+    restart.instanceReleased = { RestartMarker.instanceReleased(at: path) }
+    #expect(Recovery.perform(.restart, using: restart).code == "timeout")
+    #expect(world.openedApps.isEmpty)
+    #expect(flock(lock, LOCK_UN) == 0)
+    #expect(RestartMarker.instanceReleased(at: path))
+  }
+
   @Test func anAtelierThatWasClosedStaysClosed() throws {
     let world = World([gone])
     #expect(
@@ -158,7 +207,7 @@ import Testing
     let message = failure { try world.restarting().run() }
     #expect(
       message
-        == "Another atelier-mac restart is under way as \(Build.description), waiting for the running Atelier to quit, so Atelier was left to it. Run atelier-mac doctor to see how it stands."
+        == "Another atelier mac restart is under way as \(Build.description), waiting for the running Atelier to quit, so Atelier was left to it. Run atelier doctor to see how it stands."
     )
     // The app was not asked anything, so the first restart's quit stands.
     #expect(world.requests.isEmpty)
@@ -166,7 +215,7 @@ import Testing
     // One that has not yet said what it is at, all the same.
     let unsaid = World([agreed], other: .some(nil))
     let unsaidMessage = failure { try unsaid.restarting().run() }
-    #expect(unsaidMessage?.hasPrefix("Another atelier-mac restart is under way, so") == true)
+    #expect(unsaidMessage?.hasPrefix("Another atelier mac restart is under way, so") == true)
   }
 
   @Test func withNoMarkerToBeHadTheRestartGoesOn() throws {

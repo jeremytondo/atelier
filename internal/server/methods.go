@@ -115,3 +115,18 @@ func (s *Server) register() {
 		return Pong{Pong: true, InstanceID: s.instanceID}, nil
 	})
 }
+
+// Compatibility compares the two supported API ranges. Core and app
+// releases are independent, so differing release numbers alone say nothing.
+func (s Status) Compatibility() string {
+	switch {
+	case s.APIRevision <= 0 || s.APIMinRevision > s.APIRevision:
+		return "unknown"
+	case s.APIRevision < APIMinRevision || s.APIMinRevision > APIRevision:
+		return "incompatible"
+	case s.APIMinRevision <= 0:
+		return "unknown"
+	default:
+		return "compatible"
+	}
+}

@@ -130,15 +130,16 @@ func TestServerServiceCommandErrors(t *testing.T) {
 		args []string
 		exit int
 	}{
-		"-S":                  {[]string{"-S", "ws1", "server", "status"}, 2},
-		"-S after":            {[]string{"server", "install", "-S", "ws1"}, 2},
-		"-S run":              {[]string{"server", "run", "-S", "ws1"}, 2},
-		"unknown subcommand":  {[]string{"server", "nope"}, 2},
-		"extra argument":      {[]string{"server", "status", "nope"}, 2},
-		"logs --json":         {[]string{"server", "logs", "--json"}, 2},
-		"start not installed": {[]string{"server", "start"}, 3},
-		"stop not installed":  {[]string{"server", "stop", "--json"}, 3},
-		"unknown flag":        {[]string{"server", "install", "--nope"}, 2},
+		"-S":                    {[]string{"-S", "ws1", "server", "status"}, 2},
+		"-S after":              {[]string{"server", "install", "-S", "ws1"}, 2},
+		"-S run":                {[]string{"server", "run", "-S", "ws1"}, 2},
+		"unknown subcommand":    {[]string{"server", "nope"}, 2},
+		"extra argument":        {[]string{"server", "status", "nope"}, 2},
+		"logs --json":           {[]string{"server", "logs", "--json"}, 2},
+		"start not installed":   {[]string{"server", "start"}, 3},
+		"restart not installed": {[]string{"server", "restart", "--json"}, 3},
+		"stop not installed":    {[]string{"server", "stop", "--json"}, 3},
+		"unknown flag":          {[]string{"server", "install", "--nope"}, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			runner, _ := fakeService(t, service.Linux)
@@ -159,6 +160,7 @@ func TestServerLifecycle(t *testing.T) {
 		{"server", "install"},
 		{"server", "stop"},
 		{"server", "start", "--json"},
+		{"server", "restart"},
 		{"server", "logs", "-n", "5", "-f"},
 		{"server", "uninstall", "--json"},
 	} {
@@ -177,6 +179,7 @@ func TestServerLifecycle(t *testing.T) {
 		"systemctl --user restart atelier.service",
 		"systemctl --user stop atelier.service",
 		"systemctl --user start atelier.service",
+		"systemctl --user restart atelier.service",
 		"journalctl --user --unit atelier.service --no-pager --lines 5 --follow",
 		"tailscale serve status --json",
 		"systemctl --user disable --now atelier.service",
@@ -345,5 +348,30 @@ func TestServerRunLogFallsBackToStderr(t *testing.T) {
 	logToService(&stderr)
 	if !strings.Contains(stderr.String(), "logging to stderr") {
 		t.Errorf("stderr = %q", stderr.String())
+	}
+}
+
+func TestRestartBundledServerOffline(t *testing.T) {
+	runner, cfg := fakeService(t, service.MacOS)
+	cfg.AppPath = filepath.Join(cfg.Home, "Atelier.app")
+	path := filepath.Join(cfg.AppPath, service.AppAgentPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	serviceConfig = func(server bool) (service.Config, error) {
+		if server {
+			t.Fatal("restart requested a socket")
+		}
+		return cfg, nil
+	}
+	out, errOut, code := cli(t, "", "server", "restart", "--json")
+	var action serviceAction
+	oneLine(t, out, &action)
+	if code != 0 || errOut != "" || action != (serviceAction{service.Label, "restarted"}) ||
+		len(runner.calls) != 1 || strings.Join(runner.calls[0], " ") != "launchctl kickstart -k gui/501/dev.atelier.server" {
+		t.Fatalf("restart = %d, %s %s, ran %v", code, out, errOut, runner.calls)
 	}
 }

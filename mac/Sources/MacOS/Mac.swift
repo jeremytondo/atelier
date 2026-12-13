@@ -1,3 +1,4 @@
+import Client
 import Foundation
 
 /// What macOS can tell Atelier and what Atelier can ask of it. `MacOS` reports

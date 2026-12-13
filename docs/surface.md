@@ -3,7 +3,7 @@
 > Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.
 > Do not edit by hand — run `mise run core:surface` to update.
 
-API revision: `6` (min supported: `6`) · Namespaces: `13` · Methods: `40`
+API revision: `6` (min supported: `6`) · Namespaces: `13` · Methods: `41`
 
 ## Namespace overview
 
@@ -12,7 +12,7 @@ API revision: `6` (min supported: `6`) · Namespaces: `13` · Methods: `40`
 | [`events.*`](#events) | 2 | `events` | `atelier events` (`/ws`) |
 | [`fleet.*`](#fleet) | 3 | `fleet` | `atelier fleet` |
 | [`help.*`](#help) | 2 | none | `atelier api list`, `atelier api describe` |
-| [`host.*`](#host) | 1 | none | `atelier api call` |
+| [`host.*`](#host) | 2 | `mac_version`, none | `atelier version`, `atelier api call` |
 | [`mac.*`](#mac) | 6 | `mac` | `atelier api call` (separate `atelier-mac` CLI on Mac) |
 | [`mise.*`](#mise) | 2 | `mise` | `atelier tools` |
 | [`op.*`](#op) | 4 | `op` | `atelier op` |
@@ -27,7 +27,7 @@ API revision: `6` (min supported: `6`) · Namespaces: `13` · Methods: `40`
 
 Persistent root flags (accepted before or after the subcommand): `--json`, `-S/--server`, `--timeout` (default `10s`). Choose one server with `-S` or `--server`. Without a flag the CLI uses `$ATELIER_SERVER`, then `local`. A blank flag value is an error. A failed connection never falls back to local.
 
-Use `-S local` to override a configured peer. These commands reject any other selection with `bad_request`: `setup`, `server`, `doctor`, `skill`.
+Use `-S local` to override a configured peer. These commands reject any other selection with `bad_request`: `setup`, `server`, `doctor`, `skill`, `mac quit`, `mac restart`.
 
 Plain-text commands, which refuse `--json` with `bad_request`: `setup`, `server logs`, `skill show`, `help`, `completion bash`, `completion zsh`, `completion fish`, `completion powershell`, and every command group, `atelier` included, run without a subcommand. The `--help` flag still shows help with `--json`, since help was asked for.
 
@@ -40,13 +40,14 @@ atelier                                                                       Th
     switch channel=STRING [reboot=true|false] [--json] [--direct]             Switch the channel this machine follows, as an op.
     rollback [reboot=true|false] [--json] [--direct]                          Queue the previous version for the next boot, as an op.
     reboot [--json] [--direct]                                                Reboot the machine now, as an op, into whatever is staged for the next boot.
-  version [-S SERVER] [--json]                                                Show the local CLI build or the selected server build
+  version [-S SERVER] [--json]                                                Show the CLI build and the selected machine's server, OS and Mac app builds
   server                                                                      Run the Atelier server, which serves the API on this machine, or manage its service
     run [--socket PATH] [--fleet=false] [--log] [--json]                      Run the server in the foreground until interrupted
     install [--no-serve] [--json]                                             Run the server as a service, now and at every login
     uninstall [--no-serve] [--json]                                           Stop the service and remove it
     start [--json]                                                            Start the installed service, or the server Atelier.app runs
     stop [--json]                                                             Stop the installed service, or the server Atelier.app runs, until start or the next login
+    restart [--json]                                                          Restart the local server through systemd or launchd, even if it cannot answer
     status [--json]                                                           Show the service's state, whether server.sock answers, and where it listens on the tailnet
     logs [-n LINES] [-f]                                                      Show the service's log
   status [-S SERVER] [--json]                                                 Describe the server: versions, identity, capabilities and listeners
@@ -74,6 +75,9 @@ atelier                                                                       Th
   tools                                                                       Inspect and upgrade global mise tools on the selected server
     status [bump=true|false] [tools=STRING...] [--json]                       Show global mise tools and available upgrades.
     upgrade [bump=true|false] [tools=STRING...] [--json]                      Upgrade global mise tools and verify the installed versions.
+  mac                                                                         Manage the Mac app
+    quit [--json]                                                             Quit the local Mac app once its current command finishes
+    restart [--json]                                                          Restart the local Mac app as the installed build, leaving a closed app closed
   doctor [--json]                                                             Check how this machine's parts of Atelier fit together
   skill                                                                       Show the agent guide, and install it as a skill for coding agents
     show                                                                      Print the agent guide, as Markdown
@@ -133,10 +137,11 @@ Capability: none · CLI: `atelier api list`, `atelier api describe`
 
 ### `host.*`
 
-Capability: none · CLI: `atelier api call`
+Capability: `mac_version`, none · CLI: `atelier version`, `atelier api call`
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
+| `host.mac_version` | `read_only` | `{}` → `{state, installed{}?, restart_phase?, restarting_as{}?, running{}?, update?}` | Read the installed and running Atelier.app builds and pending update or restart on a Mac. |
 | `host.status` | `read_only` | `{}` → `{arch, atelier_version, host_id, hostname, os, role, tailscale{}, vm, os_image_version?}` | Describe this machine: identity, OS, role, versions and Tailscale state. |
 
 ### `mac.*`

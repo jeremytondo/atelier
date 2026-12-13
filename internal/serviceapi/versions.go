@@ -318,7 +318,7 @@ func (s *svc) readOne(ctx context.Context, name Name) ServiceVersions {
 	switch name {
 	case Atelier:
 		v.Running = s.probes.Build()
-		v.Installed = s.atelierInstalled(ctx)
+		v.Installed = s.atelierInstalled()
 		v.Channel = coreChannel(v.Running)
 		v.NeedsRestart = coreDiffers(v.Running, v.Installed)
 	case Rex:
@@ -364,33 +364,36 @@ func (s *svc) t3Verdict(ctx context.Context) Verdict {
 // atelierInstalled is the core a restart of atelier's service would start:
 // on Linux, the mise install its unit's ExecStart links to; on macOS, the
 // core bundled in Atelier.app, which runs the server.
-func (s *svc) atelierInstalled(ctx context.Context) string {
+func (s *svc) atelierInstalled() string {
 	if s.platform == service.Linux {
 		return linkedVersion(s.unitBinary(s.atelierUnit))
 	}
-	core := filepath.Join(s.probes.AppPath, "Contents", "Helpers", "atelier")
-	if !t3.Executable(core) {
+	// package.sh seals the same core version as Build.core in the app's
+	// resources. Older bundles have no stamp. Never run "atelier version"
+	// here: it calls this server and the Mac helper for diagnostics.
+	contents := filepath.Join(s.probes.AppPath, "Contents")
+	core, err := os.Lstat(filepath.Join(contents, "Helpers", "atelier"))
+	if err != nil || !core.Mode().IsRegular() || core.Mode()&0o111 == 0 {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(ctx, probeVersionTimeout)
-	defer cancel()
-	// Inspect the bundled CLI itself. It may predate --server and JSON
-	// version output, so read the local build label from the first line.
-	cmd := exec.CommandContext(ctx, core, "version")
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		return strings.HasPrefix(kv, "ATELIER_SERVER=") || strings.HasPrefix(kv, "ATELIER_HOST=")
-	})
-	out, err := cmd.Output()
+	stamp := filepath.Join(contents, "Resources", "atelier-core-version")
+	info, err := os.Lstat(stamp)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 128 {
+		return ""
+	}
+	data, err := os.ReadFile(stamp)
 	if err != nil {
 		return ""
 	}
-	line, _, _ := strings.Cut(string(out), "\n")
-	fields := strings.Fields(line)
-	if len(fields) != 3 || fields[0] != "Atelier" || (fields[1] != "Core" && fields[1] != "CLI") {
+	v := strings.TrimSuffix(string(data), "\n")
+	if !packagedCore.MatchString(v) {
 		return ""
 	}
-	return fields[2]
+	return v
 }
+
+// Stable and development stamps accepted by mac/scripts/package.sh.
+var packagedCore = regexp.MustCompile(`^v(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}(?:-dev\.[1-9]\d*\+[0-9a-f]{7,40})?$`)
 
 // unitBinary is the program a systemd unit's ExecStart runs, with %h as
 // the user's home, or "" when it can't be read.

@@ -62,9 +62,13 @@ func (m *Manager) installBesideApp(ctx context.Context, serve bool) (InstallResu
 
 // startBesideApp starts the server Atelier.app's agent runs. Only the app
 // can load its agent, so when launchd hasn't, opening Atelier is the way.
-func (m *Manager) startBesideApp(ctx context.Context) error {
+func (m *Manager) startBesideApp(ctx context.Context, restart bool) error {
 	l := m.launchd()
-	err := l.launchctl(ctx, "kickstart", l.service())
+	args := []string{"kickstart"}
+	if restart {
+		args = append(args, "-k")
+	}
+	err := l.launchctl(ctx, append(args, l.service())...)
 	if notFound(err) {
 		return rpc.Errorf(rpc.CodeUnavailable, "launchd hasn't loaded Atelier.app's agent; open Atelier, which loads it, and allow it in Login Items if it isn't")
 	}

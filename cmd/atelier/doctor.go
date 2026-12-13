@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"runtime"
 
 	"github.com/spf13/cobra"
 
@@ -55,6 +56,9 @@ func machineDoctor(role string) doctor.Config {
 			return version != "", err
 		},
 	}
+	if runtime.GOOS == "darwin" {
+		cfg.Mac = macHelper().Report
+	}
 	if svc, err := serviceConfig(true); err != nil {
 		cfg.ServiceErr = err
 	} else {
@@ -63,6 +67,10 @@ func machineDoctor(role string) doctor.Config {
 	return cfg
 }
 
+// Tests substitute a complete machine so an offline doctor never inspects
+// the developer's installation.
+var doctorConfig = machineDoctor
+
 func newDoctorCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "doctor [--json]",
@@ -70,15 +78,17 @@ func newDoctorCmd(g *globalFlags) *cobra.Command {
 		Long: `Checks this machine, as the role atelier setup chose for it, and changes
 nothing: which atelier comes first on PATH, the Atelier service and its
 tailnet listener on :8443, and Rex and T3 Code, with Rex's service and
-Tailscale Serve's :7297 on a Linux workstation. It exits 1 when something
-needs fixing; atelier setup fixes most of it.
+Tailscale Serve's :7297 on a Linux workstation. On macOS also check app
+builds, Accessibility, Login Items, Space order, configuration, updates and
+the provider connection. Unavailable checks remain in the report, including
+when the server is stopped. Exit 1 means something needs attention.
 
 --json prints {"role", "checks": [{"name", "ok", "detail"}]}.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			home, _ := os.UserHomeDir()
 			role := setup.RecordedRole(home)
-			checks := doctor.Run(cmd.Context(), machineDoctor(role))
+			checks := doctor.Run(cmd.Context(), doctorConfig(role))
 			var err error
 			if g.json {
 				err = printValue(cmd.OutOrStdout(), struct {

@@ -27,9 +27,15 @@ The direct listener avoids a proxy trust problem. Sandboxed Tailscale Serve on m
 - Only local callers can use `fleet.call`, so a peer cannot relay requests through another server.
 - Only a WebSocket on `server.sock` can call `provider.register`. Its methods, including `mac.*`, are then callable by admitted peers. The provider receives the method and parameters without the caller's identity. Expose only actions safe for every admitted caller.
 
+### Mac helper trust
+
+The bundled core uses the same private helper for local recovery and for the read-only `host.mac_version` report. It asks `codesign` about its own PID and verifies that running process against the Developer ID Application requirement for `com.elevenideas.Atelier.core` and the reported team. It remembers this verified team across bundle upgrades. A failed check leaves the helper unavailable until a later attempt succeeds.
+
+Each launch checks the installed helper against that team's Developer ID and `com.elevenideas.Atelier.cli`. As in the app's update handoff, the core starts the helper suspended and checks the child PID against the same requirement before resuming it. A replacement during launch must pass in its own right. The core kills and reaps a refused child. This trusts releases signed by the same team across versions, including downgrades. It assumes the OS and the user's process control are trusted. A local actor able to signal or debug the suspended child is outside this boundary.
+
 ## Migrating to API revision 6
 
-`server.status` reports both `api_revision` and `api_min_revision` as 6. The minimum is the oldest contract this server promises to honor. It does not gate connections. Clients can still talk to older peers using each peer's reported revision and capabilities.
+`server.status` reports both `api_revision` and `api_min_revision` as 6. Servers advertising `mac_version` provide `host.mac_version` for the installed and running Mac builds, including pending updates. The native helper keeps permissions, configuration details and lifecycle actions local. The minimum is the oldest contract this server promises to honor. It does not gate connections. Clients can still talk to older peers using each peer's reported revision and capabilities.
 
 - **Managed tools.** Omit `tools` for all global requests. An empty array is invalid. A version selector such as `node@22` matches the configured request and never overrides it. Check the advertised upgrade result schema before acting.
 - **Clients.** On older peers, `available` only reports capability. From revision 5 it accounts for the caller and transport too. Check `unavailable_reason` and query discovery over the transport you plan to use. Follow the method's schema for string choices (`enum`), inclusive integer bounds (`minimum`, `maximum`) and mutually exclusive arguments (`oneOf` requires exactly one of the listed fields).
