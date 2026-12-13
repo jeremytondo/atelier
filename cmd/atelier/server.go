@@ -14,6 +14,7 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/host"
+	"github.com/jeremytondo/atelier/internal/macapp"
 	"github.com/jeremytondo/atelier/internal/miseapi"
 	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/rexapi"
@@ -122,6 +123,7 @@ SIGINT or SIGTERM shuts the server down and removes server.sock.`,
 // `atelier server run` and the surface generator call this, so a new namespace
 // can't be wired into the server without appearing in docs/surface.md.
 func registerServerAPIs(srv *server.Server, followFleet bool) {
+	macapp.Local().Register(srv)
 	osapi.Register(srv, osapi.Config{})
 	miseapi.Register(srv, miseapi.Config{})
 	serviceapi.Register(srv, serviceapi.Config{})
