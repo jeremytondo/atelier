@@ -480,10 +480,10 @@ func (s *Server) forward(ctx context.Context, p *provider, m *rpc.Method, params
 	caller := ctx
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	gone := func() error {
+	gone := func() *rpc.Error {
 		return rpc.Errorf(rpc.CodeUnavailable, "%s's provider disconnected or unregistered before answering", method)
 	}
-	expired := func() error {
+	expired := func() *rpc.Error {
 		switch {
 		case ctx.Err() != context.DeadlineExceeded:
 			return rpc.AsError(ctx.Err())
@@ -539,29 +539,38 @@ func (s *Server) forward(ctx context.Context, p *provider, m *rpc.Method, params
 	case r := <-reply:
 		return parseReply(m, r)
 	case <-p.done:
-		return nil, gone()
+		return nil, uncertain(m, gone())
 	case <-ctx.Done():
-		return nil, expired()
+		return nil, uncertain(m, expired())
 	}
+}
+
+// Once queued for writing, a mutation can run even if its answer is lost
+// or invalid. A genuine provider error passes through without this warning.
+func uncertain(m *rpc.Method, e *rpc.Error) *rpc.Error {
+	if m.Safety == rpc.Mutating {
+		e.Message += ". The change may have taken effect. Check before retrying."
+	}
+	return e
 }
 
 // deliver hands a message from a provider's connection to the forwarded call
 // it answers, if it's a response: a JSON object without a method. It
 // reports false for anything else, which is handled as a request. A
 // response to no waiting call, such as one that timed out or one that came
-// after unregistering, is dropped, and so is one without a string id, as it
-// can't say which call it answers.
+// after unregistering, is dropped, and so is one without a unique string id.
 func (s *Server) deliver(p *provider, data []byte) bool {
-	var resp providerReply
-	if json.Unmarshal(data, &resp) != nil || resp == nil {
+	resp, _ := rpc.DecodeObject(data)
+	if resp == nil {
 		return false
 	}
 	if _, isRequest := resp["method"]; isRequest {
 		return false
 	}
 	var id string
-	if json.Unmarshal(resp["id"], &id) != nil {
-		s.log.Warn("dropped a provider response without a string id", "len", len(data))
+	// A repeated id has no value. Other duplicates fail only the named call.
+	if json.Unmarshal(resp["id"], &id) != nil || id == "" {
+		s.log.Warn("dropped a provider response without a unique string id", "len", len(data))
 		return true
 	}
 	p.mu.Lock()
@@ -569,7 +578,7 @@ func (s *Server) deliver(p *provider, data []byte) bool {
 	delete(p.pending, id)
 	p.mu.Unlock()
 	if !ok {
-		s.log.Debug("dropped a provider response to no waiting call", "id", id)
+		s.log.Debug("dropped a provider response to no waiting call", "len", len(data))
 		return true
 	}
 	reply <- resp
@@ -580,19 +589,20 @@ func (s *Server) deliver(p *provider, data []byte) bool {
 // other replies. Never include provider result values or keys in diagnostics.
 func parseReply(m *rpc.Method, resp providerReply) (json.RawMessage, error) {
 	invalid := func(why string) (json.RawMessage, error) {
-		if m.Safety == rpc.Mutating {
-			why += ". The change may have taken effect. Check before retrying."
-		}
-		return nil, rpc.Errorf(rpc.CodeInternal, "%s: %s", m.Name, why)
+		return nil, uncertain(m, rpc.Errorf(rpc.CodeInternal, "%s: %s", m.Name, why))
 	}
-	for k := range resp {
+	for k, v := range resp {
+		if v == nil {
+			return invalid("the provider response has a repeated field")
+		}
 		if k != "jsonrpc" && k != "id" && k != "result" && k != "error" {
 			return invalid("the provider response has an unknown field")
 		}
 	}
 	result, errData := resp["result"], resp["error"]
+	var version string
 	switch {
-	case string(resp["jsonrpc"]) != `"2.0"`:
+	case json.Unmarshal(resp["jsonrpc"], &version) != nil || version != "2.0":
 		return invalid(`the provider response must have "jsonrpc": "2.0"`)
 	case (result == nil) == (errData == nil):
 		return invalid("the provider response must have exactly one of result and error")
@@ -602,12 +612,15 @@ func parseReply(m *rpc.Method, resp providerReply) (json.RawMessage, error) {
 		}
 		return result, nil
 	}
-	var e rpc.Error
-	if json.Unmarshal(errData, &e) != nil {
+	e, data := rpc.DecodeErrorFields(errData)
+	if e == nil {
 		return invalid("the provider error isn't a JSON-RPC error object")
 	}
-	if !e.Data.Code.Known() {
+	if json.Unmarshal(data["code"], &e.Data.Code) != nil || !e.Data.Code.Known() {
 		return invalid("the provider returned an unknown error code")
+	}
+	if field := data["field"]; field != nil && (field[0] != '"' || json.Unmarshal(field, &e.Data.Field) != nil) {
+		return invalid("the provider error field must be a string")
 	}
 	return nil, rpc.NewError(e.Data.Code, e.Message).WithField(e.Data.Field)
 }

@@ -373,6 +373,77 @@ func TestProviderForwarding(t *testing.T) {
 	}
 }
 
+func TestProviderAmbiguousID(t *testing.T) {
+	ts := newTestServer(t, nil)
+	p := registerMac(t, ts)
+	first := asyncCall(ts.socket, "mac.notify", `{"title":"first"}`, nil)
+	a := p.next()
+	second := asyncCall(ts.serve, "mac.notify", `{"title":"second"}`, nil)
+	b := p.next()
+
+	p.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"\u0069d":%s,"result":{"delivered":true,"private":1}}`, a.ID, b.ID))
+	// An earlier duplicate must not hide a repeated ID.
+	p.write(fmt.Sprintf(`{"jsonrpc":"2.0","result":null,"result":{},"id":%s,"id":%s}`, b.ID, a.ID))
+
+	// A request in the other direction can even use a pending ID.
+	p.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"method":"server.ping"}`, a.ID))
+	if r := wait(t, p.resps); !bytes.Equal(r.ID, a.ID) || !result[Pong](t, r).Pong {
+		t.Fatal("provider ping lost while calls were pending")
+	}
+
+	p.answer(b, "result", `{"delivered":false}`)
+	p.answer(a, "result", `{"delivered":true}`)
+	if r := wait(t, first); r.Error != nil || string(r.Result) != `{"delivered":true}` {
+		t.Error("first mutation did not receive its own answer")
+	}
+	if r := wait(t, second); r.Error != nil || string(r.Result) != `{"delivered":false}` {
+		t.Error("second mutation did not receive its own answer")
+	}
+}
+
+func TestProviderMalformedReply(t *testing.T) {
+	ts := newTestServer(t, nil)
+	p := registerMac(t, ts)
+	const failure = `"error":{"code":-32001,"message":"private","data":{"code":"refused","field":"private"}}`
+	for name, fields := range map[string]string{
+		"version":           `"jsonr\u0070c":"2.0","result":{"delivered":true}`,
+		"result":            `"result":"private","res\u0075lt":{"delivered":true}`,
+		"error":             `"err\u006fr":null,` + failure,
+		"missing code":      `"error":{"message":"private","data":{"code":"refused"}}`,
+		"missing message":   `"error":{"code":-32001,"data":{"code":"refused","field":"private"}}`,
+		"null code":         `"error":{"code":null,"message":"private","data":{"code":"refused"}}`,
+		"null message":      `"error":{"code":-32001,"message":null,"data":{"code":"refused"}}`,
+		"miscased code":     `"error":{"CODE":-32001,"message":"private","data":{"code":"refused"}}`,
+		"miscased message":  `"error":{"code":-32001,"Message":"private","data":{"code":"refused"}}`,
+		"miscased hint":     `"error":{"code":-32001,"message":"private","data":{"Code":"refused"}}`,
+		"duplicate code":    `"error":{"code":null,"c\u006fde":-32001,"message":"private","data":{"code":"refused"}}`,
+		"duplicate message": `"error":{"code":-32001,"message":"a","message":"private","data":{"code":"refused"}}`,
+		"duplicate data":    `"error":{"code":-32001,"message":"private","data":null,"data":{"code":"refused"}}`,
+		"duplicate hint":    `"error":{"code":-32001,"message":"private","data":{"code":"internal","code":"refused"}}`,
+		"duplicate field":   `"error":{"code":-32001,"message":"private","data":{"code":"refused","field":"a","fi\u0065ld":"private"}}`,
+		"null field":        `"error":{"code":-32001,"message":"private","data":{"code":"refused","field":null}}`,
+		"invalid field":     `"error":{"code":-32001,"message":"private","data":{"code":"refused","field":42}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			call := asyncCall(ts.socket, "mac.notify", `{"title":"x"}`, nil)
+			req := p.next()
+			p.write(fmt.Sprintf(`{"jsonrpc":"2.0",%s,"id":%s}`, fields, req.ID))
+			// Dropping the identifiable bad answer would let this one succeed.
+			p.answer(req, "result", `{"delivered":true}`)
+			r := wait(t, call)
+			if len(r.Result) != 0 || r.Error == nil || r.Error.Data.Code != rpc.CodeInternal ||
+				r.Error.Data.Field != "" || strings.Contains(r.Error.Message, "private") || !strings.Contains(r.Error.Message, "may have") {
+				t.Error("expected a redacted internal error warning that the change may have taken effect")
+			}
+		})
+	}
+	select {
+	case <-p.reqs:
+		t.Fatal("replayed a mutation")
+	default:
+	}
+}
+
 func TestProviderTimeout(t *testing.T) {
 	ts := newTestServer(t, func(_ *Config, s *Server) {
 		if s != nil {
@@ -411,6 +482,14 @@ func TestProviderTimeout(t *testing.T) {
 	p.next()
 	if e := rpc.AsError(err); e.Data.Code != rpc.CodeTimeout || strings.Contains(e.Message, "at most") {
 		t.Errorf("forward past the caller's deadline = %+v", e)
+	}
+
+	call = asyncCall(ts.socket, "mac.notify", `{"title":"x"}`, nil)
+	req = p.next()
+	p.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":"other","id":%s,"result":{"delivered":true}}`, req.ID))
+	r = wait(t, call)
+	if r.Error == nil || r.Error.Data.Code != rpc.CodeTimeout || !strings.Contains(r.Error.Message, "may have") {
+		t.Error("an unanswered mutation should time out with an uncertain outcome")
 	}
 }
 
@@ -456,12 +535,17 @@ func TestProviderDisconnect(t *testing.T) {
 
 	inFlight := asyncCall(ts.serve, "mac.notify", `{"title":"x"}`, nil)
 	p.next()
-	queued := asyncCall(ts.serve, "mac.space.focus", `{}`, nil)
+	queued := asyncCall(ts.serve, "mac.notify", `{"title":"queued"}`, nil)
 	testutil.WaitFor(t, 5*time.Second, func() bool { return ts.waiting("mac") == 2 })
 	p.close()
 
-	wantCode(t, "in-flight call", wait(t, inFlight), rpc.CodeUnavailable)
-	wantCode(t, "queued call", wait(t, queued), rpc.CodeUnavailable)
+	for call, sent := range map[<-chan rpc.Response]bool{inFlight: true, queued: false} {
+		r := wait(t, call)
+		wantCode(t, "disconnected provider", r, rpc.CodeUnavailable)
+		if r.Error != nil && strings.Contains(r.Error.Message, "may have") != sent {
+			t.Errorf("wrong uncertainty for sent=%t: %v", sent, r.Error)
+		}
+	}
 	if e := events.nextEvent(); e.Topic != "provider.unregistered" || !strings.Contains(string(e.Data), `"reason":"disconnected"`) {
 		t.Errorf("event = %s %s", e.Topic, e.Data)
 	}
