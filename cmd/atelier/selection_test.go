@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil"
 )
@@ -110,11 +112,18 @@ func TestServerSelection(t *testing.T) {
 					out = got.Error.Message
 				}
 			}
-			wantOther := ""
-			if tc.args[0] == "__complete" || tc.args[0] == "__completeNoDesc" {
-				wantOther = "Completion ended with directive: ShellCompDirectiveNoFileComp\n"
-			}
-			if other != wantOther || !strings.Contains(out, tc.want) {
+			if tc.args[0] == cobra.ShellCompRequestCmd || tc.args[0] == cobra.ShellCompNoDescRequestCmd {
+				// Cobra may log its directive on stderr. Check the shell protocol on stdout.
+				line, directive, _ := strings.Cut(out, "\n")
+				candidate, _, described := strings.Cut(line, "\t")
+				if candidate != tc.want || described != (tc.args[0] == cobra.ShellCompRequestCmd) ||
+					directive != fmt.Sprintf(":%d\n", cobra.ShellCompDirectiveNoFileComp) {
+					t.Errorf("atelier %v: stdout %q, want completion for %q", tc.args, stdout, tc.want)
+				}
+				if strings.Contains(other, "atelier:") || strings.Contains(other, "ATELIER_HOST") || strings.Contains(other, "ATELIER_SERVER") {
+					t.Errorf("atelier %v: unexpected selector error on stderr: %q", tc.args, other)
+				}
+			} else if other != "" || !strings.Contains(out, tc.want) {
 				t.Errorf("atelier %v: stdout %q, stderr %q, want %q", tc.args, stdout, stderr.String(), tc.want)
 			}
 			if local.Load() != tc.here || peer.Load() != tc.mini {
