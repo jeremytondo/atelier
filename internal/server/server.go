@@ -343,7 +343,10 @@ func (s *Server) Start() error {
 	if err != nil {
 		return err
 	}
-	s.jobs.Restore(s.historyPath, s.host.ID, func(err error) { s.log.Warn("job history", "err", err) })
+	if err := s.jobs.Restore(s.historyPath, s.host.ID, func(err error) { s.log.Warn("job history", "err", err) }); err != nil {
+		ln.Close()
+		return err
+	}
 	removeOldServeSocket(filepath.Dir(local.Path), s.log)
 	routes := s.routes()
 	for _, l := range s.listeners {

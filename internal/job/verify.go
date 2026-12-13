@@ -52,8 +52,8 @@ func (o *Job) Expect(v Verification) error {
 		return errShuttingDown()
 	}
 	h := e.history
-	if h == nil || h.records == nil {
-		return rpc.NewError(rpc.CodeUnavailable, "private job history unavailable")
+	if h == nil || h.lock == nil || h.records == nil {
+		return UnavailableHistory()
 	}
 	s := h.records[o.ID()]
 	s.Verification = &v

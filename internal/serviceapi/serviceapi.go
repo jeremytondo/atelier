@@ -593,9 +593,11 @@ func (s *svc) repairT3(ctx context.Context, o *job.Job) (any, error) {
 		return nil, fmt.Errorf("%s: %w", res.Command, err)
 	}
 	res.Repaired = true
+	res.Verdict = Verdict{Status: t3.ServiceUnknown}
 	after, err := t3.ReadServiceStatus(rctx, launcher)
 	if err != nil {
-		return res, fmt.Errorf("%s ran, but how T3's service stands after can't be read: %w", res.Command, err)
+		s.refreshVersions()
+		return res, rpc.Errorf(rpc.CodeUnavailable, "%s ran, but how T3's service stands after can't be read: %v", res.Command, err)
 	}
 	res.Verdict = Verdict{Status: after.Verdict, Version: after.Version, Detail: after.Line}
 	o.Logf("%s", after.Line)
@@ -629,11 +631,15 @@ func (s *svc) canRestart(ctx context.Context, m managed, force bool) error {
 	if pid := os.Getpid(); st.PID != pid {
 		return rpc.Errorf(rpc.CodeRefused, "%s's main pid is %d, not this server's %d: this server doesn't run as %s, so restarting it wouldn't restart this server", m.unit, st.PID, pid, m.unit)
 	}
+	jobs := s.jobs.List(job.Running)
+	if jobs == nil {
+		return job.UnavailableHistory()
+	}
 	if force {
 		return nil
 	}
 	var running []string
-	for _, snap := range s.jobs.List(job.Running) {
+	for _, snap := range jobs {
 		if snap.Kind != "service.logs" {
 			running = append(running, snap.JobID+" ("+snap.Kind+")")
 		}

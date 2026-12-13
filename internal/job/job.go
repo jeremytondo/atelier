@@ -411,10 +411,7 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 		h.records[stored.JobID] = stored
 	}
 	o.mu.Unlock()
-	e.prune()
-	if o.snap.Kind != "service.logs" {
-		e.flush()
-	}
+	e.prune(o.snap.Kind != "service.logs")
 	o.mu.Lock()
 	o.e.publish(Event{JobID: o.snap.JobID, JobKind: o.snap.Kind, Kind: EventDone, Verification: o.snap.Verification, State: o.snap.State, Result: o.snap.Result, Error: o.snap.Error})
 	close(o.done)
@@ -530,10 +527,10 @@ func (o *Job) snapshot(withLogs bool) Snapshot {
 func (e *Engine) find(id string) (*Job, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.prune()
+	e.prune(false)
 	o, ok := e.jobs[id]
 	if !ok && e.history != nil && e.history.records == nil {
-		return nil, rpc.NewError(rpc.CodeUnavailable, "cannot read private job history")
+		return nil, UnavailableHistory()
 	}
 	if !ok {
 		return nil, rpc.Errorf(rpc.CodeNotFound, "no job %q here; finished jobs are kept for %s, at most %d of them", id, e.keepFor, e.keepFinished).WithField("job_id")
@@ -552,10 +549,14 @@ func (e *Engine) Get(id string, withLogs bool) (Snapshot, error) {
 }
 
 // List describes the jobs in state, or every job if state is empty, newest
-// first, without their logs.
+// first, without their logs. A nil slice means history is unavailable.
 func (e *Engine) List(state State) []Snapshot {
 	e.mu.Lock()
-	e.prune()
+	if e.history != nil && e.history.records == nil {
+		e.mu.Unlock()
+		return nil
+	}
+	e.prune(false)
 	jobs := slices.Clone(e.order)
 	e.mu.Unlock()
 	list := []Snapshot{}
@@ -633,12 +634,18 @@ func (e *Engine) Wait() {
 	}
 	e.mu.Unlock()
 	e.workers.Wait()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if h := e.history; h != nil && h.lock != nil {
+		h.lock.Close()
+		h.lock = nil
+	}
 }
 
 // prune forgets the finished jobs past the bounds: those that ended more
 // than keepFor ago, then the earliest to end beyond keepFinished. It never
 // forgets a running job. e.mu must be held.
-func (e *Engine) prune() {
+func (e *Engine) prune(dirty bool) {
 	cutoff := e.now().Add(-e.keepFor)
 	type finished struct {
 		id    string
@@ -646,7 +653,6 @@ func (e *Engine) prune() {
 	}
 	var changes, streams []finished
 	var earliest time.Time
-	dirty := false
 	forget := func(id string) {
 		delete(e.jobs, id)
 		if h := e.history; h != nil {
@@ -690,7 +696,7 @@ func (e *Engine) prune() {
 	if h := e.history; h != nil && !e.closed && !earliest.IsZero() {
 		delay := earliest.Add(e.keepFor).Sub(e.now())
 		if h.expiry == nil {
-			h.expiry = time.AfterFunc(delay, func() { e.mu.Lock(); defer e.mu.Unlock(); e.prune() })
+			h.expiry = time.AfterFunc(delay, func() { e.mu.Lock(); defer e.mu.Unlock(); e.prune(false) })
 		} else {
 			h.expiry.Reset(delay)
 		}

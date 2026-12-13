@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"golang.org/x/sys/unix"
 )
 
 // A result must explicitly opt into history. Diagnostic strings can include
@@ -27,27 +28,48 @@ type history struct {
 	records      map[string]Snapshot
 	warn         func(error)
 	expiry       *time.Timer
+	lock         *os.File
 }
 
 // Restore runs after acquiring the private socket and before serving calls.
 // Failure prevents overwriting unreadable history or claiming it is empty.
-func (e *Engine) Restore(path, hostID string, warn func(error)) {
+func (e *Engine) Restore(path, hostID string, warn func(error)) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	h := &history{path: path, hostID: hostID, warn: warn}
+	// The socket can be overridden independently of the state directory.
+	// Lock a stable sibling because saving history replaces its inode.
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+	if err == nil {
+		err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err != nil {
+			lock.Close()
+			if errors.Is(err, unix.EWOULDBLOCK) {
+				return errors.New("another Atelier server owns this user's job history. Stop it before starting another server or use a separate state directory")
+			}
+		} else {
+			h.lock = lock
+		}
+	}
 	e.history = h
+	if err != nil {
+		warn(fmt.Errorf("locking job history: %w", err))
+		return nil // Keep diagnostics available, without reading or writing history.
+	}
 	snaps, err := h.read()
 	if err != nil {
 		warn(err)
-		return
+		return nil
 	}
 	h.records = make(map[string]Snapshot)
 	ctx, cancel := context.WithTimeout(e.ctx, verificationTimeout)
 	defer cancel()
+	recovered := false
 	for _, s := range snaps {
 		s.LogsUnavailable = true
 		if !s.Done() {
 			e.recoverJob(ctx, &s)
+			recovered = true
 		}
 		o := &Job{e: e, snap: s, done: make(chan struct{}), cancel: func() {}}
 		close(o.done)
@@ -56,10 +78,8 @@ func (e *Engine) Restore(path, hostID string, warn func(error)) {
 		h.records[s.JobID] = s
 	}
 	slices.SortStableFunc(e.order, func(a, b *Job) int { return a.snap.StartedAt.Compare(b.snap.StartedAt) })
-	e.prune()
-	if len(snaps) > 0 {
-		e.flush()
-	}
+	e.prune(recovered)
+	return nil
 }
 
 func (h *history) read() ([]Snapshot, error) {
@@ -97,13 +117,17 @@ func (s *Snapshot) unknown(now time.Time, reason string) {
 	s.Error = &Error{Code: rpc.CodeUnavailable, Message: reason}
 }
 
+func UnavailableHistory() error {
+	return rpc.NewError(rpc.CodeUnavailable, "private job history unavailable. Check local server logs and the history recovery steps in docs/setup.md before making changes")
+}
+
 func (e *Engine) admit(s Snapshot) error {
 	h := e.history
 	if h == nil || s.Kind == "service.logs" {
 		return nil
 	}
 	if h.records == nil {
-		return rpc.NewError(rpc.CodeUnavailable, "cannot read private job history. No change started")
+		return UnavailableHistory()
 	}
 	previous, exists := h.records[s.JobID]
 	h.records[s.JobID] = s
@@ -114,6 +138,9 @@ func (e *Engine) admit(s Snapshot) error {
 			delete(h.records, s.JobID)
 		}
 		h.warn(err)
+		if exists {
+			return rpc.NewError(rpc.CodeUnavailable, "cannot save verification evidence. The restart was withheld. Check the job result and current state for earlier changes")
+		}
 		return rpc.NewError(rpc.CodeUnavailable, "cannot save private job history. No change started")
 	}
 	return nil
@@ -121,7 +148,7 @@ func (e *Engine) admit(s Snapshot) error {
 
 func (e *Engine) flush() {
 	h := e.history
-	if h == nil || h.records == nil || e.ctx.Err() != nil {
+	if h == nil || h.lock == nil || h.records == nil || e.ctx.Err() != nil {
 		return
 	}
 	if err := h.save(); err != nil {

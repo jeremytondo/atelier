@@ -1481,3 +1481,32 @@ func TestCapabilityProbesRunAtOnce(t *testing.T) {
 		t.Errorf("capabilities %v list a probe that never answered", caps)
 	}
 }
+
+func TestHistorySingleWriter(t *testing.T) {
+	dir := testutil.SocketDir(t)
+	open := func(socket string) *Server {
+		s, err := New(Config{SocketPath: filepath.Join(dir, socket), HostIDPath: filepath.Join(dir, "host_id"), LocalOnly: true, Probes: fakeProbes()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Shutdown(context.Background()) })
+		return s
+	}
+	first := open("one.sock")
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	second := open("two.sock")
+	if err := second.Start(); err == nil || !strings.Contains(err.Error(), "job history") {
+		t.Fatalf("second server: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "two.sock")); !os.IsNotExist(err) {
+		t.Fatal("failed start left a socket")
+	}
+	if err := first.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Start(); err != nil {
+		t.Fatal(err)
+	}
+}

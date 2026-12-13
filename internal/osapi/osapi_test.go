@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -776,5 +777,29 @@ func TestVerifyReboot(t *testing.T) {
 				t.Fatalf("changed after another restart: %+v", again)
 			}
 		})
+	}
+}
+
+func TestVerificationWriteAfterDownload(t *testing.T) {
+	f := updatable()
+	release := make(chan struct{})
+	step := f.steps[downloadOnly]
+	step.block = release
+	f.steps[downloadOnly] = step
+	c, ts := start(t, yes, f)
+	id := testclient.StartJob(t, c, "os.update", `{"reboot":true}`)
+	running(t, f)
+	path := filepath.Join(ts.Dir, "jobs.json")
+	if err := os.Rename(path, path+".backup"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	s := testclient.Wait(t, c, id)
+	var r osapi.Result
+	if s.State != job.Failed || s.Error == nil || !strings.Contains(s.Error.Message, "withheld") || strings.Contains(s.Error.Message, "No change started") || json.Unmarshal(s.Result, &r) != nil || r.Downloaded != "v0.9.3" || r.Rebooting || !slices.Equal(f.Calls(), []string{downloadOnly}) {
+		t.Fatalf("calls %v state %s result %s error %+v", f.Calls(), s.State, s.Result, s.Error)
 	}
 }

@@ -319,6 +319,15 @@ func (s *service) start(ctx context.Context, kind string, reboot bool, channel s
 			return nil, ctx.Err()
 		}
 		if err != nil {
+			// A download can succeed before applying or recording the
+			// intended reboot fails. Report what can still be observed.
+			if ctx.Err() == nil {
+				read, stop := context.WithTimeout(ctx, stateTimeout)
+				defer stop()
+				if after, readErr := m.State(read); readErr == nil && StatusOf(after) != StatusOf(before) {
+					return Result{Status: StatusOf(after)}, mapErr(err)
+				}
+			}
 			return nil, mapErr(err)
 		}
 		if ui.rebooting != "" {

@@ -827,3 +827,16 @@ esac
 		}
 	}
 }
+
+func TestRepairFailedReadback(t *testing.T) {
+	home := t.TempDir()
+	f := newFakeT3(t, home, needsRepairT3)
+	build := writeFile(t, filepath.Join(home, ".t3", "runtime", "versions", "0.1.15", "t3"), "#!/bin/sh\n: > '"+f.status+"'\n", true)
+	f.setStatus(t, needsRepairT3+"Next: Run `"+build+" service install` to repair it.\n")
+	e := startHome(t, service.Linux, home, serviceapi.VersionProbes{})
+	snap := repairJob(t, e)
+	var got serviceapi.RepairResult
+	if snap.State != job.Failed || snap.Error == nil || json.Unmarshal(snap.Result, &got) != nil || !got.Repaired || got.Verdict != (serviceapi.Verdict{Status: "unknown"}) {
+		t.Fatalf("repair %s %s %+v", snap.State, snap.Result, snap.Error)
+	}
+}
