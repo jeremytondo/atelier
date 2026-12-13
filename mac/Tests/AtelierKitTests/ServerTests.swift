@@ -13,15 +13,8 @@ import Testing
     try Server.start(path: path) { request in
       Reply(ok: request.json, output: "asked for \(request.name)")
     }
-    let reply = try await Request(name: "windows.list", json: true).sent(to: path)
-    #expect(reply == Reply(ok: true, output: "asked for windows.list"))
-  }
-
-  @Test func answersTheSameQueryAsTheInterface() async throws {
-    let atelier = Atelier(FakeMac(windows: [window(1)]))
-    try Server.start(path: path) { await atelier.reply(to: $0) }
-    let reply = try await Request(name: "windows.list").sent(to: path)
-    #expect(reply == Reply(ok: true, output: "  1  App 1 — Window 1"))
+    let reply = try await Request(name: "doctor", json: true).sent(to: path)
+    #expect(reply == Reply(ok: true, output: "asked for doctor"))
   }
 
   @Test func refusesToStartBesideARunningAtelier() throws {
@@ -38,7 +31,7 @@ import Testing
   }
 
   @Test func saysWhenAtelierIsNotRunning() {
-    #expect(throws: SocketError.notRunning) { try Request(name: "windows.list").send(to: path) }
+    #expect(throws: SocketError.notRunning) { try Request(name: "doctor").send(to: path) }
   }
 
   @Test func saysWhenOnlyALeftoverSocketRemains() throws {
@@ -56,6 +49,6 @@ import Testing
     }
     close(leftover)
     #expect(bound == 0)
-    #expect(throws: SocketError.notRunning) { try Request(name: "windows.list").send(to: path) }
+    #expect(throws: SocketError.notRunning) { try Request(name: "doctor").send(to: path) }
   }
 }

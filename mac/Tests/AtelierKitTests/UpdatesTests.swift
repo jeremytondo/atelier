@@ -401,7 +401,7 @@ import Testing
     await updates.check()
     #expect(updates.status?.phase == .restarting)
     mac.restartEnds(1)
-    #expect(updates.status?.phase == .failed("atelier-mac restart exited with status 1"))
+    #expect(updates.status?.phase == .failed("atelier mac restart exited with status 1"))
     #expect(updates.status?.isInProgress == true)
     #expect(updates.status?.canRestartNow == true)
     // Tried again after its grace.
@@ -409,10 +409,10 @@ import Testing
     await updates.check()
     #expect(restarts(mac) == 2)
     // One that could not start at all fails the same way.
-    mac.change { $0.restartRefusal = "atelier-mac is not there to run" }
+    mac.change { $0.restartRefusal = "the update helper is missing" }
     world.pass(2 * Updates.grace)
     await updates.check()
-    #expect(updates.status?.phase == .failed("atelier-mac is not there to run"))
+    #expect(updates.status?.phase == .failed("the update helper is missing"))
     // A second failure in a row is no longer on its way.
     #expect(updates.status?.isInProgress == false)
   }
@@ -422,7 +422,7 @@ import Testing
     mac.change { $0.buildOnDisk = installed }
     await updates.check()
     mac.restartEnds(0)
-    #expect(updates.status?.phase == .failed("atelier-mac restart ended with this Atelier still running"))
+    #expect(updates.status?.phase == .failed("atelier mac restart ended with this Atelier still running"))
     // Unless the app is quitting, which is what a working restart does.
     let (quitting, _, other, _) = setUp()
     quitting.change { $0.buildOnDisk = installed }
@@ -441,7 +441,7 @@ import Testing
     await updates.check()
     #expect(restarts(mac) == 1)
     // Not overwritten by the restart's start, which came after its end.
-    #expect(updates.status?.phase == .failed("atelier-mac restart exited with status 1"))
+    #expect(updates.status?.phase == .failed("atelier mac restart exited with status 1"))
     #expect(updates.status?.canRestartNow == true)
   }
 
@@ -459,7 +459,7 @@ import Testing
     #expect(updates.status?.isInProgress == true)
     // Its own end counts, and once only.
     mac.restartEnds(1, restart: 1)
-    #expect(updates.status?.phase == .failed("atelier-mac restart exited with status 1"))
+    #expect(updates.status?.phase == .failed("atelier mac restart exited with status 1"))
     #expect(updates.status?.isInProgress == true)
     mac.restartEnds(1, restart: 1)
     #expect(updates.status?.isInProgress == true)

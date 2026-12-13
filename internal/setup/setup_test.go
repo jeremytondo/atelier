@@ -1419,7 +1419,7 @@ func TestRunOnMacOSRemovesAnEarlierLaunchAgent(t *testing.T) {
 	if _, err := os.Stat(plist); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the earlier plist is still there: %v", err)
 	}
-	if want := "Removed " + plist + ", which an earlier `atelier server install` wrote. Run `atelier-mac restart`, so Atelier.app runs the server."; !slices.Contains(ui.shown, want) {
+	if want := "Removed " + plist + ", which an earlier `atelier server install` wrote. Run `atelier mac restart`, so Atelier.app runs the server."; !slices.Contains(ui.shown, want) {
 		t.Errorf("shown %q, want %q", ui.shown, want)
 	}
 }
@@ -1627,5 +1627,75 @@ func TestCheckHealthWaitsForWhatSetupStarted(t *testing.T) {
 	}
 	if diff := cmp.Diff([]string{"ok  atelier service"}, ui.shown); diff != "" {
 		t.Errorf("shown (-want +got):\n%s", diff)
+	}
+}
+
+func TestMacCommandUpgrade(t *testing.T) {
+	for _, kind := range []string{"clean", "absolute", "relative", "file", "foreign", "indirect", "dangling"} {
+		t.Run(kind, func(t *testing.T) {
+			f := macFixture(t)
+			f.done(t)
+			f.cltInstalled(t)
+			// Upgrades may have already removed install.sh's bootstrap copy.
+			if err := os.Remove(filepath.Join(f.dir, "core-installed")); err != nil {
+				t.Fatal(err)
+			}
+			old := filepath.Join(homebrewBin, "atelier-mac")
+			helper := filepath.Join(f.svc.AppPath, "Contents", "Helpers", "atelier-mac")
+			f.touch(t, helper, "signed helper")
+			target := helper
+			switch kind {
+			case "clean", "file":
+				target = ""
+				if kind == "file" {
+					f.touch(t, old, "unrelated")
+					f.executable(t, old)
+				}
+			case "relative":
+				var err error
+				target, err = filepath.Rel(homebrewBin, helper)
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "foreign":
+				target = filepath.Join(f.dir, "Other.app", "Contents", "Helpers", "atelier-mac")
+				f.touch(t, target, "unrelated")
+			case "dangling":
+				target = "unrelated"
+			case "indirect":
+				target = filepath.Join(f.dir, "mine")
+				if err := os.Symlink(helper, target); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if target != "" {
+				if err := os.Symlink(target, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := Run(t.Context(), f.opts, &fakeUI{}); err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "absolute", "relative", "clean":
+				if _, err := os.Lstat(old); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("obsolete link remains: %v", err)
+				}
+			case "file":
+				if data, err := os.ReadFile(old); err != nil || string(data) != "unrelated" {
+					t.Errorf("unrelated executable: %q %v", data, err)
+				}
+			default:
+				if got, err := os.Readlink(old); err != nil || got != target {
+					t.Errorf("unrelated link: %q %v", got, err)
+				}
+			}
+			if data, err := os.ReadFile(helper); err != nil || string(data) != "signed helper" {
+				t.Errorf("private helper: %q %v", data, err)
+			}
+			if got, err := os.Readlink(filepath.Join(homebrewBin, "atelier")); err != nil || got != filepath.Join(filepath.Dir(helper), "atelier") {
+				t.Errorf("public command: %q %v", got, err)
+			}
+		})
 	}
 }

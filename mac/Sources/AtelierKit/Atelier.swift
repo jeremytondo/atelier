@@ -4,11 +4,7 @@ import MacOS
 import ServerLink
 import os
 
-/// Everything Atelier knows and does, with nothing visible: the root the app
-/// makes once, holding one subject per group of commands. Its interface and
-/// the `atelier-mac` command both work through it, so `atelier.windows.select(2)`
-/// here is `atelier-mac windows select 2` in the terminal, and a key bound to
-/// `windows select 2` in the configuration.
+/// The native subjects used by the interface, shortcuts and Mac provider.
 public struct Atelier: Sendable {
   public let windows: Windows
   public let spaces: Spaces
@@ -98,7 +94,7 @@ public struct Atelier: Sendable {
     return URL(filePath: named)
   }
 
-  /// Atelier on the real Mac, answering the `atelier-mac` command from now on.
+  /// Atelier on the real Mac, with its private lifecycle socket and provider.
   /// Throws `Server.StartError.alreadyRunning` when another Atelier has the job.
   /// `ATELIER_CONFIG` in the environment names another file, for trying a
   /// configuration without touching one's own.
@@ -115,13 +111,24 @@ public struct Atelier: Sendable {
     try Server.start {
       await atelier.reply(to: $0)
     } afterReply: { request, reply, delivered in
-      guard reply.ok, Command(name: request.name, arguments: request.arguments) == .quit else {
+      guard reply.ok, request.name == "quit", request.arguments.isEmpty else {
         return
       }
       // Asked to quit and agreed. With the answer delivered, now is the time.
       // An asker that never heard back will say Atelier could not be asked,
       // and must find it still running, so closing is taken back.
       if delivered { mac.terminate() } else { Task { await atelier.runner.reopen() } }
+    }
+    // Homebrew unlinks the previous cask. A mise replacement can leave
+    // the old link until this first launch, even when setup is not rerun.
+    if !Build.core.isEmpty, Bundle.main.bundleURL.path == "/Applications/Atelier.app" {
+      do {
+        try InstalledBuild.retirePublicLink(
+          in: URL(filePath: "/opt/homebrew/bin", directoryHint: .isDirectory),
+          app: Bundle.main.bundleURL)
+      } catch {
+        atelier.notices.post("Could not remove the previous command link. Run atelier setup.")
+      }
     }
     // Only the one running Atelier has a first launch, and runs the server.
     atelier.login.begin()

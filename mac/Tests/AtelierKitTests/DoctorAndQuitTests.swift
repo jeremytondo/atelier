@@ -6,7 +6,7 @@ import Testing
 
 @testable import AtelierKit
 
-/// What the running app says of itself to `atelier-mac doctor`, and quitting when asked.
+/// What the running app says of itself to `atelier doctor`, and quitting when asked.
 @Suite struct DoctorAndQuitTests {
   private func report(_ atelier: Atelier) async throws -> AppReport {
     let reply = await atelier.reply(to: Request(name: "doctor"))
@@ -80,8 +80,7 @@ import Testing
     #expect(reply == Reply(ok: true, output: "Atelier is quitting.", pid: getpid()))
     #expect(mac.requests.isEmpty)
     // Nothing starts once Atelier is leaving.
-    let next = await atelier.reply(to: Request(name: "desktops.new"))
-    #expect(next == Reply(ok: false, output: AtelierError.busy.message, busy: true))
+    await #expect(throws: AtelierError.busy) { try await atelier.perform(.desktopsNew) }
     #expect(mac.requests.isEmpty)
   }
 
@@ -96,24 +95,22 @@ import Testing
     let atelier = Atelier(mac)
     #expect(await atelier.reply(to: Request(name: "quit")).ok)
     await atelier.runner.reopen()
-    let next = await atelier.reply(to: Request(name: "desktops.select", arguments: ["2"]))
-    #expect(next.ok)
+    #expect((try? await atelier.perform(.desktopsSelect(2))) == .changed)
     #expect(mac.requests == ["switch to 2"])
   }
 
   @Test func aQuitThatCannotBeRefusedWaitsForTheCommandAndThenNothingStarts() async {
     let (mac, atelier) = withACommandThatStaysRunning()
     let command = Task {
-      await atelier.reply(to: Request(name: "desktops.select", arguments: ["2"]))
+      try? await atelier.perform(.desktopsSelect(2))
     }
     #expect(await eventually { mac.requests == ["switch to 2"] })
     await atelier.prepareToQuit()
     // The command had its whole time, and ended as it would have anyway.
-    #expect(await !command.value.ok)
-    let next = await atelier.reply(to: Request(name: "desktops.select", arguments: ["3"]))
-    #expect(next == Reply(ok: false, output: AtelierError.busy.message, busy: true))
+    #expect(await command.value == nil)
+    await #expect(throws: AtelierError.busy) { try await atelier.perform(.desktopsSelect(3)) }
     #expect(mac.requests == ["switch to 2"])
-    // Asked again, as when `atelier-mac quit` leads to the app's own ending, it returns at once.
+    // Asked again, as when `atelier mac quit` leads to the app's own ending, it returns at once.
     await atelier.prepareToQuit()
   }
 
@@ -155,7 +152,7 @@ import Testing
 
   @Test func aRunningCommandIsNotCutShort() async {
     let (mac, atelier) = withACommandThatStaysRunning()
-    Task { _ = await atelier.reply(to: Request(name: "desktops.select", arguments: ["2"])) }
+    Task { _ = try? await atelier.perform(.desktopsSelect(2)) }
     #expect(await eventually { mac.requests == ["switch to 2"] })
     let reply = await atelier.reply(to: Request(name: "quit"))
     // Busy, and saying so: not quitting already.
@@ -167,7 +164,7 @@ import Testing
   @Test func aQuitAskedForOnceAtelierIsQuittingSaysSo() async {
     let (mac, atelier) = withACommandThatStaysRunning()
     let command = Task {
-      await atelier.reply(to: Request(name: "desktops.select", arguments: ["2"]))
+      try? await atelier.perform(.desktopsSelect(2))
     }
     #expect(await eventually { mac.requests == ["switch to 2"] })
     // The person's Quit, waiting on the command: from its first moment, a
@@ -180,8 +177,7 @@ import Testing
       reply
         == Reply(ok: false, output: AtelierError.quitting.message, busy: true, quitting: true))
     // Other requests say only busy, as before.
-    let other = await atelier.reply(to: Request(name: "desktops.select", arguments: ["3"]))
-    #expect(other == Reply(ok: false, output: AtelierError.busy.message, busy: true))
+    await #expect(throws: AtelierError.busy) { try await atelier.perform(.desktopsSelect(3)) }
     _ = await command.value
     await quitting.value
     // An asker that never heard back does not take that quit back.

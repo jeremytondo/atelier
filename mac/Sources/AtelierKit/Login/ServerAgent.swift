@@ -359,10 +359,10 @@ public struct ServerAgentStatus: Equatable, Sendable {
     switch kind {
     case .enabled: nil
     case .requiresApproval: "Allow Atelier under Login Items & Extensions in System Settings."
-    case .notRegistered, .notLoaded: "Run atelier-mac restart, which asks macOS for it again."
+    case .notRegistered, .notLoaded: "Run atelier mac restart, which asks macOS for it again."
     case .notFound: "Open Atelier from the Applications folder, then look again."
     case .blockedByInstalledAgent:
-      "Run atelier server install, which removes it, then atelier-mac restart."
+      "Run atelier server install, which removes it, then atelier mac restart."
     }
   }
 }

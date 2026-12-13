@@ -99,7 +99,7 @@ up, and refuses when :8443 serves anything else. --no-serve skips that.
 On a Mac with /Applications/Atelier.app, the app runs the server from its
 own LaunchAgent, so install starts nothing and only checks Tailscale Serve.
 It removes a plist an earlier install wrote, which would keep the app's
-agent from loading; run atelier-mac restart afterwards.
+agent from loading; run atelier mac restart afterwards.
 
 atelier setup runs this, turning off the old :8443 as root, and on Linux
 turns on linger, so a machine it set up needs nothing more. Elsewhere, on
@@ -133,7 +133,7 @@ the service changed.`,
 				rows = [][2]string{{"Server", "run by Atelier.app, " + result.UnitPath}}
 			}
 			if result.Removed != "" {
-				rows = append(rows, [2]string{"Removed", result.Removed + "; run atelier-mac restart so Atelier starts the server"})
+				rows = append(rows, [2]string{"Removed", result.Removed + "; run atelier mac restart so Atelier starts the server"})
 			}
 			switch {
 			case result.ServeRemoved:

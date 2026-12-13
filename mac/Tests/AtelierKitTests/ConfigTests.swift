@@ -211,37 +211,6 @@ import Testing
     #expect(!FileManager.default.fileExists(atPath: folder.path))
   }
 
-  @Test func pathAndInitAreAnsweredInWordsAndJSON() async throws {
-    let atelier = await start()
-    #expect(
-      await atelier.reply(to: Request(name: "config.path")) == Reply(ok: true, output: file.path))
-    let json = await atelier.reply(to: Request(name: "config.path", json: true))
-    #expect(json.ok)
-    #expect(
-      try JSONDecoder().decode([String: String].self, from: Data(json.output.utf8))
-        == ["path": file.path])
-    #expect(!FileManager.default.fileExists(atPath: file.path))
-    let created = await atelier.reply(to: Request(name: "config.init", json: true))
-    #expect(created.ok)
-    #expect(
-      try JSONDecoder().decode([String: String].self, from: Data(created.output.utf8))
-        == ["outcome": "changed", "path": file.path])
-    try FileManager.default.removeItem(at: file)
-    #expect(
-      await atelier.reply(to: Request(name: "config.init"))
-        == Reply(ok: true, output: "Wrote a starter configuration to \(file.path)."))
-    #expect(
-      await atelier.reply(to: Request(name: "config.init"))
-        == Reply(ok: true, output: "\(file.path) already exists; it was left unchanged."))
-    let again = await atelier.reply(to: Request(name: "config.init", json: true))
-    #expect(
-      try JSONDecoder().decode([String: String].self, from: Data(again.output.utf8))
-        == ["outcome": "unchanged", "path": file.path])
-    #expect(try String(contentsOf: file, encoding: .utf8) == Defaults.fileTemplate)
-    // Open is gone: Atelier opens no editor.
-    #expect(await atelier.reply(to: Request(name: "config.open")).ok == false)
-  }
-
   @Test func atelierConfigNamesAnotherFile() {
     let home = URL(filePath: "/Users/someone")
     #expect(

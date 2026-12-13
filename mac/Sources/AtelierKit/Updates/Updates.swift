@@ -16,7 +16,7 @@ public struct UpdateStatus: Equatable, Sendable {
     /// The Atelier server is running these ops, as "op_id (kind)"; none
     /// named while it is there and cannot say.
     case waitingForOps([String])
-    /// The installed app's `atelier-mac restart` has started, and will quit
+    /// The installed app's `atelier mac restart` has started, and will quit
     /// this app and open that one.
     case restarting
     /// That restart did not start, or ended with this app still running,
@@ -81,10 +81,10 @@ public struct UpdateStatus: Equatable, Sendable {
     case .waitingForOps(let ops):
       "Atelier restarts as \(installed) once the Atelier server's ops are done: \(Self.name(ops))."
     case .restarting where isOverdue:
-      "Atelier has been restarting as \(installed) for too long. Choose Restart Now, or run atelier-mac restart."
+      "Atelier has been restarting as \(installed) for too long. Choose Restart Now, or run atelier mac restart."
     case .restarting: "Atelier is restarting as \(installed)."
     case .failed(let why) where isOverdue:
-      "Atelier could not restart as \(installed): \(why). Choose Restart Now, or run atelier-mac restart."
+      "Atelier could not restart as \(installed): \(why). Choose Restart Now, or run atelier mac restart."
     case .failed(let why): "Atelier could not restart as \(installed): \(why). It tries again."
     case .refused(let why):
       "Atelier \(installed) is installed, and Atelier does not restart as it: \(why)."
@@ -99,7 +99,7 @@ public struct UpdateStatus: Equatable, Sendable {
 /// The `updates` subject: finishing an update that replaced the app under
 /// it, as mise's does, which leaves the old app running. Every `interval`
 /// it reads the app on disk, where this app runs from, and when that is
-/// another build it restarts as it, the way `atelier-mac restart` does, by
+/// another build it restarts as it, the way `atelier mac restart` does, by
 /// running that app's own: once no command runs, and once the Atelier server
 /// runs no op. Past `OpWait.limit` it leaves a notice and keeps waiting
 /// rather than cut one short: ops known to run are waited for until they
@@ -311,7 +311,7 @@ public final class Updates: Sendable {
     await check()
   }
 
-  /// What can be told without waiting, for `atelier-mac doctor`: it reads
+  /// What can be told without waiting, for `atelier doctor`: it reads
   /// the app on disk's Info.plist and nothing more, and starts nothing.
   /// While the watcher runs, a build not seen yet shows as starting, which
   /// it may for up to one `interval`, before its signature has been
@@ -499,7 +499,7 @@ public final class Updates: Sendable {
     }
   }
 
-  /// The restart `attempt`'s `atelier-mac` ended. This app is still here to
+  /// The restart `attempt`'s helper ended. This app is still here to
   /// be told, so it did not work, whatever it said; unless the app is
   /// quitting. An end that comes after another restart has started is that
   /// one's no longer, and changes nothing.
@@ -507,8 +507,8 @@ public final class Updates: Sendable {
     guard !state.withLock(\.stopped) else { return }
     let why =
       status == 0
-      ? "atelier-mac restart ended with this Atelier still running"
-      : "atelier-mac restart exited with status \(status)"
+      ? "atelier mac restart ended with this Atelier still running"
+      : "atelier mac restart exited with status \(status)"
     guard
       set(build, .failed(why), .restart, at: now(), failed: true, when: { $0.end(attempt) })
         != nil

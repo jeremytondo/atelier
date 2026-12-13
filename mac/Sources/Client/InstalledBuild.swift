@@ -31,8 +31,7 @@ package struct BundleBuild: Equatable, Sendable {
 }
 
 /// The app on disk at this app's own path, which an update replaces under the
-/// running app: what it is, whether it may be run, and running its
-/// `atelier-mac restart`.
+/// running app: what it is, whether it may be run, and starting its private helper.
 package enum InstalledBuild {
   /// Read afresh each time, never from `Bundle.main`, which keeps what it
   /// read at launch. Nil while it cannot be read, as halfway through a copy.
@@ -48,6 +47,23 @@ package enum InstalledBuild {
 
   /// The command inside the app that `restart` runs.
   static let helper = "Contents/Helpers/atelier-mac"
+
+  /// mise upgrades can leave the previous cask's link behind. Inspect the
+  /// link itself, never the target of another link or the rest of PATH.
+  package static func retirePublicLink(in bin: URL, app: URL) throws {
+    let link = bin.appending(path: "atelier-mac")
+    guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)
+    else { return }
+    let expected = app.appending(path: helper)
+    let destination = URL(filePath: target, relativeTo: bin).standardizedFileURL
+    guard destination.path == expected.standardizedFileURL.path,
+      URL(filePath: target, relativeTo: bin).resolvingSymlinksInPath().path
+        == expected.resolvingSymlinksInPath().path
+    else { return }
+    if unlink(link.path) != 0, errno != ENOENT {
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+  }
 
   /// What code must meet to be run as an update: signed by `team`, with
   /// Apple's Developer ID when `developerID`, which a release always is, and
@@ -81,7 +97,7 @@ package enum InstalledBuild {
   private static let refusals = Mutex<[String: (Fingerprint, String)]>([:])
 
   /// Nil when the app at `app` is intact, everything in it included, and it
-  /// and its `atelier-mac` are signed by `team` as `requirement` says, named
+  /// and its update helper are signed by `team` as `requirement` says, named
   /// `identifier` and `identifier.cli`; otherwise why not, and whether that
   /// is a refusal or a check that could not be made. A copy still being
   /// written fails too, until it is complete: a refusal is kept only when
@@ -112,7 +128,7 @@ package enum InstalledBuild {
         app.appending(path: helper),
         helperRequirement(team: team, identifier: identifier, developerID: developerID),
         flags: kSecCSCheckAllArchitectures | kSecCSStrictValidate
-      ).map { SigningProblem(text: "its atelier-mac: \($0.text)", isRefusal: $0.isRefusal) }
+      ).map { SigningProblem(text: "its update helper: \($0.text)", isRefusal: $0.isRefusal) }
     // Written meanwhile, it is another app: nothing is kept for it.
     let after = Fingerprint(app)
     refusals.withLock {
@@ -172,7 +188,7 @@ package enum InstalledBuild {
     }
   }
 
-  /// Runs the app's own `atelier-mac restart` in a session of its own, so
+  /// Runs the installed helper with `restart` in a session of its own, so
   /// that it outlives this app, which it asks to quit before opening the app
   /// again. It inherits no descriptor but its standard ones, all three
   /// /dev/null: a copy of Atelier's socket would keep it answering after
@@ -229,7 +245,7 @@ package enum InstalledBuild {
       kill(child, SIGKILL)
       _ = reap(child)
       return
-        "the atelier-mac it started was not one to run, and was stopped before it ran: \(problem)"
+        "the update helper it started was not one to run, and was stopped before it ran: \(problem)"
     }
     kill(child, SIGCONT)
     DispatchQueue.global().async {

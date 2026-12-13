@@ -123,6 +123,8 @@ When the machine runs T3 Code (the `t3` capability), `atelier api call t3.status
 
 ## Mac actions
 
+Start with `atelier -S mini whoami --json` and check `host_id` before selecting any window. Use only `atelier` for live actions, diagnostics and recovery. `atelier -S local doctor`, `version`, `mac quit` and `mac restart` work with the server down. Restart leaves a closed app closed. Open Atelier.app to reconnect and verify the provider with `mac window list`.
+
 Use `atelier -S mini mac window list`, `atelier -S mini mac window focus slot=2 --json`, `atelier -S mini mac app open bundle_id=com.apple.Safari`, `atelier mac notify title=Done`, `atelier mac space list` or `atelier mac space focus desktop=1`. The selected Mac needs API revision 7 with Atelier.app connected. Check `atelier -S mini api list` for live methods and access. Run local-only actions on the Mac with `-S local`. Only providers register methods.
 
 Use listed IDs to guard changes. After `mac window list`, pass both `slot=2 id=42` to `mac window focus`. A changed slot fails before focus changes. Use `mac window move offset=-1` to reorder and `mac window arrange --help` for the native layouts.

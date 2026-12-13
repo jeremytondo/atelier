@@ -20,6 +20,8 @@ The same JSON-RPC registry serves both listeners. Admission depends on the conne
 - **Local (`peer_credentials`).** `server.sock` (mode `0600`) checks kernel peer credentials against the server user's UID. A process on the same machine must use this socket. Calling its own tailnet address would bypass the UID check, so the server rejects itself by address and node ID.
 - **Tailnet (`tailscale_owner`).** The server binds plain HTTP on TCP `8443` only at its Tailscale addresses. WireGuard encrypts traffic. The server uses `tailscale whois` on the remote address once per connection and requires the owner's login and user ID. Tagged nodes, shared-in nodes and other users are refused. If identity is unavailable, access fails closed.
 
+The foreground development server uses `server run --local-only` with a private socket and temporary home. It omits both the tailnet listener and fleet discovery. The debug app connects to that socket through `ATELIER_SOCKET`. The app's separate single-instance socket accepts only diagnostic reports and quit coordination. A signed helper at the original bundle path also handles restart during upgrades.
+
 The direct listener avoids a proxy trust problem. Sandboxed Tailscale Serve on macOS cannot reach Atelier's socket, and a local process could forge identity headers on a loopback proxy. Atelier ignores identity headers, checks `Host` against its MagicDNS names and bound addresses, and rejects browser requests carrying `Origin` or `Sec-Fetch-Site` to guard against DNS rebinding.
 
 **An admitted peer can make changes**, including rebooting a machine with [OS permissions](setup.md#os-updates-over-the-api). Method safety labels describe effects and grant no permissions.

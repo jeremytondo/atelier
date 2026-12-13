@@ -7,7 +7,7 @@ protocol RestartMark: AnyObject {
   func move(to phase: RestartMarker.Phase)
 }
 
-/// `atelier-mac restart`'s word that it is under way, for `atelier-mac doctor`
+/// `atelier mac restart`'s word that it is under way, for `atelier doctor`
 /// and for any other restart: a file beside Atelier's socket that names the
 /// app it opens and how far it has got, under a lock (`flock`) the restart
 /// holds for as long as it runs. The lock goes with the process, however it

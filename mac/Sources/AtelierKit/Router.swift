@@ -2,87 +2,33 @@ import Client
 import Foundation
 import MacOS
 
-/// Routes each request from outside the app, by its name and arguments, to
-/// the same command or query the interface uses, and words the answer, so
-/// every client says the same thing.
+/// The local socket is private to diagnostics and lifecycle. Keep the wire
+/// format for older signed helpers, but never parse key bindings here.
 extension Atelier {
   package func reply(to request: Request) async -> Reply {
-    guard let command = Command(name: request.name, arguments: request.arguments) else {
-      return Reply(
-        ok: false, output: "Atelier has no request \(request.name) that takes those arguments.")
-    }
-    do {
-      let output = try await answer(command, json: request.json)
-      // Whoever asked to quit waits for this process to end before opening
-      // the app again.
-      return Reply(
-        ok: true, output: output,
-        pid: command == .quit ? ProcessInfo.processInfo.processIdentifier : nil)
-    } catch {
-      // A quit refused says why, for a restart's `atelier-mac`: an Atelier
-      // that goes while quitting already was quit by another road, and one
-      // that goes while only busy has ended by itself. Busy either way, as
-      // an older `atelier-mac` asks again only then.
-      let refusedQuit = command == .quit && (error == .busy || error == .quitting)
-      return Reply(
-        ok: false, output: error.message, busy: error == .busy || refusedQuit ? true : nil,
-        quitting: refusedQuit ? error == .quitting : nil)
-    }
-  }
-
-  private func answer(_ command: Command, json: Bool) async throws(AtelierError) -> String {
-    switch command {
-    case .windowsList:
-      let list = try await windows.list()
-      return json ? list.json : list.text
-    case .spacesList:
-      let list = try await spaces.list()
-      return json ? list.json : list.text
-    case .configShow:
-      let report = await config.show()
-      return json ? report.json : report.text
-    case .configCheck:
-      let report = await config.check()
-      guard report.problems.isEmpty else {
-        throw .failed(
-          json
-            ? report.json
-            : (["The configuration has problems:"] + report.problems.map { "  \($0.text)" })
-              .joined(separator: "\n"))
+    switch (request.name, request.arguments.isEmpty) {
+    case ("doctor", true):
+      return Reply(ok: true, output: encoded(await report()))
+    case ("quit", true):
+      do {
+        try await runner.close()
+        return Reply(
+          ok: true, output: request.json ? #"{"outcome": "changed"}"# : "Atelier is quitting.",
+          pid: ProcessInfo.processInfo.processIdentifier)
+      } catch {
+        // Older helpers retry a busy refusal. Newer ones can also tell that
+        // the person has already quit and the app should stay closed.
+        let busy = error == .busy || error == .quitting
+        return Reply(
+          ok: false, output: error.message, busy: busy ? true : nil,
+          quitting: busy ? error == .quitting : nil)
       }
-      return json ? report.json : "The configuration is valid."
-    case .configPath:
-      guard let file = config.file else { throw ConfigStore.noFile }
-      return json ? encoded(["path": file.path]) : file.path
-    case .configInit:
-      guard let file = config.file else { throw ConfigStore.noFile }
-      let outcome = try await config.initialize()
-      if json { return encoded(["outcome": "\(outcome)", "path": file.path]) }
-      return outcome == .changed
-        ? "Wrote a starter configuration to \(file.path)."
-        : "\(file.path) already exists; it was left unchanged."
-    case .configReload:
-      let result = try await config.reload()
-      return json ? result.json : result.text
-    case .quickAppsList:
-      let list = await quickApps.list()
-      return json ? list.json : list.text
-    case .doctor:
-      // Always JSON: the command reads it, adds what it sees from outside,
-      // and words the whole.
-      return encoded(await report())
-    case .quit:
-      // The app ends once this reply is out; see `Atelier.live`.
-      try await runner.close()
-      return json ? #"{"outcome": "changed"}"# : "Atelier is quitting."
     default:
-      let outcome = try await perform(command)
-      return json
-        ? #"{"outcome": "\#(outcome)"}"# : outcome == .changed ? "Done." : "Nothing to do."
+      return Reply(ok: false, output: "Unsupported private request. Use atelier mac --help.")
     }
   }
 
-  /// What only the running app can say about itself, for `atelier-mac doctor`.
+  /// What only the running app can say about itself, for `atelier doctor`.
   func report() async -> AppReport {
     // So a doctor run just after an update need not wait for the next look.
     updates.glance()
@@ -129,7 +75,7 @@ extension Atelier {
   /// update. Returns once no command is running, and none starts after.
   public func prepareToQuit() async {
     // Closed first, at once: a quit asked for from now on, as by a restart's
-    // `atelier-mac` let run this moment, hears that Atelier is quitting
+    // helper let run this moment, hears that Atelier is quitting
     // already, so it never opens Atelier again.
     await runner.workspace.beginClosing()
     // Nothing started now may undo the quit, or cut the server's ops short.
@@ -157,8 +103,7 @@ extension Atelier {
   }
 }
 
-/// Runs a command for whoever holds one: the router for the terminal, a
-/// shortcut, or the leader menu.
+/// Executes native shortcut and leader menu bindings.
 struct CommandRunner: Sendable {
   let mac: any Mac
   let workspace: Workspace
@@ -209,7 +154,7 @@ struct CommandRunner: Sendable {
       let result = try await config.reload()
       if !result.problems.isEmpty {
         notices.post(
-          "Reloaded with \(result.problems.count) problem\(result.problems.count == 1 ? "" : "s"); see atelier-mac config show."
+          "Reloaded with \(result.problems.count) problem\(result.problems.count == 1 ? "" : "s"); see atelier mac config show."
         )
       }
       return result.outcome
@@ -218,108 +163,4 @@ struct CommandRunner: Sendable {
       return .unchanged
     }
   }
-}
-
-extension SpaceList {
-  var text: String {
-    spaces.enumerated().map { index, space in
-      "\(space.isCurrent ? "*" : " ") \(index + 1)  \(space.name)  (\(space.id))"
-    }.joined(separator: "\n")
-  }
-
-  var json: String {
-    struct Payload: Encodable {
-      struct Item: Encodable {
-        var id: UInt64
-        var position: Int
-        var desktopNumber: Int?
-        var name: String
-        var current: Bool
-      }
-      var display: String
-      var spaces: [Item]
-    }
-    return encoded(
-      Payload(
-        display: display,
-        spaces: spaces.enumerated().map { index, space in
-          Payload.Item(
-            id: space.id, position: index + 1, desktopNumber: space.desktopNumber,
-            name: space.name, current: space.isCurrent)
-        }))
-  }
-}
-
-extension WindowList {
-  public static let notDesktopMessage =
-    "The current Space is a full-screen or Split View Space, not a Desktop."
-
-  var text: String {
-    guard case .desktop(let windows, _) = self else { return Self.notDesktopMessage }
-    guard !windows.isEmpty else { return "No windows on this Desktop." }
-    return windows.map { window in
-      let mark = window.isFocused ? "*" : " "
-      let title = window.title.isEmpty ? window.app : "\(window.app) — \(window.title)"
-      return "\(mark) \(window.id)  \(title)\(window.isVisible ? "" : "  (minimized or hidden)")"
-    }.joined(separator: "\n")
-  }
-
-  var json: String {
-    struct Payload: Encodable {
-      struct Item: Encodable {
-        var id: UInt32
-        var app: String
-        var title: String
-        var focused: Bool
-        var visible: Bool
-      }
-      var space: String
-      var windows: [Item]
-    }
-    let payload =
-      switch self {
-      case .desktop(let windows, _):
-        Payload(
-          space: "desktop",
-          windows: windows.map {
-            Payload.Item(
-              id: $0.id, app: $0.app, title: $0.title, focused: $0.isFocused,
-              visible: $0.isVisible)
-          })
-      case .notDesktop: Payload(space: "notDesktop", windows: [])
-      }
-    return encoded(payload)
-  }
-}
-
-extension [QuickAppInfo] {
-  var text: String {
-    guard !isEmpty else { return "No Quick Apps are configured. Add one under [[quick-apps]]." }
-    return map { info in
-      var parts = [(info.isShown ? "* " : "  ") + info.app]
-      if let name = info.name, name != info.app { parts.append("(\(name))") }
-      if let leader = info.leader { parts.append("leader \(leader)") }
-      if let shortcut = info.shortcut { parts.append("shortcut \(shortcut)") }
-      if let problem = info.problem { parts.append(problem) }
-      return parts.joined(separator: "  ")
-    }.joined(separator: "\n")
-  }
-
-  var json: String {
-    encoded(
-      map {
-        QuickAppItem(
-          app: $0.app, name: $0.name, leader: $0.leader, shortcut: $0.shortcut, shown: $0.isShown,
-          problem: $0.problem)
-      })
-  }
-}
-
-private struct QuickAppItem: Encodable {
-  var app: String
-  var name: String?
-  var leader: String?
-  var shortcut: String?
-  var shown: Bool
-  var problem: String?
 }

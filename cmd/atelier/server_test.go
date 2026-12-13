@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,5 +38,77 @@ func TestServerRunShutsDownCleanly(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(sockets, "server.sock")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("server.sock remains after shutdown: %v", err)
+	}
+}
+
+// TestMacDevServer runs the real development launcher against the compiled
+// core and a stand-in app. A development session must never attach to an
+// inherited server, open a peer listener or leave its server behind.
+func TestMacDevServer(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	mac := filepath.Join(root, "mac")
+	script := filepath.Join(mac, "scripts", "dev.sh")
+	app := filepath.Join(mac, ".build", "xcode", "Build", "Products", "Debug", "Atelier.app", "Contents", "MacOS", "Atelier")
+	for _, dir := range []string{bin, filepath.Dir(script), filepath.Dir(app)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Give probes no path to real services or developer tools.
+	for _, name := range []string{"bash", "dirname", "mktemp", "sleep", "rm"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	core := buildCLI(t, "")(t.Context()).Path
+	if err := os.Symlink(core, filepath.Join(bin, "atelier")); err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.ReadFile("../../mac/scripts/dev.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const standIn = `#!/bin/bash
+set -eu
+atelier -S "unix://$ATELIER_SOCKET" status --json > "$HOME/status"
+exit "$APP_EXIT"
+`
+	if err := os.WriteFile(app, []byte(standIn), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, exit := range []int{0, 23} {
+		home := t.TempDir()
+		cmd := exec.Command(script)
+		cmd.Env = []string{"HOME=" + home, "PATH=" + bin, "ATELIER_SOCKET=" + filepath.Join(home, "existing.sock"), "ATELIER_HOST=old", "ATELIER_SERVER=peer", fmt.Sprintf("APP_EXIT=%d", exit)}
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != exit {
+			t.Fatalf("development launch: %s %v", out, err)
+		}
+		b, err := os.ReadFile(filepath.Join(home, "status"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var status struct {
+			Capabilities []string
+			Listeners    []struct{ Endpoint, Admission string }
+		}
+		if json.Unmarshal(b, &status) != nil || slices.Contains(status.Capabilities, "fleet") || len(status.Listeners) != 1 || status.Listeners[0].Admission != "peer_credentials" {
+			t.Fatalf("development server: %s", b)
+		}
+		endpoint := status.Listeners[0].Endpoint
+		if !strings.HasPrefix(endpoint, "unix:///tmp/atelier-dev.") || !strings.Contains(string(out), endpoint) {
+			t.Fatalf("wrong socket %q: %s", endpoint, out)
+		}
+		if _, err := os.Stat(filepath.Dir(strings.TrimPrefix(endpoint, "unix://"))); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("development directory remains: %v", err)
+		}
 	}
 }

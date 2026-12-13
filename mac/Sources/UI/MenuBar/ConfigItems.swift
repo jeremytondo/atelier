@@ -4,7 +4,7 @@ import AtelierKit
 /// The menu's configuration section: its problems, each only to read, as the
 /// Fleet's details are, then reloading, and a way to copy the file's path.
 /// Atelier opens no editor: the path goes where the person wants it, as
-/// `atelier-mac config path` prints it.
+/// `atelier mac config path` prints it.
 @MainActor
 enum ConfigItems {
   /// The problems under their header, if there are any, then `reload` and,
