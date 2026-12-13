@@ -108,3 +108,32 @@ func TestConcurrentVersionReads(t *testing.T) {
 		}
 	})
 }
+
+func TestVersionReadPanicReleasesWaiters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		calls := 0
+		read := sharedVersions(t.Context(), func(context.Context) (Report, error) {
+			calls++
+			if calls == 1 {
+				<-release
+				panic("report failure")
+			}
+			return Report{Versions: Versions{State: "running"}}, nil
+		})
+		results := make(chan error, 3)
+		for range cap(results) {
+			go func() { _, err := read(t.Context()); results <- err }()
+		}
+		synctest.Wait()
+		close(release)
+		for range cap(results) {
+			if err := <-results; err == nil || rpc.AsError(err).Data.Code != rpc.CodeInternal {
+				t.Fatalf("expected internal failure, got %v", err)
+			}
+		}
+		if v, err := read(t.Context()); err != nil || v.State != "running" || calls != 2 {
+			t.Fatalf("retry returned %+v, %v after %d calls", v, err, calls)
+		}
+	})
+}

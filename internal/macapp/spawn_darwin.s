@@ -34,3 +34,13 @@ TEXT actionsDup2Trampoline<>(SB),NOSPLIT,$0-0
 	JMP libc_posix_spawn_file_actions_adddup2(SB)
 GLOBL ·actionsDup2(SB), RODATA, $8
 DATA ·actionsDup2(SB)/8, $actionsDup2Trampoline<>(SB)
+
+TEXT attrSetSigMaskTrampoline<>(SB),NOSPLIT,$0-0
+	JMP libc_posix_spawnattr_setsigmask(SB)
+GLOBL ·attrSetSigMask(SB), RODATA, $8
+DATA ·attrSetSigMask(SB)/8, $attrSetSigMaskTrampoline<>(SB)
+
+TEXT attrSetSigDefaultTrampoline<>(SB),NOSPLIT,$0-0
+	JMP libc_posix_spawnattr_setsigdefault(SB)
+GLOBL ·attrSetSigDefault(SB), RODATA, $8
+DATA ·attrSetSigDefault(SB)/8, $attrSetSigDefaultTrampoline<>(SB)

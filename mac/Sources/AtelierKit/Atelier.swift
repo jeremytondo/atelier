@@ -51,7 +51,7 @@ public struct Atelier: Sendable {
     permissions = Permissions(mac: mac)
     login = Login(mac: mac, stateFolder: stateFolder)
     spaceOrder = SpaceOrder(mac: mac)
-    config = Config(store: store, installation: Task { await store.start() })
+    config = Config(store: store, workspace: workspace)
     notices = Notices()
     let ops = serverOps ?? ServerOps(link: serverLink)
     serverAgent = ServerAgent(mac: mac, core: core, ops: ops, notices: notices)

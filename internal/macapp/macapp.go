@@ -157,12 +157,17 @@ func sharedVersions(life context.Context, report func(context.Context) (Report, 
 			r = &read{done: make(chan struct{})}
 			active = r
 			go func() {
+				defer func() {
+					if recover() != nil {
+						r.err = rpc.NewError(rpc.CodeInternal, "Mac version report failed unexpectedly")
+					}
+					mu.Lock()
+					active = nil
+					close(r.done)
+					mu.Unlock()
+				}()
 				result, err := report(life)
 				r.versions, r.err = result.Versions, err
-				mu.Lock()
-				active = nil
-				close(r.done)
-				mu.Unlock()
 			}()
 		}
 		mu.Unlock()

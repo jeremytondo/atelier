@@ -48,12 +48,14 @@ final class MacProvider: Sendable {
       }
       let subtitle = try p.string("subtitle")
       let body = try p.string("body")
-      let at = now()
-      guard notifications.withLock({ $0.take(at: at) }) else {
-        throw RPCError(
-          .unavailable, "Atelier has posted too many notifications; try again shortly.")
+      let delivery = try await command { () async throws(AtelierError) in
+        let at = self.now()
+        guard self.notifications.withLock({ $0.take(at: at) }) else {
+          throw .failed("Atelier has posted too many notifications; try again shortly.")
+        }
+        return await self.notifier.notify(title: title, subtitle: subtitle, body: body)
       }
-      switch await notifier.notify(title: title, subtitle: subtitle, body: body) {
+      switch delivery {
       case .delivered: return ["delivered": true]
       case .notDelivered(let reason): return ["delivered": false, "reason": .string(reason)]
       }
@@ -79,7 +81,8 @@ final class MacProvider: Sendable {
       guard let app = found else {
         throw RPCError(.notFound, "No app \(reference) was found on this Mac.", field: field)
       }
-      guard await mac.launch(app) != nil else {
+      let pid = try await command { await mac.launch(app) }
+      guard pid != nil else {
         throw RPCError(.unavailable, "macOS would not launch \(app.name).")
       }
       var result: [String: JSONValue] = ["opened": true, "name": .string(app.name)]
@@ -186,6 +189,16 @@ final class MacProvider: Sendable {
   /// An app's name alone, which cannot be read as a path.
   static func isPlainAppName(_ name: String) -> Bool {
     !name.contains("/") && !name.hasPrefix("~") && !name.hasPrefix(".") && !name.contains("..")
+  }
+
+  /// Actions that go straight to macOS need the same admission check as
+  /// commands that already go through a native subject.
+  private func command<T: Sendable>(
+    _ action: @Sendable () async throws(AtelierError) -> T
+  ) async throws(RPCError) -> T {
+    try await kit { () async throws(AtelierError) in
+      try await atelier.runner.workspace.runCommand(action)
+    }
   }
 
   /// Runs an AtelierKit command, turning its error into the server's terms.

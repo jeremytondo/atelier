@@ -211,6 +211,9 @@ codesign --verify --deep --strict \
 codesign --verify --strict \
   -R="anchor apple generic and identifier \"com.elevenideas.Atelier.cli\" and certificate leaf[subject.OU] = \"$team\" and $developer_id" \
   "$app/Contents/Helpers/atelier-mac" || die "atelier-mac does not meet its update requirement for team $team"
+codesign --verify --strict \
+  -R="anchor apple generic and identifier \"com.elevenideas.Atelier.core\" and certificate leaf[subject.OU] = \"$team\" and $developer_id" \
+  "$app/Contents/Helpers/atelier" || die "atelier does not meet the helper launch requirement for team $team"
 
 # Confirm the signed app, atelier-mac, and bundled atelier report their expected
 # Mac build and Atelier Core versions before notarizing. When a stable binary

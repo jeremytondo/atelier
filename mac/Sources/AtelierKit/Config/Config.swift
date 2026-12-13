@@ -8,13 +8,15 @@ import MacOS
 /// record until a reload succeeds.
 public struct Config: Sendable {
   let store: ConfigStore
+  private let workspace: Workspace
   /// The file being read and put into effect at startup. Every question
   /// waits for it, so nothing sees the moment before the file applied.
   private let installation: Task<Void, Never>
 
-  init(store: ConfigStore, installation: Task<Void, Never>) {
+  init(store: ConfigStore, workspace: Workspace) {
     self.store = store
-    self.installation = installation
+    self.workspace = workspace
+    installation = Task { await store.start() }
   }
 
   /// `config show`: what is in effect.
@@ -37,15 +39,19 @@ public struct Config: Sendable {
   /// `config init`: writes a commented starting point, and the folders it
   /// goes in, when there is no file. A file already there is left as it is.
   public func initialize() async throws(AtelierError) -> Outcome {
-    await installation.value
-    return try await store.initialize()
+    try await workspace.runCommand { () async throws(AtelierError) in
+      await installation.value
+      return try await store.initialize()
+    }
   }
 
   /// `config reload`: reads the file and puts it into effect, every binding
   /// at once. Fails, changing nothing, when the file cannot be read.
   public func reload() async throws(AtelierError) -> ReloadResult {
-    await installation.value
-    return try await store.reload()
+    try await workspace.runCommand { () async throws(AtelierError) in
+      await installation.value
+      return try await store.reload()
+    }
   }
 
   /// The theme in effect.

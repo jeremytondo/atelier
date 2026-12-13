@@ -254,7 +254,7 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 	target := "http://" + ts.Tailnet
 	def := peerPOST(t, target, "help.method", `{"method":"mise.upgrade"}`).Result
 	status := peerPOST(t, target, "server.status", "{}").Result
-	for _, tc := range []string{"bad input", "legacy", "missing", "lost start", "lost wait", "inconsistent wait", "wrong kind"} {
+	for _, tc := range []string{"bad input", "old revision", "legacy", "missing", "lost start", "lost wait", "inconsistent wait", "wrong kind"} {
 		t.Run(tc, func(t *testing.T) {
 			var doc map[string]any
 			if err := json.Unmarshal(def, &doc); err != nil {
@@ -285,6 +285,9 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 					result = method
 				case "server.status":
 					result = status
+					if tc == "old revision" {
+						result = []byte(`{"api_revision":5,"api_min_revision":5}`)
+					}
 				case "mise.upgrade":
 					actions.Add(1)
 					if string(q.Params) != `{"bump":false,"tools":["node","go"]}` {
@@ -327,6 +330,11 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 				}
 				if requests.Load() != 0 {
 					t.Errorf("bad input contacted server")
+				}
+			case "old revision":
+				fail(4, "compatible API revisions", args...)
+				if requests.Load() != 1 {
+					t.Error("continued past incompatible revision")
 				}
 			case "lost start":
 				want = 1

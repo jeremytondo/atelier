@@ -251,6 +251,9 @@ extension Restarting {
         let process = Process()
         process.executableURL = URL(filePath: "/usr/bin/open")
         process.arguments = [path]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return false }
         process.waitUntilExit()
         return process.terminationStatus == 0

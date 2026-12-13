@@ -130,11 +130,8 @@ func (s *service) run(ctx context.Context, o *op.Op, path string, p Params) (any
 		names = append(names, t.Name)
 	}
 	runErr := r.Run(ctx, path, mise.UpgradeArgs(s.dir, p.Bump, names)...)
-	if runErr != nil && ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
 
-	// Even an unsuccessful install may have changed some tools. Keep the
+	// Even a canceled or failed install may have changed some tools. Keep the
 	// exclusive op until readback ends and use names in case requests moved.
 	rctx, cancel := context.WithTimeout(s.life, rereadTimeout)
 	defer cancel()
@@ -147,6 +144,8 @@ func (s *service) run(ctx context.Context, o *op.Op, path string, p Params) (any
 	after, checkErr := s.inspect(rctx, r, path, p)
 	res := compare(before, after, checkErr)
 	switch {
+	case runErr != nil && ctx.Err() != nil:
+		return res, ctx.Err()
 	case runErr != nil:
 		return res, s.runErr(runErr)
 	case res.VerificationError != "":
