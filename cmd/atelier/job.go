@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
+
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -102,7 +105,7 @@ func (g *globalFlags) showJob(cmd *cobra.Command, params map[string]any, raw jso
 
 // checkedWait only accepts a consistent outcome for the requested operation.
 // A standalone job wait has no starting snapshot to supply the kind.
-func (g *globalFlags) checkedWait(cmd *cobra.Command, start job.Snapshot, wait time.Duration) (json.RawMessage, job.Snapshot, error) {
+func (g *globalFlags) readWait(cmd *cobra.Command, start job.Snapshot, wait time.Duration) (json.RawMessage, job.Snapshot, error) {
 	raw, s, err := g.callSnapshot(cmd, wait, "job.wait", job.WaitParams{JobID: start.JobID, Timeout: wait.String()})
 	if err != nil {
 		return nil, job.Snapshot{}, err
@@ -114,6 +117,9 @@ func (g *globalFlags) checkedWait(cmd *cobra.Command, start job.Snapshot, wait t
 	if s.JobID != start.JobID || s.Kind == "" || (start.Kind != "" && s.Kind != start.Kind) {
 		return nil, job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, "the server returned a different job")
 	}
+	if s.HostID != g.hostID {
+		return nil, job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "the job belongs to a different host")
+	}
 	return raw, s, nil
 }
 
@@ -124,7 +130,7 @@ func (g *globalFlags) waitJob(cmd *cobra.Command, id string, wait time.Duration)
 	if err != nil {
 		return err
 	}
-	if err := printJSON(cmd.OutOrStdout(), result); err != nil {
+	if err := g.printWait(cmd, result, s); err != nil {
 		return err
 	}
 	return g.jobEnded(cmd, s, fmt.Sprintf("is still running after timeout %s", wait))
@@ -155,7 +161,7 @@ func (g *globalFlags) jobEnded(cmd *cobra.Command, s job.Snapshot, running strin
 		return nil
 	}
 	if !g.json {
-		why := running
+		why := running + " on " + g.targetName() + ". Check atelier -S " + g.targetName() + " job wait job_id=" + s.JobID
 		switch s.State {
 		case job.Failed, job.Unknown:
 			why = string(s.State)
@@ -192,6 +198,9 @@ stream is stdout, stderr or info.
 			if !ok || id == "" {
 				return rpc.NewError(rpc.CodeBadRequest, "expected job_id=STRING")
 			}
+			if err := g.checkRevision(cmd, "job.get"); err != nil {
+				return err
+			}
 			if follow {
 				_, err := g.followLogs(cmd, id)
 				return err
@@ -199,6 +208,9 @@ stream is stdout, stderr or info.
 			_, s, err := g.callSnapshot(cmd, 0, "job.get", job.GetParams{JobID: id, IncludeLogs: true})
 			if err != nil {
 				return err
+			}
+			if s.JobID != id || s.HostID != g.hostID {
+				return rpc.NewError(rpc.CodeRefused, "different job or host")
 			}
 			if s.LogsUnavailable {
 				return missingLogs(id)
@@ -228,56 +240,105 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (ended bool, err
 // subscribes before fetching the log, so no line falls between the two,
 // and prints each line once, by its line_no.
 func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer) (final *job.Snapshot, err error) {
-	show := func(lines []job.LogLine) error {
-		return printLogs(out, g.json, lines)
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	original := cmd.Context()
+	cmd.SetContext(ctx)
+	defer cmd.SetContext(original)
+	bounded := *g
+	if bounded.timeout == 0 || bounded.timeout > reconnectLimit {
+		bounded.timeout = reconnectLimit
 	}
-	var endpoint string
 	last := 0
-	err = g.follow(cmd, []string{job.LogTopic, job.Topic}, func(ctx context.Context, c *client.Client) (bool, error) {
-		endpoint = c.Target().Endpoint
-		params, _ := json.Marshal(job.GetParams{JobID: id, IncludeLogs: true})
-		result, err := c.Call(ctx, "job.get", params)
-		if err != nil {
-			return false, err
+	show := func(lines []job.LogLine) error {
+		for _, l := range lines {
+			if l.LineNo <= last {
+				continue
+			}
+			if l.LineNo > last+1 {
+				if g.json {
+					if err := writeLine(cmd.ErrOrStderr(), map[string]any{"job_id": id, "gap_from": last + 1, "gap_to": l.LineNo - 1}); err != nil {
+						return err
+					}
+				} else {
+					fmt.Fprintf(cmd.ErrOrStderr(), "atelier: job %s has a gap in its log. Lines %d–%d unavailable.\n", id, last+1, l.LineNo-1)
+				}
+			}
+			if err := printLogs(out, g.json, []job.LogLine{l}); err != nil {
+				return err
+			}
+			last = l.LineNo
 		}
-		s, err := decodeSnapshot("job.get", result)
-		if err != nil {
-			return false, err
-		}
-		if s.LogsUnavailable {
-			return false, missingLogs(id)
-		}
-		if err := show(s.Logs); err != nil {
-			return false, err
-		}
-		last = s.LogLines
-		if !s.Done() {
-			return false, nil
-		}
-		final = &s
-		return true, nil
-	}, func(ev rpc.Event) (bool, error) {
-		var e job.Event
-		if json.Unmarshal(ev.Data, &e) != nil || e.JobID != id {
-			return false, nil
-		}
-		switch e.Kind {
-		case job.EventLog:
-			if e.LineNo <= last {
+		return nil
+	}
+	var retry reconnect
+	for {
+		err = bounded.follow(cmd, []string{job.LogTopic, job.Topic}, func(ctx context.Context, c *client.Client) (bool, error) {
+			params, _ := json.Marshal(job.GetParams{JobID: id, IncludeLogs: true})
+			result, err := c.Call(ctx, "job.get", params)
+			if err != nil {
+				return false, err
+			}
+			s, err := decodeSnapshot("job.get", result)
+			if err != nil {
+				return false, err
+			}
+			if s.JobID != id || s.HostID != g.hostID {
+				return false, rpc.NewError(rpc.CodeRefused, "different job or host")
+			}
+			if s.LogsUnavailable {
+				if cmd.Parent().Name() == "os" && s.Done() {
+					fmt.Fprintln(cmd.ErrOrStderr(), "Job logs unavailable after restart.")
+					final = &s
+					return true, nil
+				}
+				return false, missingLogs(id)
+			}
+			if err := show(s.Logs); err != nil {
+				return false, err
+			}
+
+			if !s.Done() {
 				return false, nil
 			}
-			last = e.LineNo
-			return false, show([]job.LogLine{{LineNo: e.LineNo, Time: ev.Time, Stream: e.Stream, Line: e.Line}})
-		case job.EventDone:
-			final = &job.Snapshot{JobID: id, Kind: e.JobKind, State: e.State, Result: e.Result, Error: e.Error}
+			final = &s
 			return true, nil
+		}, func(ev rpc.Event) (bool, error) {
+			var e job.Event
+			if json.Unmarshal(ev.Data, &e) != nil || e.JobID != id {
+				return false, nil
+			}
+			switch e.Kind {
+			case job.EventLog:
+				if e.LineNo <= last {
+					return false, nil
+				}
+
+				return false, show([]job.LogLine{{LineNo: e.LineNo, Time: ev.Time, Stream: e.Stream, Line: e.Line}})
+			case job.EventDone:
+				final = &job.Snapshot{JobID: id, Kind: e.JobKind, State: e.State, Result: e.Result, Error: e.Error}
+				return true, nil
+			}
+			return false, nil
+		})
+		for {
+			if !retry.retry(cmd.Context(), err) {
+				if ctx.Err() != nil && cmd.Parent().Name() == "service" {
+					return nil, nil
+				}
+				return final, err
+			}
+			probe, stop := context.WithDeadline(cmd.Context(), retry.until)
+			original := cmd.Context()
+			cmd.SetContext(probe)
+			err = g.checkRevision(cmd, "job.get")
+			cmd.SetContext(original)
+			stop()
+			if err == nil {
+				break
+			}
 		}
-		return false, nil
-	})
-	if errors.Is(err, io.EOF) {
-		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s closed the event stream before job %s ended", endpoint, id)
 	}
-	return final, err
 }
 
 // printLogs prints log lines: as is, or one JSON object per line with

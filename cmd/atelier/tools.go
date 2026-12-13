@@ -103,8 +103,7 @@ func (g *globalFlags) toolsUpgrade(cmd *cobra.Command, _ map[string]any, raw jso
 	const wait = 15 * time.Minute
 	raw, s, err := g.checkedWait(cmd, start, wait)
 	if err != nil {
-		e := rpc.AsError(err)
-		return rpc.Errorf(e.Data.Code, "upgrade outcome unknown. Check job wait job_id=%s on the same server. %s", start.JobID, e.Message)
+		return err
 	}
 	var result miseapi.Result
 	valid := true
@@ -117,7 +116,7 @@ func (g *globalFlags) toolsUpgrade(cmd *cobra.Command, _ map[string]any, raw jso
 		return rpc.Errorf(rpc.CodeUnavailable, "invalid upgrade result. Check job get job_id=%s and tools status on the same server", start.JobID)
 	}
 	if g.json {
-		if err := printJSON(cmd.OutOrStdout(), raw); err != nil {
+		if err := g.printWait(cmd, raw, s); err != nil {
 			return err
 		}
 	} else if s.Result != nil {

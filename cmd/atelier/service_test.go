@@ -84,7 +84,7 @@ func TestServiceCommands(t *testing.T) {
 	}
 	// Restarting the server says so on stdout, or prints only the job with
 	// --json.
-	stdout, stderr, code = cli(t, "", "-S", host, "--json", "service", "restart", "name=atelier")
+	stdout, stderr, code = cli(t, "", "-S", host, "--json", "service", "restart", "name=atelier", "--no-wait")
 	var snap struct {
 		JobID string `json:"job_id"`
 	}
@@ -96,9 +96,9 @@ func TestServiceCommands(t *testing.T) {
 	}
 	t.Setenv("ATELIER_SOCKET", ts.Socket)
 	t.Setenv("ATELIER_SERVER", "unix://"+t.TempDir()+"/peer.sock")
-	stdout, stderr, code = cli(t, "", "-S", "local", "service", "restart", "name=atelier")
-	if code != 0 || !strings.HasPrefix(stdout, "Restarting the server (job job_") || strings.Contains(stdout, "{") || stderr != "" ||
-		!strings.Contains(stdout, "atelier -S local status") {
+	stdout, stderr, code = cli(t, "", "-S", "local", "service", "restart", "name=atelier", "--no-wait")
+	if code != 0 || !strings.HasPrefix(stdout, "Accepted service.restart as job job_") || strings.Contains(stdout, "{") || stderr != "" ||
+		!strings.Contains(stdout, "atelier -S local job wait job_id=") {
 		t.Errorf("service restart name=atelier = %d %q %q", code, stdout, stderr)
 	}
 	runner.mu.Lock()

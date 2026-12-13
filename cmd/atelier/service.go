@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -48,8 +47,7 @@ restart would start, and NEEDS what the service needs, as the server says.
 			Detail: `Waits up to 2m, then prints the service state.
 --json prints the job with the same exit codes as job wait.
 
-Restarting atelier returns at once because it restarts the server itself.
-Reconnect and check for a new instance ID with atelier status on the same server.`,
+For atelier, wait for a replacement managed server on this host.`,
 			Example: "  atelier -S mini service restart name=rex --json",
 			Validate: func(params map[string]any) error {
 				return serviceapi.RestartParams{Name: serviceapi.Name(params["name"].(string)), Force: params["force"] == true}.Validate()
@@ -107,13 +105,6 @@ func (g *globalFlags) serviceList(cmd *cobra.Command, _ map[string]any, raw json
 func (g *globalFlags) serviceRestart(cmd *cobra.Command, params map[string]any, raw json.RawMessage) error {
 	s, err := startedJob("service.restart", raw)
 	if err != nil {
-		return err
-	}
-	if params["name"] == string(serviceapi.Atelier) {
-		if g.json {
-			return printJSON(cmd.OutOrStdout(), raw)
-		}
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Restarting the server (job %s): it goes away in a moment, so reconnect and check that atelier -S %s status shows a new instance ID.\n", s.JobID, cmp.Or(g.server, "local"))
 		return err
 	}
 	return g.waitResult(cmd, s, restartWait, func(data json.RawMessage) error {

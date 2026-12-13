@@ -426,6 +426,9 @@ func TestOSRebootStillRunning(t *testing.T) {
 
 // A disconnection during job.wait cannot confirm the reboot.
 func TestOSRemoteRebootGoesDown(t *testing.T) {
+	original := reconnectLimit
+	t.Cleanup(func() { reconnectLimit = original })
+	reconnectLimit = 300 * time.Millisecond
 	fake := updatableOS()
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
@@ -470,6 +473,9 @@ func TestOSRemoteRebootGoesDown(t *testing.T) {
 }
 
 func TestOSRemoteRebootWaitReply(t *testing.T) {
+	original := reconnectLimit
+	t.Cleanup(func() { reconnectLimit = original })
+	reconnectLimit = 300 * time.Millisecond
 	t.Run("wrong operation", func(t *testing.T) {
 		checkRebootWait(t, `{"jsonrpc":"2.0","id":1,"result":{"job_id":"job_other","kind":"os.reboot","state":"succeeded","done":true}}`, 7, "different job")
 	})
@@ -690,6 +696,9 @@ func TestOSRemoteRebootFails(t *testing.T) {
 // TestOSRemoteLostBeforeReboot: losing the server before the job reaches its
 // reboot isn't a reboot: the job may still be running.
 func TestOSRemoteLostBeforeReboot(t *testing.T) {
+	original := reconnectLimit
+	t.Cleanup(func() { reconnectLimit = original })
+	reconnectLimit = 300 * time.Millisecond
 	for _, asJSON := range []bool{false, true} {
 		for _, reboot := range []bool{false, true} {
 			t.Run(fmt.Sprintf("json=%v/reboot=%v", asJSON, reboot), func(t *testing.T) {

@@ -135,7 +135,7 @@ func TestJobWaitTimeoutAndCancel(t *testing.T) {
 		t.Errorf("job wait doesn't say done false: %s", stdout)
 	}
 	_, stderr, code = cli(t, "", "-S", host, "job", "wait", "job_id="+id, "timeout=0s")
-	if code != 10 || stderr != "atelier: job "+id+" is still running after timeout 0s\n" {
+	if code != 10 || !strings.Contains(stderr, "job "+id+" is still running after timeout 0s on "+host) {
 		t.Errorf("timeout 0s without --json: exit %d, stderr %q", code, stderr)
 	}
 

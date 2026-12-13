@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,9 +18,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
-// A reboot request should return promptly. If it hasn't, keep the job ID
-// and report that the outcome is still unknown.
-var rebootWait = 5 * time.Second
+var rebootWait = 15 * time.Minute
 
 func newOSCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
@@ -49,6 +48,9 @@ Check status before repeating any change.`,
 			Method: def,
 			Detail: def.Description,
 			Dispatch: func(cmd *cobra.Command, params map[string]any, data json.RawMessage) error {
+				if direct && noWait(cmd) {
+					return rpc.NewError(rpc.CodeBadRequest, "--no-wait requires a server and cannot be combined with --direct")
+				}
 				if direct {
 					return g.directOS(cmd, name, params)
 				}
@@ -66,6 +68,9 @@ Check status before repeating any change.`,
 					}
 					return printOSStatus(cmd.OutOrStdout(), status)
 				}
+				if noWait(cmd) {
+					return g.accepted(cmd, raw)
+				}
 				return g.waitOS(cmd, name, raw)
 			},
 		}
@@ -79,12 +84,12 @@ Check status before repeating any change.`,
 			}
 		}
 		if name == "os.reboot" {
-			m.Detail += "\nThe server wait is at most 5s or --timeout if shorter. A still-running job exits 10."
+			m.Detail += "\nWaits up to 15m for verified reboot. A still-running job exits 10."
 		}
 		if name != "os.status" {
 			m.Detail += `
 
-Waits for the job. --json prints the job as job wait does. With --direct,
+Waits for the job (up to 24h for update, switch or rollback). --json prints the job as job wait does. With --direct,
 there is no job and --json prints the change result. Check os status
 after reconnecting to see what booted.`
 		}
@@ -119,30 +124,29 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 	var final job.Snapshot
 	if g.json || method == "os.reboot" {
 		wait := job.MaxWait
-		bounded := *g
 		if method == "os.reboot" {
-			if bounded.timeout <= 0 || bounded.timeout > rebootWait {
-				bounded.timeout = rebootWait
-			}
-			wait = bounded.timeout
+			wait = rebootWait
 		}
-		result, final, err = bounded.checkedWait(cmd, s, wait)
+		result, final, err = g.checkedWait(cmd, s, wait)
 		if err != nil {
-			return g.lostOS(s.JobID, err)
+			return err
 		}
 	} else {
 		fmt.Fprintf(out, "Started %s as job %s on %s.\n", method, s.JobID, target)
+		ctx, cancel := context.WithTimeout(cmd.Context(), job.MaxWait)
+		defer cancel()
+		cmd.SetContext(ctx)
 		ended, err := g.streamLogs(cmd, s.JobID, out)
 		if err != nil {
-			return g.lostOS(s.JobID, err)
+			return g.waitError(s, err)
 		}
 		if ended == nil {
-			return g.lostOS(s.JobID, rpc.NewError(rpc.CodeUnavailable, "stopped following the job"))
+			return g.waitError(s, rpc.NewError(rpc.CodeUnavailable, "stopped following the job"))
 		}
 		final = *ended
 	}
 	if final.JobID != s.JobID || final.Kind != method {
-		return g.lostOS(s.JobID, rpc.NewError(rpc.CodeUnavailable, "the server returned a different job"))
+		return g.waitError(s, rpc.NewError(rpc.CodeUnavailable, "the server returned a different job"))
 	}
 	if final.Error != nil && final.Error.Code == rpc.CodeRefused && client.IsLocal(g.server) {
 		final.Error.Message += ". " + directHint
@@ -154,7 +158,11 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 		}
 	}
 	if g.json {
-		if err := printJSON(out, result); err != nil {
+		if err := g.printWait(cmd, result, final); err != nil {
+			return err
+		}
+	} else if final.State != job.Succeeded && len(final.Result) > 0 {
+		if err := printJob(out, final); err != nil {
 			return err
 		}
 	} else if final.State == job.Succeeded && len(final.Result) != 0 {
@@ -170,12 +178,6 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 		return printOSStatus(out, r.Status)
 	}
 	return g.jobEnded(cmd, final, fmt.Sprintf("is still running. Check with atelier -S %s job wait job_id=%s", target, s.JobID))
-}
-
-func (g *globalFlags) lostOS(id string, err error) error {
-	target := cmp.Or(g.server, "local")
-	e := rpc.AsError(err)
-	return g.osError(rpc.Errorf(e.Data.Code, "lost job %s on %s (%s). The outcome is unknown. Check atelier -S %s job wait job_id=%s or atelier -S %s os status after reconnecting", id, target, e.Message, target, id, target))
 }
 
 func printOSStatus(out io.Writer, status osapi.Status) error {

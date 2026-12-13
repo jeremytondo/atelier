@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -36,6 +39,9 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 	def := m.Method
 	use, help := m.arguments()
 	var follow bool
+	if job.StartsChange(def.Name) {
+		use += " [--no-wait]"
+	}
 	if m.StreamLogs {
 		use += " [-f]"
 	}
@@ -63,6 +69,11 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 					return err
 				}
 			}
+			if job.StartsChange(def.Name) || def.Name == "job.wait" {
+				ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+				defer stop()
+				cmd.SetContext(ctx)
+			}
 			if m.Dispatch != nil {
 				return m.Dispatch(cmd, params, data)
 			}
@@ -70,11 +81,17 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if noWait(cmd) {
+				return g.accepted(cmd, raw)
+			}
 			if m.StreamLogs {
 				return g.streamResult(cmd, def.Name, raw, follow)
 			}
 			return m.Result(cmd, params, raw)
 		},
+	}
+	if job.StartsChange(def.Name) {
+		cmd.Flags().Bool("no-wait", false, "return the accepted job immediately, before completion")
 	}
 	if m.StreamLogs {
 		// pflag requires a long name. An empty name is unreachable
@@ -190,11 +207,15 @@ func (g *globalFlags) waitResult(cmd *cobra.Command, start job.Snapshot, wait ti
 		return err
 	}
 	if g.json {
-		if err := printJSON(cmd.OutOrStdout(), raw); err != nil {
+		if err := g.printWait(cmd, raw, s); err != nil {
 			return err
 		}
 	} else if s.State == job.Succeeded {
 		return show(s.Result)
+	} else if len(s.Result) > 0 {
+		if err := printJob(cmd.OutOrStdout(), s); err != nil {
+			return err
+		}
 	}
 	return g.jobEnded(cmd, s, fmt.Sprintf("is still running after %s", wait))
 }
@@ -224,6 +245,11 @@ func (g *globalFlags) cancelJob(cmd *cobra.Command, id string) {
 		return
 	}
 	defer c.Close()
+	raw, err := c.Call(ctx, "server.status", nil)
+	var st server.Status
+	if err != nil || json.Unmarshal(raw, &st) != nil || st.HostID != g.hostID || st.Compatibility() != "compatible" {
+		return
+	}
 	params, _ := json.Marshal(job.CancelParams{JobID: id})
 	c.Call(ctx, "job.cancel", params)
 }
@@ -243,4 +269,21 @@ func (g *globalFlags) checkRevision(cmd *cobra.Command, method string) error {
 		g.hostID = status.HostID
 	}
 	return nil
+}
+
+func noWait(cmd *cobra.Command) bool {
+	skip, _ := cmd.Flags().GetBool("no-wait")
+	return skip
+}
+
+func (g *globalFlags) accepted(cmd *cobra.Command, raw json.RawMessage) error {
+	if g.json {
+		return printJSON(cmd.OutOrStdout(), raw)
+	}
+	var s job.Snapshot
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Accepted %s as job %s on %s. Follow with atelier -S %s job wait job_id=%s\n", s.Kind, s.JobID, g.targetName(), g.targetName(), s.JobID)
+	return err
 }

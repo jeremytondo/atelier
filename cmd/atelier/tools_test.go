@@ -268,7 +268,7 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 				delete(props, "result")
 			}
 			method, _ := json.Marshal(doc)
-			var actions, requests atomic.Int32
+			var actions, requests, waits atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
 				var q struct {
@@ -299,6 +299,15 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 					result = []byte(`{"kind":"mise.upgrade","state":"running","job_id":"job_test"}`)
 				case "job.wait":
 					switch tc {
+					case "lost wait":
+						if waits.Add(1) == 1 {
+							panic(http.ErrAbortHandler)
+						}
+						var st struct {
+							HostID string `json:"host_id"`
+						}
+						json.Unmarshal(status, &st)
+						result = []byte(fmt.Sprintf(`{"job_id":"job_test","host_id":%q,"kind":"mise.upgrade","state":"succeeded","done":true,"result":{"attempted":true,"upgraded":[],"unchanged":[],"unverified":[],"outdated":[]}}`, st.HostID))
 					case "inconsistent wait":
 						result = []byte(`{"job_id":"job_test","kind":"mise.upgrade","state":"running","done":true}`)
 					case "wrong kind":
@@ -339,7 +348,13 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 			case "lost start":
 				want = 1
 				fail(7, "may have", args...)
-			case "lost wait", "inconsistent wait", "wrong kind":
+			case "lost wait":
+				want = 1
+				out, stderr, code := run(t, append([]string{"--json", "-S", server.URL, "tools", "upgrade"}, args...)...)
+				if code != 0 || waits.Load() != 2 || !strings.Contains(out, "job_test") {
+					t.Fatalf("reconnect %d %s %s", code, out, stderr)
+				}
+			case "inconsistent wait", "wrong kind":
 				want = 1
 				fail(7, "job_test", args...)
 			default:
