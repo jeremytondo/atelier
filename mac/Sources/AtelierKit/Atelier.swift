@@ -33,12 +33,12 @@ public struct Atelier: Sendable {
   /// one they are not kept. `configFile` is the user's file; without one the
   /// defaults are all there is. `serverLink` is stopped before quitting.
   /// `core` is the server's version this build carries, `team` the team
-  /// an update must be signed by, and `serverOps` what the server is
+  /// an update must be signed by, and `serverJobs` what the server is
   /// running, over `serverLink` unless given.
   package init(
     mac: any Mac, stateFolder: URL? = nil, configFile: URL? = nil, patience: Patience = Patience(),
     serverLink: ServerLink? = nil, core: String = Build.core, team: String = Build.team,
-    serverOps: ServerOps? = nil
+    serverJobs: ServerJobs? = nil
   ) {
     self.serverLink = serverLink
     fleet = Fleet(link: serverLink)
@@ -53,10 +53,10 @@ public struct Atelier: Sendable {
     spaceOrder = SpaceOrder(mac: mac)
     config = Config(store: store, workspace: workspace)
     notices = Notices()
-    let ops = serverOps ?? ServerOps(link: serverLink)
-    serverAgent = ServerAgent(mac: mac, core: core, ops: ops, notices: notices)
+    let jobs = serverJobs ?? ServerJobs(link: serverLink)
+    serverAgent = ServerAgent(mac: mac, core: core, jobs: jobs, notices: notices)
     updates = Updates(
-      mac: mac, core: core, team: team, ops: ops, isCommandRunning: { await workspace.isBusy },
+      mac: mac, core: core, team: team, jobs: jobs, isCommandRunning: { await workspace.isBusy },
       notices: notices)
     quickApps = QuickApps(workspace: workspace, config: store)
     runner = CommandRunner(
@@ -150,7 +150,7 @@ public struct Atelier: Sendable {
     } onConnect: { link in
       // A server of another build than the one this app carries, as after an
       // upgrade that left it running, is reloaded from the app once it runs
-      // no op, which may take a while: the connection goes on meanwhile, and
+      // no job, which may take a while: the connection goes on meanwhile, and
       // the next one is to the new server.
       let status = try? await link.call("server.status")
       if case .string(let version)? = status?["atelier_version"]

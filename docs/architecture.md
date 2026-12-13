@@ -11,7 +11,7 @@ Every machine runs the same Go server for its user. The Mac is a control center 
 
 ## Fleet
 
-By default each server keeps its own in-memory view of the fleet. Persistent WebSockets carry peer events so dashboards can read a snapshot without waiting on every machine. An offline peer's snapshot can be stale. The server reads its own state in process for the local member (`self`). Servers exclude other servers' `fleet.*` events to prevent loops and `op.log` to keep job output off the fleet stream.
+By default each server keeps its own in-memory view of the fleet. Persistent WebSockets carry peer events so dashboards can read a snapshot without waiting on every machine. An offline peer's snapshot can be stale. The server reads its own state in process for the local member (`self`). Servers exclude other servers' `fleet.*` events to prevent loops and `job.log` to keep job output off the fleet stream.
 
 ## Transport & trust
 
@@ -35,11 +35,11 @@ The bundled core uses the same private helper for local recovery and for the rea
 
 Each launch checks the installed helper against that team's Developer ID and `com.elevenideas.Atelier.cli`. As in the app's update handoff, the core starts the helper suspended and checks the child PID against the same requirement before resuming it. A replacement during launch must pass in its own right. The core kills and reaps a refused child. This trusts releases signed by the same team across versions, including downgrades. It assumes the OS and the user's process control are trusted. A local actor able to signal or debug the suspended child is outside this boundary.
 
-## Migrating to API revision 7
+## Migrating to API revision 8
 
-Upgrade the core and provider together. Registration rejects the entire namespace if any method lacks a valid access declaration. Before registering on each new connection, Atelier.app checks revision compatibility and verifies that `help.method` for `provider.register` requires access and supports both values. Older servers must be restarted with the new core before Mac actions become available.
+Upgrade the CLI, server and Mac app together. Revision 8 uses the job namespace and job_id throughout. Older clients must upgrade before starting changes. Registration rejects the entire namespace if any method lacks a valid access declaration. Before registering on each new connection, Atelier.app checks revision compatibility and verifies that `help.method` for `provider.register` requires access and supports both values. Older servers must be restarted with the new core before Mac actions become available.
 
-`server.status` reports both `api_revision` and `api_min_revision` as 7. Revision 6 changed managed tool selection and upgrade results. Servers advertising `mac_version` provide `host.mac_version` for the installed and running Mac builds, including pending updates. The native helper keeps permissions, configuration details and lifecycle actions local. The minimum is the oldest contract this server promises to honor. It does not gate connections. Clients can still talk to older peers using each peer's reported revision and capabilities.
+`server.status` reports both `api_revision` and `api_min_revision` as 8. Revision 6 changed managed tool selection and upgrade results. Servers advertising `mac_version` provide `host.mac_version` for the installed and running Mac builds, including pending updates. The native helper keeps permissions, configuration details and lifecycle actions local. The minimum is the oldest contract this server promises to honor. It does not gate connections. Clients can still talk to older peers using each peer's reported revision and capabilities.
 
 - **Managed tools.** Omit `tools` for all global requests. An empty array is invalid. A version selector such as `node@22` matches the configured request and never overrides it. Check the advertised upgrade result schema before acting.
 - **Clients.** On older peers, `available` only reports capability. From revision 5 it accounts for the caller and transport too. Check `unavailable_reason` and query discovery over the transport you plan to use. Follow the method's schema for string choices (`enum`), inclusive integer bounds (`minimum`, `maximum`) and mutually exclusive arguments (`oneOf` requires exactly one of the listed fields).
@@ -50,7 +50,7 @@ Upgrade the core and provider together. Registration rejects the entire namespac
 Start server-backed capabilities as RPC methods reachable through `atelier api call`. Keep flag parsing and terminal output in the CLI. A dedicated subcommand should meet at least one of these criteria.
 
 - People run it frequently by hand.
-- It needs controls for streaming or waiting, such as `-f` or `op wait`.
+- It needs controls for streaming or waiting, such as `-f` or `job wait`.
 - It must work locally without a running server.
 
 Use the registry for validation, schemas and discovery. Reject unknown fields. Clients should check the target's API revision and live capabilities, use `host_id` for persistent identity and `instance_id` to detect server restarts. Choose one server in order of precedence with `-S`/`--server`, `ATELIER_SERVER`, then `local`. A connection failure must never redirect a command to a different server. Keep automation predictable with JSON results or NDJSON streams where supported, stable error codes and bounded waits for long-running operations.

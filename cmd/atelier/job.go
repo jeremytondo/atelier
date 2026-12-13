@@ -1,0 +1,369 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/jeremytondo/atelier/internal/client"
+	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/rpc"
+)
+
+func newJobCmd(g *globalFlags) *cobra.Command {
+	cmd := &cobra.Command{
+		Use: "job", Short: "List, inspect, follow or cancel jobs on the selected server",
+		Long: `Use the same -S target and job_id to check a change. Leaving a wait or
+log view leaves the job alone. Cancel asks the job to stop. It may refuse
+or finish first. Check result for partial effects even on failure.`,
+		Example: `  atelier -S ws1 job list state=running
+  atelier -S ws1 job wait job_id=job_01J... timeout=15m --json
+  atelier -S ws1 job logs job_id=job_01J... -f`,
+		RunE: g.group,
+	}
+	reg := rpc.New(nil)
+	job.Register(reg, nil)
+	for _, def := range reg.StaticCatalog().Methods {
+		m := methodCommand{Method: def, Result: g.showJob}
+		switch def.Name {
+		case "job.list":
+			m.Result = g.listJobs
+		case "job.wait":
+			m.Detail = "The CLI defaults to 10m. Use timeout=0s to check once. Exit codes\n" + jobExitTable(true)
+			m.Dispatch = func(cmd *cobra.Command, params map[string]any, data json.RawMessage) error {
+				wait := 10 * time.Minute
+				if value, ok := params["timeout"].(string); ok {
+					var err error
+					wait, err = time.ParseDuration(value)
+					if err != nil || wait < 0 || wait > job.MaxWait {
+						return rpc.NewError(rpc.CodeBadRequest, "timeout must be a duration from 0s to 24h").WithField("timeout")
+					}
+				}
+				if err := g.checkMethod(cmd, m, params, data); err != nil {
+					return err
+				}
+				return g.waitJob(cmd, params["job_id"].(string), wait)
+			}
+		case "job.get", "job.cancel":
+			m.Detail = def.Description
+		default:
+			continue
+		}
+		cmd.AddCommand(m.command(g))
+	}
+	cmd.AddCommand(newJobLogsCmd(g))
+	return cmd
+}
+
+func (g *globalFlags) listJobs(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
+	if g.json {
+		return printJSON(cmd.OutOrStdout(), raw)
+	}
+	var list job.List
+	if json.Unmarshal(raw, &list) != nil || list.Jobs == nil {
+		return rpc.NewError(rpc.CodeUnavailable, "invalid job.list reply")
+	}
+	tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "JOB_ID\tKIND\tSTATE\tSTARTED")
+	for _, s := range list.Jobs {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.JobID, s.Kind, s.State, s.StartedAt.Local().Format(time.RFC3339))
+	}
+	return tw.Flush()
+}
+
+func (g *globalFlags) showJob(cmd *cobra.Command, params map[string]any, raw json.RawMessage) error {
+	s, err := decodeSnapshot(cmd.Name(), raw)
+	if err != nil {
+		return err
+	}
+	if s.JobID != params["job_id"] {
+		return rpc.NewError(rpc.CodeUnavailable, "the server returned a different job")
+	}
+	if g.json {
+		return printJSON(cmd.OutOrStdout(), raw)
+	}
+	if err := printJob(cmd.OutOrStdout(), s); err != nil {
+		return err
+	}
+	if params["include_logs"] == true {
+		fmt.Fprintln(cmd.OutOrStdout())
+		return printLogs(cmd.OutOrStdout(), false, s.Logs)
+	}
+	return nil
+}
+
+// checkedWait only accepts a consistent outcome for the requested operation.
+// A standalone job wait has no starting snapshot to supply the kind.
+func (g *globalFlags) checkedWait(cmd *cobra.Command, start job.Snapshot, wait time.Duration) (json.RawMessage, job.Snapshot, error) {
+	raw, s, err := g.callSnapshot(cmd, wait, "job.wait", job.WaitParams{JobID: start.JobID, Timeout: wait.String()})
+	if err != nil {
+		return nil, job.Snapshot{}, err
+	}
+	var reply struct{ Done *bool }
+	if json.Unmarshal(raw, &reply) != nil || reply.Done == nil || *reply.Done != s.Done() {
+		return nil, job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, "job.wait returned an inconsistent outcome")
+	}
+	if s.JobID != start.JobID || s.Kind == "" || (start.Kind != "" && s.Kind != start.Kind) {
+		return nil, job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, "the server returned a different job")
+	}
+	return raw, s, nil
+}
+
+// waitJob waits up to wait for job id to end, through job.wait, then prints the
+// job as JSON and exits with the status for how it ended.
+func (g *globalFlags) waitJob(cmd *cobra.Command, id string, wait time.Duration) error {
+	result, s, err := g.checkedWait(cmd, job.Snapshot{JobID: id}, wait)
+	if err != nil {
+		return err
+	}
+	if err := printJSON(cmd.OutOrStdout(), result); err != nil {
+		return err
+	}
+	return g.jobEnded(cmd, s, fmt.Sprintf("is still running after timeout %s", wait))
+}
+
+// jobExitTable lists jobExits for help, with the still-running exit if
+// running.
+func jobExitTable(running bool) string {
+	var b strings.Builder
+	for _, e := range jobExits {
+		label := string(e.state)
+		if e.state == job.Running {
+			if !running {
+				continue
+			}
+			label = "still running after timeout"
+		}
+		fmt.Fprintf(&b, "  %d  %s\n", e.exit, label)
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// jobEnded exits with the status for how s ended, saying why on standard
+// error unless --json. running says how a still-running job is described.
+func (g *globalFlags) jobEnded(cmd *cobra.Command, s job.Snapshot, running string) error {
+	code := jobExit(s.State)
+	if code == 0 {
+		return nil
+	}
+	if !g.json {
+		why := running
+		switch s.State {
+		case job.Failed:
+			why = "failed"
+			if s.Error != nil {
+				why += fmt.Sprintf(": %s: %s", s.Error.Code, s.Error.Message)
+			}
+		case job.Canceled:
+			why = "was canceled"
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "atelier: job %s %s\n", s.JobID, why)
+	}
+	return exitError{code}
+}
+
+func newJobLogsCmd(g *globalFlags) *cobra.Command {
+	var follow bool
+	cmd := &cobra.Command{
+		Use:   "logs job_id=STRING [-f] [--json]",
+		Short: "Print a job's log, or follow it until the job ends",
+		Long: `Prints the job's most recent log lines, as many as it keeps (see atelier api
+describe job.get). With -f, it then prints each new line as it's logged, until
+the job ends, and exits as job wait would:
+
+` + jobExitTable(false) + `
+
+--json prints one JSON object per line (NDJSON), each flushed as it's written:
+{"line_no", "time", "stream", "line"}. line_no counts the job's lines from 1;
+stream is stdout, stderr or info.
+
+--timeout bounds connecting and fetching the log, not following it.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, ok := strings.CutPrefix(args[0], "job_id=")
+			if !ok || id == "" {
+				return rpc.NewError(rpc.CodeBadRequest, "expected job_id=STRING")
+			}
+			if follow {
+				_, err := g.followLogs(cmd, id)
+				return err
+			}
+			_, s, err := g.callSnapshot(cmd, 0, "job.get", job.GetParams{JobID: id, IncludeLogs: true})
+			if err != nil {
+				return err
+			}
+			return printLogs(cmd.OutOrStdout(), g.json, s.Logs)
+		},
+	}
+	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "follow the log until the job ends")
+	return cmd
+}
+
+// followLogs prints job id's log and then streams new lines until the job ends,
+// then exits as job wait would, reporting whether it ended in ended.
+func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (ended bool, err error) {
+	final, err := g.streamLogs(cmd, id, cmd.OutOrStdout())
+	if final == nil {
+		return false, err
+	}
+	if err == nil {
+		err = g.jobEnded(cmd, *final, "")
+	}
+	return true, err
+}
+
+// streamLogs prints job id's log to out and then streams new lines until the
+// job ends, returning how it ended in final, which is nil if it didn't. It
+// subscribes before fetching the log, so no line falls between the two,
+// and prints each line once, by its line_no.
+func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer) (final *job.Snapshot, err error) {
+	show := func(lines []job.LogLine) error {
+		return printLogs(out, g.json, lines)
+	}
+	var endpoint string
+	last := 0
+	err = g.follow(cmd, []string{job.LogTopic, job.Topic}, func(ctx context.Context, c *client.Client) (bool, error) {
+		endpoint = c.Target().Endpoint
+		params, _ := json.Marshal(job.GetParams{JobID: id, IncludeLogs: true})
+		result, err := c.Call(ctx, "job.get", params)
+		if err != nil {
+			return false, err
+		}
+		s, err := decodeSnapshot("job.get", result)
+		if err != nil {
+			return false, err
+		}
+		if err := show(s.Logs); err != nil {
+			return false, err
+		}
+		last = s.LogLines
+		if !s.Done() {
+			return false, nil
+		}
+		final = &s
+		return true, nil
+	}, func(ev rpc.Event) (bool, error) {
+		var e job.Event
+		if json.Unmarshal(ev.Data, &e) != nil || e.JobID != id {
+			return false, nil
+		}
+		switch e.Kind {
+		case job.EventLog:
+			if e.LineNo <= last {
+				return false, nil
+			}
+			last = e.LineNo
+			return false, show([]job.LogLine{{LineNo: e.LineNo, Time: ev.Time, Stream: e.Stream, Line: e.Line}})
+		case job.EventDone:
+			final = &job.Snapshot{JobID: id, Kind: e.JobKind, State: e.State, Result: e.Result, Error: e.Error}
+			return true, nil
+		}
+		return false, nil
+	})
+	if errors.Is(err, io.EOF) {
+		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s closed the event stream before job %s ended", endpoint, id)
+	}
+	return final, err
+}
+
+// printLogs prints log lines: as is, or one JSON object per line with
+// --json. On a terminal, control characters are escaped, so a line can't
+// move the cursor, retitle the window or otherwise drive the terminal.
+func printLogs(w io.Writer, asJSON bool, lines []job.LogLine) error {
+	escape := !asJSON && outputIsTerminal(w)
+	for _, l := range lines {
+		var err error
+		switch {
+		case asJSON:
+			err = writeLine(w, l)
+		case escape:
+			_, err = io.WriteString(w, escapeControls(l.Line)+"\n")
+		default:
+			_, err = io.WriteString(w, l.Line+"\n")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// escapeControls writes control characters in s, but tab, as \xNN.
+func escapeControls(s string) string {
+	isControl := func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f || r >= 0x80 && r <= 0x9f }
+	if !strings.ContainsFunc(s, isControl) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if isControl(r) {
+			fmt.Fprintf(&b, `\x%02x`, r)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// callSnapshot calls method, as callWithin does, and decodes its result,
+// a job's snapshot.
+func (g *globalFlags) callSnapshot(cmd *cobra.Command, extra time.Duration, method string, params any) (json.RawMessage, job.Snapshot, error) {
+	result, err := g.callWithin(cmd, extra, method, params)
+	if err != nil {
+		return nil, job.Snapshot{}, err
+	}
+	s, err := decodeSnapshot(method, result)
+	return result, s, err
+}
+
+func decodeSnapshot(method string, data json.RawMessage) (job.Snapshot, error) {
+	var s job.Snapshot
+	if err := json.Unmarshal(data, &s); err != nil {
+		return job.Snapshot{}, rpc.Errorf(rpc.CodeInternal, "decoding %s: %v", method, err)
+	}
+	if !slices.Contains(job.States, s.State) {
+		return job.Snapshot{}, rpc.Errorf(rpc.CodeInternal, "%s answered with an unknown state %q", method, s.State)
+	}
+	return s, nil
+}
+
+// printJob describes a job for people.
+func printJob(w io.Writer, s job.Snapshot) error {
+	state := string(s.State)
+	if s.CancelRequested && s.State == job.Running {
+		state += " (cancel requested)"
+	}
+	rows := [][2]string{
+		{"Job ID", s.JobID},
+		{"Kind", s.Kind},
+		{"State", state},
+		{"Started", s.StartedAt.Local().Format(time.RFC3339)},
+	}
+	if s.EndedAt != nil {
+		rows = append(rows, [2]string{"Ended", fmt.Sprintf("%s (took %s)", s.EndedAt.Local().Format(time.RFC3339), s.EndedAt.Sub(s.StartedAt).Round(time.Millisecond))})
+	}
+	if p := s.Progress; p != nil {
+		progress := p.Message
+		if p.Percent != nil {
+			progress = strings.TrimSpace(fmt.Sprintf("%s (%.0f%%)", progress, *p.Percent))
+		}
+		rows = append(rows, [2]string{"Progress", progress})
+	}
+	rows = append(rows, [2]string{"Log lines", fmt.Sprint(s.LogLines)})
+	if s.Error != nil {
+		rows = append(rows, [2]string{"Error", fmt.Sprintf("%s: %s", s.Error.Code, s.Error.Message)})
+	}
+	if len(s.Result) > 0 {
+		rows = append(rows, [2]string{"Result", string(s.Result)})
+	}
+	_, err := io.WriteString(w, columns(rows))
+	return err
+}

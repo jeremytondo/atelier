@@ -1,4 +1,4 @@
-package op
+package job
 
 import (
 	"context"
@@ -36,7 +36,7 @@ func (r *recorder) of(id string) []Event {
 	defer r.mu.Unlock()
 	var evs []Event
 	for _, ev := range r.events {
-		if ev.OpID == id {
+		if ev.JobID == id {
 			evs = append(evs, ev)
 		}
 	}
@@ -56,7 +56,7 @@ func newTestEngine(t *testing.T) (*Engine, *recorder) {
 	return e, rec
 }
 
-// start starts fn as an op of kind on e.
+// start starts fn as a job of kind on e.
 func start(t *testing.T, e *Engine, kind string, fn Func) Snapshot {
 	t.Helper()
 	s, err := e.Start(kind, fn)
@@ -66,7 +66,7 @@ func start(t *testing.T, e *Engine, kind string, fn Func) Snapshot {
 	return s
 }
 
-// await waits for op id to end.
+// await waits for job id to end.
 func await(t *testing.T, e *Engine, id string) Snapshot {
 	t.Helper()
 	s, err := e.Await(context.Background(), id, 10*time.Second)
@@ -74,13 +74,13 @@ func await(t *testing.T, e *Engine, id string) Snapshot {
 		t.Fatal(err)
 	}
 	if !s.Done() {
-		t.Fatalf("op %s didn't end: %+v", id, s)
+		t.Fatalf("job %s didn't end: %+v", id, s)
 	}
 	return s
 }
 
-// ended waits for op id to end by watching it, for an engine whose context
-// is done: Await fails as shutting down for an op that hasn't ended yet,
+// ended waits for job id to end by watching it, for an engine whose context
+// is done: Await fails as shutting down for a job that hasn't ended yet,
 // though it may be about to.
 func ended(t *testing.T, e *Engine, id string) Snapshot {
 	t.Helper()
@@ -95,7 +95,7 @@ func ended(t *testing.T, e *Engine, id string) Snapshot {
 	return s
 }
 
-var idPattern = regexp.MustCompile(`^op_[0-9A-HJKMNP-TV-Z]{26}$`)
+var idPattern = regexp.MustCompile(`^job_[0-9A-HJKMNP-TV-Z]{26}$`)
 
 func TestIDs(t *testing.T) {
 	base := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
@@ -103,7 +103,7 @@ func TestIDs(t *testing.T) {
 	for i := range 50 {
 		id := newID(base.Add(time.Duration(i) * time.Millisecond))
 		if !idPattern.MatchString(id) {
-			t.Fatalf("ID %q isn't op_ and a ULID", id)
+			t.Fatalf("ID %q isn't job_ and a ULID", id)
 		}
 		ids = append(ids, id)
 	}
@@ -114,16 +114,16 @@ func TestIDs(t *testing.T) {
 		t.Error("two IDs in the same millisecond are equal")
 	}
 	// The timestamp is the first 10 characters, as in a ULID.
-	if got := newID(time.UnixMilli(0))[3:13]; got != "0000000000" {
+	if got := newID(time.UnixMilli(0))[4:14]; got != "0000000000" {
 		t.Errorf("epoch timestamp = %q", got)
 	}
 }
 
-func TestOpLifecycle(t *testing.T) {
+func TestJobLifecycle(t *testing.T) {
 	e, rec := newTestEngine(t)
 	release := make(chan struct{})
-	var handle *Op
-	snap := start(t, e, "test.steps", func(ctx context.Context, o *Op) (any, error) {
+	var handle *Job
+	snap := start(t, e, "test.steps", func(ctx context.Context, o *Job) (any, error) {
 		handle = o
 		o.Log(Stdout, "one")
 		o.Progress("halfway", new(50.0))
@@ -132,51 +132,51 @@ func TestOpLifecycle(t *testing.T) {
 		o.Logf("done after %d", 2)
 		return map[string]int{"steps": 2}, nil
 	})
-	if !idPattern.MatchString(snap.OpID) || snap.Kind != "test.steps" || snap.State != Running || snap.StartedAt.IsZero() || snap.EndedAt != nil {
+	if !idPattern.MatchString(snap.JobID) || snap.Kind != "test.steps" || snap.State != Running || snap.StartedAt.IsZero() || snap.EndedAt != nil {
 		t.Errorf("Start = %+v", snap)
 	}
-	if s, _ := e.Await(context.Background(), snap.OpID, 20*time.Millisecond); s.Done() {
+	if s, _ := e.Await(context.Background(), snap.JobID, 20*time.Millisecond); s.Done() {
 		t.Fatalf("Await before the job ended = %+v", s)
 	}
 	close(release)
-	s := await(t, e, snap.OpID)
+	s := await(t, e, snap.JobID)
 	if s.State != Succeeded || string(s.Result) != `{"steps":2}` || s.Error != nil || s.LogLines != 3 || s.EndedAt == nil || s.Progress == nil || *s.Progress.Percent != 50 {
-		t.Errorf("finished op = %+v", s)
+		t.Errorf("finished job = %+v", s)
 	}
 
-	got := rec.of(snap.OpID)
+	got := rec.of(snap.JobID)
 	want := []Event{
-		{OpID: snap.OpID, OpKind: "test.steps", Kind: EventLog, LineNo: 1, Stream: Stdout, Line: "one"},
-		{OpID: snap.OpID, OpKind: "test.steps", Kind: EventProgress, Message: "halfway", Percent: new(50.0)},
-		{OpID: snap.OpID, OpKind: "test.steps", Kind: EventLog, LineNo: 2, Stream: Stderr},
-		{OpID: snap.OpID, OpKind: "test.steps", Kind: EventLog, LineNo: 3, Stream: Info, Line: "done after 2"},
-		{OpID: snap.OpID, OpKind: "test.steps", Kind: EventDone, State: Succeeded, Result: json.RawMessage(`{"steps":2}`)},
+		{JobID: snap.JobID, JobKind: "test.steps", Kind: EventLog, LineNo: 1, Stream: Stdout, Line: "one"},
+		{JobID: snap.JobID, JobKind: "test.steps", Kind: EventProgress, Message: "halfway", Percent: new(50.0)},
+		{JobID: snap.JobID, JobKind: "test.steps", Kind: EventLog, LineNo: 2, Stream: Stderr},
+		{JobID: snap.JobID, JobKind: "test.steps", Kind: EventLog, LineNo: 3, Stream: Info, Line: "done after 2"},
+		{JobID: snap.JobID, JobKind: "test.steps", Kind: EventDone, State: Succeeded, Result: json.RawMessage(`{"steps":2}`)},
 	}
 	if a, b := marshal(t, got), marshal(t, want); a != b {
 		t.Errorf("events:\n got %s\nwant %s", a, b)
 	}
 	// Omitted fields stay out of the wire form.
-	if data := marshal(t, got[0]); data != `{"op_id":"`+snap.OpID+`","kind":"log","op_kind":"test.steps","line_no":1,"stream":"stdout","line":"one"}` {
+	if data := marshal(t, got[0]); data != `{"job_id":"`+snap.JobID+`","kind":"log","job_kind":"test.steps","line_no":1,"stream":"stdout","line":"one"}` {
 		t.Errorf("log event = %s", data)
 	}
 
-	g, err := e.Get(snap.OpID, true)
+	g, err := e.Get(snap.JobID, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(g.Logs) != 3 || g.Logs[0].Line != "one" || g.Logs[2].LineNo != 3 {
 		t.Errorf("logs = %+v", g.Logs)
 	}
-	if g, _ := e.Get(snap.OpID, false); g.Logs != nil {
+	if g, _ := e.Get(snap.JobID, false); g.Logs != nil {
 		t.Errorf("logs without asking: %+v", g.Logs)
 	}
-	// Nothing is logged after the op ends.
+	// Nothing is logged after the job ends.
 	handle.Log(Stdout, "late")
 	handle.Progress("late", nil)
-	if g, _ := e.Get(snap.OpID, true); g.LogLines != 3 || len(rec.of(snap.OpID)) != len(want) || g.Progress.Message != "halfway" {
-		t.Errorf("logged after the op ended: %+v", g)
+	if g, _ := e.Get(snap.JobID, true); g.LogLines != 3 || len(rec.of(snap.JobID)) != len(want) || g.Progress.Message != "halfway" {
+		t.Errorf("logged after the job ended: %+v", g)
 	}
-	_, err = e.Get("op_nope", false)
+	_, err = e.Get("job_nope", false)
 	if code(err) != rpc.CodeNotFound {
 		t.Errorf("Get(unknown) = %v", err)
 	}
@@ -199,13 +199,13 @@ func code(err error) rpc.ErrorCode {
 	return ""
 }
 
-func TestFailedOpWithPartialResult(t *testing.T) {
+func TestFailedJobWithPartialResult(t *testing.T) {
 	e, rec := newTestEngine(t)
-	started := start(t, e, "test.partial", func(context.Context, *Op) (any, error) {
+	started := start(t, e, "test.partial", func(context.Context, *Job) (any, error) {
 		return []string{"installed"}, rpc.NewError(rpc.CodeUnavailable, "second tool failed")
 	})
-	s := await(t, e, started.OpID)
-	events := rec.of(s.OpID)
+	s := await(t, e, started.JobID)
+	events := rec.of(s.JobID)
 	done := events[len(events)-1]
 	if s.State != Failed || s.Error == nil || string(s.Result) != `["installed"]` ||
 		done.State != Failed || done.Error == nil || string(done.Result) != string(s.Result) {
@@ -213,26 +213,26 @@ func TestFailedOpWithPartialResult(t *testing.T) {
 	}
 }
 
-func TestOpFailures(t *testing.T) {
+func TestJobFailures(t *testing.T) {
 	e, rec := newTestEngine(t)
 	for name, tt := range map[string]struct {
 		fn   Func
 		code rpc.ErrorCode
 		msg  string
 	}{
-		"rpc error":   {func(context.Context, *Op) (any, error) { return nil, rpc.NewError(rpc.CodeRefused, "no") }, rpc.CodeRefused, "no"},
-		"plain error": {func(context.Context, *Op) (any, error) { return nil, errors.New("broke") }, rpc.CodeInternal, "broke"},
-		"deadline":    {func(context.Context, *Op) (any, error) { return nil, context.DeadlineExceeded }, rpc.CodeTimeout, "deadline"},
-		"panic":       {func(context.Context, *Op) (any, error) { panic("boom") }, rpc.CodeInternal, "test.fail panicked: boom"},
-		"bad result":  {func(context.Context, *Op) (any, error) { return func() {}, nil }, rpc.CodeInternal, "encoding test.fail's result"},
+		"rpc error":   {func(context.Context, *Job) (any, error) { return nil, rpc.NewError(rpc.CodeRefused, "no") }, rpc.CodeRefused, "no"},
+		"plain error": {func(context.Context, *Job) (any, error) { return nil, errors.New("broke") }, rpc.CodeInternal, "broke"},
+		"deadline":    {func(context.Context, *Job) (any, error) { return nil, context.DeadlineExceeded }, rpc.CodeTimeout, "deadline"},
+		"panic":       {func(context.Context, *Job) (any, error) { panic("boom") }, rpc.CodeInternal, "test.fail panicked: boom"},
+		"bad result":  {func(context.Context, *Job) (any, error) { return func() {}, nil }, rpc.CodeInternal, "encoding test.fail's result"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			snap := start(t, e, "test.fail", tt.fn)
-			s := await(t, e, snap.OpID)
+			s := await(t, e, snap.JobID)
 			if s.State != Failed || s.Error == nil || s.Error.Code != tt.code || !strings.Contains(s.Error.Message, tt.msg) || s.Result != nil {
-				t.Errorf("op = %+v, error %+v", s, s.Error)
+				t.Errorf("job = %+v, error %+v", s, s.Error)
 			}
-			evs := rec.of(snap.OpID)
+			evs := rec.of(snap.JobID)
 			if last := evs[len(evs)-1]; last.Kind != EventDone || last.State != Failed || last.Error == nil || last.Error.Code != tt.code {
 				t.Errorf("done event = %+v", last)
 			}
@@ -243,64 +243,64 @@ func TestOpFailures(t *testing.T) {
 func TestCancel(t *testing.T) {
 	e, rec := newTestEngine(t)
 	stopped := make(chan struct{})
-	snap := start(t, e, "test.block", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.block", func(ctx context.Context, o *Job) (any, error) {
 		o.Log(Stdout, "waiting")
 		<-ctx.Done()
 		close(stopped)
 		return nil, ctx.Err()
 	})
-	s, err := e.Cancel(context.Background(), snap.OpID, 5*time.Second)
+	s, err := e.Cancel(context.Background(), snap.JobID, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if s.State != Canceled || !s.CancelRequested || s.Error != nil || s.EndedAt == nil {
-		t.Errorf("canceled op = %+v", s)
+		t.Errorf("canceled job = %+v", s)
 	}
 	select {
 	case <-stopped:
 	default:
 		t.Error("the job's ctx wasn't canceled")
 	}
-	evs := rec.of(snap.OpID)
+	evs := rec.of(snap.JobID)
 	if last := evs[len(evs)-1]; last.Kind != EventDone || last.State != Canceled {
 		t.Errorf("done event = %+v", last)
 	}
 	// Canceling again changes nothing, and sends nothing.
-	if again, err := e.Cancel(context.Background(), snap.OpID, time.Second); err != nil || again.State != Canceled || len(rec.of(snap.OpID)) != len(evs) {
+	if again, err := e.Cancel(context.Background(), snap.JobID, time.Second); err != nil || again.State != Canceled || len(rec.of(snap.JobID)) != len(evs) {
 		t.Errorf("canceling again = %+v, %v", again, err)
 	}
 
-	// An op that ended stays as it ended.
-	done := start(t, e, "test.quick", func(context.Context, *Op) (any, error) { return "ok", nil })
-	await(t, e, done.OpID)
-	if s, _ := e.Cancel(context.Background(), done.OpID, time.Second); s.State != Succeeded || s.CancelRequested {
-		t.Errorf("canceling a finished op = %+v", s)
+	// A job that ended stays as it ended.
+	done := start(t, e, "test.quick", func(context.Context, *Job) (any, error) { return "ok", nil })
+	await(t, e, done.JobID)
+	if s, _ := e.Cancel(context.Background(), done.JobID, time.Second); s.State != Succeeded || s.CancelRequested {
+		t.Errorf("canceling a finished job = %+v", s)
 	}
 
 	// A job that finishes anyway once asked to stop succeeds.
-	ignore := start(t, e, "test.stubborn", func(ctx context.Context, o *Op) (any, error) {
+	ignore := start(t, e, "test.stubborn", func(ctx context.Context, o *Job) (any, error) {
 		<-ctx.Done()
 		return "finished", nil
 	})
-	if s, _ := e.Cancel(context.Background(), ignore.OpID, 5*time.Second); s.State != Succeeded || !s.CancelRequested {
+	if s, _ := e.Cancel(context.Background(), ignore.JobID, 5*time.Second); s.State != Succeeded || !s.CancelRequested {
 		t.Errorf("a job that finished anyway = %+v", s)
 	}
 
 	// A job slower to stop than the grace is still running, asked to stop.
 	release := make(chan struct{})
-	slow := start(t, e, "test.slow", func(ctx context.Context, o *Op) (any, error) {
+	slow := start(t, e, "test.slow", func(ctx context.Context, o *Job) (any, error) {
 		<-release
 		return nil, ctx.Err()
 	})
-	if s, _ := e.Cancel(context.Background(), slow.OpID, 10*time.Millisecond); s.State != Running || !s.CancelRequested {
+	if s, _ := e.Cancel(context.Background(), slow.JobID, 10*time.Millisecond); s.State != Running || !s.CancelRequested {
 		t.Errorf("a slow cancel = %+v", s)
 	}
 	close(release)
-	if s := await(t, e, slow.OpID); s.State != Canceled {
-		t.Errorf("slow op ended as %s", s.State)
+	if s := await(t, e, slow.JobID); s.State != Canceled {
+		t.Errorf("slow job ended as %s", s.State)
 	}
 
-	if _, err := e.Cancel(context.Background(), "op_nope", time.Second); code(err) != rpc.CodeNotFound {
+	if _, err := e.Cancel(context.Background(), "job_nope", time.Second); code(err) != rpc.CodeNotFound {
 		t.Errorf("Cancel(unknown) = %v", err)
 	}
 }
@@ -309,12 +309,12 @@ func TestAwait(t *testing.T) {
 	e, _ := newTestEngine(t)
 	release := make(chan struct{})
 	defer close(release)
-	snap := start(t, e, "test.block", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.block", func(ctx context.Context, o *Job) (any, error) {
 		<-release
 		return nil, nil
 	})
 	start := time.Now()
-	s, err := e.Await(context.Background(), snap.OpID, 50*time.Millisecond)
+	s, err := e.Await(context.Background(), snap.JobID, 50*time.Millisecond)
 	if err != nil || s.Done() || s.State != Running {
 		t.Errorf("Await timing out = %+v, %v", s, err)
 	}
@@ -323,20 +323,20 @@ func TestAwait(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := e.Await(ctx, snap.OpID, time.Hour); !errors.Is(err, context.Canceled) {
+	if _, err := e.Await(ctx, snap.JobID, time.Hour); !errors.Is(err, context.Canceled) {
 		t.Errorf("Await with a canceled ctx = %v", err)
 	}
-	if _, err := e.Await(context.Background(), "op_nope", time.Second); code(err) != rpc.CodeNotFound {
+	if _, err := e.Await(context.Background(), "job_nope", time.Second); code(err) != rpc.CodeNotFound {
 		t.Errorf("Await(unknown) = %v", err)
 	}
 }
 
-func TestShutdownCancelsOps(t *testing.T) {
+func TestShutdownCancelsJobs(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	e := NewEngine(ctx, nil)
 	started := make(chan struct{})
 	release := make(chan struct{})
-	snap := start(t, e, "test.block", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.block", func(ctx context.Context, o *Job) (any, error) {
 		close(started)
 		<-ctx.Done()
 		<-release // stopping takes a while
@@ -344,61 +344,61 @@ func TestShutdownCancelsOps(t *testing.T) {
 	})
 	<-started
 	cancel()
-	// A wait for an op that hasn't stopped yet ends with unavailable, even
+	// A wait for a job that hasn't stopped yet ends with unavailable, even
 	// on a context of its own.
-	if _, err := e.Await(context.Background(), snap.OpID, time.Hour); code(err) != rpc.CodeUnavailable {
+	if _, err := e.Await(context.Background(), snap.JobID, time.Hour); code(err) != rpc.CodeUnavailable {
 		t.Errorf("Await during shutdown = %v", err)
 	}
 	close(release)
 	e.Wait()
-	s, _ := e.Get(snap.OpID, false)
+	s, _ := e.Get(snap.JobID, false)
 	if s.State != Canceled {
-		t.Errorf("op after shutdown = %+v", s)
+		t.Errorf("job after shutdown = %+v", s)
 	}
-	// An op that has ended still answers.
-	if w, err := e.Await(context.Background(), snap.OpID, time.Hour); err != nil || w.State != Canceled {
-		t.Errorf("Await for an ended op after shutdown = %+v, %v", w, err)
+	// A job that has ended still answers.
+	if w, err := e.Await(context.Background(), snap.JobID, time.Hour); err != nil || w.State != Canceled {
+		t.Errorf("Await for an ended job after shutdown = %+v, %v", w, err)
 	}
-	// Ops can't start afterwards.
-	if late, err := e.Start("test.late", func(context.Context, *Op) (any, error) {
+	// Jobs can't start afterwards.
+	if late, err := e.Start("test.late", func(context.Context, *Job) (any, error) {
 		t.Error("a job ran after shutdown")
 		return nil, nil
 	}); code(err) != rpc.CodeUnavailable {
-		t.Errorf("starting an op after shutdown = %+v, %v; want unavailable", late, err)
+		t.Errorf("starting a job after shutdown = %+v, %v; want unavailable", late, err)
 	}
 }
 
 func TestLogBounds(t *testing.T) {
 	e, rec := newTestEngine(t)
 	long := strings.Repeat("x", maxLine+100)
-	snap := start(t, e, "test.chatty", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.chatty", func(ctx context.Context, o *Job) (any, error) {
 		o.Log(Stdout, long)
 		for i := range maxLogLines + 500 {
 			o.Log(Stdout, fmt.Sprint("line ", i+2))
 		}
 		return nil, nil
 	})
-	s := await(t, e, snap.OpID)
-	g, _ := e.Get(snap.OpID, true)
+	s := await(t, e, snap.JobID)
+	g, _ := e.Get(snap.JobID, true)
 	if s.LogLines != maxLogLines+501 || len(g.Logs) != maxLogLines {
 		t.Fatalf("logged %d, kept %d", s.LogLines, len(g.Logs))
 	}
 	if first, last := g.Logs[0], g.Logs[len(g.Logs)-1]; first.LineNo != 502 || first.Line != "line 502" || last.LineNo != maxLogLines+501 {
 		t.Errorf("kept lines %+v to %+v", first, last)
 	}
-	if evs := rec.of(snap.OpID); len(evs[0].Line) != maxLine+len("…") || !strings.HasSuffix(evs[0].Line, "…") {
+	if evs := rec.of(snap.JobID); len(evs[0].Line) != maxLine+len("…") || !strings.HasSuffix(evs[0].Line, "…") {
 		t.Errorf("a long line was logged as %d bytes", len(evs[0].Line))
 	}
 
 	// Long lines are bounded by bytes, before lines.
-	snap = start(t, e, "test.wide", func(ctx context.Context, o *Op) (any, error) {
+	snap = start(t, e, "test.wide", func(ctx context.Context, o *Job) (any, error) {
 		for range 300 {
 			o.Log(Stdout, long[:maxLine])
 		}
 		return nil, nil
 	})
-	await(t, e, snap.OpID)
-	g, _ = e.Get(snap.OpID, true)
+	await(t, e, snap.JobID)
+	g, _ = e.Get(snap.JobID, true)
 	if want := maxLogBytes / maxLine; len(g.Logs) != want || g.Logs[len(g.Logs)-1].LineNo != 300 {
 		t.Errorf("kept %d wide lines, want the last %d", len(g.Logs), want)
 	}
@@ -417,49 +417,49 @@ func TestRetention(t *testing.T) {
 	}
 	e.keepFinished = 3
 	quick := func() string {
-		s := start(t, e, "test.quick", func(context.Context, *Op) (any, error) { return nil, nil })
-		await(t, e, s.OpID)
-		return s.OpID
+		s := start(t, e, "test.quick", func(context.Context, *Job) (any, error) { return nil, nil })
+		await(t, e, s.JobID)
+		return s.JobID
 	}
-	// A long op that ends after many short ones is kept over them.
+	// A long job that ends after many short ones is kept over them.
 	finishLong := make(chan struct{})
-	long := start(t, e, "test.long", func(context.Context, *Op) (any, error) { <-finishLong; return nil, nil })
+	long := start(t, e, "test.long", func(context.Context, *Job) (any, error) { <-finishLong; return nil, nil })
 	var ids []string
 	for range 5 {
 		ids = append(ids, quick())
 	}
 	close(finishLong)
-	await(t, e, long.OpID)
+	await(t, e, long.JobID)
 	release := make(chan struct{})
 	defer close(release)
-	running := start(t, e, "test.block", func(context.Context, *Op) (any, error) { <-release; return nil, nil })
+	running := start(t, e, "test.block", func(context.Context, *Job) (any, error) { <-release; return nil, nil })
 
 	var listed []string
 	for _, s := range e.List("") {
-		listed = append(listed, s.OpID)
+		listed = append(listed, s.JobID)
 	}
-	// Newest first: the running op, then the last three to end.
-	if want := []string{running.OpID, ids[4], ids[3], long.OpID}; !slices.Equal(listed, want) {
+	// Newest first: the running job, then the last three to end.
+	if want := []string{running.JobID, ids[4], ids[3], long.JobID}; !slices.Equal(listed, want) {
 		t.Errorf("listed %v, want %v", listed, want)
 	}
 	for _, id := range ids[:3] {
 		if _, err := e.Get(id, false); code(err) != rpc.CodeNotFound {
-			t.Errorf("an op past the bound is still kept: %v", err)
+			t.Errorf("a job past the bound is still kept: %v", err)
 		}
 	}
-	if only := e.List(Running); len(only) != 1 || only[0].OpID != running.OpID {
+	if only := e.List(Running); len(only) != 1 || only[0].JobID != running.JobID {
 		t.Errorf("List(running) = %+v", only)
 	}
 
-	// A day on, finished ops are forgotten, by every method; running ones
+	// A day on, finished jobs are forgotten, by every method; running ones
 	// never are.
 	mu.Lock()
 	now = now.Add(keepFor + time.Minute)
 	mu.Unlock()
 	if _, err := e.Await(context.Background(), ids[4], time.Second); code(err) != rpc.CodeNotFound {
-		t.Errorf("Await for an op a day old = %v", err)
+		t.Errorf("Await for a job a day old = %v", err)
 	}
-	if list := e.List(""); len(list) != 1 || list[0].OpID != running.OpID {
+	if list := e.List(""); len(list) != 1 || list[0].JobID != running.JobID {
 		t.Errorf("after a day, listed %+v", list)
 	}
 }
@@ -477,21 +477,21 @@ func TestProgressBounds(t *testing.T) {
 		{150, new(100.0)},
 		{42.5, new(42.5)},
 	} {
-		snap := start(t, e, "test.progress", func(ctx context.Context, o *Op) (any, error) {
+		snap := start(t, e, "test.progress", func(ctx context.Context, o *Job) (any, error) {
 			o.Progress("going", new(tt.in))
 			return nil, nil
 		})
-		s := await(t, e, snap.OpID)
+		s := await(t, e, snap.JobID)
 		if got := s.Progress.Percent; (got == nil) != (tt.want == nil) || got != nil && *got != *tt.want {
 			t.Errorf("Progress(%v) kept %v", tt.in, got)
 		}
 		if _, err := json.Marshal(s); err != nil {
-			t.Errorf("Progress(%v): the op doesn't marshal: %v", tt.in, err)
+			t.Errorf("Progress(%v): the job doesn't marshal: %v", tt.in, err)
 		}
 	}
 }
 
-func TestInternalErrorsFailCanceledOps(t *testing.T) {
+func TestInternalErrorsFailCanceledJobs(t *testing.T) {
 	e, _ := newTestEngine(t)
 	for name, tt := range map[string]struct {
 		fn    func() (any, error)
@@ -504,14 +504,14 @@ func TestInternalErrorsFailCanceledOps(t *testing.T) {
 		"result":      {func() (any, error) { return "done anyway", nil }, Succeeded, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			snap := start(t, e, "test.cancel", func(ctx context.Context, o *Op) (any, error) {
+			snap := start(t, e, "test.cancel", func(ctx context.Context, o *Job) (any, error) {
 				<-ctx.Done()
 				return tt.fn()
 			})
-			e.Cancel(context.Background(), snap.OpID, 0)
-			s := await(t, e, snap.OpID)
+			e.Cancel(context.Background(), snap.JobID, 0)
+			s := await(t, e, snap.JobID)
 			if s.State != tt.state || tt.state == Failed && (s.Error == nil || s.Error.Code != rpc.CodeInternal || !strings.Contains(s.Error.Message, tt.msg)) {
-				t.Errorf("op = %+v, error %+v", s, s.Error)
+				t.Errorf("job = %+v, error %+v", s, s.Error)
 			}
 		})
 	}
@@ -519,14 +519,14 @@ func TestInternalErrorsFailCanceledOps(t *testing.T) {
 
 func TestExec(t *testing.T) {
 	e, rec := newTestEngine(t)
-	snap := start(t, e, "test.exec", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.exec", func(ctx context.Context, o *Job) (any, error) {
 		return nil, o.Exec(ctx, "sh", "-c", `echo out1; echo err1 >&2; printf 'a\r\nb\n'; printf partial; exit 3`)
 	})
-	s := await(t, e, snap.OpID)
+	s := await(t, e, snap.JobID)
 	if s.State != Failed || s.Error == nil || s.Error.Message != `sh -c echo out1; echo err1 >&2; printf 'a\r\nb\n'; printf partial; exit 3: exit status 3: err1` {
 		t.Errorf("failed program = %+v, error %+v", s, s.Error)
 	}
-	g, _ := e.Get(snap.OpID, true)
+	g, _ := e.Get(snap.JobID, true)
 	var got []string
 	for _, l := range g.Logs {
 		got = append(got, string(l.Stream)+":"+l.Line)
@@ -550,33 +550,33 @@ func TestExec(t *testing.T) {
 	if !strings.HasPrefix(got[0], "info:$ sh -c ") {
 		t.Errorf("first line %q doesn't show the command", got[0])
 	}
-	if n := len(rec.of(snap.OpID)); n != len(got)+1 {
+	if n := len(rec.of(snap.JobID)); n != len(got)+1 {
 		t.Errorf("%d events for %d lines", n, len(got))
 	}
 
-	ok := start(t, e, "test.exec", func(ctx context.Context, o *Op) (any, error) {
+	ok := start(t, e, "test.exec", func(ctx context.Context, o *Job) (any, error) {
 		return "ran", o.Exec(ctx, "sh", "-c", "echo fine")
 	})
-	if s := await(t, e, ok.OpID); s.State != Succeeded || string(s.Result) != `"ran"` {
+	if s := await(t, e, ok.JobID); s.State != Succeeded || string(s.Result) != `"ran"` {
 		t.Errorf("a program that succeeds = %+v", s)
 	}
 
-	missing := start(t, e, "test.exec", func(ctx context.Context, o *Op) (any, error) {
+	missing := start(t, e, "test.exec", func(ctx context.Context, o *Job) (any, error) {
 		return nil, o.Exec(ctx, "/nonexistent/program")
 	})
-	if s := await(t, e, missing.OpID); s.State != Failed || !strings.Contains(s.Error.Message, "program: ") {
+	if s := await(t, e, missing.JobID); s.State != Failed || !strings.Contains(s.Error.Message, "program: ") {
 		t.Errorf("a missing program = %+v", s.Error)
 	}
 }
 
 func TestExecCancel(t *testing.T) {
 	e, _ := newTestEngine(t)
-	snap := start(t, e, "test.exec", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.exec", func(ctx context.Context, o *Job) (any, error) {
 		return nil, o.Exec(ctx, "sh", "-c", "echo started; exec sleep 30")
 	})
-	waitForLines(t, e, snap.OpID, 2)
+	waitForLines(t, e, snap.JobID, 2)
 	start := time.Now()
-	s, err := e.Cancel(context.Background(), snap.OpID, 5*time.Second)
+	s, err := e.Cancel(context.Background(), snap.JobID, 5*time.Second)
 	if err != nil || s.State != Canceled {
 		t.Errorf("canceling a program = %+v, %v", s, err)
 	}
@@ -589,12 +589,12 @@ func TestExecCancelKillsTheGroup(t *testing.T) {
 	e, _ := newTestEngine(t)
 	// sh waits on a child that keeps its output open: unless the child is
 	// killed too, Exec waits out execGrace for the output to close.
-	snap := start(t, e, "test.exec", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.exec", func(ctx context.Context, o *Job) (any, error) {
 		return nil, o.Exec(ctx, "sh", "-c", "sleep 100 & echo started; wait")
 	})
-	waitForLines(t, e, snap.OpID, 2)
+	waitForLines(t, e, snap.JobID, 2)
 	start := time.Now()
-	s, err := e.Cancel(context.Background(), snap.OpID, 5*time.Second)
+	s, err := e.Cancel(context.Background(), snap.JobID, 5*time.Second)
 	if err != nil || s.State != Canceled {
 		t.Errorf("canceling a program with a child = %+v, %v", s, err)
 	}
@@ -603,7 +603,7 @@ func TestExecCancelKillsTheGroup(t *testing.T) {
 	}
 }
 
-// waitForLines waits for op id to log n lines.
+// waitForLines waits for job id to log n lines.
 func waitForLines(t *testing.T, e *Engine, id string, n int) {
 	t.Helper()
 	testutil.WaitFor(t, 5*time.Second, func() bool {
@@ -615,12 +615,12 @@ func waitForLines(t *testing.T, e *Engine, id string, n int) {
 func TestExecCanceledFirst(t *testing.T) {
 	e, _ := newTestEngine(t)
 	ran := filepath.Join(t.TempDir(), "ran")
-	snap := start(t, e, "test.exec", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.exec", func(ctx context.Context, o *Job) (any, error) {
 		ctx, cancel := context.WithCancel(ctx)
 		cancel()
 		return nil, o.Exec(ctx, "touch", ran)
 	})
-	if s := await(t, e, snap.OpID); s.State != Failed || !strings.Contains(s.Error.Message, "canceled") {
+	if s := await(t, e, snap.JobID); s.State != Failed || !strings.Contains(s.Error.Message, "canceled") {
 		t.Errorf("Exec on a canceled context = %+v", s)
 	}
 	if _, err := os.Stat(ran); err == nil {
@@ -632,7 +632,7 @@ func TestUncancelable(t *testing.T) {
 	e, _ := newTestEngine(t)
 	marked := make(chan struct{})
 	release := make(chan struct{})
-	snap := start(t, e, "test.change", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.change", func(ctx context.Context, o *Job) (any, error) {
 		o.SetUncancelable()
 		o.SetUncancelable() // marking twice is harmless
 		close(marked)
@@ -640,10 +640,10 @@ func TestUncancelable(t *testing.T) {
 		return "changed", nil
 	})
 	<-marked
-	if s, err := e.Cancel(context.Background(), snap.OpID, time.Second); code(err) != rpc.CodeRefused {
-		t.Errorf("canceling an uncancelable op = %+v, %v; want refused", s, err)
+	if s, err := e.Cancel(context.Background(), snap.JobID, time.Second); code(err) != rpc.CodeRefused {
+		t.Errorf("canceling an uncancelable job = %+v, %v; want refused", s, err)
 	}
-	if s, _ := e.Get(snap.OpID, false); s.State != Running || s.CancelRequested {
+	if s, _ := e.Get(snap.JobID, false); s.State != Running || s.CancelRequested {
 		t.Errorf("after a refused cancel = %+v", s)
 	}
 
@@ -652,7 +652,7 @@ func TestUncancelable(t *testing.T) {
 	e2 := NewEngine(ctx, nil)
 	marked2 := make(chan struct{})
 	release2 := make(chan struct{})
-	snap2, err := e2.Start("test.change", func(ctx context.Context, o *Op) (any, error) {
+	snap2, err := e2.Start("test.change", func(ctx context.Context, o *Job) (any, error) {
 		o.SetUncancelable()
 		close(marked2)
 		<-release2
@@ -668,20 +668,20 @@ func TestUncancelable(t *testing.T) {
 	select {
 	case <-waited:
 	case <-time.After(5 * time.Second):
-		t.Fatal("Wait waited for an uncancelable op")
+		t.Fatal("Wait waited for an uncancelable job")
 	}
 	close(release2)
 	close(release)
 	testutil.WaitFor(t, 5*time.Second, func() bool {
-		s, _ := e2.Get(snap2.OpID, false)
+		s, _ := e2.Get(snap2.JobID, false)
 		return s.State == Succeeded
 	})
-	if s := await(t, e, snap.OpID); s.State != Succeeded {
-		t.Errorf("uncancelable op ended as %+v", s)
+	if s := await(t, e, snap.JobID); s.State != Succeeded {
+		t.Errorf("uncancelable job ended as %+v", s)
 	}
 }
 
-// TestTrySetUncancelable refuses to mark an op that op.cancel or shutdown
+// TestTrySetUncancelable refuses to mark a job that job.cancel or shutdown
 // already asked to stop, even when the job hasn't seen its ctx end yet.
 func TestTrySetUncancelable(t *testing.T) {
 	e, _ := newTestEngine(t)
@@ -689,7 +689,7 @@ func TestTrySetUncancelable(t *testing.T) {
 		t.Helper()
 		ready := make(chan struct{})
 		got := make(chan bool, 1)
-		snap, err := e.Start("test.change", func(ctx context.Context, o *Op) (any, error) {
+		snap, err := e.Start("test.change", func(ctx context.Context, o *Job) (any, error) {
 			<-ready
 			ok := o.TrySetUncancelable()
 			got <- ok
@@ -701,10 +701,10 @@ func TestTrySetUncancelable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stop(snap.OpID)
+		stop(snap.JobID)
 		close(ready)
 		// The job reports before it ends, and stop may have shut e down.
-		return <-got, ended(t, e, snap.OpID)
+		return <-got, ended(t, e, snap.JobID)
 	}
 
 	// Asked to stop just before marking: not marked, and canceled.
@@ -714,19 +714,19 @@ func TestTrySetUncancelable(t *testing.T) {
 		}
 	})
 	if ok || s.State != Canceled {
-		t.Errorf("after op.cancel: marked %v, op %+v", ok, s)
+		t.Errorf("after job.cancel: marked %v, job %+v", ok, s)
 	}
 	// Not asked: marked, and it ends as its job returns.
 	ok, s = try(e, func(string) {})
 	if !ok || s.State != Succeeded {
-		t.Errorf("unasked: marked %v, op %+v", ok, s)
+		t.Errorf("unasked: marked %v, job %+v", ok, s)
 	}
 	// The server shutting down just before marking: not marked.
 	ctx, cancel := context.WithCancel(context.Background())
 	e2 := NewEngine(ctx, nil)
 	ok, s = try(e2, func(string) { cancel() })
 	if ok || s.State != Canceled {
-		t.Errorf("after shutdown: marked %v, op %+v", ok, s)
+		t.Errorf("after shutdown: marked %v, job %+v", ok, s)
 	}
 	e2.Wait()
 }
@@ -736,19 +736,19 @@ func TestLogPacing(t *testing.T) {
 	e.logEvery = 10 * time.Millisecond
 	const n = logBurst + 20
 	begin := time.Now()
-	snap := start(t, e, "test.paced", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.paced", func(ctx context.Context, o *Job) (any, error) {
 		for i := range n {
 			o.Log(Stdout, fmt.Sprint(i))
 		}
 		return nil, nil
 	})
-	await(t, e, snap.OpID)
+	await(t, e, snap.JobID)
 	// The burst goes at once; the rest one every logEvery.
 	if took, least := time.Since(begin), 19*e.logEvery; took < least {
 		t.Errorf("logging %d lines took %s, want at least %s", n, took, least)
 	}
 	var lines int
-	for _, ev := range rec.of(snap.OpID) {
+	for _, ev := range rec.of(snap.JobID) {
 		if ev.Kind == EventLog {
 			if ev.Topic() != LogTopic {
 				t.Errorf("a log line's topic is %s", ev.Topic())
@@ -762,8 +762,8 @@ func TestLogPacing(t *testing.T) {
 		t.Errorf("published %d lines, want %d", lines, n)
 	}
 
-	// Once the op is asked to stop, it isn't paced.
-	stopped := start(t, e, "test.stopped", func(ctx context.Context, o *Op) (any, error) {
+	// Once the job is asked to stop, it isn't paced.
+	stopped := start(t, e, "test.stopped", func(ctx context.Context, o *Job) (any, error) {
 		<-ctx.Done()
 		for i := range 1000 {
 			o.Log(Stdout, fmt.Sprint(i))
@@ -771,8 +771,8 @@ func TestLogPacing(t *testing.T) {
 		return nil, ctx.Err()
 	})
 	begin = time.Now()
-	e.Cancel(context.Background(), stopped.OpID, 0)
-	await(t, e, stopped.OpID)
+	e.Cancel(context.Background(), stopped.JobID, 0)
+	await(t, e, stopped.JobID)
 	if took := time.Since(begin); took > 2*time.Second {
 		t.Errorf("logging after cancel took %s", took)
 	}
@@ -780,7 +780,7 @@ func TestLogPacing(t *testing.T) {
 
 func TestLineWriter(t *testing.T) {
 	e, _ := newTestEngine(t)
-	snap := start(t, e, "test.lines", func(ctx context.Context, o *Op) (any, error) {
+	snap := start(t, e, "test.lines", func(ctx context.Context, o *Job) (any, error) {
 		w := o.Writer(Stdout)
 		w.Write([]byte("par"))
 		w.Write([]byte("tial\nnext\n\n"))
@@ -790,8 +790,8 @@ func TestLineWriter(t *testing.T) {
 		w.Close()
 		return nil, nil
 	})
-	await(t, e, snap.OpID)
-	g, _ := e.Get(snap.OpID, true)
+	await(t, e, snap.JobID)
+	g, _ := e.Get(snap.JobID, true)
 	var lines []string
 	for _, l := range g.Logs {
 		lines = append(lines, l.Line)
@@ -808,7 +808,7 @@ func TestMethods(t *testing.T) {
 	Register(reg, e)
 	release := make(chan struct{})
 	defer close(release)
-	snap := start(t, e, "test.block", func(context.Context, *Op) (any, error) { <-release; return nil, nil })
+	snap := start(t, e, "test.block", func(context.Context, *Job) (any, error) { <-release; return nil, nil })
 
 	call := func(method, params string) (json.RawMessage, error) {
 		return reg.Call(context.Background(), method, json.RawMessage(params))
@@ -818,17 +818,17 @@ func TestMethods(t *testing.T) {
 		code           rpc.ErrorCode
 		field          string
 	}{
-		"empty state":       {"op.list", `{"state": ""}`, rpc.CodeBadRequest, "state"},
-		"bad state":         {"op.list", `{"state": "done"}`, rpc.CodeBadRequest, "state"},
-		"unknown op":        {"op.get", `{"op_id": "op_nope"}`, rpc.CodeNotFound, "op_id"},
-		"missing op_id":     {"op.get", `{}`, rpc.CodeBadRequest, "op_id"},
-		"timeout_ms":        {"op.wait", `{"op_id": "` + snap.OpID + `", "timeout_ms": 1}`, rpc.CodeBadRequest, "timeout_ms"},
-		"bad duration":      {"op.wait", `{"op_id": "` + snap.OpID + `", "timeout": "soon"}`, rpc.CodeBadRequest, "timeout"},
-		"negative timeout":  {"op.wait", `{"op_id": "` + snap.OpID + `", "timeout": "-1s"}`, rpc.CodeBadRequest, "timeout"},
-		"too long":          {"op.wait", `{"op_id": "` + snap.OpID + `", "timeout": "25h"}`, rpc.CodeBadRequest, "timeout"},
-		"unknown wait":      {"op.wait", `{"op_id": "op_nope", "timeout": "1s"}`, rpc.CodeNotFound, "op_id"},
-		"unknown cancel":    {"op.cancel", `{"op_id": "op_nope"}`, rpc.CodeNotFound, "op_id"},
-		"unknown get field": {"op.get", `{"op_id": "x", "logs": true}`, rpc.CodeBadRequest, "logs"},
+		"empty state":       {"job.list", `{"state": ""}`, rpc.CodeBadRequest, "state"},
+		"bad state":         {"job.list", `{"state": "done"}`, rpc.CodeBadRequest, "state"},
+		"unknown job":       {"job.get", `{"job_id": "job_nope"}`, rpc.CodeNotFound, "job_id"},
+		"missing job_id":    {"job.get", `{}`, rpc.CodeBadRequest, "job_id"},
+		"timeout_ms":        {"job.wait", `{"job_id": "` + snap.JobID + `", "timeout_ms": 1}`, rpc.CodeBadRequest, "timeout_ms"},
+		"bad duration":      {"job.wait", `{"job_id": "` + snap.JobID + `", "timeout": "soon"}`, rpc.CodeBadRequest, "timeout"},
+		"negative timeout":  {"job.wait", `{"job_id": "` + snap.JobID + `", "timeout": "-1s"}`, rpc.CodeBadRequest, "timeout"},
+		"too long":          {"job.wait", `{"job_id": "` + snap.JobID + `", "timeout": "25h"}`, rpc.CodeBadRequest, "timeout"},
+		"unknown wait":      {"job.wait", `{"job_id": "job_nope", "timeout": "1s"}`, rpc.CodeNotFound, "job_id"},
+		"unknown cancel":    {"job.cancel", `{"job_id": "job_nope"}`, rpc.CodeNotFound, "job_id"},
+		"unknown get field": {"job.get", `{"job_id": "x", "logs": true}`, rpc.CodeBadRequest, "logs"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := call(tt.method, tt.params)
@@ -839,51 +839,51 @@ func TestMethods(t *testing.T) {
 		})
 	}
 
-	raw, err := call("help.method", `{"method":"op.list"}`)
+	raw, err := call("help.method", `{"method":"job.list"}`)
 	var doc rpc.MethodDoc
 	if err != nil || json.Unmarshal(raw, &doc) != nil {
-		t.Fatalf("help.method op.list = %s, %v", raw, err)
+		t.Fatalf("help.method job.list = %s, %v", raw, err)
 	}
 	states := doc.Params.Properties["state"].Enum
 	if !slices.Equal(states, []string{"running", "succeeded", "failed", "canceled"}) {
-		t.Fatalf("op.list state enum = %q", states)
+		t.Fatalf("job.list state enum = %q", states)
 	}
 	for _, state := range states {
-		if _, err := call("op.list", fmt.Sprintf(`{"state":%q}`, state)); err != nil {
-			t.Errorf("op.list rejected advertised state %q: %v", state, err)
+		if _, err := call("job.list", fmt.Sprintf(`{"state":%q}`, state)); err != nil {
+			t.Errorf("job.list rejected advertised state %q: %v", state, err)
 		}
 	}
 
-	result, err := call("op.wait", `{"op_id": "`+snap.OpID+`", "timeout": "10ms"}`)
+	result, err := call("job.wait", `{"job_id": "`+snap.JobID+`", "timeout": "10ms"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var w Waited
-	if err := json.Unmarshal(result, &w); err != nil || w.Done || w.State != Running || w.OpID != snap.OpID {
-		t.Errorf("op.wait timing out = %s", result)
+	if err := json.Unmarshal(result, &w); err != nil || w.Done || w.State != Running || w.JobID != snap.JobID {
+		t.Errorf("job.wait timing out = %s", result)
 	}
 	if !strings.Contains(string(result), `"done":false`) {
-		t.Errorf("op.wait doesn't say done false: %s", result)
+		t.Errorf("job.wait doesn't say done false: %s", result)
 	}
-	result, err = call("op.list", `{"state": "running"}`)
-	if err != nil || !strings.Contains(string(result), snap.OpID) {
-		t.Errorf("op.list = %s, %v", result, err)
+	result, err = call("job.list", `{"state": "running"}`)
+	if err != nil || !strings.Contains(string(result), snap.JobID) {
+		t.Errorf("job.list = %s, %v", result, err)
 	}
-	result, err = call("op.get", `{"op_id": "`+snap.OpID+`", "include_logs": true}`)
+	result, err = call("job.get", `{"job_id": "`+snap.JobID+`", "include_logs": true}`)
 	if err != nil || !strings.Contains(string(result), `"state":"running"`) {
-		t.Errorf("op.get = %s, %v", result, err)
+		t.Errorf("job.get = %s, %v", result, err)
 	}
-	// The catalog documents op.event.
-	result, err = call("help.method", `{"method": "op.wait"}`)
-	if err != nil || !strings.Contains(string(result), "op.event") {
-		t.Errorf("op.wait's description doesn't mention op.event: %v", err)
+	// The catalog documents job.event.
+	result, err = call("help.method", `{"method": "job.wait"}`)
+	if err != nil || !strings.Contains(string(result), "job.event") {
+		t.Errorf("job.wait's description doesn't mention job.event: %v", err)
 	}
 }
 
 func TestStartExclusive(t *testing.T) {
 	e, _ := newTestEngine(t)
 	release := make(chan struct{})
-	job := func(ctx context.Context, o *Op) (any, error) {
+	job := func(ctx context.Context, o *Job) (any, error) {
 		<-release
 		return nil, nil
 	}
@@ -891,40 +891,40 @@ func TestStartExclusive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Another of the key fails, naming the running op, without its check.
+	// Another of the key fails, naming the running job, without its check.
 	checked := false
 	_, err = e.StartExclusive("test.other", "machine", func() error { checked = true; return nil }, job)
-	if e := rpc.AsError(err); e.Data.Code != rpc.CodeUnavailable || !strings.Contains(e.Message, first.OpID) || checked {
-		t.Errorf("a second op of the key = %v (checked: %v), want unavailable naming %s", err, checked, first.OpID)
+	if e := rpc.AsError(err); e.Data.Code != rpc.CodeUnavailable || !strings.Contains(e.Message, first.JobID) || checked {
+		t.Errorf("a second job of the key = %v (checked: %v), want unavailable naming %s", err, checked, first.JobID)
 	}
 	// Another key isn't held up.
-	other, err := e.StartExclusive("test.change", "elsewhere", nil, func(context.Context, *Op) (any, error) { return nil, nil })
+	other, err := e.StartExclusive("test.change", "elsewhere", nil, func(context.Context, *Job) (any, error) { return nil, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	await(t, e, other.OpID)
+	await(t, e, other.JobID)
 	// A failing check starts nothing.
 	close(release)
-	await(t, e, first.OpID)
+	await(t, e, first.JobID)
 	want := rpc.NewError(rpc.CodeRefused, "no")
 	if _, err := e.StartExclusive("test.change", "machine", func() error { return want }, job); err != want {
 		t.Errorf("a failing check = %v, want its error", err)
 	}
-	// The key is free once the op ends.
+	// The key is free once the job ends.
 	again, err := e.StartExclusive("test.change", "machine", func() error { return nil }, job)
 	if err != nil {
-		t.Fatalf("after the op ended: %v", err)
+		t.Fatalf("after the job ended: %v", err)
 	}
-	await(t, e, again.OpID)
+	await(t, e, again.JobID)
 }
 
 // TestStartExclusiveClosedEngine leaves the key free when a closed engine
-// refuses the op.
+// refuses the job.
 func TestStartExclusiveClosedEngine(t *testing.T) {
 	e := NewEngine(context.Background(), nil)
 	e.Wait()
 	for range 2 {
-		_, err := e.StartExclusive("test.change", "machine", nil, func(context.Context, *Op) (any, error) {
+		_, err := e.StartExclusive("test.change", "machine", nil, func(context.Context, *Job) (any, error) {
 			t.Error("the job ran on a closed engine")
 			return nil, nil
 		})

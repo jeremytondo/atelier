@@ -21,7 +21,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/jeremytondo/atelier/internal/client"
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -222,7 +222,7 @@ func encodeParams(params any) (json.RawMessage, error) {
 }
 
 // callWithin makes one non-streaming call to the target that may take extra
-// longer than --timeout, as op.wait does by design. Resolving the target
+// longer than --timeout, as job.wait does by design. Resolving the target
 // and connecting to it, including TLS, still must take at most --timeout;
 // the whole call, at most --timeout plus extra.
 func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method string, params any) (json.RawMessage, error) {
@@ -329,22 +329,22 @@ var exitCodes = []struct {
 	{rpc.CodeUnavailable, 7, "The server or a dependency was unreachable, or the reply was invalid. Before retrying a change, check whether it took effect."},
 }
 
-// opExits are the exit statuses op wait and op logs -f end with, by the
-// op's state. The agent guide's table is generated from this list.
-var opExits = []struct {
-	state  op.State
+// jobExits are the exit statuses job wait and job logs -f end with, by the
+// job's state. The agent guide's table is generated from this list.
+var jobExits = []struct {
+	state  job.State
 	exit   int
 	advice string
 }{
-	{op.Succeeded, 0, "The op succeeded; `result` holds what it did."},
-	{op.Failed, 8, "The op failed; `error.code` and `error.message` say why, and `atelier op logs <op_id>` shows its output."},
-	{op.Canceled, 9, "The op was canceled, by `atelier op cancel` or the server shutting down."},
-	{op.Running, 10, "Still running when the wait ended. Use `op wait` with the same `op_id` on the same server."},
+	{job.Succeeded, 0, "The job succeeded; `result` holds what it did."},
+	{job.Failed, 8, "The job failed; `error.code` and `error.message` say why, and `atelier job logs job_id=<job_id>` shows its output."},
+	{job.Canceled, 9, "The job was canceled, by `atelier job cancel` or the server shutting down."},
+	{job.Running, 10, "Still running when the wait ended. Use `job wait` with the same `job_id` on the same server."},
 }
 
-// opExit is the exit status for an op that's in state.
-func opExit(state op.State) int {
-	for _, e := range opExits {
+// jobExit is the exit status for a job that's in state.
+func jobExit(state job.State) int {
+	for _, e := range jobExits {
 		if e.state == state {
 			return e.exit
 		}

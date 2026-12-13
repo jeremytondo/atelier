@@ -219,7 +219,7 @@ func TestNullableWindowFocus(t *testing.T) {
 		var result any
 		switch req.Method {
 		case "server.status":
-			result = map[string]int{"api_revision": 7, "api_min_revision": 7}
+			result = map[string]int{"api_revision": 8, "api_min_revision": 8}
 		case "help.method":
 			result = doc
 		default:
@@ -241,7 +241,7 @@ func TestMissingMac(t *testing.T) {
 		role string
 		rev  int
 		hint string
-	}{{"mac", 7, "Open the app"}, {"workstation", 7, "requires a Mac"}, {"mac", 6, "revision"}} {
+	}{{"mac", 8, "Open the app"}, {"workstation", 8, "requires a Mac"}, {"mac", 6, "revision"}} {
 		var actions atomic.Int32
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var req struct {

@@ -53,7 +53,7 @@ var namespaceName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 // reservedNamespaces are the built-in namespaces no provider may take, even
 // on a server where their methods aren't registered.
 var reservedNamespaces = []string{
-	"server", "help", "host", "events", "event", "op", "os", "fleet", "mise",
+	"server", "help", "host", "events", "event", "job", "os", "fleet", "mise",
 	"service", "rex", "t3", "provider", "systemd", "launchd", "api",
 }
 
@@ -170,7 +170,7 @@ func (s *Server) registerProviders() {
 		Notes: []string{
 			"A peer gets refused. A local POST fails with not_supported because the provider answers calls on the same WebSocket.",
 			"Declare access on every method. The server enforces local_only before forwarding, including on relayed calls. Safety alone grants no access.",
-			"The namespace must be one snake_case segment that no built-in namespace (server, help, host, events, op, os, fleet, mise, service, rex, t3, provider, ...) or other provider uses; otherwise it's refused. A connection provides one namespace at a time.",
+			"The namespace must be one snake_case segment that no built-in namespace (server, help, host, events, job, os, fleet, mise, service, rex, t3, provider, ...) or other provider uses; otherwise it's refused. A connection provides one namespace at a time.",
 			"Params schemas are closed objects: unknown params are rejected before a call is forwarded. Schemas may use type, format (date-time), description, properties, required, additionalProperties, items, nullable, enum (distinct strings), minimum and maximum (signed 64-bit integer bounds), and oneOf (each branch requires one distinct optional property).",
 			fmt.Sprintf("The provider's own calls over its connection are limited to %d in flight; past that they fail with unavailable rather than wait, so its answers keep being read.", wsMaxCalls),
 			fmt.Sprintf("A provider answers at most %d forwarded calls at once, with %d more queued; past that, calls fail with unavailable. A call not answered within %s, or its caller's deadline, fails with timeout.", providerInFlight, providerQueue, providerTimeout),

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -48,7 +48,7 @@ func compiledCLI(t *testing.T, socket string, env ...string) func(*testing.T, ..
 
 // Exercise main's exit status and both pipes, including errors before RunE.
 func TestCompiledJSON(t *testing.T) {
-	ts, _ := opServer(t)
+	ts, _ := jobServer(t)
 	runCLI := compiledCLI(t, ts.Socket)
 
 	for _, tt := range []struct {
@@ -68,7 +68,7 @@ func TestCompiledJSON(t *testing.T) {
 		{"skill --agent --json setup --nope", false},
 		{"skill --agent -- setup --nope --json", true},
 		{"--nope -S setup skill setup --agent --json", false},
-		{"op --nope list --state --json", false},
+		{"job --nope list --state --json", true},
 		{"--=broken --json", true},
 		{"--timeout invalid --json status", true},
 		{"--json --timeout", true},
@@ -148,20 +148,20 @@ func TestCompiledJSON(t *testing.T) {
 		}
 	})
 	t.Run("results", func(t *testing.T) {
-		id := startOp(t, ts, stepsParams{Steps: 2})
-		stdout, stderr, code := runCLI(t, "op", "wait", id, "--json")
-		var result op.Waited
+		id := startJob(t, ts, stepsParams{Steps: 2})
+		stdout, stderr, code := runCLI(t, "job", "wait", "job_id="+id, "--json")
+		var result job.Waited
 		oneLine(t, stdout, &result)
-		if code != 0 || stderr != "" || !result.Done || result.OpID != id {
+		if code != 0 || stderr != "" || !result.Done || result.JobID != id {
 			t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 		}
-		stdout, stderr, code = runCLI(t, "op", "logs", id, "--json")
+		stdout, stderr, code = runCLI(t, "job", "logs", "job_id="+id, "--json")
 		lines := strings.SplitAfter(stdout, "\n")
 		if code != 0 || stderr != "" || len(lines) != 3 || lines[2] != "" {
 			t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 		}
 		for i, line := range lines[:2] {
-			var log op.LogLine
+			var log job.LogLine
 			oneLine(t, line, &log)
 			if log.LineNo != i+1 {
 				t.Errorf("log line %d: %q", i+1, line)

@@ -13,9 +13,9 @@ public struct UpdateStatus: Equatable, Sendable {
     case starting
     /// A command is running, which is never cut short.
     case waitingForCommand
-    /// The Atelier server is running these ops, as "op_id (kind)"; none
+    /// The Atelier server is running these jobs, as "job_id (kind)"; none
     /// named while it is there and cannot say.
-    case waitingForOps([String])
+    case waitingForJobs([String])
     /// The installed app's `atelier mac restart` has started, and will quit
     /// this app and open that one.
     case restarting
@@ -35,9 +35,9 @@ public struct UpdateStatus: Equatable, Sendable {
 
   let build: BundleBuild
   public let phase: Phase
-  /// True once this part of the switch has gone on past `OpWait.limit`, or
+  /// True once this part of the switch has gone on past `JobWait.limit`, or
   /// the restart was tried as often as it is tried by itself, or the
-  /// signature has gone unchecked for `OpWait.limit`.
+  /// signature has gone unchecked for `JobWait.limit`.
   public let isOverdue: Bool
 
   package init(installed build: BundleBuild, phase: Phase, isOverdue: Bool = false) {
@@ -59,15 +59,15 @@ public struct UpdateStatus: Equatable, Sendable {
   /// Whether choosing Restart Now does anything.
   public var canRestartNow: Bool {
     switch phase {
-    case .starting, .waitingForCommand, .waitingForOps, .failed, .unchecked: true
+    case .starting, .waitingForCommand, .waitingForJobs, .failed, .unchecked: true
     // A restart that never came is offered again, as its summary says.
     case .restarting: isOverdue
     case .refused: false
     }
   }
 
-  private static func name(_ ops: [String]) -> String {
-    ops.isEmpty ? "it does not say which" : ops.joined(separator: ", ")
+  private static func name(_ jobs: [String]) -> String {
+    jobs.isEmpty ? "it does not say which" : jobs.joined(separator: ", ")
   }
 
   /// What it is doing, as a person reads it.
@@ -76,10 +76,10 @@ public struct UpdateStatus: Equatable, Sendable {
     case .starting: "Atelier restarts as \(installed) shortly."
     case .waitingForCommand:
       "Atelier restarts as \(installed) once the command in progress is done."
-    case .waitingForOps(let ops) where isOverdue:
-      "Atelier \(installed) is installed and still waits for the Atelier server's ops: \(Self.name(ops)). Restart Now leaves them running, and the new Atelier reloads the server once they are done."
-    case .waitingForOps(let ops):
-      "Atelier restarts as \(installed) once the Atelier server's ops are done: \(Self.name(ops))."
+    case .waitingForJobs(let jobs) where isOverdue:
+      "Atelier \(installed) is installed and still waits for the Atelier server's jobs: \(Self.name(jobs)). Restart Now leaves them running, and the new Atelier reloads the server once they are done."
+    case .waitingForJobs(let jobs):
+      "Atelier restarts as \(installed) once the Atelier server's jobs are done: \(Self.name(jobs))."
     case .restarting where isOverdue:
       "Atelier has been restarting as \(installed) for too long. Choose Restart Now, or run atelier mac restart."
     case .restarting: "Atelier is restarting as \(installed)."
@@ -101,11 +101,11 @@ public struct UpdateStatus: Equatable, Sendable {
 /// it reads the app on disk, where this app runs from, and when that is
 /// another build it restarts as it, the way `atelier mac restart` does, by
 /// running that app's own: once no command runs, and once the Atelier server
-/// runs no op. Past `OpWait.limit` it leaves a notice and keeps waiting
-/// rather than cut one short: ops known to run are waited for until they
+/// runs no job. Past `JobWait.limit` it leaves a notice and keeps waiting
+/// rather than cut one short: jobs known to run are waited for until they
 /// end or Restart Now. A server that gives no answer is waited for as for
-/// ops, until it has given none for `OpWait.limit` in a row. The new app
-/// reloads the server, which waits for ops too; see `ServerAgent`.
+/// jobs, until it has given none for `JobWait.limit` in a row. The new app
+/// reloads the server, which waits for jobs too; see `ServerAgent`.
 ///
 /// Only a release, signed by `Build.team` and carrying the server, does
 /// this, and only what that team signed with Developer ID is run, checked
@@ -126,9 +126,9 @@ public final class Updates: Sendable {
   package static let interval = Duration.seconds(30)
 
   /// The part of the switch it is in. `unanswered` is the server giving no
-  /// answer, which counts apart from the ops it named.
+  /// answer, which counts apart from the jobs it named.
   private enum Stage: Hashable {
-    case command, ops, unanswered, restart
+    case command, jobs, unanswered, restart
     /// The signature going unchecked, as only an unbroken run of checks
     /// that could not be made counts.
     case check
@@ -146,7 +146,7 @@ public final class Updates: Sendable {
     /// long as the wait lasts: going back and forth does not reset it. But
     /// any answer from the server resets `unanswered`'s, so that it counts
     /// only a silence unbroken.
-    var clocks: [Stage: OpWait] = [:]
+    var clocks: [Stage: JobWait] = [:]
     var tries = 0
     /// The restart under way, by `State.attempts`; nil once it has ended,
     /// or before the first.
@@ -170,7 +170,7 @@ public final class Updates: Sendable {
 
     /// The signing check came out as `problem`: whether it holds the switch
     /// up, and the notice to leave once a check that cannot be made has
-    /// gone on past `OpWait.limit`.
+    /// gone on past `JobWait.limit`.
     mutating func vetted(_ problem: SigningProblem?, at: Date) -> String? {
       vetted = problem == nil
       guard let problem, !problem.isRefusal else {
@@ -178,7 +178,7 @@ public final class Updates: Sendable {
         held = problem.map { UpdateStatus(installed: build, phase: .refused($0.text)) }
         return nil
       }
-      var clock = clocks[.check] ?? OpWait(since: at)
+      var clock = clocks[.check] ?? JobWait(since: at)
       let (late, notify) = clock.step(at: at)
       clocks[.check] = clock
       let status = UpdateStatus(
@@ -194,7 +194,7 @@ public final class Updates: Sendable {
     ) {
       var (late, notify) = (false, false)
       if let stage {
-        var clock = clocks[stage] ?? OpWait(since: at)
+        var clock = clocks[stage] ?? JobWait(since: at)
         (late, notify) = clock.step(at: at)
         clocks[stage] = clock
       }
@@ -218,7 +218,7 @@ public final class Updates: Sendable {
     /// A look is under way, and another was asked for meanwhile.
     var checking = false
     var again = false
-    /// Restart Now, for the build it was chosen for: the server's ops are
+    /// Restart Now, for the build it was chosen for: the server's jobs are
     /// not waited for, nor the next try. Never for another build, so it is
     /// taken back when another is seen; and taken back by a refusal, as it
     /// is for the app as it was when chosen.
@@ -235,7 +235,7 @@ public final class Updates: Sendable {
   private let running: BundleBuild
   private let core: String
   private let team: String
-  private let ops: ServerOps
+  private let jobs: ServerJobs
   private let isCommandRunning: @Sendable () async -> Bool
   private let notices: Notices
   private let now: @Sendable () -> Date
@@ -248,7 +248,7 @@ public final class Updates: Sendable {
 
   init(
     mac: any Mac, running: BundleBuild = BundleBuild(version: Build.version, build: Build.number),
-    core: String = Build.core, team: String = Build.team, ops: ServerOps,
+    core: String = Build.core, team: String = Build.team, jobs: ServerJobs,
     isCommandRunning: @escaping @Sendable () async -> Bool, notices: Notices,
     now: @escaping @Sendable () -> Date = Date.init, interval: Duration = Updates.interval
   ) {
@@ -256,7 +256,7 @@ public final class Updates: Sendable {
     self.running = running
     self.core = core
     self.team = team
-    self.ops = ops
+    self.jobs = jobs
     self.isCommandRunning = isCommandRunning
     self.notices = notices
     self.now = now
@@ -302,7 +302,7 @@ public final class Updates: Sendable {
   }
 
   /// From the menu: restart as the installed build once no command runs,
-  /// without waiting for the server's ops, which the new app waits for
+  /// without waiting for the server's jobs, which the new app waits for
   /// before it reloads the server.
   public func restartNow() async {
     // The build the menu showed; before any look, the one on disk.
@@ -422,19 +422,19 @@ public final class Updates: Sendable {
       return
     }
     if state.withLock({ $0.forced != disk }) {
-      let answer = await ops.ask()
+      let answer = await jobs.ask()
       if answer != .unknown { heard(disk) }
       switch answer {
       case .running(let running) where !running.isEmpty:
         // Waited for until they end, however long: past the limit only a
         // notice, and Restart Now.
-        set(disk, .waitingForOps(running), .ops, at: at)
+        set(disk, .waitingForJobs(running), .jobs, at: at)
         return
       case .unknown:
-        // The server is there and cannot say: waited for as for ops, until
+        // The server is there and cannot say: waited for as for jobs, until
         // it has said nothing for their limit in a row. The new app's
         // reload waits on regardless.
-        guard set(disk, .waitingForOps([]), .unanswered, at: at, quiet: true) == true else {
+        guard set(disk, .waitingForJobs([]), .unanswered, at: at, quiet: true) == true else {
           return
         }
       case .running, .notConnected:

@@ -373,7 +373,7 @@ func TestSubscribe(t *testing.T) {
 		t.Errorf("subscription ID = %q", stream.SubscriptionID)
 	}
 	// The subscription is live once Subscribe returns.
-	s.Publish("op.event", "skipped")
+	s.Publish("job.event", "skipped")
 	s.Publish("host.changed", map[string]int{"n": 1})
 	ev, err := stream.Next(ctx(t))
 	if err != nil {

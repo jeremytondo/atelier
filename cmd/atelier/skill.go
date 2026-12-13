@@ -29,18 +29,18 @@ func guide() string {
 		fmt.Fprintf(&rows, "| %d | `%s` | %s |\n", c.exit, c.code, c.advice)
 	}
 	fmt.Fprintf(&rows, "| 1 | anything else, such as `internal` | Report it; retrying won't help. |")
-	var ops strings.Builder
-	for i, e := range opExits {
+	var jobs strings.Builder
+	for i, e := range jobExits {
 		if i > 0 {
-			ops.WriteString("\n")
+			jobs.WriteString("\n")
 		}
-		fmt.Fprintf(&ops, "| %d | `%s` | %s |", e.exit, e.state, e.advice)
+		fmt.Fprintf(&jobs, "| %d | `%s` | %s |", e.exit, e.state, e.advice)
 	}
 	return strings.NewReplacer(
 		"{{version}}", version.String(),
 		"{{default_timeout}}", defaultTimeout.String(),
 		"{{exit_codes}}", rows.String(),
-		"{{op_exit_codes}}", ops.String(),
+		"{{job_exit_codes}}", jobs.String(),
 	).Replace(agentGuide)
 }
 

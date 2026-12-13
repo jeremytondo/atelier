@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jeremytondo/atelier/internal/client"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 )
@@ -214,6 +215,11 @@ error.data.code maps to; see atelier skill show.`,
 			if err != nil {
 				return err
 			}
+			if job.StartsChange(args[0]) || args[0] == "fleet.call" {
+				if err := g.checkRevision(cmd, args[0]); err != nil {
+					return err
+				}
+			}
 			result, err := g.call(cmd, args[0], params)
 			if err != nil {
 				return err
@@ -230,7 +236,7 @@ func newEventsCmd(g *globalFlags) *cobra.Command {
 		Short: "Stream live events from the server until interrupted",
 		Long: `Subscribes to events whose topics match the filters, all of them by default,
 and prints each as it arrives until interrupted or the server closes the
-stream. A filter is a topic such as op.event, a prefix such as fleet.*, or *.
+stream. A filter is a topic such as job.event, a prefix such as fleet.*, or *.
 
 --json prints one JSON object per line (NDJSON), each flushed as it arrives:
 {"subscription_id", "topic", "seq", "time", "data"}. seq counts from 1, so a
@@ -262,6 +268,6 @@ server closing the stream normally exits 0, and any other end exits 7
 			return err
 		},
 	}
-	cmd.Flags().StringSliceVar(&topics, "topic", []string{"*"}, "a topic `filter`: op.event, fleet.*, or *; repeat it for more")
+	cmd.Flags().StringSliceVar(&topics, "topic", []string{"*"}, "a topic `filter`: job.event, fleet.*, or *; repeat it for more")
 	return cmd
 }

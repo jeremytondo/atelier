@@ -16,7 +16,7 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/host"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 )
@@ -80,7 +80,7 @@ func TestSnapshotsAreCopies(t *testing.T) {
 	cached := func() Snapshot {
 		seen := time.Date(2026, 12, 2, 20, 0, 0, 0, time.UTC)
 		return Snapshot{
-			ListEntry: ListEntry{Host: "ws1", Status: Online, LastSeen: &seen}, Capabilities: []string{"server", "op"},
+			ListEntry: ListEntry{Host: "ws1", Status: Online, LastSeen: &seen}, Capabilities: []string{"server", "job"},
 			Commit: "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90", Dirty: new(true),
 			HostStatus: &host.Status{Hostname: "ws1"},
 			LastEvent:  &Event{Topic: "host.changed", Time: seen, Data: json.RawMessage(`{"a":1}`)},
@@ -139,9 +139,9 @@ func TestEvent(t *testing.T) {
 	p := &peer{snap: Snapshot{ListEntry: ListEntry{Host: "ws1", Status: Online}}}
 	f.peers["ws1"] = p
 
-	// An op's progress is news.
-	f.event(p, rpc.Event{Topic: op.Topic, Data: json.RawMessage(`{"op_id":"op_1","kind":"progress"}`)}, nil)
-	if !slices.Equal(rec.topics, []string{TopicUpdated}) || p.snap.LastEvent == nil || p.snap.LastEvent.Topic != op.Topic || p.snap.LastSeen == nil {
+	// A job's progress is news.
+	f.event(p, rpc.Event{Topic: job.Topic, Data: json.RawMessage(`{"job_id":"job_1","kind":"progress"}`)}, nil)
+	if !slices.Equal(rec.topics, []string{TopicUpdated}) || p.snap.LastEvent == nil || p.snap.LastEvent.Topic != job.Topic || p.snap.LastSeen == nil {
 		t.Errorf("after progress: published %v, last_event %+v", rec.topics, p.snap.LastEvent)
 	}
 
@@ -157,7 +157,7 @@ func TestEvent(t *testing.T) {
 
 	// Large data is kept as a marker.
 	big := json.RawMessage(`{"line":"` + strings.Repeat("x", maxEventData) + `"}`)
-	f.event(p, rpc.Event{Topic: op.Topic, Data: big}, nil)
+	f.event(p, rpc.Event{Topic: job.Topic, Data: big}, nil)
 	if want := fmt.Sprintf(`{"truncated":true,"bytes":%d}`, len(big)); string(p.snap.LastEvent.Data) != want {
 		t.Errorf("last_event.data for %d bytes = %s, want %s", len(big), p.snap.LastEvent.Data, want)
 	}
@@ -165,8 +165,8 @@ func TestEvent(t *testing.T) {
 
 func TestFollowed(t *testing.T) {
 	for topic, want := range map[string]bool{
-		"op.event": true, "host.changed": true, "os.staged": true, "t3.x": true,
-		"op.log": false, "fleet.peer.updated": false, "hostile": false, "op": false, "secrets.leak": false,
+		"job.event": true, "host.changed": true, "os.staged": true, "t3.x": true,
+		"job.log": false, "fleet.peer.updated": false, "hostile": false, "job": false, "secrets.leak": false,
 	} {
 		if followed(topic) != want {
 			t.Errorf("followed(%q) = %v, want %v", topic, !want, want)
@@ -213,7 +213,7 @@ func TestTailscaleSource(t *testing.T) {
 
 func TestTopicsSkipFleet(t *testing.T) {
 	for _, topic := range topics {
-		if strings.HasPrefix(topic, "fleet") || topic == "*" || topic == "op.*" || topic == op.LogTopic {
+		if strings.HasPrefix(topic, "fleet") || topic == "*" || topic == "job.*" || topic == job.LogTopic {
 			t.Errorf("topics includes %q, which would echo between peers", topic)
 		}
 	}

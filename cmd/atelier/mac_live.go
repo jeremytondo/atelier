@@ -55,7 +55,7 @@ func addMacLiveCommands(parent *cobra.Command, g *globalFlags) {
 			detail += "\n\nLocal only. Run on this Mac with -S local."
 		}
 		cmd.AddCommand(methodCommand{
-			Method: def, MinRevision: 7, Missing: g.missingMacMethod,
+			Method: def, Missing: g.missingMacMethod,
 			Detail: detail, Example: "  atelier " + example,
 			Result: func(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
 				return printMacResult(cmd.OutOrStdout(), name, raw, g.json)

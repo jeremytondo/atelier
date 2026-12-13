@@ -47,7 +47,7 @@ func TestMacFixtures(t *testing.T) {
 	ws2 := fleet.Peer{Host: "ws2", DNSName: "ws2.example.ts.net", Target: "unix://" + filepath.Join(gone, "server.sock")}
 	h := newHarness(t, peerOf("ws1", ws1), ws2)
 	h.waitPeer("ws1", online)
-	if err := ws1.Publish("op.event", map[string]string{"op_id": "op_01J", "state": "done"}); err != nil {
+	if err := ws1.Publish("job.event", map[string]string{"job_id": "job_01J", "state": "done"}); err != nil {
 		t.Fatal(err)
 	}
 	h.waitPeer("ws1", func(s fleet.Snapshot) bool { return online(s) && s.LastEvent != nil })

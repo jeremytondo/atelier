@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/service"
 	"github.com/jeremytondo/atelier/internal/serviceapi"
@@ -401,10 +401,10 @@ func TestT3Verdicts(t *testing.T) {
 	}
 }
 
-// repairOp runs service.repair for t3 and waits for it.
-func repairOp(t *testing.T, e env) op.Snapshot {
+// repairJob runs service.repair for t3 and waits for it.
+func repairJob(t *testing.T, e env) job.Snapshot {
 	t.Helper()
-	return testclient.Wait(t, e.c, testclient.StartOp(t, e.c, "service.repair", `{"name":"t3"}`))
+	return testclient.Wait(t, e.c, testclient.StartJob(t, e.c, "service.repair", `{"name":"t3"}`))
 }
 
 // TestRepair runs the build T3's Next line names, from its runtime/versions,
@@ -429,14 +429,14 @@ func TestRepair(t *testing.T) {
 	}
 	defer stream.Close()
 
-	snap := repairOp(t, e)
-	// Once the op ends, service.list shows the repair, without waiting
+	snap := repairJob(t, e)
+	// Once the job ends, service.list shows the repair, without waiting
 	// for the next read.
 	if v := versionsOf(t, e)[serviceapi.T3]; v.Verdict == nil || v.Verdict.Status != "installed" || v.Versions.Installed != "0.1.15" {
 		t.Errorf("t3 just after the repair = %+v %+v, want installed at 0.1.15", v.Versions, v.Verdict)
 	}
-	if snap.State != op.Succeeded {
-		t.Fatalf("op = %+v", snap)
+	if snap.State != job.Succeeded {
+		t.Fatalf("job = %+v", snap)
 	}
 	var res serviceapi.RepairResult
 	if err := json.Unmarshal(snap.Result, &res); err != nil {
@@ -448,7 +448,7 @@ func TestRepair(t *testing.T) {
 	if runs := t3.runs(t); !slices.Equal(runs, []string{"runtime service install"}) {
 		t.Errorf("ran %q, want the runtime build's service install", runs)
 	}
-	logs := strings.Join(getLogs(t, e.c, snap.OpID), "\n")
+	logs := strings.Join(getLogs(t, e.c, snap.JobID), "\n")
 	if !strings.Contains(logs, "interrupts its running threads") || !strings.Contains(logs, "Installed T3's service.") {
 		t.Errorf("logs = %s", logs)
 	}
@@ -469,9 +469,9 @@ func TestRepair(t *testing.T) {
 		}
 	}
 	// Repaired, there's nothing left to repair, and nothing runs.
-	again := repairOp(t, e)
+	again := repairJob(t, e)
 	res = serviceapi.RepairResult{}
-	if err := json.Unmarshal(again.Result, &res); err != nil || again.State != op.Succeeded || res.Repaired || res.Command != "" {
+	if err := json.Unmarshal(again.Result, &res); err != nil || again.State != job.Succeeded || res.Repaired || res.Command != "" {
 		t.Errorf("repairing an installed service = %+v", again)
 	}
 	if runs := t3.runs(t); len(runs) != 1 {
@@ -494,14 +494,14 @@ func TestRepairNeverRunsElsewhere(t *testing.T) {
 			os.Remove(t3.ran)
 			t3.setStatus(t, needsRepairT3+"Next: Run `"+next+" service install` to repair it.\n")
 			e := startHome(t, service.Linux, home, serviceapi.VersionProbes{})
-			snap := repairOp(t, e)
-			if snap.State != op.Succeeded {
-				t.Fatalf("op = %+v", snap)
+			snap := repairJob(t, e)
+			if snap.State != job.Succeeded {
+				t.Fatalf("job = %+v", snap)
 			}
 			if runs := t3.runs(t); !slices.Equal(runs, []string{"launcher service install"}) {
 				t.Errorf("ran %q, want only the launcher", runs)
 			}
-			logs := strings.Join(getLogs(t, e.c, snap.OpID), "\n")
+			logs := strings.Join(getLogs(t, e.c, snap.JobID), "\n")
 			if !strings.Contains(logs, "which isn't run") {
 				t.Errorf("logs don't say %s was ignored: %s", next, logs)
 			}
@@ -535,9 +535,9 @@ func TestRepairNotInstalled(t *testing.T) {
 	home := t.TempDir()
 	t3 := newFakeT3(t, home, "Status: not installed\nNext: Run `t3 service install` to install it.\n")
 	e := startHome(t, service.Linux, home, serviceapi.VersionProbes{})
-	snap := repairOp(t, e)
-	if snap.State != op.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeNotFound {
-		t.Errorf("op = %+v, want not_found", snap)
+	snap := repairJob(t, e)
+	if snap.State != job.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeNotFound {
+		t.Errorf("job = %+v, want not_found", snap)
 	}
 	if runs := t3.runs(t); len(runs) != 0 {
 		t.Errorf("ran %q", runs)
@@ -661,22 +661,22 @@ esac
 	restart := "systemctl --user restart t3code.service"
 	e.runner.reply(restart, "", nil)
 
-	repair := testclient.StartOp(t, e.c, "service.repair", `{"name":"t3"}`)
+	repair := testclient.StartJob(t, e.c, "service.repair", `{"name":"t3"}`)
 	_, err := testclient.Call(t, e.c, "service.restart", `{"name":"t3"}`)
 	wantCode(t, err, rpc.CodeUnavailable)
 	writeFile(t, gate, "", false)
-	if snap := testclient.Wait(t, e.c, repair); snap.State != op.Succeeded {
+	if snap := testclient.Wait(t, e.c, repair); snap.State != job.Succeeded {
 		t.Fatalf("repair = %+v", snap)
 	}
 
 	t3.setStatus(t, needsRepairT3)
 	release := e.runner.hold(restart)
 	defer release()
-	restarting := testclient.StartOp(t, e.c, "service.restart", `{"name":"t3"}`)
+	restarting := testclient.StartJob(t, e.c, "service.restart", `{"name":"t3"}`)
 	_, err = testclient.Call(t, e.c, "service.repair", `{"name":"t3"}`)
 	wantCode(t, err, rpc.CodeUnavailable)
 	release()
-	if snap := testclient.Wait(t, e.c, restarting); snap.State != op.Succeeded {
+	if snap := testclient.Wait(t, e.c, restarting); snap.State != job.Succeeded {
 		t.Fatalf("restart = %+v", snap)
 	}
 	if runs := t3.runs(t); len(runs) != 1 || countCalls(e.runner, restart) != 1 {

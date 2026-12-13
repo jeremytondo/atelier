@@ -3,7 +3,7 @@ import AtelierKit
 
 /// The menu's word on builds: an update installed under the running app
 /// that it waits to restart as, with Restart Now, or the server's reload as
-/// this app's build waiting for its ops, and the app's build beside the
+/// this app's build waiting for its jobs, and the app's build beside the
 /// server's, as Rex's About shows its own.
 @MainActor
 enum UpdateItems {
@@ -24,8 +24,8 @@ enum UpdateItems {
   }
 
   /// A section for a reload of the server as this app's build that waits
-  /// for its ops: what it waits for, and whether it is overdue. There is
-  /// nothing to choose: the reload never cuts an op short.
+  /// for its jobs: what it waits for, and whether it is overdue. There is
+  /// nothing to choose: the reload never cuts a job short.
   static func items(_ reload: PendingReload) -> [NSMenuItem] {
     let server = NSMenuItem(
       title: "Server \(reload.core)" + (reload.isOverdue ? ", overdue" : ""), action: nil,

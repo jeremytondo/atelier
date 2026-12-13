@@ -148,7 +148,7 @@ func TestFoundations(t *testing.T) {
 		t.Fatal(err)
 	}
 	if who.Host != "ws1" || who.You.Admission != "tailscale_owner" || who.HostID == "" || who.HostID != status.HostID ||
-		status.InstanceID == "" || status.Revision < 7 || status.Minimum < 1 || status.Minimum > 7 || !slices.Contains(status.Capabilities, "mac") {
+		status.InstanceID == "" || status.Revision < 8 || status.Minimum < 1 || status.Minimum > 8 || !slices.Contains(status.Capabilities, "mac") {
 		t.Fatalf("unexpected peer: %+v %+v", who, status)
 	}
 

@@ -2,17 +2,17 @@ import Foundation
 import ServerLink
 import Synchronization
 
-/// The ops the Atelier server on this Mac is running, which reloading it
-/// would cut short, as `op.list` names them. `service.restart` of atelier
-/// counts them the same way: `service.logs` ops, which only follow a log,
+/// The jobs the Atelier server on this Mac is running, which reloading it
+/// would cut short, as `job.list` names them. `service.restart` of atelier
+/// counts them the same way: `service.logs` jobs, which only follow a log,
 /// do not count.
-package struct ServerOps: Sendable {
+package struct ServerJobs: Sendable {
   /// How long a server is given to answer.
   static let timeout = Duration.seconds(10)
 
   /// What asking came to.
   package enum Answer: Equatable, Sendable {
-    /// Each running op as "op_id (kind)", empty when there are none.
+    /// Each running job as "job_id (kind)", empty when there are none.
     case running([String])
     /// No link to the server is up: nothing could be asked.
     case notConnected
@@ -23,7 +23,7 @@ package struct ServerOps: Sendable {
 
   package let ask: @Sendable () async -> Answer
 
-  /// Over `link`; with no link, never connected. One `op.list` is out at a
+  /// Over `link`; with no link, never connected. One `job.list` is out at a
   /// time, which every asker meanwhile waits on, each for `timeout` at
   /// most, so asking a server that does not answer piles nothing up.
   init(link: ServerLink?, timeout: Duration = Self.timeout) {
@@ -32,7 +32,7 @@ package struct ServerOps: Sendable {
       guard let link, link.isConnected else { return .notConnected }
       return await flight.answer(within: timeout) {
         do throws(RPCError) {
-          let result = try await link.call("op.list", params: ["state": "running"])
+          let result = try await link.call("job.list", params: ["state": "running"])
           return Self.running(in: result).map { .running($0) } ?? .unknown
         } catch {
           return link.isConnected ? .unknown : .notConnected
@@ -50,23 +50,30 @@ package struct ServerOps: Sendable {
     ask = { await running().map { .running($0) } ?? .unknown }
   }
 
-  /// The running ops; nil when they cannot be known, for whatever reason.
+  /// The running jobs; nil when they cannot be known, for whatever reason.
   func running() async -> [String]? {
-    if case .running(let ops) = await ask() { return ops }
+    if case .running(let jobs) = await ask() { return jobs }
     return nil
   }
 
-  /// What `op.list` answered, as a person reads it; nil for an answer that
+  /// What `job.list` answered, as a person reads it; nil for an answer that
   /// cannot be read.
   static func running(in result: JSONValue) -> [String]? {
-    guard case .array(let ops)? = result["ops"] else { return nil }
-    return ops.compactMap { op in
-      guard case .string(let id)? = op["op_id"] else { return nil }
-      var kind = ""
-      if case .string(let named)? = op["kind"] { kind = named }
-      if case .string(let state)? = op["state"], state != "running" { return nil }
-      return kind == "service.logs" ? nil : kind.isEmpty ? id : "\(id) (\(kind))"
+    guard case .array(let jobs)? = result["jobs"] else { return nil }
+    var running: [String] = []
+    for job in jobs {
+      guard case .string(let id)? = job["job_id"], !id.isEmpty,
+        case .string(let kind)? = job["kind"], !kind.isEmpty,
+        case .string(let state)? = job["state"]
+      else { return nil }
+      switch state {
+      case "running":
+        if kind != "service.logs" { running.append("\(id) (\(kind))") }
+      case "succeeded", "failed", "canceled", "unknown": continue
+      default: return nil
+      }
     }
+    return running
   }
 
   /// The one call out, which askers share until it ends. Each asker waits

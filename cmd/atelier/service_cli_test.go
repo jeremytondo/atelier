@@ -86,28 +86,28 @@ func TestCompiledService(t *testing.T) {
 		testutil.SameJSON(t, "list", command("list"), string(post("service.list", "{}")))
 		for _, action := range []struct{ verb, name string }{{"restart", "rex"}, {"repair", "t3"}} {
 			var start struct {
-				ID string `json:"op_id"`
+				ID string `json:"job_id"`
 			}
 			if err := json.Unmarshal(post("service."+action.verb, fmt.Sprintf(`{"name":%q}`, action.name)), &start); err != nil || start.ID == "" {
 				t.Fatalf("start: %v %+v", err, start)
 			}
-			waited := post("op.wait", fmt.Sprintf(`{"op_id":%q,"timeout":"5s"}`, start.ID))
+			waited := post("job.wait", fmt.Sprintf(`{"job_id":%q,"timeout":"5s"}`, start.ID))
 			result := func(raw json.RawMessage) json.RawMessage {
 				t.Helper()
-				var op struct {
+				var job struct {
 					Done        bool
 					State, Kind string
 					Result      json.RawMessage
 				}
-				if err := json.Unmarshal(raw, &op); err != nil || !op.Done || op.State != "succeeded" || op.Kind != "service."+action.verb || op.Result == nil {
-					t.Fatalf("op: %v %s", err, raw)
+				if err := json.Unmarshal(raw, &job); err != nil || !job.Done || job.State != "succeeded" || job.Kind != "service."+action.verb || job.Result == nil {
+					t.Fatalf("job: %v %s", err, raw)
 				}
-				return op.Result
+				return job.Result
 			}
 			testutil.SameJSON(t, action.verb, result(command(action.verb, "name="+action.name)), string(result(waited)))
 		}
-		// The fake manager cannot restart T3. A failed op belongs on
-		// stdout with op wait's exit code, not in a usage error.
+		// The fake manager cannot restart T3. A failed job belongs on
+		// stdout with job wait's exit code, not in a usage error.
 		out, stderr, code := run(t, append(tc.prefix, "service", "restart", "name=t3", "--json")...)
 		var failed struct {
 			State string
@@ -172,10 +172,10 @@ func TestServicePreflight(t *testing.T) {
 		{"required", func(m map[string]any) { m["params"].(map[string]any)["required"] = []string{"name", "force"} }, 4, "not_supported", "force"},
 		{"result", func(m map[string]any) { delete(m, "result") }, 4, "not_supported", "result"},
 		{"nullable result field", func(m map[string]any) {
-			m["result"].(map[string]any)["properties"].(map[string]any)["op_id"].(map[string]any)["nullable"] = true
+			m["result"].(map[string]any)["properties"].(map[string]any)["job_id"].(map[string]any)["nullable"] = true
 		}, 4, "not_supported", "result"},
 		{"older", nil, 4, "not_supported", "revision"},
-		{"wrong op", func(map[string]any) {}, 7, "unavailable", "different op"},
+		{"wrong job", func(map[string]any) {}, 7, "unavailable", "different job"},
 		{"lost reply", func(map[string]any) {}, 7, "unavailable", "may have"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,9 +183,9 @@ func TestServicePreflight(t *testing.T) {
 			if err := json.Unmarshal(def, &doc); err != nil {
 				t.Fatal(err)
 			}
-			status := `{"api_revision":5,"api_min_revision":5}`
+			status := `{"api_revision":8,"api_min_revision":8,"host_id":"target"}`
 			if tc.change == nil {
-				status = `{"api_revision":4,"api_min_revision":4}`
+				status = `{"api_revision":7,"api_min_revision":7}`
 			} else {
 				tc.change(doc)
 			}
@@ -213,9 +213,9 @@ func TestServicePreflight(t *testing.T) {
 					if tc.name == "lost reply" {
 						panic(http.ErrAbortHandler)
 					}
-					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"op_id":"op_test","kind":"service.restart","state":"running"}}`, req.ID)
-				case "op.wait":
-					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"op_id":"op_other","kind":"service.restart","state":"succeeded","done":true}}`, req.ID)
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"job_id":"job_test","kind":"service.restart","state":"running"}}`, req.ID)
+				case "job.wait":
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"job_id":"job_other","kind":"service.restart","state":"succeeded","done":true}}`, req.ID)
 				default:
 					t.Errorf("dispatched %s", req.Method)
 				}
@@ -239,7 +239,7 @@ func TestServicePreflight(t *testing.T) {
 }
 
 // Wait for the first line to reach the compiled CLI before writing a
-// second one. The fake journal stays open until the CLI cancels the op.
+// second one. The fake journal stays open until the CLI cancels the job.
 type journal struct {
 	fakeSystemd
 	next, stopped chan struct{}

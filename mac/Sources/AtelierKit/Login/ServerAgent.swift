@@ -21,9 +21,9 @@ public final class ServerAgent: Sendable {
     var reloadedForBuild = false
     /// The version of the server the app is connected to, while it is.
     var running: String?
-    /// The wait for the server's ops before a reload, while there is one.
-    var wait: OpWait?
-    /// The ops it waits for; nil while they cannot be known.
+    /// The wait for the server's jobs before a reload, while there is one.
+    var wait: JobWait?
+    /// The jobs it waits for; nil while they cannot be known.
     var waitingFor: [String]?
     var overdue = false
     /// Changes with each connection's end, which ends a wait begun before it.
@@ -33,7 +33,7 @@ public final class ServerAgent: Sendable {
     var follower: Task<Void, Never>?
   }
 
-  /// How a reload waits for the server's ops.
+  /// How a reload waits for the server's jobs.
   package struct Waiting: Sendable {
     /// Between askings.
     package var interval = Duration.seconds(10)
@@ -47,19 +47,19 @@ public final class ServerAgent: Sendable {
   private let mac: any Mac
   /// The server's version this build carries; see `Build.core`.
   private let core: String
-  private let ops: ServerOps
+  private let jobs: ServerJobs
   private let notices: Notices?
   private let waiting: Waiting
   private let state = Mutex(State())
   private let log = Logger(subsystem: "com.elevenideas.Atelier", category: "server-agent")
 
   init(
-    mac: any Mac, core: String = Build.core, ops: ServerOps = ServerOps { [] },
+    mac: any Mac, core: String = Build.core, jobs: ServerJobs = ServerJobs { [] },
     notices: Notices? = nil, waiting: Waiting = Waiting()
   ) {
     self.mac = mac
     self.core = core
-    self.ops = ops
+    self.jobs = jobs
     self.notices = notices
     self.waiting = waiting
   }
@@ -104,9 +104,9 @@ public final class ServerAgent: Sendable {
   /// The app is connected to a server of `version`. When that is not the
   /// build this app carries, as after an update replaced the app with both
   /// running, it reloads the agent, once a run, so the server runs from the
-  /// app as it is now: once the server is known to run no op, which a
+  /// app as it is now: once the server is known to run no job, which a
   /// reload would cut short. An answer it cannot get is no answer, and it
-  /// asks again. Past `OpWait.limit` it leaves a notice and waits on. The
+  /// asks again. Past `JobWait.limit` it leaves a notice and waits on. The
   /// connection's end, a quit, or cancellation ends the wait with no reload,
   /// and the next connection decides afresh. Once it has claimed the reload,
   /// nothing cancels it. True when it reloaded.
@@ -142,12 +142,12 @@ public final class ServerAgent: Sendable {
     let started = state.withLock { state in
       guard live(state), !state.reloadedForBuild else { return false }
       state.reloadedForBuild = true
-      state.wait = OpWait(since: waiting.now())
+      state.wait = JobWait(since: waiting.now())
       return true
     }
     guard started else { return false }
     while true {
-      let running = await ops.running()
+      let running = await jobs.running()
       let step = state.withLock { state -> Step in
         guard live(state) else { return .abandon }
         // Reloaded by someone else meanwhile, as by atelier service restart.
@@ -181,8 +181,8 @@ public final class ServerAgent: Sendable {
       case .wait(let notify):
         if notify {
           let what =
-            running.map { "once its ops are done: \($0.joined(separator: ", "))" }
-            ?? "once it can tell that no op is running"
+            running.map { "once its jobs are done: \($0.joined(separator: ", "))" }
+            ?? "once it can tell that no job is running"
           notices?.post(
             "The Atelier server is \(version), and this Atelier carries \(core). It is reloaded \(what)."
           )
@@ -209,7 +209,7 @@ public final class ServerAgent: Sendable {
     }
   }
 
-  /// The connection to the server ended: a wait for its ops ends with it,
+  /// The connection to the server ended: a wait for its jobs ends with it,
   /// and the next connection decides afresh.
   package func disconnected() {
     let follower = state.withLock { state in
@@ -229,7 +229,7 @@ public final class ServerAgent: Sendable {
     follower?.cancel()
   }
 
-  /// Ends a wait for the server's ops, if one is under way, and gives the
+  /// Ends a wait for the server's jobs, if one is under way, and gives the
   /// task to cancel. A reload already claimed has no wait and no follower,
   /// so it is let finish: the server stopping is what ends the connection
   /// then, and an agent left unregistered would leave no server at all.
@@ -256,7 +256,7 @@ public final class ServerAgent: Sendable {
   public var pendingReload: PendingReload? {
     state.withLock { state in
       state.wait.map { _ in
-        PendingReload(ops: state.waitingFor, isOverdue: state.overdue, core: core)
+        PendingReload(jobs: state.waitingFor, isOverdue: state.overdue, core: core)
       }
     }
   }
@@ -283,17 +283,17 @@ public final class ServerAgent: Sendable {
 }
 
 /// A reload of the server as the build this app carries, waiting for the
-/// server's ops, which it never cuts short.
+/// server's jobs, which it never cuts short.
 public struct PendingReload: Equatable, Sendable {
-  /// The ops it waits for, as "op_id (kind)"; nil while they cannot be known.
-  public let ops: [String]?
-  /// True once it has waited past `OpWait.limit`; it waits on all the same.
+  /// The jobs it waits for, as "job_id (kind)"; nil while they cannot be known.
+  public let jobs: [String]?
+  /// True once it has waited past `JobWait.limit`; it waits on all the same.
   public let isOverdue: Bool
   /// The server's version it reloads as, the one this app carries.
   public let core: String
 
-  package init(ops: [String]?, isOverdue: Bool, core: String) {
-    self.ops = ops
+  package init(jobs: [String]?, isOverdue: Bool, core: String) {
+    self.jobs = jobs
     self.isOverdue = isOverdue
     self.core = core
   }
@@ -301,11 +301,11 @@ public struct PendingReload: Equatable, Sendable {
   /// What it waits for, as a person reads it.
   public var summary: String {
     let what =
-      ops.map { "once its ops are done: \($0.joined(separator: ", "))" }
-      ?? "once it can tell that no op is running"
+      jobs.map { "once its jobs are done: \($0.joined(separator: ", "))" }
+      ?? "once it can tell that no job is running"
     guard isOverdue else { return "The Atelier server is reloaded as \(core) \(what)." }
     return
-      "The Atelier server has waited over \(Int(OpWait.limit / 60)) minutes to be reloaded as \(core), and is reloaded \(what). It waits on rather than cut one short."
+      "The Atelier server has waited over \(Int(JobWait.limit / 60)) minutes to be reloaded as \(core), and is reloaded \(what). It waits on rather than cut one short."
   }
 }
 

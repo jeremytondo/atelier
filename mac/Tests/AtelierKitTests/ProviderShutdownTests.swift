@@ -28,7 +28,7 @@ import Testing
       $0.buildOnDisk = BundleBuild(version: "0.4.1", build: "131")
     }
     let atelier = Atelier(
-      mac: mac, core: "v0.4.1", team: "ABCDE12345", serverOps: ServerOps { [] })
+      mac: mac, core: "v0.4.1", team: "ABCDE12345", serverJobs: ServerJobs { [] })
     // Only hold a reload, never the installation of bindings at startup.
     await atelier.config.ready()
     let gate = Gate()

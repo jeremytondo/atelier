@@ -10,8 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/miseapi"
-	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -32,7 +32,7 @@ func newToolsCmd(g *globalFlags) *cobra.Command {
 	}
 	cmd.AddCommand(
 		methodCommand{
-			Method: methods["mise.status"], MinRevision: 6,
+			Method: methods["mise.status"],
 			Detail: `Shows installed versions and available updates within each request.
 Use bump=true to preview the newest releases and proposed request changes.
 This command never upgrades tools.`,
@@ -41,12 +41,12 @@ This command never upgrades tools.`,
 			Result:   g.toolsStatus,
 		}.command(g),
 		methodCommand{
-			Method: methods["mise.upgrade"], MinRevision: 6,
+			Method: methods["mise.upgrade"],
 			Detail: `Upgrades only outdated global tools. With bump=true, mise can rewrite
 the configured requests. Preview with tools status bump=true first.
-Waits up to 15m for verification. --json prints the op.wait reply even on
+Waits up to 15m for verification. --json prints the job.wait reply even on
 failure or cancellation. Check its result for partial changes. If contact is lost, inspect
-op list and tools status on the same server before attempting another change.`,
+job list and tools status on the same server before attempting another change.`,
 			Example:  "  atelier -S mini tools upgrade tools=node tools=go",
 			Validate: validate,
 			Result:   g.toolsUpgrade,
@@ -97,24 +97,24 @@ func (g *globalFlags) toolsStatus(cmd *cobra.Command, params map[string]any, raw
 
 func (g *globalFlags) toolsUpgrade(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
 	start, err := decodeSnapshot("mise.upgrade", raw)
-	if err != nil || start.OpID == "" || start.Kind != "mise.upgrade" {
-		return rpc.NewError(rpc.CodeUnavailable, "invalid mise.upgrade reply. The upgrade may have started. Check op list on the same server")
+	if err != nil || start.JobID == "" || start.Kind != "mise.upgrade" {
+		return rpc.NewError(rpc.CodeUnavailable, "invalid mise.upgrade reply. The upgrade may have started. Check job list on the same server")
 	}
 	const wait = 15 * time.Minute
 	raw, s, err := g.checkedWait(cmd, start, wait)
 	if err != nil {
 		e := rpc.AsError(err)
-		return rpc.Errorf(e.Data.Code, "upgrade outcome unknown. Check op wait %s on the same server. %s", start.OpID, e.Message)
+		return rpc.Errorf(e.Data.Code, "upgrade outcome unknown. Check job wait job_id=%s on the same server. %s", start.JobID, e.Message)
 	}
 	var result miseapi.Result
 	valid := true
-	if s.State == op.Succeeded || s.Result != nil {
+	if s.State == job.Succeeded || s.Result != nil {
 		valid = json.Unmarshal(s.Result, &result) == nil &&
 			result.Upgraded != nil && result.Unchanged != nil && result.Unverified != nil &&
 			(result.Outdated != nil || result.VerificationError != "")
 	}
 	if !valid {
-		return rpc.Errorf(rpc.CodeUnavailable, "invalid upgrade result. Check op get %s and tools status on the same server", start.OpID)
+		return rpc.Errorf(rpc.CodeUnavailable, "invalid upgrade result. Check job get job_id=%s and tools status on the same server", start.JobID)
 	}
 	if g.json {
 		if err := printJSON(cmd.OutOrStdout(), raw); err != nil {
@@ -123,7 +123,7 @@ func (g *globalFlags) toolsUpgrade(cmd *cobra.Command, _ map[string]any, raw jso
 	} else if s.Result != nil {
 		showUpgrade(cmd.OutOrStdout(), result)
 	}
-	return g.opEnded(cmd, s, "is still running after 15m. Wait again on the same server")
+	return g.jobEnded(cmd, s, "is still running after 15m. Wait again on the same server")
 }
 
 func showUpgrade(w io.Writer, result miseapi.Result) {

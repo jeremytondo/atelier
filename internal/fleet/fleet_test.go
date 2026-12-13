@@ -24,7 +24,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/serviceapi"
@@ -264,7 +264,7 @@ func TestHydration(t *testing.T) {
 		if s.HostID != want.HostID || s.InstanceID != want.InstanceID || s.APIRevision != want.APIRevision || s.AtelierVersion != "v0.4.0" || s.Commit != want.Commit || s.Dirty == nil || *s.Dirty != want.Dirty {
 			t.Errorf("%s snapshot identity = %s/%s/%d/%s/%s/%v, want %s/%s/%d/v0.4.0/%s/%v", name, s.HostID, s.InstanceID, s.APIRevision, s.AtelierVersion, s.Commit, s.Dirty, want.HostID, want.InstanceID, want.APIRevision, want.Commit, want.Dirty)
 		}
-		if !slices.Contains(s.Capabilities, "server") || !slices.Contains(s.Capabilities, "op") {
+		if !slices.Contains(s.Capabilities, "server") || !slices.Contains(s.Capabilities, "job") {
 			t.Errorf("%s capabilities = %v", name, s.Capabilities)
 		}
 		if s.HostStatus == nil || s.HostStatus.Hostname != name || s.HostStatus.HostID != want.HostID {
@@ -334,22 +334,22 @@ func TestEventPropagation(t *testing.T) {
 	h := newHarness(t, peerOf("ws1", ws1))
 	h.waitPeer("ws1", online)
 
-	// An op's log lines aren't followed; its progress is.
-	if err := ws1.Publish("op.log", map[string]string{"op_id": "op_1", "kind": "log", "line": "hello"}); err != nil {
+	// A job's log lines aren't followed; its progress is.
+	if err := ws1.Publish("job.log", map[string]string{"job_id": "job_1", "kind": "log", "line": "hello"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := ws1.Publish("op.event", map[string]string{"op_id": "op_1", "kind": "progress", "phase": "staging"}); err != nil {
+	if err := ws1.Publish("job.event", map[string]string{"job_id": "job_1", "kind": "progress", "phase": "staging"}); err != nil {
 		t.Fatal(err)
 	}
 	data := h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool {
 		s := snapshotOf(t, d)
-		return s.LastEvent != nil && s.LastEvent.Topic == "op.event"
+		return s.LastEvent != nil && s.LastEvent.Topic == "job.event"
 	})
 	s := snapshotOf(t, data)
 	if s.Host != "ws1" || !bytes.Contains(s.LastEvent.Data, []byte(`"phase":"staging"`)) {
-		t.Errorf("the first fleet.peer.updated for an op.event = %s, want its progress", data)
+		t.Errorf("the first fleet.peer.updated for a job.event = %s, want its progress", data)
 	}
-	got := h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.LastEvent != nil && s.LastEvent.Topic == "op.event" })
+	got := h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.LastEvent != nil && s.LastEvent.Topic == "job.event" })
 	if !bytes.Contains(got.LastEvent.Data, []byte("staging")) {
 		t.Errorf("cached last_event = %+v", got.LastEvent)
 	}
@@ -364,10 +364,10 @@ func TestEventPropagation(t *testing.T) {
 	}
 	data = h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool {
 		s := snapshotOf(t, d)
-		return s.LastEvent != nil && s.LastEvent.Topic != "op.event"
+		return s.LastEvent != nil && s.LastEvent.Topic != "job.event"
 	})
 	if s := snapshotOf(t, data); s.LastEvent.Topic != "host.changed" {
-		t.Errorf("the event after op.event was %s, want host.changed", s.LastEvent.Topic)
+		t.Errorf("the event after job.event was %s, want host.changed", s.LastEvent.Topic)
 	}
 }
 
@@ -853,13 +853,13 @@ func TestPeerReadLimit(t *testing.T) {
 	}
 }
 
-// TestChattyPeerOp checks a peer's op that logs lines as fast as it can
+// TestChattyPeerJob checks a peer's job that logs lines as fast as it can
 // doesn't knock the peer offline: its log lines aren't followed.
-func TestChattyPeerOp(t *testing.T) {
+func TestChattyPeerJob(t *testing.T) {
 	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
 	h := newHarness(t, peerOf("ws1", ws1))
 	h.waitPeer("ws1", online)
-	snap, err := ws1.Ops().Start("test.chatty", func(ctx context.Context, o *op.Op) (any, error) {
+	snap, err := ws1.Jobs().Start("test.chatty", func(ctx context.Context, o *job.Job) (any, error) {
 		return nil, o.Exec(ctx, "seq", "1", "600")
 	})
 	if err != nil {
@@ -868,12 +868,12 @@ func TestChattyPeerOp(t *testing.T) {
 	h.waitEvent(fleet.TopicUpdated, func(d json.RawMessage) bool {
 		s := snapshotOf(t, d)
 		if s.Status != fleet.Online {
-			t.Fatalf("ws1 went %s during a chatty op: %s", s.Status, s.LastError)
+			t.Fatalf("ws1 went %s during a chatty job: %s", s.Status, s.LastError)
 		}
-		if s.LastEvent != nil && s.LastEvent.Topic == op.LogTopic {
+		if s.LastEvent != nil && s.LastEvent.Topic == job.LogTopic {
 			t.Fatalf("followed a log line: %s", s.LastEvent.Data)
 		}
-		return s.LastEvent != nil && bytes.Contains(s.LastEvent.Data, []byte(`"op_id":"`+snap.OpID+`","kind":"done"`))
+		return s.LastEvent != nil && bytes.Contains(s.LastEvent.Data, []byte(`"job_id":"`+snap.JobID+`","kind":"done"`))
 	})
 }
 

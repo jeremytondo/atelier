@@ -37,7 +37,7 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/host"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/socket"
 )
@@ -45,18 +45,17 @@ import (
 // The API revision this server speaks, and the oldest a client may assume.
 // APIRevision grows whenever the API gains something a client might depend
 // on; APIMinRevision grows only when something is taken away or changed.
-// Revision 7 requires provider access declarations and enforces local_only
-// before forwarding. Older providers must upgrade before registering.
+// Revision 8 changes the job namespace, identifiers, events and result contract.
 const (
-	APIRevision    = 7
-	APIMinRevision = 7
+	APIRevision    = 8
+	APIMinRevision = 8
 )
 
 // maxRequest bounds a request body or WebSocket message.
 const maxRequest = 1 << 20
 
-// shutdownTimeout bounds Run's shutdown. It exceeds twice op.Exec's SIGTERM
-// grace period (op.execGrace), so a program that ignores SIGTERM is killed and
+// shutdownTimeout bounds Run's shutdown. It exceeds twice job.Exec's SIGTERM
+// grace period (job.execGrace), so a program that ignores SIGTERM is killed and
 // its output drained, plus the WebSocket close wait.
 const shutdownTimeout = 12 * time.Second
 
@@ -102,7 +101,7 @@ type Server struct {
 	startedAt  time.Time
 	listeners  []Listener
 	bus        *bus
-	ops        *op.Engine
+	jobs       *job.Engine
 
 	tailnet      tailnetListener
 	tailnetAddrs func(ctx context.Context) ([]netip.Addr, error)
@@ -192,12 +191,12 @@ func New(cfg Config) (*Server, error) {
 	if s.whois == nil {
 		s.whois = tailscale.ReadWhoIs
 	}
-	for _, name := range []string{"server", "help", "host", capEvents, op.Capability} {
+	for _, name := range []string{"server", "help", "host", capEvents, job.Capability} {
 		s.AddCapability(name, func(context.Context) bool { return true })
 	}
-	s.ops = op.NewEngine(s.ctx, func(ev op.Event) {
+	s.jobs = job.NewEngine(s.ctx, func(ev job.Event) {
 		if err := s.Publish(ev.Topic(), ev); err != nil {
-			s.log.Warn("publishing an op event", "op_id", ev.OpID, "err", err)
+			s.log.Warn("publishing a job event", "job_id", ev.JobID, "err", err)
 		}
 	})
 	s.reg = rpc.NewWithConnection(s.hasCapability, func(ctx context.Context) rpc.Connection {
@@ -207,16 +206,16 @@ func New(cfg Config) (*Server, error) {
 	s.registerEvents()
 	s.registerProviders()
 	host.Register(s.reg, s.host)
-	op.Register(s.reg, s.ops)
+	job.Register(s.reg, s.jobs)
 	return s, nil
 }
 
 // Registry is the server's method registry, for adding methods before Start.
 func (s *Server) Registry() *rpc.Registry { return s.reg }
 
-// Ops is the server's op engine, which methods that start long-running jobs
-// use. Its ops are canceled when Shutdown begins.
-func (s *Server) Ops() *op.Engine { return s.ops }
+// Jobs is the server's job engine, which methods that start long-running jobs
+// use. Its jobs are canceled when Shutdown begins.
+func (s *Server) Jobs() *job.Engine { return s.jobs }
 
 // Logger is the server's logger, for what's registered on it.
 func (s *Server) Logger() *slog.Logger { return s.log }
@@ -395,8 +394,8 @@ func removeOldServeSocket(dir string, log *slog.Logger) {
 	log.Info("removed an older server's serve.sock", "path", path)
 }
 
-// Shutdown cancels the calls and ops in flight, stops serving, waits for
-// those calls, ops and background work (see Go) and closes WebSocket
+// Shutdown cancels the calls and jobs in flight, stops serving, waits for
+// those calls, jobs and background work (see Go) and closes WebSocket
 // connections, until ctx is done.
 // It returns once server.sock is closed and its file removed, and the
 // tailnet listener closed.
@@ -422,7 +421,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.serving.Wait()
 		var rest sync.WaitGroup
 		rest.Go(s.ws.Wait)
-		rest.Go(s.ops.Wait)
+		rest.Go(s.jobs.Wait)
 		rest.Go(s.background.Wait)
 		rest.Wait()
 		close(done)

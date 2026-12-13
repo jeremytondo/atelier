@@ -1,12 +1,12 @@
 // Package osapi serves os.*: an Atelier OS machine's system, which
 // bootc runs, over the API. os.status reads it; os.update, os.switch,
-// os.rollback and os.reboot change it as ops, through the same
+// os.rollback and os.reboot change it as jobs, through the same
 // linux.Machine that runs atelier os --direct.
 //
 // The server has no one to answer a prompt, so nothing ever asks: a change
 // reboots only when its call says reboot: true, and sudo runs with -n, so a
 // machine where it would ask for a password refuses instead. Once a change
-// has started running bootc, its op can't be canceled: stopping bootc
+// has started running bootc, its job can't be canceled: stopping bootc
 // midway could leave the system broken.
 package osapi
 
@@ -21,8 +21,8 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/command"
 	"github.com/jeremytondo/atelier/internal/integrations/bootc"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/linux"
-	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/system"
@@ -37,7 +37,7 @@ const capability = "os"
 const RebootLogPrefix = "Requesting reboot into "
 
 // stateTimeout bounds reading the machine's state once a change is made,
-// which happens even if the op was asked to stop meanwhile.
+// which happens even if the job was asked to stop meanwhile.
 const stateTimeout = time.Minute
 
 // Config configures os.*.
@@ -47,8 +47,8 @@ type Config struct {
 	Available func() bool
 	// Runner returns what runs bootc's commands, logging into o, which is
 	// nil when only reading the machine's state. It defaults to running them,
-	// with op.Exec; tests replace it, so they never run sudo or bootc.
-	Runner func(o *op.Op) command.Runner
+	// with job.Exec; tests replace it, so they never run sudo or bootc.
+	Runner func(o *job.Job) command.Runner
 }
 
 // available reports whether this machine runs Atelier OS with bootc
@@ -89,10 +89,10 @@ func StatusOf(s linux.State) Status {
 	}
 }
 
-// Result is a change's op result: the machine's status once it's made.
+// Result is a change's job result: the machine's status once it's made.
 type Result struct {
 	Status
-	Rebooting bool `json:"rebooting" doc:"Whether the machine is rebooting into staged. The rest is then what was known before the change, and the op may not live to report it."`
+	Rebooting bool `json:"rebooting" doc:"Whether the machine is rebooting into staged. The rest is then what was known before the change, and the job may not live to report it."`
 }
 
 // ChangeParams is os.update's and os.rollback's params.
@@ -108,8 +108,8 @@ type SwitchParams struct {
 
 // service serves os.*.
 type service struct {
-	ops    *op.Engine
-	runner func(*op.Op) command.Runner
+	jobs   *job.Engine
+	runner func(*job.Job) command.Runner
 }
 
 // Register adds os.*, all needing its capability, os, to srv, with os live
@@ -119,11 +119,11 @@ func Register(srv *server.Server, cfg Config) {
 		cfg.Available = available
 	}
 	if cfg.Runner == nil {
-		cfg.Runner = func(o *op.Op) command.Runner { return op.Runner{Op: o} }
+		cfg.Runner = func(o *job.Job) command.Runner { return job.Runner{Job: o} }
 	}
 	live := sync.OnceValue(cfg.Available)
 	srv.AddCapability(capability, func(context.Context) bool { return live() })
-	s := &service{ops: srv.Ops(), runner: cfg.Runner}
+	s := &service{jobs: srv.Jobs(), runner: cfg.Runner}
 	s.register(srv.Registry())
 }
 
@@ -141,17 +141,17 @@ func CommandMethods() map[string]rpc.MethodDefinition {
 }
 
 func (s *service) register(reg *rpc.Registry) {
-	const exampleID = "op_01JE2Y5Q3M8V7K4N6R9T0W1X2Z"
-	started := func(kind string) op.Snapshot {
-		return op.Snapshot{OpID: exampleID, Kind: kind, State: op.Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)}
+	const exampleID = "job_01JE2Y5Q3M8V7K4N6R9T0W1X2Z"
+	started := func(kind string) job.Snapshot {
+		return job.Snapshot{JobID: exampleID, Kind: kind, State: job.Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)}
 	}
 	status := Status{Channel: "stable", Booted: "v0.9.2", Downloaded: "v0.9.3", Rollback: "v0.9.1"}
-	opNotes := []string{
-		"Returns the op at once, running. op.wait for it (or atelier op wait <op_id> --for 15m), or follow its bootc output live as op.event events. " +
+	jobNotes := []string{
+		"Returns the job at once, running. job.wait for it (or atelier job wait job_id=<job_id> timeout=15m), or follow its bootc output live as job.event events. " +
 			`It ends with the machine's status as its result, such as {"channel":"stable","booted":"v0.9.2","staged":"v0.9.3","rollback":"v0.9.1","reboot_required":true,"rebooting":false}.`,
 		"Never reboots unless reboot is true, and then only once the change is staged. Without a reboot, the change starts at the next boot; os.reboot starts it now.",
 		"One os change runs at a time: another while one runs fails with unavailable.",
-		"Once it has started running bootc, the op can't be canceled: op.cancel fails with refused, since stopping bootc midway could leave the system broken.",
+		"Once it has started running bootc, the job can't be canceled: job.cancel fails with refused, since stopping bootc midway could leave the system broken.",
 		sudoNote,
 	}
 
@@ -174,16 +174,16 @@ func (s *service) register(reg *rpc.Registry) {
 
 	rpc.Register(reg, rpc.Spec{
 		Name:        "os.update",
-		Summary:     "Apply the downloaded update, downloading one first if none is waiting, as an op.",
+		Summary:     "Apply the downloaded update, downloading one first if none is waiting, as a job.",
 		Description: "A machine that stays on a release isn't updated; os.switch to stable to follow updates again.",
-		Notes:       opNotes,
+		Notes:       jobNotes,
 		Examples: []rpc.Example{
 			{Title: "Stage the update for the next boot", Params: ChangeParams{}, Result: started("os.update")},
 			{Title: "Update and reboot into it", Params: ChangeParams{Reboot: true}, Result: started("os.update")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: capability,
-	}, func(ctx context.Context, p ChangeParams) (op.Snapshot, error) {
+	}, func(ctx context.Context, p ChangeParams) (job.Snapshot, error) {
 		return s.start(ctx, "os.update", p.Reboot, func(ctx context.Context, m linux.Machine) error {
 			return m.Update(ctx)
 		})
@@ -191,20 +191,20 @@ func (s *service) register(reg *rpc.Registry) {
 
 	rpc.Register(reg, rpc.Spec{
 		Name:    "os.switch",
-		Summary: "Switch the channel this machine follows, as an op.",
+		Summary: "Switch the channel this machine follows, as a job.",
 		Description: "Stages the newest version on the channel: stable for releases, dev for builds of main or a branch, or a release such as v0.2.1, which the machine then stays on. " +
 			"Switching to the channel it already follows changes nothing.",
-		Notes: opNotes,
+		Notes: jobNotes,
 		Examples: []rpc.Example{
 			{Title: "Follow dev from the next boot", Params: SwitchParams{Channel: "dev"}, Result: started("os.switch")},
 			{Title: "Stay on a release, rebooting into it", Params: SwitchParams{Channel: "v0.9.1", Reboot: true}, Result: started("os.switch")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: capability,
-	}, func(ctx context.Context, p SwitchParams) (op.Snapshot, error) {
+	}, func(ctx context.Context, p SwitchParams) (job.Snapshot, error) {
 		channel, err := linux.ParseChannel(p.Channel)
 		if err != nil {
-			return op.Snapshot{}, rpc.NewError(rpc.CodeBadRequest, err.Error()).WithField("channel")
+			return job.Snapshot{}, rpc.NewError(rpc.CodeBadRequest, err.Error()).WithField("channel")
 		}
 		return s.start(ctx, "os.switch", p.Reboot, func(ctx context.Context, m linux.Machine) error {
 			return m.Switch(ctx, channel)
@@ -213,17 +213,17 @@ func (s *service) register(reg *rpc.Registry) {
 
 	rpc.Register(reg, rpc.Spec{
 		Name:    "os.rollback",
-		Summary: "Queue the previous version for the next boot, as an op.",
+		Summary: "Queue the previous version for the next boot, as a job.",
 		Description: "Discards any update waiting for the next boot. If a rollback is already queued, it's left queued, since rolling back again would undo it. " +
-			"The op fails when there's no previous version.",
-		Notes: opNotes,
+			"The job fails when there's no previous version.",
+		Notes: jobNotes,
 		Examples: []rpc.Example{
 			{Title: "Roll back at the next boot", Params: ChangeParams{}, Result: started("os.rollback")},
 			{Title: "Roll back now", Params: ChangeParams{Reboot: true}, Result: started("os.rollback")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: capability,
-	}, func(ctx context.Context, p ChangeParams) (op.Snapshot, error) {
+	}, func(ctx context.Context, p ChangeParams) (job.Snapshot, error) {
 		return s.start(ctx, "os.rollback", p.Reboot, func(ctx context.Context, m linux.Machine) error {
 			return m.Rollback(ctx)
 		})
@@ -231,17 +231,17 @@ func (s *service) register(reg *rpc.Registry) {
 
 	rpc.Register(reg, rpc.Spec{
 		Name:    "os.reboot",
-		Summary: "Reboot the machine now, as an op, into whatever is staged for the next boot.",
+		Summary: "Reboot the machine now, as a job, into whatever is staged for the next boot.",
 		Description: "The machine, its server and every session on it go down, whether or not anything is staged. " +
-			"The op's result says what the reboot starts, if the op lives to report it; afterwards, server.status shows a new instance_id and os.status what booted.",
+			"The job's result says what the reboot starts, if the job lives to report it; afterwards, server.status shows a new instance_id and os.status what booted.",
 		Notes: []string{sudoNote},
 		Examples: []rpc.Example{
 			{Title: "Reboot", Params: struct{}{}, Result: started("os.reboot")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: capability,
-	}, func(ctx context.Context, _ struct{}) (op.Snapshot, error) {
-		return s.startJob(ctx, "os.reboot", func(ctx context.Context, o *op.Op, before linux.State) (any, error) {
+	}, func(ctx context.Context, _ struct{}) (job.Snapshot, error) {
+		return s.startJob(ctx, "os.reboot", func(ctx context.Context, o *job.Job, before linux.State) (any, error) {
 			if !o.TrySetUncancelable() {
 				<-ctx.Done()
 				return nil, ctx.Err()
@@ -284,11 +284,11 @@ func next(s linux.State) string {
 	return s.Booted
 }
 
-// start starts change as an op of kind, rebooting into what it stages if
+// start starts change as a job of kind, rebooting into what it stages if
 // reboot, and ending with the machine's status.
-func (s *service) start(ctx context.Context, kind string, reboot bool, change func(context.Context, linux.Machine) error) (op.Snapshot, error) {
-	return s.startJob(ctx, kind, func(ctx context.Context, o *op.Op, before linux.State) (any, error) {
-		ui := &opUI{ctx: ctx, o: o, reboot: reboot}
+func (s *service) start(ctx context.Context, kind string, reboot bool, change func(context.Context, linux.Machine) error) (job.Snapshot, error) {
+	return s.startJob(ctx, kind, func(ctx context.Context, o *job.Job, before linux.State) (any, error) {
+		ui := &jobUI{ctx: ctx, o: o, reboot: reboot}
 		m := s.machine(o, ui)
 		err := change(ctx, m)
 		if ui.stopped {
@@ -300,7 +300,7 @@ func (s *service) start(ctx context.Context, kind string, reboot bool, change fu
 		if ui.rebooting != "" {
 			return RebootResult(before, kind, ui.rebooting), nil
 		}
-		// The change is made, so the op succeeds even if it was asked to
+		// The change is made, so the job succeeds even if it was asked to
 		// stop meanwhile; read what it left whatever happens to ctx.
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stateTimeout)
 		defer cancel()
@@ -322,25 +322,25 @@ func RebootResult(before linux.State, kind, version string) Result {
 }
 
 // startJob reads the machine's state, so a call that can't run bootc fails
-// at once, then starts job as an op of kind, unless another change is
+// at once, then starts job as a job of kind, unless another change is
 // running: one runs at a time, since bootc changes one system. A call while
-// another starts waits to learn its op_id, and never runs bootc.
-func (s *service) startJob(ctx context.Context, kind string, job func(context.Context, *op.Op, linux.State) (any, error)) (op.Snapshot, error) {
+// another starts waits to learn its job_id, and never runs bootc.
+func (s *service) startJob(ctx context.Context, kind string, fn func(context.Context, *job.Job, linux.State) (any, error)) (job.Snapshot, error) {
 	var before linux.State
-	return s.ops.StartExclusive(kind, "os", func() error {
+	return s.jobs.StartExclusive(kind, "os", func() error {
 		var err error
 		if before, err = s.machine(nil, nil).State(ctx); err != nil {
 			return mapErr(err)
 		}
 		return nil
-	}, func(ctx context.Context, o *op.Op) (any, error) {
-		return job(ctx, o, before)
+	}, func(ctx context.Context, o *job.Job) (any, error) {
+		return fn(ctx, o, before)
 	})
 }
 
 // machine is the machine, whose commands log into o, and which asks ui
 // whether to reboot. o and ui may be nil when only reading its state.
-func (s *service) machine(o *op.Op, ui linux.UI) linux.Machine {
+func (s *service) machine(o *job.Job, ui linux.UI) linux.Machine {
 	r := s.runner(o)
 	if o != nil {
 		r = changing{r, o}
@@ -356,7 +356,7 @@ func (s *service) machine(o *op.Op, ui linux.UI) linux.Machine {
 // runs it as root, out of the server's reach anyway.
 type changing struct {
 	command.Runner
-	o *op.Op
+	o *job.Job
 }
 
 func (c changing) Run(ctx context.Context, name string, args ...string) error {
@@ -364,24 +364,24 @@ func (c changing) Run(ctx context.Context, name string, args ...string) error {
 	return c.Runner.Run(ctx, name, args...)
 }
 
-// opUI is a change's UI: what it says is logged, and it reboots only when
+// jobUI is a change's UI: what it says is logged, and it reboots only when
 // its call said to.
-type opUI struct {
+type jobUI struct {
 	ctx    context.Context
-	o      *op.Op
+	o      *job.Job
 	reboot bool
 	// rebooting is the version the change is rebooting into.
 	rebooting string
-	// stopped is set when the op was asked to stop before it could reboot.
+	// stopped is set when the job was asked to stop before it could reboot.
 	stopped bool
 }
 
-func (u *opUI) Say(message string) { u.o.Log(op.Info, message) }
+func (u *jobUI) Say(message string) { u.o.Log(job.Info, message) }
 
-// Reboot marks the op uncancelable before attempting a reboot. An op already asked
+// Reboot marks the job uncancelable before attempting a reboot. A job already asked
 // to stop doesn't reboot: Reboot waits for its ctx to end, so nothing more
-// runs, and the op ends canceled.
-func (u *opUI) Reboot(version string) bool {
+// runs, and the job ends canceled.
+func (u *jobUI) Reboot(version string) bool {
 	if !u.reboot {
 		return false
 	}

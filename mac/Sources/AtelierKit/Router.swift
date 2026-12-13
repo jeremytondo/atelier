@@ -59,7 +59,7 @@ extension Atelier {
   }
 
   /// The update being finished, if one is: the app's own restart first, and
-  /// otherwise a reload of the server that waits for its ops.
+  /// otherwise a reload of the server that waits for its jobs.
   private var updateReport: AppReport.Update? {
     if let status = updates.status {
       return AppReport.Update(
@@ -78,7 +78,7 @@ extension Atelier {
     // helper let run this moment, hears that Atelier is quitting
     // already, so it never opens Atelier again.
     await runner.workspace.beginClosing()
-    // Nothing started now may undo the quit, or cut the server's ops short.
+    // Nothing started now may undo the quit, or cut the server's jobs short.
     updates.stop()
     serverAgent.stop()
     serverLink?.stop()

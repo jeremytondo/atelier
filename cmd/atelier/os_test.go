@@ -18,7 +18,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/command"
 	"github.com/jeremytondo/atelier/internal/integrations/bootc"
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/testutil"
 )
@@ -58,9 +58,9 @@ func TestCompiledOS(t *testing.T) {
 				if method == "os.status" {
 					return raw
 				}
-				var w op.Waited
-				if err := json.Unmarshal(raw, &w); err != nil || w.Kind != method || w.OpID == "" || !w.Done || w.State != op.Succeeded || w.Result == nil {
-					t.Fatalf("unexpected op %s (%v)", raw, err)
+				var w job.Waited
+				if err := json.Unmarshal(raw, &w); err != nil || w.Kind != method || w.JobID == "" || !w.Done || w.State != job.Succeeded || w.Result == nil {
+					t.Fatalf("unexpected job %s (%v)", raw, err)
 				}
 				return w.Result
 			}
@@ -95,11 +95,11 @@ func TestCompiledOS(t *testing.T) {
 			fresh(remoteFake)
 			rpcResult := post(method, tc.params)
 			if method != "os.status" {
-				var started op.Snapshot
-				if err := json.Unmarshal(rpcResult, &started); err != nil || started.OpID == "" {
+				var started job.Snapshot
+				if err := json.Unmarshal(rpcResult, &started); err != nil || started.JobID == "" {
 					t.Fatalf("start %s: %v", rpcResult, err)
 				}
-				rpcResult = post("op.wait", fmt.Sprintf(`{"op_id":%q,"timeout":"5s"}`, started.OpID))
+				rpcResult = post("job.wait", fmt.Sprintf(`{"job_id":%q,"timeout":"5s"}`, started.JobID))
 			}
 			want := snapshot(rpcResult)
 			check(remoteFake)
@@ -294,10 +294,10 @@ func TestOSLocalRecoveryHints(t *testing.T) {
 	here.statusErr = nil
 	here.steps[rebootNow] = osStep{err: errors.New("sudo: a password is required")}
 	out, stderr, code = cli(t, "", "-S", "local", "os", "reboot", "--json")
-	var w op.Waited
+	var w job.Waited
 	oneLine(t, out, &w)
 	if code != 8 || stderr != "" || w.Error == nil || w.Error.Code != "refused" || !strings.Contains(w.Error.Message, "--direct") {
-		t.Errorf("op: %d %q %q", code, out, stderr)
+		t.Errorf("job: %d %q %q", code, out, stderr)
 	}
 	ts.Stop(t)
 	t.Setenv(client.ServerEnv, "")

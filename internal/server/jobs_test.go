@@ -12,22 +12,22 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
-func TestOpEventsOverWebSocket(t *testing.T) {
+func TestJobEventsOverWebSocket(t *testing.T) {
 	ts := newTestServer(t, nil)
 	conn, _, err := wsDial(t, ts.socket, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.CloseNow()
-	if r := wsCall(t, conn, `{"jsonrpc":"2.0","id":1,"method":"events.subscribe","params":{"topics":["op.*"]}}`); r.Error != nil {
+	if r := wsCall(t, conn, `{"jsonrpc":"2.0","id":1,"method":"events.subscribe","params":{"topics":["job.*"]}}`); r.Error != nil {
 		t.Fatal(r.Error)
 	}
-	snap, err := ts.Ops().Start("test.steps", func(ctx context.Context, o *op.Op) (any, error) {
-		o.Log(op.Stdout, "Pulling manifest...")
+	snap, err := ts.Jobs().Start("test.steps", func(ctx context.Context, o *job.Job) (any, error) {
+		o.Log(job.Stdout, "Pulling manifest...")
 		return map[string]string{"staged": "v0.9.3"}, nil
 	})
 	if err != nil {
@@ -48,8 +48,8 @@ func TestOpEventsOverWebSocket(t *testing.T) {
 		got = append(got, n.Params.Topic+" "+string(n.Params.Data))
 	}
 	want := []string{
-		`op.log {"op_id":"` + snap.OpID + `","kind":"log","op_kind":"test.steps","line_no":1,"stream":"stdout","line":"Pulling manifest..."}`,
-		`op.event {"op_id":"` + snap.OpID + `","kind":"done","op_kind":"test.steps","state":"succeeded","result":{"staged":"v0.9.3"}}`,
+		`job.log {"job_id":"` + snap.JobID + `","kind":"log","job_kind":"test.steps","line_no":1,"stream":"stdout","line":"Pulling manifest..."}`,
+		`job.event {"job_id":"` + snap.JobID + `","kind":"done","job_kind":"test.steps","state":"succeeded","result":{"staged":"v0.9.3"}}`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -57,21 +57,21 @@ func TestOpEventsOverWebSocket(t *testing.T) {
 	conn.Close(websocket.StatusNormalClosure, "")
 }
 
-// TestChattyOpOverWebSocket checks a program that writes lines as fast as
-// it can is paced, so a subscriber reading op.log keeps up, isn't dropped,
+// TestChattyJobOverWebSocket checks a program that writes lines as fast as
+// it can is paced, so a subscriber reading job.log keeps up, isn't dropped,
 // and gets every line in order.
-func TestChattyOpOverWebSocket(t *testing.T) {
+func TestChattyJobOverWebSocket(t *testing.T) {
 	ts := newTestServer(t, nil)
 	conn, _, err := wsDial(t, ts.socket, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.CloseNow()
-	if r := wsCall(t, conn, `{"jsonrpc":"2.0","id":1,"method":"events.subscribe","params":{"topics":["op.log","op.event"]}}`); r.Error != nil {
+	if r := wsCall(t, conn, `{"jsonrpc":"2.0","id":1,"method":"events.subscribe","params":{"topics":["job.log","job.event"]}}`); r.Error != nil {
 		t.Fatal(r.Error)
 	}
 	const n = 2000
-	if _, err := ts.Ops().Start("test.chatty", func(ctx context.Context, o *op.Op) (any, error) {
+	if _, err := ts.Jobs().Start("test.chatty", func(ctx context.Context, o *job.Job) (any, error) {
 		return nil, o.Exec(ctx, "seq", "1", strconv.Itoa(n))
 	}); err != nil {
 		t.Fatal(err)
@@ -86,20 +86,20 @@ func TestChattyOpOverWebSocket(t *testing.T) {
 		}
 		var ev struct {
 			Params struct {
-				Data op.Event `json:"data"`
+				Data job.Event `json:"data"`
 			} `json:"params"`
 		}
 		if err := json.Unmarshal(data, &ev); err != nil {
 			t.Fatal(err)
 		}
 		e := ev.Params.Data
-		if e.Kind == op.EventDone {
-			if e.State != op.Succeeded {
+		if e.Kind == job.EventDone {
+			if e.State != job.Succeeded {
 				t.Errorf("done = %+v", e)
 			}
 			break
 		}
-		if e.Kind != op.EventLog || e.Stream != op.Stdout {
+		if e.Kind != job.EventLog || e.Stream != job.Stdout {
 			continue
 		}
 		if e.Line != strconv.Itoa(next) {
@@ -129,11 +129,11 @@ func TestIsLocal(t *testing.T) {
 	}
 }
 
-func TestShutdownCancelsOps(t *testing.T) {
+func TestShutdownCancelsJobs(t *testing.T) {
 	ts := newTestServer(t, nil)
 	started := make(chan struct{})
 	stopped := make(chan struct{})
-	snap, err := ts.Ops().Start("test.block", func(ctx context.Context, o *op.Op) (any, error) {
+	snap, err := ts.Jobs().Start("test.block", func(ctx context.Context, o *job.Job) (any, error) {
 		close(started)
 		<-ctx.Done()
 		time.Sleep(20 * time.Millisecond) // stopping takes a moment
@@ -144,12 +144,12 @@ func TestShutdownCancelsOps(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-started
-	// An op.wait in flight ends with unavailable when the server shuts down,
-	// before the op stops. If the call hadn't reached the server yet, it
+	// A job.wait in flight ends with unavailable when the server shuts down,
+	// before the job stops. If the call hadn't reached the server yet, it
 	// fails to connect instead.
 	waited := make(chan []byte, 1)
 	go func() {
-		req, _ := http.NewRequest(http.MethodPost, "http://atelier/rpc", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"op.wait","params":{"op_id":"`+snap.OpID+`","timeout":"1h"}}`))
+		req, _ := http.NewRequest(http.MethodPost, "http://atelier/rpc", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"job.wait","params":{"job_id":"`+snap.JobID+`","timeout":"1h"}}`))
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := ts.socket.http.Do(req)
 		if err != nil {
@@ -170,18 +170,18 @@ func TestShutdownCancelsOps(t *testing.T) {
 	select {
 	case <-stopped:
 	default:
-		t.Fatal("Shutdown returned before the op's job stopped")
+		t.Fatal("Shutdown returned before the job's job stopped")
 	}
-	s, err := ts.Ops().Get(snap.OpID, false)
-	if err != nil || s.State != op.Canceled {
-		t.Errorf("op after shutdown = %+v, %v", s, err)
+	s, err := ts.Jobs().Get(snap.JobID, false)
+	if err != nil || s.State != job.Canceled {
+		t.Errorf("job after shutdown = %+v, %v", s, err)
 	}
 	select {
 	case data := <-waited:
 		if data != nil && !strings.Contains(string(data), `"code":"unavailable"`) {
-			t.Errorf("op.wait during shutdown = %s", data)
+			t.Errorf("job.wait during shutdown = %s", data)
 		}
 	case <-time.After(5 * time.Second):
-		t.Error("op.wait didn't end with the server")
+		t.Error("job.wait didn't end with the server")
 	}
 }

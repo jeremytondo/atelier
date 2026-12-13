@@ -195,7 +195,7 @@ import Testing
       $0.buildOnDisk = BundleBuild(version: "0.4.1", build: "131")
     }
     let atelier = Atelier(
-      mac: mac, patience: .short, core: "v0.4.1", team: "ABCDE12345", serverOps: ServerOps { [] })
+      mac: mac, patience: .short, core: "v0.4.1", team: "ABCDE12345", serverJobs: ServerJobs { [] })
     // The restart is held open, its thread blocked, until the quit has
     // closed Atelier; a quit that stopped updates first would wait on it,
     // and close nothing until it let go. The look, the quit and the watch

@@ -58,12 +58,12 @@ func (f *manager) register(r *rpc.Registry) {
 	}
 	example := Snapshot{
 		ListEntry: entry, HostID: "4362a220-5d8e-4b6a-9f0e-0c1d2e3f4a5b",
-		APIRevision: server.APIRevision, Capabilities: []string{"server", "help", "host", "events", "op", "os", "fleet"}, AtelierVersion: "v0.4.0",
+		APIRevision: server.APIRevision, Capabilities: []string{"server", "help", "host", "events", "job", "os", "fleet"}, AtelierVersion: "v0.4.0",
 		Commit: "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90", Dirty: new(false),
 	}
 	selfExample := Snapshot{
 		ListEntry: selfEntry, HostID: "9e8d7c6b-5a49-4382-a716-f5e4d3c2b1a0",
-		APIRevision: server.APIRevision, Capabilities: []string{"server", "help", "host", "events", "op", "launchd", "fleet"}, AtelierVersion: "v0.4.0",
+		APIRevision: server.APIRevision, Capabilities: []string{"server", "help", "host", "events", "job", "launchd", "fleet"}, AtelierVersion: "v0.4.0",
 		Commit: "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90", Dirty: new(false),
 	}
 	eventsNote := "Changes to the cache are published as events: fleet.peer.added, fleet.peer.updated and fleet.peer.removed carry the member's full snapshot, as fleet.status returns it; fleet.peer.restarted carries {host, previous_instance_id, instance_id} when a peer's instance_id changes, before the fleet.peer.updated with its new snapshot; fleet.ready is published once, with no data, when fleet.* goes live. Subscribe to fleet.* over GET /ws."
@@ -98,7 +98,7 @@ func (f *manager) register(r *rpc.Registry) {
 			eventsNote,
 			selfNote,
 			"services is each managed service's versions and t3's verdict, as the member's service.list reports them: read when the member comes online, and replaced by each service.versions event it publishes. Nothing is worked out here: needs_restart, behind, channel and the verdict are the member's own. A member that reports none, as an older peer, has no services.",
-			fmt.Sprintf("Each member is checked every %.0f seconds: its capabilities, api_revision and build metadata are refreshed then, and a change is published as fleet.peer.updated. Its op.event events are followed, but not its op.log lines.", heartbeat.Seconds()),
+			fmt.Sprintf("Each member is checked every %.0f seconds: its capabilities, api_revision and build metadata are refreshed then, and a change is published as fleet.peer.updated. Its job.event events are followed, but not its job.log lines.", heartbeat.Seconds()),
 			"Compare instance_id to tell when a peer restarted, and api_revision and capabilities to adapt to older or newer peers.",
 			"A peer that's unreachable keeps the last snapshot it had, with last_error saying why it can't be reached now.",
 		},
@@ -124,12 +124,12 @@ func (f *manager) register(r *rpc.Registry) {
 			"Only local callers on server.sock may use it: over the tailnet listener it's refused, so a peer can't relay calls through this server to the rest of the fleet. Forwarding fleet.call itself is refused too, this machine included.",
 			"It fails with not_found for a host that isn't in the fleet, and unavailable for a peer that isn't online; see fleet.list.",
 			"The member checks its own capabilities, so a method it lacks fails there with not_supported.",
-			"Only the caller's own timeout bounds the call, so a forwarded op.wait can wait as long as it asks to. events.subscribe doesn't forward: use atelier -S <peer> events, or this server's fleet.peer.updated events.",
+			"Only the caller's own timeout bounds the call, so a forwarded job.wait can wait as long as it asks to. events.subscribe doesn't forward: use atelier -S <peer> events, or this server's fleet.peer.updated events.",
 			"It's tagged mutating because it may forward a mutating method.",
 		},
 		Examples: []rpc.Example{
 			{Title: "Ask ws1 its host.status", Params: CallParams{Host: "ws1", Method: "host.status"}},
-			{Title: "Update ws1's OS without rebooting", Params: CallParams{Host: "ws1", Method: "os.update", Params: json.RawMessage(`{"reboot":false}`)}, Result: json.RawMessage(`{"op_id":"op_01J","state":"running"}`)},
+			{Title: "Update ws1's OS without rebooting", Params: CallParams{Host: "ws1", Method: "os.update", Params: json.RawMessage(`{"reboot":false}`)}, Result: json.RawMessage(`{"job_id":"job_01J","state":"running"}`)},
 		},
 		Safety:     rpc.Mutating,
 		LocalOnly:  true,

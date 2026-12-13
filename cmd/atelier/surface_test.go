@@ -35,7 +35,7 @@ var namespaceCLI = map[string]string{
 	"host":     "`atelier version`, `atelier api call`",
 	"mac":      "`atelier mac` (connected Atelier.app)",
 	"mise":     "`atelier tools`",
-	"op":       "`atelier op`",
+	"job":      "`atelier job`",
 	"os":       "`atelier os` (selected server through `os.*`, `--direct` for local bootc recovery)",
 	"provider": "local `/ws` only (providers like `Atelier.app`)",
 	"rex":      "`atelier api call`",
@@ -307,7 +307,7 @@ func renderSurface(t *testing.T) string {
 	b.WriteString("\n## RPC API\n\n")
 	b.WriteString("Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-S <host>`). ")
 	b.WriteString("All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. ")
-	b.WriteString("`op` denotes an async `op.Snapshot` (wait with `op.wait` or `atelier op wait`). ")
+	b.WriteString("`job` denotes an async `job.Snapshot` (wait with `job.wait` or `atelier job wait`). ")
 	b.WriteString("Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.\n\n")
 	b.WriteString("This reference lists requirements. `admitted` includes local callers and admitted peers. `local_only` requires `server.sock`. Safety describes effects and grants no access. ")
 	b.WriteString("Check live availability with `atelier api list` or `GET /api/help` for `post` (POST /rpc), or call `help.all` on a `websocket` (GET /ws) for that session. ")
@@ -345,10 +345,10 @@ func renderSurface(t *testing.T) string {
 		fmt.Fprintf(&b, "| `%s` | `%d` | `%d` | %s |\n", e.Code, e.RPCCode, exitCode(e.Code), escapeTable(e.Meaning))
 	}
 
-	b.WriteString("\n`atelier op wait` and `atelier op logs -f` exit codes:\n\n")
-	b.WriteString("| Op `state` | CLI exit | Meaning |\n")
+	b.WriteString("\n`atelier job wait` and `atelier job logs -f` exit codes:\n\n")
+	b.WriteString("| Job `state` | CLI exit | Meaning |\n")
 	b.WriteString("| --- | --- | --- |\n")
-	for _, e := range opExits {
+	for _, e := range jobExits {
 		fmt.Fprintf(&b, "| `%s` | `%d` | %s |\n", e.state, e.exit, escapeTable(e.advice))
 	}
 
@@ -478,11 +478,11 @@ func normalizeCapability(cap string) string {
 	}
 }
 
-func isOpSnapshot(s *rpc.Schema) bool {
+func isJobSnapshot(s *rpc.Schema) bool {
 	if s == nil || s.Type != "object" {
 		return false
 	}
-	for _, k := range []string{"op_id", "kind", "state", "started_at"} {
+	for _, k := range []string{"job_id", "kind", "state", "started_at"} {
 		if !slices.Contains(s.Required, k) {
 			return false
 		}
@@ -495,8 +495,8 @@ func compactParams(s *rpc.Schema) string {
 }
 
 func compactResult(s *rpc.Schema) string {
-	if isOpSnapshot(s) {
-		return "op"
+	if isJobSnapshot(s) {
+		return "job"
 	}
 	return compactObject(s, false)
 }

@@ -1,7 +1,7 @@
 // Package serviceapi serves service.*: the user services Atelier manages on
 // this machine, over the API. service.list reads their state and versions;
-// service.restart restarts one as an op; service.repair repairs t3's as an
-// op; service.logs streams one's log as an op's log lines. When the
+// service.restart restarts one as a job; service.repair repairs t3's as a
+// job; service.logs streams one's log as a job's log lines. When the
 // services' versions change, the server publishes them as a service.versions
 // event; see versions.go.
 //
@@ -41,7 +41,7 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/integrations/t3"
-	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/probe"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
@@ -55,7 +55,7 @@ const (
 	// probeTimeout bounds that check.
 	probeTimeout = 5 * time.Second
 	// DefaultLines and MaxLines bound service.logs's lines. MaxLines is
-	// what an op's log keeps.
+	// what a job's log keeps.
 	DefaultLines = 200
 	MaxLines     = 2000
 	// maxFollow is how long service.logs follows a log before it ends on
@@ -68,7 +68,7 @@ const (
 	// sooner.
 	readTimeout = 15 * time.Second
 	// selfRestartDelay is how long restarting atelier waits before acting,
-	// so the answer, and the op's first events, reach the caller first.
+	// so the answer, and the job's first events, reach the caller first.
 	selfRestartDelay = time.Second
 	// restartTimeout bounds asking the service manager to restart a
 	// service.
@@ -178,7 +178,7 @@ type List struct {
 // RestartParams are service.restart's params.
 type RestartParams struct {
 	Name  Name `json:"name" doc:"atelier, rex or t3."`
-	Force bool `json:"force,omitempty" doc:"Restart atelier even while other ops run, which the restart cuts short. Only for atelier."`
+	Force bool `json:"force,omitempty" doc:"Restart atelier even while other jobs run, which the restart cuts short. Only for atelier."`
 }
 
 // RepairParams are service.repair's params.
@@ -186,7 +186,7 @@ type RepairParams struct {
 	Name Name `json:"name" doc:"The service to repair: only t3 has a repair."`
 }
 
-// RepairResult is service.repair's op result.
+// RepairResult is service.repair's job result.
 type RepairResult struct {
 	Name     Name    `json:"name"`
 	Repaired bool    `json:"repaired" doc:"Whether t3 service install ran; false when T3 said its service was already installed."`
@@ -198,10 +198,10 @@ type RepairResult struct {
 type LogsParams struct {
 	Name   Name `json:"name" doc:"atelier, rex or t3."`
 	Lines  *int `json:"lines,omitempty" doc:"How many of the latest lines to start with, from 0 to 2000; 200 when absent."`
-	Follow bool `json:"follow,omitempty" doc:"Keep streaming new lines until op.cancel, or for an hour at most."`
+	Follow bool `json:"follow,omitempty" doc:"Keep streaming new lines until job.cancel, or for an hour at most."`
 }
 
-// LogsResult is service.logs's op result.
+// LogsResult is service.logs's job result.
 type LogsResult struct {
 	Name   Name   `json:"name"`
 	Source string `json:"source" doc:"Where the lines came from: journal, or the log file's path."`
@@ -209,7 +209,7 @@ type LogsResult struct {
 
 // svc serves service.*.
 type svc struct {
-	ops *op.Engine
+	jobs *job.Engine
 	// life is the server's lifetime.
 	life     context.Context
 	runner   service.Runner
@@ -221,7 +221,7 @@ type svc struct {
 	selfWait  time.Duration
 
 	// mu is held while a follow starts, and guards follows: each service's
-	// running follows' op_ids.
+	// running follows' job_ids.
 	mu      sync.Mutex
 	follows map[Name][]string
 
@@ -266,7 +266,7 @@ func Register(srv *server.Server, cfg Config) {
 	}
 	cfg.versionDefaults()
 	s := &svc{
-		ops: srv.Ops(), life: srv.Context(), runner: cfg.Runner,
+		jobs: srv.Jobs(), life: srv.Context(), runner: cfg.Runner,
 		selfDelay: cfg.SelfRestartDelay, selfWait: cfg.SelfRestartWait, follows: map[Name][]string{},
 		platform: cfg.Platform, home: cfg.Home, t3Home: cfg.T3Home, probes: cfg.Versions, publish: srv.Publish,
 	}
@@ -322,8 +322,8 @@ func CommandMethods() map[string]rpc.MethodDefinition {
 }
 
 func (s *svc) register(reg *rpc.Registry) {
-	started := func(kind string) op.Snapshot {
-		return op.Snapshot{OpID: "op_01JE2Y5Q3M8V7K4N6R9T0W1X2Z", Kind: kind, State: op.Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)}
+	started := func(kind string) job.Snapshot {
+		return job.Snapshot{JobID: "job_01JE2Y5Q3M8V7K4N6R9T0W1X2Z", Kind: kind, State: job.Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)}
 	}
 	since := time.Date(2026, 11, 29, 12, 55, 24, 0, time.UTC)
 	rex := Service{Name: Rex, Manager: "systemd", Unit: "rex.service", State: "active", Active: true, Detail: "running, enabled", PID: 13257, Since: since,
@@ -369,16 +369,16 @@ func (s *svc) register(reg *rpc.Registry) {
 
 	rpc.Register(reg, rpc.Spec{
 		Name:    "service.repair",
-		Summary: "Repair t3's service, as T3's own status says to, as an op.",
+		Summary: "Repair t3's service, as T3's own status says to, as a job.",
 		Description: "Runs t3 service status, and when it says the service needs an update or repair, runs `<t3> service install` with the t3 its Next line names, " +
 			"as the dotfiles' workstation hook does. That points T3's systemd unit or launchd agent at the build T3 runs now, and restarts T3's server, which interrupts every thread running in it.",
 		Notes: []string{
 			"Only t3 has a repair: any other managed service is refused, and a name outside the table is not_found.",
-			"The t3 that's run is the one the Next line names only when it's an executable t3 directly in $T3CODE_HOME/runtime/versions/<version>/ (~/.t3 by default); anything else it names is never run, and ~/.local/bin/t3, T3's launcher, runs instead, as the hook falls back to it. The op's log says when that happens.",
-			"Returns the op at once, running. op.wait for it (or atelier service repair name=t3). " +
+			"The t3 that's run is the one the Next line names only when it's an executable t3 directly in $T3CODE_HOME/runtime/versions/<version>/ (~/.t3 by default); anything else it names is never run, and ~/.local/bin/t3, T3's launcher, runs instead, as the hook falls back to it. The job's log says when that happens.",
+			"Returns the job at once, running. job.wait for it (or atelier service repair name=t3). " +
 				`It ends with {"name":"t3","repaired":true,"command":"…/t3 service install","verdict":{"status":"installed",…}}; when T3 says the service is installed already, nothing runs and repaired is false. ` +
 				"A service that isn't installed fails with not_found, and isn't installed; one T3 still says needs repair afterwards fails.",
-			"It doesn't run alongside a restart of t3: either fails with unavailable while the other runs. Once t3 service install runs, op.cancel can't stop it.",
+			"It doesn't run alongside a restart of t3: either fails with unavailable while the other runs. Once t3 service install runs, job.cancel can't stop it.",
 			"From another machine, run it with fleet.call, or atelier -S <peer> service repair name=t3.",
 		},
 		Examples: []rpc.Example{
@@ -390,23 +390,23 @@ func (s *svc) register(reg *rpc.Registry) {
 
 	rpc.Register(reg, rpc.Spec{
 		Name:    "service.restart",
-		Summary: "Restart one of the user services Atelier manages (atelier, rex or t3), as an op.",
+		Summary: "Restart one of the user services Atelier manages (atelier, rex or t3), as a job.",
 		Description: "Runs `systemctl --user restart <unit>` on Linux, or `launchctl kickstart -k gui/<uid>/<label>` on macOS. " +
 			"A service that isn't installed fails with not_found, and isn't started.",
 		Notes: []string{
 			names,
-			"Returns the op at once, running. op.wait for it (or atelier op wait <op_id>). " +
+			"Returns the job at once, running. job.wait for it (or atelier job wait job_id=<job_id>). " +
 				`It ends with the service's state once restarted as its result, such as {"name":"rex","manager":"systemd","unit":"rex.service","state":"active","active":true,"pid":13301}.`,
-			"One restart of a service runs at a time: another fails with unavailable, naming the running op.",
-			"Restarting atelier is refused when atelier's service doesn't run this server (its pid isn't this server's), and fails with unavailable, naming them, while other ops run, since the restart would cut them short; force restarts it anyway. service.logs ops don't count.",
-			"Restarting atelier restarts this server: the op is returned, then a second later the server asks its service manager to restart it (with systemctl --no-block on Linux) and goes away as a new one starts, so you rarely see the op end. " +
-				"Reconnect, and check that server.status's instance_id changed. op.cancel stops it within that second. " +
-				"If this server is still running 30 seconds after asking, it doesn't run as the atelier service, and the op fails.",
+			"One restart of a service runs at a time: another fails with unavailable, naming the running job.",
+			"Restarting atelier is refused when atelier's service doesn't run this server (its pid isn't this server's), and fails with unavailable, naming them, while other jobs run, since the restart would cut them short; force restarts it anyway. service.logs jobs don't count.",
+			"Restarting atelier restarts this server: the job is returned, then a second later the server asks its service manager to restart it (with systemctl --no-block on Linux) and goes away as a new one starts, so you rarely see the job end. " +
+				"Reconnect, and check that server.status's instance_id changed. job.cancel stops it within that second. " +
+				"If this server is still running 30 seconds after asking, it doesn't run as the atelier service, and the job fails.",
 		},
 		Examples: []rpc.Example{
 			{Title: "Restart rex", Params: RestartParams{Name: Rex}, Result: started("service.restart")},
 			{Title: "Restart this server", Params: RestartParams{Name: Atelier}, Result: started("service.restart")},
-			{Title: "Restart this server, cutting running ops short", Params: RestartParams{Name: Atelier, Force: true}, Result: started("service.restart")},
+			{Title: "Restart this server, cutting running jobs short", Params: RestartParams{Name: Atelier, Force: true}, Result: started("service.restart")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: s.manager,
@@ -414,16 +414,16 @@ func (s *svc) register(reg *rpc.Registry) {
 
 	rpc.Register(reg, rpc.Spec{
 		Name:    "service.logs",
-		Summary: "Stream one managed service's log (atelier, rex or t3) as an op's log lines.",
+		Summary: "Stream one managed service's log (atelier, rex or t3) as a job's log lines.",
 		Description: "Reads the latest lines of the service's log, from the user journal (journalctl --user --unit) or, for a service that writes its own log file, with tail. " +
 			"With follow, keeps streaming new lines as they're written.",
 		Notes: []string{
 			names,
-			"Returns the op at once, running. Its lines stream as op.log events, and op.get with include_logs, or atelier op logs <op_id> [-f], reads them. " +
+			"Returns the job at once, running. Its lines stream as job.log events, and job.get with include_logs, or atelier job logs job_id=<job_id> [-f], reads them. " +
 				`Without follow, it ends once the lines are read, with {"name":"rex","source":"journal"} as its result.`,
-			"With follow, it runs until op.cancel, which ends it as canceled, or for an hour, when it ends on its own. " +
-				"At most 2 follows of a service's log run at once: another fails with unavailable, naming the running ones to op.cancel.",
-			"An op keeps its latest 2000 lines; earlier ones only reached op.log subscribers.",
+			"With follow, it runs until job.cancel, which ends it as canceled, or for an hour, when it ends on its own. " +
+				"At most 2 follows of a service's log run at once: another fails with unavailable, naming the running ones to job.cancel.",
+			"A job keeps its latest 2000 lines; earlier ones only reached job.log subscribers.",
 		},
 		Examples: []rpc.Example{
 			{Title: "The last 50 lines", Params: LogsParams{Name: Rex, Lines: new(50)}, Result: started("service.logs")},
@@ -488,24 +488,24 @@ func (p RestartParams) Validate() error {
 	return nil
 }
 
-func (s *svc) restart(ctx context.Context, p RestartParams) (op.Snapshot, error) {
+func (s *svc) restart(ctx context.Context, p RestartParams) (job.Snapshot, error) {
 	m, err := s.lookup(p.Name)
 	if err != nil {
-		return op.Snapshot{}, err
+		return job.Snapshot{}, err
 	}
 	if err := p.Validate(); err != nil {
-		return op.Snapshot{}, err
+		return job.Snapshot{}, err
 	}
 	// One restart of a service runs at a time, and it checks first, while
 	// that's held.
-	return s.ops.StartExclusive("service.restart", exclusiveKey(m.name), func() error {
+	return s.jobs.StartExclusive("service.restart", exclusiveKey(m.name), func() error {
 		return s.canRestart(ctx, m, p.Force)
-	}, func(ctx context.Context, o *op.Op) (any, error) {
+	}, func(ctx context.Context, o *job.Job) (any, error) {
 		if m.name == Atelier {
 			return s.restartSelf(ctx, o, m)
 		}
 		// Once asked, the service manager restarts it whatever happens to
-		// the op, so neither op.cancel nor shutdown cuts the restart short.
+		// the job, so neither job.cancel nor shutdown cuts the restart short.
 		o.SetUncancelable()
 		o.Logf("Restarting %s.", m.unit)
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartTimeout)
@@ -520,7 +520,7 @@ func (s *svc) restart(ctx context.Context, p RestartParams) (op.Snapshot, error)
 	})
 }
 
-// exclusiveKey is the op engine's key that one restart or repair of name
+// exclusiveKey is the job engine's key that one restart or repair of name
 // holds, so they never overlap.
 func exclusiveKey(name Name) string {
 	return "service:" + string(name)
@@ -531,22 +531,22 @@ const repairTimeout = 2 * time.Minute
 
 // repair is service.repair: only t3 has a repair, which T3's own status
 // says how to do.
-func (s *svc) repair(_ context.Context, p RepairParams) (op.Snapshot, error) {
+func (s *svc) repair(_ context.Context, p RepairParams) (job.Snapshot, error) {
 	// A name outside the table is not_found; any other but t3 is refused,
 	// whether or not this platform manages it.
 	m, err := s.lookup(p.Name)
 	if err != nil && (p.Name == T3 || rpc.AsError(err).Data.Code == rpc.CodeNotFound) {
-		return op.Snapshot{}, err
+		return job.Snapshot{}, err
 	}
 	if p.Name != T3 {
-		return op.Snapshot{}, rpc.Errorf(rpc.CodeRefused, "%s has no repair: only t3's service can be repaired; use service.restart", p.Name).WithField("name")
+		return job.Snapshot{}, rpc.Errorf(rpc.CodeRefused, "%s has no repair: only t3's service can be repaired; use service.restart", p.Name).WithField("name")
 	}
-	return s.ops.StartExclusive("service.repair", exclusiveKey(m.name), nil, s.repairT3)
+	return s.jobs.StartExclusive("service.repair", exclusiveKey(m.name), nil, s.repairT3)
 }
 
 // repairT3 asks t3 service status how the service stands and, when it needs
 // repair, runs t3 service install with the build RepairBinary chooses.
-func (s *svc) repairT3(ctx context.Context, o *op.Op) (any, error) {
+func (s *svc) repairT3(ctx context.Context, o *job.Job) (any, error) {
 	launcher := t3.Launcher(s.home)
 	st, err := t3.ReadServiceStatus(ctx, launcher)
 	if err != nil {
@@ -576,14 +576,14 @@ func (s *svc) repairT3(ctx context.Context, o *op.Op) (any, error) {
 	}
 	res.Command = bin + " service install"
 	// t3 service install restarts T3's server; once it runs, it's let
-	// finish, whatever happens to the op.
+	// finish, whatever happens to the job.
 	if !o.TrySetUncancelable() {
 		return nil, ctx.Err()
 	}
 	o.Logf("Running %s, which restarts T3's server and interrupts its running threads.", res.Command)
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), repairTimeout)
 	defer cancel()
-	stdout, stderr := o.Writer(op.Stdout), o.Writer(op.Stderr)
+	stdout, stderr := o.Writer(job.Stdout), o.Writer(job.Stderr)
 	err = service.ExecRunner{}.Run(rctx, stdout, stderr, bin, "service", "install")
 	stdout.Close()
 	stderr.Close()
@@ -598,7 +598,7 @@ func (s *svc) repairT3(ctx context.Context, o *op.Op) (any, error) {
 	res.Verdict = Verdict{Status: after.Verdict, Version: after.Version, Detail: after.Line}
 	o.Logf("%s", after.Line)
 	// Read the versions again before ending, so service.list, and the
-	// service.versions event, show the repair as soon as the op does; if
+	// service.versions event, show the repair as soon as the job does; if
 	// there's no time left for that, the watcher reads them soon.
 	if !s.readVersions(rctx) {
 		s.refreshVersions()
@@ -611,7 +611,7 @@ func (s *svc) repairT3(ctx context.Context, o *op.Op) (any, error) {
 
 // canRestart checks that m may be restarted. Restarting starts a service
 // that's stopped, but never one that isn't installed. Restarting atelier
-// must restart this server, not another, and not cut other ops short
+// must restart this server, not another, and not cut other jobs short
 // unless forced.
 func (s *svc) canRestart(ctx context.Context, m managed, force bool) error {
 	st, err := m.ctl.State(ctx)
@@ -631,29 +631,29 @@ func (s *svc) canRestart(ctx context.Context, m managed, force bool) error {
 		return nil
 	}
 	var running []string
-	for _, snap := range s.ops.List(op.Running) {
+	for _, snap := range s.jobs.List(job.Running) {
 		if snap.Kind != "service.logs" {
-			running = append(running, snap.OpID+" ("+snap.Kind+")")
+			running = append(running, snap.JobID+" ("+snap.Kind+")")
 		}
 	}
 	if len(running) > 0 {
-		return rpc.Errorf(rpc.CodeUnavailable, "restarting atelier would cut short the ops running: %s; op.wait for them, or pass force", strings.Join(running, ", "))
+		return rpc.Errorf(rpc.CodeUnavailable, "restarting atelier would cut short the jobs running: %s; job.wait for them, or pass force", strings.Join(running, ", "))
 	}
 	return nil
 }
 
 // restartSelf restarts atelier, which is this server when it runs as its
 // service. It waits a moment first, so the caller gets its answer before
-// the server goes away; the op can be canceled until then. Once asked, the
-// service manager stops this server, which ends the op as succeeded.
-func (s *svc) restartSelf(ctx context.Context, o *op.Op, m managed) (any, error) {
+// the server goes away; the job can be canceled until then. Once asked, the
+// service manager stops this server, which ends the job as succeeded.
+func (s *svc) restartSelf(ctx context.Context, o *job.Job, m managed) (any, error) {
 	o.Logf("Restarting %s in %s: if it runs this server, the server goes away, so reconnect and check that server.status's instance_id changed.", m.unit, s.selfDelay)
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-time.After(s.selfDelay):
 	}
-	// From here, the restart goes ahead: neither op.cancel nor the server's
+	// From here, the restart goes ahead: neither job.cancel nor the server's
 	// shutdown, which it begins, stops it, and shutdown doesn't wait for it.
 	// Asked to stop first, it doesn't restart at all.
 	if !o.TrySetUncancelable() {
@@ -680,17 +680,17 @@ func (s *svc) restartSelf(ctx context.Context, o *op.Op, m managed) (any, error)
 	return nil, rpc.Errorf(rpc.CodeUnavailable, "asked %s to restart %s, but this server was still running %s later: it doesn't run as that service, or the restart is stuck; check service.list", s.manager, m.unit, s.selfWait)
 }
 
-func (s *svc) logs(_ context.Context, p LogsParams) (op.Snapshot, error) {
+func (s *svc) logs(_ context.Context, p LogsParams) (job.Snapshot, error) {
 	m, err := s.lookup(p.Name)
 	if err != nil {
-		return op.Snapshot{}, err
+		return job.Snapshot{}, err
 	}
 	lines := DefaultLines
 	if p.Lines != nil {
 		lines = *p.Lines
 	}
 	if lines < 0 || lines > MaxLines {
-		return op.Snapshot{}, rpc.Errorf(rpc.CodeBadRequest, "lines is %d; it must be from 0 to %d", lines, MaxLines).WithField("lines")
+		return job.Snapshot{}, rpc.Errorf(rpc.CodeBadRequest, "lines is %d; it must be from 0 to %d", lines, MaxLines).WithField("lines")
 	}
 	// A service's own log file is all there is on macOS; on Linux, the
 	// journal has what the unit logs until the file exists.
@@ -701,17 +701,17 @@ func (s *svc) logs(_ context.Context, p LogsParams) (op.Snapshot, error) {
 		}
 	}
 	if !p.Follow {
-		return s.ops.Start("service.logs", s.readLogs(m, source, lines, false))
+		return s.jobs.Start("service.logs", s.readLogs(m, source, lines, false))
 	}
 	// Holding mu until the follow is recorded keeps others from starting
 	// past the bounds meanwhile.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ids := s.follows[m.name]; len(ids) >= maxFollows {
-		return op.Snapshot{}, rpc.Errorf(rpc.CodeUnavailable, "%d follows of %s's log already run: %s; op.cancel one first", len(ids), m.name, strings.Join(ids, ", "))
+		return job.Snapshot{}, rpc.Errorf(rpc.CodeUnavailable, "%d follows of %s's log already run: %s; job.cancel one first", len(ids), m.name, strings.Join(ids, ", "))
 	}
 	read := s.readLogs(m, source, lines, true)
-	snap, err := s.ops.Start("service.logs", func(ctx context.Context, o *op.Op) (any, error) {
+	snap, err := s.jobs.Start("service.logs", func(ctx context.Context, o *job.Job) (any, error) {
 		defer func() {
 			s.mu.Lock()
 			s.follows[m.name] = slices.DeleteFunc(s.follows[m.name], func(id string) bool { return id == o.ID() })
@@ -720,22 +720,22 @@ func (s *svc) logs(_ context.Context, p LogsParams) (op.Snapshot, error) {
 		return read(ctx, o)
 	})
 	if err != nil {
-		return op.Snapshot{}, err
+		return job.Snapshot{}, err
 	}
-	s.follows[m.name] = append(s.follows[m.name], snap.OpID)
+	s.follows[m.name] = append(s.follows[m.name], snap.JobID)
 	return snap, nil
 }
 
 // readLogs is a service.logs job, reading m's log from source.
-func (s *svc) readLogs(m managed, source string, lines int, follow bool) op.Func {
-	return func(ctx context.Context, o *op.Op) (any, error) {
+func (s *svc) readLogs(m managed, source string, lines int, follow bool) job.Func {
+	return func(ctx context.Context, o *job.Job) (any, error) {
 		fctx := ctx
 		if follow {
 			var stop context.CancelFunc
 			fctx, stop = context.WithTimeout(ctx, maxFollow)
 			defer stop()
 		}
-		stdout, stderr := o.Writer(op.Stdout), o.Writer(op.Stderr)
+		stdout, stderr := o.Writer(job.Stdout), o.Writer(job.Stderr)
 		var err error
 		if source == "journal" {
 			err = m.ctl.Logs(fctx, stdout, stderr, lines, follow)
@@ -744,7 +744,7 @@ func (s *svc) readLogs(m managed, source string, lines int, follow bool) op.Func
 		}
 		stdout.Close()
 		stderr.Close()
-		// Following for maxFollow ends the op as if it had read every line.
+		// Following for maxFollow ends the job as if it had read every line.
 		if err != nil && !(follow && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded)) {
 			return nil, err
 		}

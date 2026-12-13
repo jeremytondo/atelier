@@ -34,6 +34,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/host"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/serviceapi"
@@ -56,9 +57,9 @@ const (
 
 // topics are the topic filters followed on each peer. They never include
 // fleet.*: two servers that follow each other would otherwise echo each
-// other's fleet events forever. Nor op.log: an op's log lines are for those
+// other's fleet events forever. Nor job.log: a job's log lines are for those
 // who ask the peer for them, not for every server in the fleet.
-var topics = []string{"host.*", "op.event", "os.*", "mise.*", "service.*", "rex.*", "t3.*"}
+var topics = []string{"host.*", "job.event", "os.*", "mise.*", "service.*", "rex.*", "t3.*"}
 
 // followed reports whether topic is one of topics, so an event a peer sends
 // that wasn't asked for is dropped.
@@ -182,7 +183,7 @@ const (
 
 // Event is the last event a peer sent.
 type Event struct {
-	Topic string          `json:"topic" doc:"The event's topic on the peer, such as op.event."`
+	Topic string          `json:"topic" doc:"The event's topic on the peer, such as job.event."`
 	Time  time.Time       `json:"time" doc:"When the peer published it."`
 	Data  json.RawMessage `json:"data" doc:"The event's payload, as the peer sent it, or {\"truncated\": true, \"bytes\": N} if it was larger than 16 KiB."`
 }
@@ -1049,6 +1050,19 @@ func (f *manager) call(ctx context.Context, host, method string, params json.Raw
 			msg += ": " + snap.LastError
 		}
 		return nil, rpc.NewError(rpc.CodeUnavailable, msg)
+	}
+	if job.StartsChange(method) {
+		raw, err := p.client.Call(ctx, "server.status", nil)
+		if err != nil {
+			return nil, err
+		}
+		var live server.Status
+		if json.Unmarshal(raw, &live) != nil || live.Compatibility() != "compatible" {
+			return nil, rpc.Errorf(rpc.CodeNotSupported, "incompatible API revision on %s. Update before starting a job", host)
+		}
+		if live.HostID == "" || live.HostID != snap.HostID {
+			return nil, rpc.Errorf(rpc.CodeRefused, "host identity changed for %s", host)
+		}
 	}
 	return p.client.Call(ctx, method, params)
 }

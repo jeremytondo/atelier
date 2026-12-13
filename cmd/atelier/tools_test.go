@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/command"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/miseapi"
-	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
@@ -117,22 +117,22 @@ func TestCompiledTools(t *testing.T) {
 		if text := command(0, "status", bump); !strings.Contains(text, "20.0") || !strings.Contains(text, "uv") || strings.Contains(text, "PROPOSED REQUEST") != tc.bump {
 			t.Fatalf("text %s", text)
 		}
-		var start op.Snapshot
-		if err := json.Unmarshal(post("mise.upgrade", params), &start); err != nil || start.OpID == "" {
-			t.Fatal("missing op")
+		var start job.Snapshot
+		if err := json.Unmarshal(post("mise.upgrade", params), &start); err != nil || start.JobID == "" {
+			t.Fatal("missing job")
 		}
-		wait := post("op.wait", fmt.Sprintf(`{"op_id":%q,"timeout":"5s"}`, start.OpID))
-		var direct op.Waited
+		wait := post("job.wait", fmt.Sprintf(`{"job_id":%q,"timeout":"5s"}`, start.JobID))
+		var direct job.Waited
 		if err := json.Unmarshal(wait, &direct); err != nil {
 			t.Fatal(err)
 		}
-		if direct.State != op.Succeeded || !direct.Done {
+		if direct.State != job.Succeeded || !direct.Done {
 			t.Fatalf("rpc wait %s", wait)
 		}
 		reset()
-		var cli op.Waited
+		var cli job.Waited
 		oneLine(t, command(0, "upgrade", "tools=node", "tools=go", bump, "--json"), &cli)
-		if cli.State != op.Succeeded || !cli.Done || cli.Kind != "mise.upgrade" {
+		if cli.State != job.Succeeded || !cli.Done || cli.Kind != "mise.upgrade" {
 			t.Fatalf("cli wait %+v", cli)
 		}
 		testutil.SameJSON(t, "upgrade", cli.Result, string(direct.Result))
@@ -167,11 +167,11 @@ func TestCompiledTools(t *testing.T) {
 				t.Fatalf("exit %d %s %s", exit, out, stderr)
 			}
 			if jsonMode {
-				var w op.Waited
+				var w job.Waited
 				oneLine(t, out, &w)
 				var result miseapi.Result
-				if json.Unmarshal(w.Result, &result) != nil || w.State != op.Failed || !w.Done || w.Error == nil {
-					t.Fatalf("op %s", out)
+				if json.Unmarshal(w.Result, &result) != nil || w.State != job.Failed || !w.Done || w.Error == nil {
+					t.Fatalf("job %s", out)
 				}
 				if problem == "partial" {
 					if !strings.Contains(w.Error.Message, "go install failed") || len(result.Upgraded) != 1 || result.Upgraded[0].To != "24.2" || len(result.Unchanged) != 2 || result.Outdated == nil || len(*result.Outdated) != 1 {
@@ -216,19 +216,19 @@ func TestToolsRejectMixedSelection(t *testing.T) {
 		}
 
 		start := peerPOST(t, peer, "mise.upgrade", params)
-		var opStart op.Snapshot
-		if json.Unmarshal(start.Result, &opStart) != nil || opStart.OpID == "" {
+		var jobStart job.Snapshot
+		if json.Unmarshal(start.Result, &jobStart) != nil || jobStart.JobID == "" {
 			t.Fatalf("start %+v", start)
 		}
-		wait := peerPOST(t, peer, "op.wait", fmt.Sprintf(`{"op_id":%q,"timeout":"5s"}`, opStart.OpID))
+		wait := peerPOST(t, peer, "job.wait", fmt.Sprintf(`{"job_id":%q,"timeout":"5s"}`, jobStart.JobID))
 		out, stderr, exit = run(t, append([]string{"-S", peer, "tools", "upgrade"}, args...)...)
-		var direct, compiled op.Waited
+		var direct, compiled job.Waited
 		oneLine(t, out, &compiled)
 		if json.Unmarshal(wait.Result, &direct) != nil || exit != 8 || stderr != "" {
 			t.Fatalf("RPC wait %s CLI %d %q %q", wait.Result, exit, out, stderr)
 		}
-		for _, w := range []op.Waited{direct, compiled} {
-			if !w.Done || w.State != op.Failed || w.Result != nil || w.Error == nil || w.Error.Code != "not_found" || w.Error.Field != "tools" || w.Error.Message != status.Error.Message {
+		for _, w := range []job.Waited{direct, compiled} {
+			if !w.Done || w.State != job.Failed || w.Result != nil || w.Error == nil || w.Error.Code != "not_found" || w.Error.Field != "tools" || w.Error.Message != status.Error.Message {
 				t.Fatalf("upgrade for %s: %+v error %+v", missing, w, w.Error)
 			}
 		}
@@ -296,13 +296,13 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 					if tc == "lost start" {
 						panic(http.ErrAbortHandler)
 					}
-					result = []byte(`{"kind":"mise.upgrade","state":"running","op_id":"op_test"}`)
-				case "op.wait":
+					result = []byte(`{"kind":"mise.upgrade","state":"running","job_id":"job_test"}`)
+				case "job.wait":
 					switch tc {
 					case "inconsistent wait":
-						result = []byte(`{"op_id":"op_test","kind":"mise.upgrade","state":"running","done":true}`)
+						result = []byte(`{"job_id":"job_test","kind":"mise.upgrade","state":"running","done":true}`)
 					case "wrong kind":
-						result = []byte(`{"op_id":"op_test","kind":"service.restart","state":"running","done":false}`)
+						result = []byte(`{"job_id":"job_test","kind":"service.restart","state":"running","done":false}`)
 					default:
 						panic(http.ErrAbortHandler)
 					}
@@ -341,7 +341,7 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 				fail(7, "may have", args...)
 			case "lost wait", "inconsistent wait", "wrong kind":
 				want = 1
-				fail(7, "op_test", args...)
+				fail(7, "job_test", args...)
 			default:
 				fail(4, "schema", args...)
 			}
@@ -394,12 +394,12 @@ func TestToolsExclusiveThroughReadback(t *testing.T) {
 	p := &pausedUpgrade{reading: make(chan chan struct{})}
 	miseapi.Register(ts.Server, miseapi.Config{
 		Home: t.TempDir(), Find: func() (string, error) { return "/fake/mise", nil },
-		Runner: func(*op.Op) command.Runner { return p },
+		Runner: func(*job.Job) command.Runner { return p },
 	})
 	peer := "http://" + ts.Tailnet
 	reply := peerPOST(t, peer, "mise.upgrade", `{"tools":["node"]}`)
-	var start op.Snapshot
-	if json.Unmarshal(reply.Result, &start) != nil || start.OpID == "" {
+	var start job.Snapshot
+	if json.Unmarshal(reply.Result, &start) != nil || start.JobID == "" {
 		t.Fatalf("start %+v", reply)
 	}
 	for i := range 2 {
@@ -407,16 +407,16 @@ func TestToolsExclusiveThroughReadback(t *testing.T) {
 		case resume := <-p.reading:
 			out, stderr, code := run(t, "-S", peer, "tools", "upgrade", "tools=go", "--json")
 			close(resume)
-			if code != 7 || out != "" || !strings.Contains(stderr, start.OpID) {
+			if code != 7 || out != "" || !strings.Contains(stderr, start.JobID) {
 				t.Fatalf("read %d, competing upgrade %d %q %q", i, code, out, stderr)
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatalf("missing inventory read %d", i)
 		}
 	}
-	reply = peerPOST(t, peer, "op.wait", fmt.Sprintf(`{"op_id":%q,"timeout":"2s"}`, start.OpID))
-	var end op.Waited
-	if json.Unmarshal(reply.Result, &end) != nil || !end.Done || end.State != op.Succeeded || p.changes.Load() != 1 {
+	reply = peerPOST(t, peer, "job.wait", fmt.Sprintf(`{"job_id":%q,"timeout":"2s"}`, start.JobID))
+	var end job.Waited
+	if json.Unmarshal(reply.Result, &end) != nil || !end.Done || end.State != job.Succeeded || p.changes.Load() != 1 {
 		t.Fatalf("changes %d, wait %s", p.changes.Load(), reply.Result)
 	}
 }

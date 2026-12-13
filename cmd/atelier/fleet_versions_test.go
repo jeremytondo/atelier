@@ -194,14 +194,14 @@ esac
 	}
 	stdout, stderr, code := cli(t, "", "-S", h, "fleet", "call", "ws1", "service.repair", `{"name":"t3"}`)
 	var started struct {
-		OpID string `json:"op_id"`
+		JobID string `json:"job_id"`
 	}
-	if code != 0 || json.Unmarshal([]byte(stdout), &started) != nil || started.OpID == "" {
+	if code != 0 || json.Unmarshal([]byte(stdout), &started) != nil || started.JobID == "" {
 		t.Fatalf("fleet call ws1 service.repair = %d %q %q", code, stdout, stderr)
 	}
-	stdout, stderr, code = cli(t, "", "-S", h, "--timeout", "30s", "fleet", "call", "ws1", "op.wait", `{"op_id":"`+started.OpID+`","timeout":"20s"}`)
+	stdout, stderr, code = cli(t, "", "-S", h, "--timeout", "30s", "fleet", "call", "ws1", "job.wait", `{"job_id":"`+started.JobID+`","timeout":"20s"}`)
 	if code != 0 || !strings.Contains(stdout, `"state":"succeeded"`) || !strings.Contains(stdout, `"repaired":true`) {
-		t.Fatalf("op.wait = %d %q %q", code, stdout, stderr)
+		t.Fatalf("job.wait = %d %q %q", code, stdout, stderr)
 	}
 	// The build runs as its symlinks resolve, as a temporary directory's
 	// do on macOS.

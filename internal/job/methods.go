@@ -1,0 +1,192 @@
+package job
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/rpc"
+)
+
+// Capability is job.*'s capability, which is always live.
+const Capability = "job"
+
+const (
+	// defaultWait is how long job.wait waits without a timeout, and MaxWait
+	// the longest it waits.
+	defaultWait = 30 * time.Second
+	MaxWait     = 24 * time.Hour
+	// cancelGrace is how long job.cancel waits for the job to stop: long
+	// enough for a program Exec runs to be killed.
+	cancelGrace = execGrace + time.Second
+)
+
+// ListParams is job.list's params.
+type ListParams struct {
+	State State `json:"state,omitempty" doc:"Only jobs in this state."`
+}
+
+// JSONSchema lists the same states as the CLI's state parameter.
+func (ListParams) JSONSchema() *rpc.Schema {
+	type fields ListParams
+	s := rpc.SchemaFor[fields]()
+	s.Properties["state"].Enum = StateNames()
+	return s
+}
+
+// StateNames returns the wire names of the allowed job states.
+func StateNames() []string {
+	names := make([]string, len(States))
+	for i, state := range States {
+		names[i] = string(state)
+	}
+	return names
+}
+
+// List is job.list's result.
+type List struct {
+	Jobs []Snapshot `json:"jobs" doc:"Newest first, without their logs."`
+}
+
+// GetParams is job.get's params.
+type GetParams struct {
+	JobID       string `json:"job_id"`
+	IncludeLogs bool   `json:"include_logs,omitempty" doc:"Include the job's most recent log lines."`
+}
+
+// WaitParams is job.wait's params.
+type WaitParams struct {
+	JobID   string `json:"job_id"`
+	Timeout string `json:"timeout,omitempty" doc:"How long to wait, as a Go duration such as 90s or 15m. The default is 30s, the most 24h."`
+}
+
+// Waited is job.wait's result.
+type Waited struct {
+	Snapshot
+	Done bool `json:"done" doc:"Whether the job has ended. false means the wait timed out and the job is still running; call job.wait again."`
+}
+
+// CancelParams is job.cancel's params.
+type CancelParams struct {
+	JobID string `json:"job_id"`
+}
+
+// eventNote documents job.event and job.log, which job.get and job.wait point
+// at.
+var eventNote = fmt.Sprintf(`Live progress: subscribe to job.event with events.subscribe over GET /ws (or run atelier events --topic job.event --json), and to job.log as well for the jobs' log lines. Each is an "event" notification whose data is {"job_id", "kind", ...}. `+
+	`On job.event, kind progress adds "message" and "percent" (0 to 100, when known), and kind done, always a job's last event, adds "state" and, as they apply, "result" and "error" with "code", "message" and optional "field". `+
+	`On job.log, kind log adds "line_no", "stream" (stdout, stderr or info) and "line" (left out when empty); after a burst of %d, a job logs at most %d lines a second, and a program that writes faster is slowed to that pace.`, logBurst, time.Second/logEvery)
+
+// Register adds job.list, job.get, job.wait and job.cancel, all needing
+// Capability, to reg.
+func Register(reg *rpc.Registry, e *Engine) {
+	const exampleID = "job_01JE2Y5Q3M8V7K4N6R9T0W1X2Z"
+	started := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
+	ended := started.Add(26 * time.Second)
+	running := Snapshot{JobID: exampleID, Kind: "os.update", State: Running, StartedAt: started, LogLines: 12}
+	succeeded := Snapshot{JobID: exampleID, Kind: "os.update", State: Succeeded, StartedAt: started, EndedAt: &ended, LogLines: 40,
+		Result: []byte(`{"staged":"v0.9.3","reboot_required":true}`)}
+	lifetime := fmt.Sprintf("Finished jobs are kept for %s, at most %d of them; after that, job_id is not_found. Each job keeps its last %d log lines, fewer if they come to more than %d KiB.", keepFor, keepFinished, maxLogLines, maxLogBytes>>10)
+
+	rpc.Register(reg, rpc.Spec{
+		Name:    "job.list",
+		Summary: "List the jobs this server is running or has recently finished.",
+		Description: "Jobs are long-running jobs, such as os.update, that a method starts and returns at once with their job_id. " +
+			"Use job.wait to wait for one, job.get to inspect it, and job.cancel to stop it.",
+		Notes: []string{lifetime},
+		Examples: []rpc.Example{
+			{Title: "Every job", Params: ListParams{}, Result: List{Jobs: []Snapshot{running}}},
+			{Title: "Only running jobs", Params: ListParams{State: Running}, Result: List{Jobs: []Snapshot{running}}},
+		},
+		Safety:     rpc.ReadOnly,
+		Capability: Capability,
+	}, func(_ context.Context, p ListParams) (List, error) {
+		return List{Jobs: e.List(p.State)}, nil
+	})
+
+	rpc.Register(reg, rpc.Spec{
+		Name:        "job.get",
+		Summary:     "Describe a job: its state, progress, result or error, and optionally its log.",
+		Description: "state is running until the job ends as succeeded (with result), failed (with error) or canceled. Failed or canceled jobs can include a partial result.",
+		Notes:       []string{eventNote, lifetime},
+		Examples: []rpc.Example{
+			{Title: "A finished job", Params: GetParams{JobID: exampleID}, Result: succeeded},
+			{Title: "With its log", Params: GetParams{JobID: exampleID, IncludeLogs: true}},
+		},
+		Safety:     rpc.ReadOnly,
+		Capability: Capability,
+	}, func(_ context.Context, p GetParams) (Snapshot, error) {
+		return e.Get(p.JobID, p.IncludeLogs)
+	})
+
+	rpc.Register(reg, rpc.Spec{
+		Name:    "job.wait",
+		Summary: "Wait for a job to end, up to a timeout, and describe it.",
+		Description: "Returns as soon as the job ends, or when the timeout passes, with done saying which. " +
+			"A wait that times out isn't an error: the job is still running, and you can wait again.",
+		Notes: []string{
+			"Your HTTP client's own timeout must be longer than the wait. atelier job wait job_id=<job_id> timeout=15m does this for you, and exits 0 if the job succeeded.",
+			eventNote,
+			lifetime,
+		},
+		Examples: []rpc.Example{
+			{Title: "Wait up to 15 minutes", Params: WaitParams{JobID: exampleID, Timeout: "15m"}, Result: Waited{Snapshot: succeeded, Done: true}},
+			{Title: "Still running after 5 seconds", Params: WaitParams{JobID: exampleID, Timeout: "5s"}, Result: Waited{Snapshot: running}},
+		},
+		Safety:     rpc.ReadOnly,
+		Capability: Capability,
+	}, func(ctx context.Context, p WaitParams) (Waited, error) {
+		timeout, err := waitTimeout(p)
+		if err != nil {
+			return Waited{}, err
+		}
+		s, err := e.Await(ctx, p.JobID, timeout)
+		if err != nil {
+			return Waited{}, err
+		}
+		return Waited{Snapshot: s, Done: s.Done()}, nil
+	})
+
+	rpc.Register(reg, rpc.Spec{
+		Name:    "job.cancel",
+		Summary: "Ask a job to stop.",
+		Description: fmt.Sprintf("The job is told to stop, and the call waits up to %s for it to, then describes the job. "+
+			"If it's still running then, cancel_requested is true; job.wait for it to end as canceled. "+
+			"Canceling a job that has ended changes nothing.", cancelGrace),
+		Notes: []string{"Some jobs can't be stopped once they've started changing the system, such as os.* jobs once bootc runs: canceling one fails with refused, and job.wait waits for it to end."},
+		Examples: []rpc.Example{
+			{Title: "Cancel", Params: CancelParams{JobID: exampleID}},
+		},
+		Safety:     rpc.Mutating,
+		Capability: Capability,
+	}, func(ctx context.Context, p CancelParams) (Snapshot, error) {
+		return e.Cancel(ctx, p.JobID, cancelGrace)
+	})
+}
+
+// waitTimeout is how long job.wait's params say to wait.
+func waitTimeout(p WaitParams) (time.Duration, error) {
+	if p.Timeout == "" {
+		return defaultWait, nil
+	}
+	d, err := time.ParseDuration(p.Timeout)
+	switch {
+	case err != nil:
+		return 0, rpc.Errorf(rpc.CodeBadRequest, "timeout %q must be a duration such as 90s or 15m", p.Timeout).WithField("timeout")
+	case d < 0:
+		return 0, rpc.NewError(rpc.CodeBadRequest, "the timeout can't be negative").WithField("timeout")
+	case d > MaxWait:
+		return 0, rpc.Errorf(rpc.CodeBadRequest, "the timeout can't be longer than %s; wait again after it", MaxWait).WithField("timeout")
+	}
+	return d, nil
+}
+
+// StartsChange identifies the built-in mutations whose acceptance contract
+// changed in revision 8, including when called through a generic relay.
+func StartsChange(method string) bool {
+	switch method {
+	case "service.restart", "service.repair", "os.update", "os.switch", "os.rollback", "os.reboot", "mise.upgrade":
+		return true
+	}
+	return false
+}

@@ -40,8 +40,8 @@ type updateParams struct {
 	Image  string `json:"image,omitempty"`
 }
 
-type opStarted struct {
-	OpID  string `json:"op_id"`
+type jobStarted struct {
+	JobID string `json:"job_id"`
 	State string `json:"state"`
 }
 
@@ -69,11 +69,11 @@ func newTestRegistry(t *testing.T) (*Registry, *capabilities) {
 		Name:       "os.update",
 		Summary:    "Stage an OS update.",
 		Notes:      []string{"Defaults to reboot: false."},
-		Examples:   []Example{{Title: "Stage without rebooting", Params: updateParams{}, Result: opStarted{OpID: "op_1", State: "running"}}},
+		Examples:   []Example{{Title: "Stage without rebooting", Params: updateParams{}, Result: jobStarted{JobID: "job_1", State: "running"}}},
 		Safety:     Mutating,
 		Capability: "os",
-	}, func(_ context.Context, p updateParams) (opStarted, error) {
-		return opStarted{OpID: "op_1", State: "running"}, nil
+	}, func(_ context.Context, p updateParams) (jobStarted, error) {
+		return jobStarted{JobID: "job_1", State: "running"}, nil
 	})
 	Register(r, Spec{
 		Name:     "test.echo",
@@ -277,7 +277,7 @@ func TestUnmetCapabilityIsNotSupported(t *testing.T) {
 	}
 
 	caps.toggle("os", true)
-	if got, want := call(t, r, body), `{"jsonrpc":"2.0","id":3,"result":{"op_id":"op_1","state":"running"}}`; got != want {
+	if got, want := call(t, r, body), `{"jsonrpc":"2.0","id":3,"result":{"job_id":"job_1","state":"running"}}`; got != want {
 		t.Errorf("once the capability is live: %s, want %s", got, want)
 	}
 	doc, _ = r.Describe(context.Background(), "os.update")
@@ -479,11 +479,11 @@ func TestSchemaRejectsNamesThatArentSnakeCase(t *testing.T) {
 	for name, f := range map[string]func(){
 		"camelCase tag": func() {
 			SchemaFor[struct {
-				OpID string `json:"opId"`
+				JobID string `json:"jobId"`
 			}]()
 		},
 		"untagged field": func() {
-			SchemaFor[struct{ OpID string }]()
+			SchemaFor[struct{ JobID string }]()
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
