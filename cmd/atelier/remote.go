@@ -265,7 +265,7 @@ func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method
 		}
 		if err == nil {
 			s, bad := startedJob(method, result)
-			if bad != nil || s.State != job.Running || s.HostID != "" && s.HostID != g.hostID {
+			if bad != nil || s.State != job.Running || s.HostID != g.hostID {
 				return nil, g.unknownAcceptance(method, rpc.NewError(rpc.CodeUnavailable, "invalid acceptance reply"))
 			}
 		}

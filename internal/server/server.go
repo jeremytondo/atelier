@@ -212,6 +212,9 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
+// InstanceID changes with each new server, including within one boot.
+func (s *Server) InstanceID() string { return s.instanceID }
+
 // Registry is the server's method registry, for adding methods before Start.
 func (s *Server) Registry() *rpc.Registry { return s.reg }
 

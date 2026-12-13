@@ -17,6 +17,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/service"
 	"github.com/jeremytondo/atelier/internal/serviceapi"
 	"github.com/jeremytondo/atelier/internal/testutil"
@@ -445,8 +446,16 @@ func TestRestartSelf(t *testing.T) {
 					}
 					return snap.Done()
 				})
-				if snap.State != job.Succeeded {
-					t.Errorf("job = %+v; want succeeded", snap)
+				if snap.State != job.Unknown {
+					t.Errorf("old process claimed an outcome: %+v", snap)
+				}
+				again := testserver.StartWith(t, testserver.Options{Dir: e.ts.Dir, Configure: func(srv *server.Server) {
+					serviceapi.Register(srv, serviceapi.Config{Platform: platform, Home: e.home, UID: new(uid), Runner: runner, Versions: offline(e.home, serviceapi.VersionProbes{})})
+				}})
+				got := testclient.Wait(t, testclient.New(t, again), id)
+				v := got.Verification
+				if got.State != job.Succeeded || v == nil || v.PreviousInstance != e.ts.InstanceID() || v.Instance != again.InstanceID() || v.ManagedPID != os.Getpid() || countCalls(runner, selfRestart[platform]) != 1 {
+					t.Fatalf("replacement job %+v evidence %+v", got, v)
 				}
 			})
 		}

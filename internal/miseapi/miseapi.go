@@ -83,16 +83,6 @@ type Params struct {
 	Bump  bool     `json:"bump,omitempty" doc:"Look past the configured range to the newest release overall. mise.upgrade then updates the config to match."`
 }
 
-// upgradeJob advertises the terminal result in discovery. The initial
-// snapshot still returns immediately, before that result exists.
-type upgradeJob job.Snapshot
-
-func (upgradeJob) JSONSchema() *rpc.Schema {
-	s := rpc.SchemaFor[job.Snapshot]()
-	s.Properties["result"] = rpc.SchemaFor[Result]()
-	return s
-}
-
 // service serves mise.*.
 type service struct {
 	jobs *job.Engine
@@ -208,7 +198,7 @@ func (s *service) register(reg *rpc.Registry) {
 		return s.status(ctx, p)
 	})
 
-	rpc.Register(reg, rpc.Spec{
+	job.RegisterStart[Result](reg, rpc.Spec{
 		Name:    "mise.upgrade",
 		Summary: "Upgrade global mise tools and verify the installed versions.",
 		Description: "Runs `mise upgrade --global --yes` for selected outdated tools as the server user. " +
@@ -291,16 +281,16 @@ func (s *service) status(ctx context.Context, p Params) (Status, error) {
 
 // upgrade starts an upgrade, unless another is running: one runs at a
 // time, since they'd change the same tools.
-func (s *service) upgrade(_ context.Context, p Params) (upgradeJob, error) {
+func (s *service) upgrade(_ context.Context, p Params) (job.Snapshot, error) {
 	if err := p.Validate(); err != nil {
-		return upgradeJob{}, err
+		return job.Snapshot{}, err
 	}
 	path, err := s.mise()
 	if err != nil {
-		return upgradeJob{}, err
+		return job.Snapshot{}, err
 	}
 	snap, err := s.jobs.StartExclusive("mise.upgrade", "mise", nil, func(ctx context.Context, o *job.Job) (any, error) {
 		return s.run(ctx, o, path, p)
 	})
-	return upgradeJob(snap), err
+	return snap, err
 }

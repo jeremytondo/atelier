@@ -213,7 +213,7 @@ func TestServicePreflight(t *testing.T) {
 					if tc.name == "lost reply" {
 						panic(http.ErrAbortHandler)
 					}
-					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"job_id":"job_test","kind":"service.restart","state":"running"}}`, req.ID)
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"job_id":"job_test","host_id":"target","kind":"service.restart","state":"running"}}`, req.ID)
 				case "job.wait":
 					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"job_id":"job_other","kind":"service.restart","state":"succeeded","done":true}}`, req.ID)
 				default:

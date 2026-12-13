@@ -35,8 +35,8 @@ func TestCompiledOS(t *testing.T) {
 	run := compiledCLI(t, local.Socket)
 	t.Setenv("HOME", t.TempDir())
 	notAtelierOS(t)
-	osapi.Register(local.Server, osapi.Config{Available: func() bool { return true }, Runner: localFake.runner})
-	osapi.Register(remote.Server, osapi.Config{Available: func() bool { return true }, Runner: remoteFake.runner})
+	osapi.Register(local.Server, osapi.Config{RebootGrace: time.Millisecond, BootID: func() string { return "before" }, Available: func() bool { return true }, Runner: localFake.runner})
+	osapi.Register(remote.Server, osapi.Config{RebootGrace: time.Millisecond, BootID: func() string { return "before" }, Available: func() bool { return true }, Runner: remoteFake.runner})
 	for _, tc := range []struct {
 		args, params string
 		changes      []string
@@ -53,13 +53,17 @@ func TestCompiledOS(t *testing.T) {
 		t.Run(tc.args, func(t *testing.T) {
 			args := append([]string{"os", "--json"}, strings.Fields(tc.args)...)
 			method := "os." + strings.Fields(tc.args)[0]
+			state, exit := job.Succeeded, 0
+			if method == "os.reboot" || strings.Contains(tc.args, "reboot=true") {
+				state, exit = job.Unknown, 11
+			}
 			snapshot := func(raw json.RawMessage) json.RawMessage {
 				t.Helper()
 				if method == "os.status" {
 					return raw
 				}
 				var w job.Waited
-				if err := json.Unmarshal(raw, &w); err != nil || w.Kind != method || w.JobID == "" || !w.Done || w.State != job.Succeeded || w.Result == nil {
+				if err := json.Unmarshal(raw, &w); err != nil || w.Kind != method || w.JobID == "" || !w.Done || w.State != state || w.Result == nil {
 					t.Fatalf("unexpected job %s (%v)", raw, err)
 				}
 				return w.Result
@@ -124,7 +128,11 @@ func TestCompiledOS(t *testing.T) {
 					t.Setenv("ATELIER_SOCKET", local.Socket)
 					out, stderr, code = cli(t, "y\n", append(append([]string{"-S", "local"}, args...), "--direct")...)
 				}
-				if code != 0 || stderr != "" {
+				wantExit := exit
+				if route == "direct" {
+					wantExit = 0
+				}
+				if code != wantExit || stderr != "" {
 					t.Fatalf("%s: exit %d, stdout %s, stderr %s", route, code, out, stderr)
 				}
 				var got json.RawMessage

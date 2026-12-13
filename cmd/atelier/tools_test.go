@@ -296,7 +296,11 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 					if tc == "lost start" {
 						panic(http.ErrAbortHandler)
 					}
-					result = []byte(`{"kind":"mise.upgrade","state":"running","job_id":"job_test"}`)
+					var st struct {
+						HostID string `json:"host_id"`
+					}
+					json.Unmarshal(status, &st)
+					result = []byte(fmt.Sprintf(`{"kind":"mise.upgrade","state":"running","job_id":"job_test","host_id":%q}`, st.HostID))
 				case "job.wait":
 					switch tc {
 					case "lost wait":

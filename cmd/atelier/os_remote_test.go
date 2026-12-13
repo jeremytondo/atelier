@@ -203,7 +203,7 @@ func osServer(t *testing.T, available bool, fake *fakeOS) (*testserver.Server, s
 	notAtelierOS(t)
 	t.Setenv("HOME", t.TempDir())
 	ts := startServer(t)
-	osapi.Register(ts.Server, osapi.Config{Available: func() bool { return available }, Runner: fake.runner})
+	osapi.Register(ts.Server, osapi.Config{RebootGrace: time.Millisecond, BootID: func() string { return "before" }, Available: func() bool { return available }, Runner: fake.runner})
 	return ts, "unix://" + ts.Socket
 }
 
@@ -370,18 +370,18 @@ func TestOSRemoteReboot(t *testing.T) {
 	fake.status = bootcJSON("stable", "v0.9.2", "v0.9.3", false, "v0.9.1")
 	_, host := osServer(t, true, fake)
 	stdout, stderr, code := cli(t, "", "-S", host, "os", "reboot")
-	if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "Reboot requested on "+host+" (job job_") || !strings.Contains(stdout, "atelier -S "+host+" os status") {
+	if code != 11 || !strings.Contains(stderr, "unknown") || !strings.Contains(stdout, "previous_boot_id") {
 		t.Errorf("os reboot: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	stdout, stderr, code = cli(t, "", "-S", host, "os", "reboot", "--json")
 	var w job.Waited
 	oneLine(t, stdout, &w)
-	if code != 0 || stderr != "" || w.Kind != "os.reboot" || w.JobID == "" || w.State != job.Succeeded || !w.Done {
+	if code != 11 || stderr != "" || w.Kind != "os.reboot" || w.JobID == "" || w.State != job.Unknown || !w.Done {
 		t.Errorf("os reboot --json: exit %d, stdout %s, stderr %q", code, stdout, stderr)
 	}
 	// --timeout past job.wait's longest doesn't make the wait a bad request.
 	stdout, stderr, code = cli(t, "", "-S", host, "--timeout", "25h", "os", "reboot", "--json")
-	if code != 0 || stderr != "" || !strings.Contains(stdout, `"kind":"os.reboot"`) {
+	if code != 11 || stderr != "" || !strings.Contains(stdout, `"kind":"os.reboot"`) {
 		t.Errorf("os reboot --timeout 25h: exit %d, stdout %s, stderr %q", code, stdout, stderr)
 	}
 	if got := fake.changes(); !slices.Equal(got, []string{rebootNow, rebootNow, rebootNow}) {

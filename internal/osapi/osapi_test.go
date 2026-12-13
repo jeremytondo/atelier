@@ -19,6 +19,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
@@ -139,7 +140,7 @@ func (f *fakeBootc) Calls() []string {
 func start(t *testing.T, available func() bool, fake *fakeBootc) (*client.Client, *testserver.Server) {
 	t.Helper()
 	ts := testserver.Start(t)
-	osapi.Register(ts.Server, osapi.Config{Available: available, Runner: fake.runner})
+	osapi.Register(ts.Server, osapi.Config{RebootGrace: time.Millisecond, BootID: func() string { return "before" }, Available: available, Runner: fake.runner})
 	return testclient.New(t, ts), ts
 }
 
@@ -287,7 +288,7 @@ func TestUpdateRebootsWhenAsked(t *testing.T) {
 	fake := updatable()
 	c, _ := start(t, yes, fake)
 	s := testclient.Wait(t, c, testclient.StartJob(t, c, "os.update", `{"reboot":true}`))
-	if s.State != job.Succeeded {
+	if s.State != job.Unknown || s.Verification == nil {
 		t.Fatalf("job = %+v", s)
 	}
 	var r osapi.Result
@@ -353,7 +354,11 @@ func TestSwitchRollbackAndReboot(t *testing.T) {
 			s := testclient.Wait(t, c, testclient.StartJob(t, c, tt.method, tt.params))
 			var r osapi.Result
 			json.Unmarshal(s.Result, &r)
-			if s.State != job.Succeeded || r.Rebooting != tt.rebooting {
+			want := job.Succeeded
+			if tt.rebooting {
+				want = job.Unknown
+			}
+			if s.State != want || r.Rebooting != tt.rebooting {
 				t.Errorf("job = %s %s %+v, want rebooting %v", s.State, s.Result, s.Error, tt.rebooting)
 			}
 			if got := fake.Calls(); !slices.Equal(got, tt.calls) {
@@ -541,7 +546,7 @@ func TestRebootResult(t *testing.T) {
 			fake := &fakeBootc{status: tt.status, steps: tt.steps}
 			c, _ := start(t, yes, fake)
 			s := testclient.Wait(t, c, testclient.StartJob(t, c, tt.method, tt.params))
-			if s.State != job.Succeeded || string(s.Result) != tt.want {
+			if s.State != job.Unknown || string(s.Result) != tt.want {
 				t.Errorf("job = %s %s %+v\nwant result %s", s.State, s.Result, s.Error, tt.want)
 			}
 		})
@@ -684,5 +689,91 @@ func TestSudoRules(t *testing.T) {
 	}
 	if want := "NOPASSWD: " + strings.Join(osapi.SudoRules, ", "); !strings.Contains(string(docs), want) {
 		t.Errorf("docs/setup.md doesn't list the sudoers rules:\n%s", want)
+	}
+}
+
+// The old server goes away while the reboot command is blocked. The next
+// server sees only a private history file and independently read machine state.
+func TestVerifyReboot(t *testing.T) {
+	const short = "sha256:0123456789abcdef"
+	image := "sha256:" + strings.Repeat("a", 64)
+	other := "sha256:" + strings.Repeat("b", 64)
+	status := func(channel, digest string) string {
+		return strings.ReplaceAll(hostJSON(channel, "same-label", "", false, ""), short, digest)
+	}
+	for _, tc := range []struct {
+		name, method, boot, observed string
+		state                        job.State
+	}{
+		{"plain reboot", "os.reboot", "new", "", job.Succeeded},
+		{"same boot", "os.reboot", "old", "", job.Unknown},
+		{"missing boot", "os.reboot", "", "", job.Unknown},
+		{"update", "os.update", "new", status("stable", image), job.Succeeded},
+		{"same label wrong digest", "os.update", "new", status("stable", other), job.Failed},
+		{"unavailable status", "os.update", "new", "", job.Unknown},
+		{"missing full digest", "os.update", "new", status("stable", short), job.Unknown},
+		{"same image new channel", "os.switch", "new", status("dev", image), job.Succeeded},
+		{"same image wrong channel", "os.switch", "new", status("stable", image), job.Failed},
+		{"rollback", "os.rollback", "new", status("stable", image), job.Succeeded},
+		{"previously staged", "os.reboot", "new", status("stable", other), job.Failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := updatable()
+			fake.status = strings.ReplaceAll(hostJSON("stable", "same-label", "", false, "previous"), short, image)
+			reboot := "sudo -n systemctl reboot"
+			params := "{}"
+			switch tc.method {
+			case "os.update":
+				fake.status = strings.ReplaceAll(hostJSON("stable", "same-label", "same-label", true, ""), short, image)
+				params = `{"reboot":true}`
+				reboot = applyStaged + " --apply"
+			case "os.switch":
+				params = `{"channel":"dev","reboot":true}`
+				fake.steps["sudo -n bootc switch --download-only ghcr.io/jeremytondo/atelier-os:dev"] = step{then: strings.ReplaceAll(hostJSON("stable", "same-label", "same-label", true, ""), short, image)}
+				reboot = applyStaged + " --apply"
+			case "os.rollback":
+				params = `{"reboot":true}`
+				reboot = "sudo -n bootc rollback --apply"
+			}
+			if tc.name == "previously staged" {
+				fake.status = strings.ReplaceAll(hostJSON("stable", "same-label", "same-label", false, ""), short, image)
+			}
+			fake.steps[reboot] = step{block: make(chan struct{})}
+			launch := func(dir, id string, machine *fakeBootc) *testserver.Server {
+				return testserver.StartWith(t, testserver.Options{Dir: dir, Configure: func(srv *server.Server) {
+					osapi.Register(srv, osapi.Config{Available: yes, Runner: machine.runner, BootID: func() string { return id }})
+				}})
+			}
+			first := launch("", "old", fake)
+			id := testclient.StartJob(t, testclient.New(t, first), tc.method, params)
+			testutil.WaitFor(t, 5*time.Second, func() bool { return slices.Contains(fake.Calls(), reboot) })
+			first.Stop(t)
+			after := &fakeBootc{status: tc.observed}
+			next := launch(first.Dir, tc.boot, after)
+			got := testclient.Wait(t, testclient.New(t, next), id)
+			v := got.Verification
+			if got.JobID != id || got.State != tc.state || v == nil || v.PreviousBoot != "old" || v.Boot != tc.boot || !got.LogsUnavailable || got.EndedAt == nil || tc.state != job.Succeeded && got.Error == nil {
+				t.Fatalf("recovered %+v evidence %+v", got, v)
+			}
+			if v.Deployment && (v.ExpectedDigest != image || tc.observed != "" && v.ObservedDigest == "" && tc.name != "missing full digest") {
+				t.Fatalf("missing deployment evidence %+v", v)
+			}
+			count := 0
+			for _, call := range fake.Calls() {
+				if call == reboot {
+					count++
+				}
+			}
+			if count != 1 || len(after.Calls()) != 0 {
+				t.Fatalf("dispatches %v after restart %v", fake.Calls(), after.Calls())
+			}
+			next.Stop(t)
+			// Later boots cannot overwrite an already resolved job.
+			last := launch(first.Dir, "later", &fakeBootc{status: status("stable", other)})
+			again := testclient.Wait(t, testclient.New(t, last), id)
+			if again.State != got.State || *again.Verification != *v {
+				t.Fatalf("changed after another restart: %+v", again)
+			}
+		})
 	}
 }

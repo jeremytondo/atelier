@@ -190,3 +190,20 @@ func StartsChange(method string) bool {
 	}
 	return false
 }
+
+// RegisterStart advertises the optional terminal result of an asynchronous
+// method. Its actual reply is the running snapshot, before that result exists.
+func RegisterStart[R, P any](reg *rpc.Registry, spec rpc.Spec, start rpc.Handler[P, Snapshot]) {
+	rpc.Register(reg, spec, func(ctx context.Context, p P) (accepted[R], error) {
+		s, err := start(ctx, p)
+		return accepted[R](s), err
+	})
+}
+
+type accepted[R any] Snapshot
+
+func (accepted[R]) JSONSchema() *rpc.Schema {
+	s := rpc.SchemaFor[Snapshot]()
+	s.Properties["result"] = rpc.SchemaFor[R]()
+	return s
+}

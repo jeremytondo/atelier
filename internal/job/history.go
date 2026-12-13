@@ -1,6 +1,7 @@
 package job
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,10 +42,12 @@ func (e *Engine) Restore(path, hostID string, warn func(error)) {
 		return
 	}
 	h.records = make(map[string]Snapshot)
+	ctx, cancel := context.WithTimeout(e.ctx, verificationTimeout)
+	defer cancel()
 	for _, s := range snaps {
 		s.LogsUnavailable = true
 		if !s.Done() {
-			s.unknown(e.now(), "server restarted before the outcome could be verified")
+			e.recoverJob(ctx, &s)
 		}
 		o := &Job{e: e, snap: s, done: make(chan struct{}), cancel: func() {}}
 		close(o.done)
@@ -102,9 +105,14 @@ func (e *Engine) admit(s Snapshot) error {
 	if h.records == nil {
 		return rpc.NewError(rpc.CodeUnavailable, "cannot read private job history. No change started")
 	}
+	previous, exists := h.records[s.JobID]
 	h.records[s.JobID] = s
 	if err := h.save(); err != nil {
-		delete(h.records, s.JobID)
+		if exists {
+			h.records[s.JobID] = previous
+		} else {
+			delete(h.records, s.JobID)
+		}
 		h.warn(err)
 		return rpc.NewError(rpc.CodeUnavailable, "cannot save private job history. No change started")
 	}

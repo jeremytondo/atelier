@@ -108,13 +108,14 @@ type LogLine struct {
 
 // Snapshot describes a job at one moment.
 type Snapshot struct {
-	HostID          string     `json:"host_id,omitempty" doc:"Stable identity of the server that accepted the job."`
-	LogsUnavailable bool       `json:"logs_unavailable,omitempty" doc:"The server restarted and no longer has this log."`
-	JobID           string     `json:"job_id" doc:"Names the job in job.get, job.wait, job.cancel and its events."`
-	Kind            string     `json:"kind" doc:"What the job does, usually the method that started it, such as os.update."`
-	State           State      `json:"state" doc:"running, then succeeded, failed, canceled or unknown."`
-	StartedAt       time.Time  `json:"started_at"`
-	EndedAt         *time.Time `json:"ended_at,omitempty"`
+	Verification    *Verification `json:"verification,omitempty" doc:"Expected and observed identities for a reboot or managed restart."`
+	HostID          string        `json:"host_id,omitempty" doc:"Stable identity of the server that accepted the job."`
+	LogsUnavailable bool          `json:"logs_unavailable,omitempty" doc:"The server restarted and no longer has this log."`
+	JobID           string        `json:"job_id" doc:"Names the job in job.get, job.wait, job.cancel and its events."`
+	Kind            string        `json:"kind" doc:"What the job does, usually the method that started it, such as os.update."`
+	State           State         `json:"state" doc:"running, then succeeded, failed, canceled or unknown."`
+	StartedAt       time.Time     `json:"started_at"`
+	EndedAt         *time.Time    `json:"ended_at,omitempty"`
 	// CancelRequested is set once job.cancel, or shutdown, asks the job to
 	// stop; a job that finishes anyway still succeeds.
 	CancelRequested bool            `json:"cancel_requested,omitempty" doc:"Whether the job has been asked to stop. It's canceled once the job stops, unless it finished first."`
@@ -144,9 +145,10 @@ type Event struct {
 	Message string   `json:"message,omitempty"`
 	Percent *float64 `json:"percent,omitempty"`
 	// For the done event.
-	State  State           `json:"state,omitempty"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  *Error          `json:"error,omitempty"`
+	Verification *Verification   `json:"verification,omitempty"`
+	State        State           `json:"state,omitempty"`
+	Result       json.RawMessage `json:"result,omitempty"`
+	Error        *Error          `json:"error,omitempty"`
 }
 
 // Topic is the topic ev is published on.
@@ -159,10 +161,11 @@ func (ev Event) Topic() string {
 
 // Engine runs jobs and remembers them. It's safe for concurrent use.
 type Engine struct {
-	history *history
-	ctx     context.Context
-	publish func(Event)
-	now     func() time.Time
+	history   *history
+	verifiers map[string]Verifier
+	ctx       context.Context
+	publish   func(Event)
+	now       func() time.Time
 	// Bounds, which tests lower.
 	keepFinished int
 	keepFor      time.Duration
@@ -388,6 +391,9 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 	ended := o.e.now().UTC()
 	o.snap.EndedAt = &ended
 	switch {
+	case err == ErrUnverified || o.snap.Verification != nil && e.ctx.Err() != nil:
+		o.snap.unknown(ended, ErrUnverified.Error())
+		o.snap.Result = raw
 	case err == nil:
 		o.snap.State, o.snap.Result = Succeeded, raw
 	case canceled:
@@ -399,7 +405,7 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 	if h := e.history; h != nil && o.snap.Kind != "service.logs" && e.ctx.Err() == nil {
 		stored := o.snap
 		stored.LogLines, stored.Progress, stored.Result = 0, nil, o.historical
-		if stored.Error != nil {
+		if stored.Error != nil && stored.State != Unknown {
 			stored.Error = &Error{Code: stored.Error.Code, Field: stored.Error.Field, Message: "job failed. Diagnostic output was not retained"}
 		}
 		h.records[stored.JobID] = stored
@@ -410,7 +416,7 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 		e.flush()
 	}
 	o.mu.Lock()
-	o.e.publish(Event{JobID: o.snap.JobID, JobKind: o.snap.Kind, Kind: EventDone, State: o.snap.State, Result: o.snap.Result, Error: o.snap.Error})
+	o.e.publish(Event{JobID: o.snap.JobID, JobKind: o.snap.Kind, Kind: EventDone, Verification: o.snap.Verification, State: o.snap.State, Result: o.snap.Result, Error: o.snap.Error})
 	close(o.done)
 	o.mu.Unlock()
 	o.cancel()

@@ -316,7 +316,7 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer) (
 
 				return false, show([]job.LogLine{{LineNo: e.LineNo, Time: ev.Time, Stream: e.Stream, Line: e.Line}})
 			case job.EventDone:
-				final = &job.Snapshot{JobID: id, Kind: e.JobKind, State: e.State, Result: e.Result, Error: e.Error}
+				final = &job.Snapshot{JobID: id, Kind: e.JobKind, Verification: e.Verification, State: e.State, Result: e.Result, Error: e.Error}
 				return true, nil
 			}
 			return false, nil
@@ -413,6 +413,10 @@ func printJob(w io.Writer, s job.Snapshot) error {
 		{"Kind", s.Kind},
 		{"State", state},
 		{"Started", s.StartedAt.Local().Format(time.RFC3339)},
+	}
+	if s.Verification != nil {
+		b, _ := json.Marshal(s.Verification)
+		rows = append(rows, [2]string{"Verification", string(b)})
 	}
 	if s.EndedAt != nil {
 		rows = append(rows, [2]string{"Ended", fmt.Sprintf("%s (took %s)", s.EndedAt.Local().Format(time.RFC3339), s.EndedAt.Sub(s.StartedAt).Round(time.Millisecond))})

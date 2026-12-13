@@ -209,7 +209,8 @@ type LogsResult struct {
 
 // svc serves service.*.
 type svc struct {
-	jobs *job.Engine
+	instanceID string
+	jobs       *job.Engine
 	// life is the server's lifetime.
 	life     context.Context
 	runner   service.Runner
@@ -266,7 +267,7 @@ func Register(srv *server.Server, cfg Config) {
 	}
 	cfg.versionDefaults()
 	s := &svc{
-		jobs: srv.Jobs(), life: srv.Context(), runner: cfg.Runner,
+		instanceID: srv.InstanceID(), jobs: srv.Jobs(), life: srv.Context(), runner: cfg.Runner,
 		selfDelay: cfg.SelfRestartDelay, selfWait: cfg.SelfRestartWait, follows: map[Name][]string{},
 		platform: cfg.Platform, home: cfg.Home, t3Home: cfg.T3Home, probes: cfg.Versions, publish: srv.Publish,
 	}
@@ -278,6 +279,7 @@ func Register(srv *server.Server, cfg Config) {
 		if cfg.Platform == service.Linux {
 			s.atelierUnit, s.rexUnit = m.UnitPath(), m.RexUnitPath()
 		}
+		srv.Jobs().RegisterVerifier("service.restart", s.verifyRestart)
 		srv.Go(s.watch)
 	} else {
 		// Nothing to drive, but the capability is still named after the
@@ -367,7 +369,7 @@ func (s *svc) register(reg *rpc.Registry) {
 		return list, nil
 	})
 
-	rpc.Register(reg, rpc.Spec{
+	job.RegisterStart[RepairResult](reg, rpc.Spec{
 		Name:    "service.repair",
 		Summary: "Repair t3's service, as T3's own status says to, as a job.",
 		Description: "Runs t3 service status, and when it says the service needs an update or repair, runs `<t3> service install` with the t3 its Next line names, " +
@@ -388,7 +390,7 @@ func (s *svc) register(reg *rpc.Registry) {
 		Capability: s.manager,
 	}, s.repair)
 
-	rpc.Register(reg, rpc.Spec{
+	job.RegisterStart[Service](reg, rpc.Spec{
 		Name:    "service.restart",
 		Summary: "Restart one of the user services Atelier manages (atelier, rex or t3), as a job.",
 		Description: "Runs `systemctl --user restart <unit>` on Linux, or `launchctl kickstart -k gui/<uid>/<label>` on macOS. " +
@@ -400,7 +402,7 @@ func (s *svc) register(reg *rpc.Registry) {
 			"One restart of a service runs at a time: another fails with unavailable, naming the running job.",
 			"Restarting atelier is refused when atelier's service doesn't run this server (its pid isn't this server's), and fails with unavailable, naming them, while other jobs run, since the restart would cut them short; force restarts it anyway. service.logs jobs don't count.",
 			"Restarting atelier restarts this server: the job is returned, then a second later the server asks its service manager to restart it (with systemctl --no-block on Linux) and goes away as a new one starts, so you rarely see the job end. " +
-				"Reconnect, and check that server.status's instance_id changed. job.cancel stops it within that second. " +
+				"Reconnect to the same job. Verification checks a new instance_id and the service manager’s PID. job.cancel stops it within that second. " +
 				"If this server is still running 30 seconds after asking, it doesn't run as the atelier service, and the job fails.",
 		},
 		Examples: []rpc.Example{
@@ -412,7 +414,7 @@ func (s *svc) register(reg *rpc.Registry) {
 		Capability: s.manager,
 	}, s.restart)
 
-	rpc.Register(reg, rpc.Spec{
+	job.RegisterStart[LogsResult](reg, rpc.Spec{
 		Name:    "service.logs",
 		Summary: "Stream one managed service's log (atelier, rex or t3) as a job's log lines.",
 		Description: "Reads the latest lines of the service's log, from the user journal (journalctl --user --unit) or, for a service that writes its own log file, with tail. " +
@@ -593,7 +595,7 @@ func (s *svc) repairT3(ctx context.Context, o *job.Job) (any, error) {
 	res.Repaired = true
 	after, err := t3.ReadServiceStatus(rctx, launcher)
 	if err != nil {
-		return nil, fmt.Errorf("%s ran, but how T3's service stands after can't be read: %w", res.Command, err)
+		return res, fmt.Errorf("%s ran, but how T3's service stands after can't be read: %w", res.Command, err)
 	}
 	res.Verdict = Verdict{Status: after.Verdict, Version: after.Version, Detail: after.Line}
 	o.Logf("%s", after.Line)
@@ -604,7 +606,7 @@ func (s *svc) repairT3(ctx context.Context, o *job.Job) (any, error) {
 		s.refreshVersions()
 	}
 	if after.Verdict != t3.ServiceInstalled {
-		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s ran, but T3 still says %q", res.Command, after.Line)
+		return res, rpc.Errorf(rpc.CodeUnavailable, "%s ran, but T3 still says %q", res.Command, after.Line)
 	}
 	return res, nil
 }
@@ -645,7 +647,7 @@ func (s *svc) canRestart(ctx context.Context, m managed, force bool) error {
 // restartSelf restarts atelier, which is this server when it runs as its
 // service. It waits a moment first, so the caller gets its answer before
 // the server goes away; the job can be canceled until then. Once asked, the
-// service manager stops this server, which ends the job as succeeded.
+// replacement must prove its identity before the job can succeed.
 func (s *svc) restartSelf(ctx context.Context, o *job.Job, m managed) (any, error) {
 	o.Logf("Restarting %s in %s: if it runs this server, the server goes away, so reconnect and check that server.status's instance_id changed.", m.unit, s.selfDelay)
 	select {
@@ -662,6 +664,9 @@ func (s *svc) restartSelf(ctx context.Context, o *job.Job, m managed) (any, erro
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartTimeout)
 	defer cancel()
+	if err := o.Expect(job.Verification{PreviousInstance: s.instanceID}); err != nil {
+		return nil, err
+	}
 	err := m.ctl.Restart(rctx)
 	// The service manager stopping this server may kill the command that
 	// asked it to: that's the restart going ahead, not failing.
@@ -671,7 +676,7 @@ func (s *svc) restartSelf(ctx context.Context, o *job.Job, m managed) (any, erro
 	o.Logf("Asked %s to restart %s; waiting for it to stop this server.", s.manager, m.unit)
 	select {
 	case <-s.life.Done():
-		return nil, nil
+		return nil, job.ErrUnverified
 	case <-time.After(s.selfWait):
 	}
 	if err != nil {
@@ -766,4 +771,21 @@ func (s Service) HistoryResult() any {
 func (r RepairResult) HistoryResult() any {
 	r.Verdict.Detail = ""
 	return r
+}
+
+func (s *svc) verifyRestart(ctx context.Context, v *job.Verification) (job.State, job.HistoricalResult, string) {
+	v.Instance = s.instanceID
+	m, err := s.lookup(Atelier)
+	if err != nil || v.PreviousInstance == "" || v.Instance == v.PreviousInstance {
+		return job.Unknown, nil, "replacement server identity unavailable"
+	}
+	observed := s.state(ctx, m, ServiceVersions{})
+	v.ManagedPID = observed.PID
+	if observed.PID == 0 {
+		return job.Unknown, observed, "could not verify the managed server PID"
+	}
+	if observed.PID != os.Getpid() {
+		return job.Failed, observed, "replacement server is not the managed service"
+	}
+	return job.Succeeded, observed, ""
 }

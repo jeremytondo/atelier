@@ -1,0 +1,92 @@
+package job
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/rpc"
+)
+
+// Verification records the identities needed to check an intended restart.
+// The host identity is already on the enclosing job.
+type Verification struct {
+	PreviousInstance string `json:"previous_instance_id,omitempty"`
+	Instance         string `json:"instance_id,omitempty"`
+	ManagedPID       int    `json:"managed_pid,omitempty"`
+	PreviousBoot     string `json:"previous_boot_id,omitempty"`
+	Boot             string `json:"boot_id,omitempty"`
+	Deployment       bool   `json:"deployment_required,omitempty" doc:"Success requires the expected full image digest, not just a new boot."`
+	ExpectedDigest   string `json:"expected_digest,omitempty"`
+	ObservedDigest   string `json:"observed_digest,omitempty"`
+	ExpectedChannel  string `json:"expected_channel,omitempty"`
+	ObservedChannel  string `json:"observed_channel,omitempty"`
+}
+
+// ErrUnverified means the old process cannot establish what happened.
+var ErrUnverified = errors.New("replacement has not been verified")
+
+// Verifier reads the machine once at startup. It may fill in observations
+// and return a safe result and a diagnostic. It must never repeat the action.
+type Verifier func(context.Context, *Verification) (State, HistoricalResult, string)
+
+func (e *Engine) RegisterVerifier(kind string, verify Verifier) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.verifiers == nil {
+		e.verifiers = map[string]Verifier{}
+	}
+	e.verifiers[kind] = verify
+}
+
+// Expect persists the evidence before making the call that could stop this
+// process. It never writes logs, progress or subprocess diagnostics.
+func (o *Job) Expect(v Verification) error {
+	e := o.e
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if e.ctx.Err() != nil {
+		return errShuttingDown()
+	}
+	h := e.history
+	if h == nil || h.records == nil {
+		return rpc.NewError(rpc.CodeUnavailable, "private job history unavailable")
+	}
+	s := h.records[o.ID()]
+	s.Verification = &v
+	if err := e.admit(s); err != nil {
+		return err
+	}
+	o.snap.Verification = &v
+	return nil
+}
+
+func (e *Engine) recoverJob(ctx context.Context, s *Snapshot) {
+	s.unknown(e.now(), "server restarted before the outcome could be verified")
+	verify := e.verifiers[s.Kind]
+	if verify == nil || s.Verification == nil {
+		return
+	}
+	if e.now().Sub(s.StartedAt) > e.keepFor {
+		s.EndedAt = &s.StartedAt
+		return
+	}
+	state, res, reason := verify(ctx, s.Verification)
+	if res != nil {
+		s.Result, _ = json.Marshal(res.HistoryResult())
+	}
+	s.EndedAt = new(e.now().UTC())
+	switch state {
+	case Succeeded:
+		s.State, s.Error = Succeeded, nil
+	case Failed:
+		s.State, s.Error = Failed, &Error{Code: rpc.CodeUnavailable, Message: reason}
+	default:
+		s.Error.Message = reason
+	}
+}
+
+const verificationTimeout = 10 * time.Second
