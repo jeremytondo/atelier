@@ -138,18 +138,18 @@ enum RPCMessage: Equatable {
 
   init?(_ data: Data) {
     // WebSocket text is UTF-8. Avoid Foundation auto-detecting UTF-16 or
-    // UTF-32 while the key check below reads the original bytes.
+    // UTF-32 while the envelope check below reads the original bytes.
     guard !data.prefix(4).contains(0),
       case .object(let object)? = try? JSONValue(parsing: data)
     else { return nil }
-    let keys = Self.checkKeys(in: data)
-    guard keys != .ambiguousID else { return nil }
+    let check = Self.checkEnvelope(object, in: data)
+    guard check != .invalidID else { return nil }
     let result = object["result"]
     let error = object["error"]
     if object["method"] != nil, result == nil, error == nil {
       // A reverse call shares no ID space with our own calls. Even a
       // malformed one cannot be an answer to a pending request.
-      guard keys == .unique, object["jsonrpc"] == "2.0", case .string(let method)? = object["method"],
+      guard check == .valid, object["jsonrpc"] == "2.0", case .string(let method)? = object["method"],
         !method.isEmpty
       else { return nil }
       guard let id = object["id"] else {
@@ -167,7 +167,7 @@ enum RPCMessage: Equatable {
     case .int, .string, .null: break
     default: return nil
     }
-    if keys == .unique, object["jsonrpc"] == "2.0", object["method"] == nil {
+    if check == .valid, object["jsonrpc"] == "2.0", object["method"] == nil {
       if let result, error == nil, id != .null {
         self = .response(id: id, outcome: .success(result))
         return
@@ -181,13 +181,21 @@ enum RPCMessage: Equatable {
     self = .invalidResponse(id: number)
   }
 
-  private enum Keys { case unique, duplicate, ambiguousID }
+  private enum EnvelopeCheck { case valid, malformed, invalidID }
 
-  /// Foundation has validated the JSON but collapsed repeated keys. Check
-  /// only the envelope, error and error.data objects. Keep looking after
-  /// a duplicate because a later second ID makes the whole frame unassignable.
-  private static func checkKeys(in data: Data) -> Keys {
-    var result = Keys.unique
+  /// Foundation can collapse repeated keys and round fractions to integers.
+  /// Check the original tokens in the envelope, error and error.data only.
+  /// A second or inexact ID makes even a malformed reply unassignable.
+  private static func checkEnvelope(_ object: [String: JSONValue], in data: Data) -> EnvelopeCheck {
+    func matchesInteger(_ number: Int, at start: Int) -> Bool {
+      // JSON syntax is already validated. Whitespace, a comma or the end
+      // of the object terminates a number in a member value.
+      let value = data[start...].drop(while: { $0 <= 0x20 })
+      let token = value.prefix { $0 > 0x20 && $0 != UInt8(ascii: ",") && $0 != UInt8(ascii: "}") }
+      return token.elementsEqual(String(number).utf8)
+    }
+
+    var result = EnvelopeCheck.valid
     // Each checked object has a set. At greater depth, skip opaque values.
     var names = [Set<String>()]
     var inspectChild = false
@@ -210,10 +218,20 @@ enum RPCMessage: Equatable {
         quoted = start..<index
       case UInt8(ascii: ":") where depth > 0 && depth == names.count:
         // Decode the key so escaped spellings count as the same name.
-        guard let key = try? decoder.decode(String.self, from: data[quoted]) else { return .ambiguousID }
+        guard let key = try? decoder.decode(String.self, from: data[quoted]) else { return .invalidID }
         if !names[depth - 1].insert(key).inserted {
-          if depth == 1 && key == "id" { return .ambiguousID }
-          result = .duplicate
+          if depth == 1 && key == "id" { return .invalidID }
+          result = .malformed
+        }
+        if depth == 1, key == "id", case .int(let id)? = object["id"],
+          !matchesInteger(id, at: index)
+        {
+          return .invalidID
+        }
+        if depth == 2, key == "code", case .int(let code)? = object["error"]?["code"],
+          !matchesInteger(code, at: index)
+        {
+          result = .malformed
         }
         inspectChild = (depth == 1 && key == "error") || (depth == 2 && key == "data")
       case UInt8(ascii: "{"), UInt8(ascii: "["):

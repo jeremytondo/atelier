@@ -94,6 +94,9 @@ import Testing
     #""jsonrpc":"2.0","error":{}"#,
     #""jsonrpc":"2.0","error":{"code":-1}"#,
     #""jsonrpc":"2.0","error":{"code":null,"message":"no"}"#,
+    #""jsonrpc":"2.0","error":{"code":-32001.0,"message":"no","data":{"code":"refused"}}"#,
+    #""jsonrpc":"2.0","err\u006fr":{"c\u006fde":-32001e0,"message":"no"}"#,
+    #""jsonrpc":"2.0","error":{"code":-32001.000000000000001,"message":"no"}"#,
     #""jsonrpc":"2.0","method":"reverse","result":true"#,
     #""jsonrpc":"2.0","result":true,"result":false"#,
     #""jsonrpc":"2.0","result":true,"res\u0075lt":false"#,
@@ -164,6 +167,15 @@ import Testing
       defer { peer.close() }
       let first = try peer.receive()
       let second = try peer.receive()
+      // Both integer IDs are pending. Neither a stray success nor a bad
+      // reply with a number that rounds to one of them may finish a call.
+      for token in [
+        "1.0000000000000001", "0.99999999999999999", "1.0", "1e0", "1e99999",
+        "9223372036854775808", "2.0", "2e0", #""2""#,
+      ] {
+        try peer.sendText(Data(#"{"jsonrpc":"2.0","\u0069d":\#(token),"result":"stray"}"#.utf8))
+        try peer.sendText(Data(#"{"jsonrpc":"2.0","id":\#(token)}"#.utf8))
+      }
       try peer.sendText(Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8))
       try peer.sendText(Data(#"{"jsonrpc":"2.0","id":2,"id":1,"result":"stray"}"#.utf8))
       try peer.sendText(Data(#"{"jsonrpc":"2.0","id":1,"\u0069d":2,"result":"stray"}"#.utf8))

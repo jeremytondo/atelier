@@ -70,6 +70,27 @@ import Testing
     #expect(RPCMessage(Data(text.utf8)) == nil)
   }
 
+  @Test(arguments: [
+    "1.0", "1e0", "1.0000000000000001", "0.99999999999999999", "1e99999", "9223372036854775808",
+  ])
+  func roundedIDsCannotIdentifyACall(_ token: String) {
+    let reply = #"{"jsonrpc":"2.0","id":\#(token),"result":true}"#
+    #expect(RPCMessage(Data(reply.utf8)) == nil)
+    let malformed = #"{"jsonrpc":"2.0","\u0069d":\#(token)}"#
+    #expect(RPCMessage(Data(malformed.utf8)) == nil)
+  }
+
+  @Test func integerTokensAreCheckedOnlyInTheEnvelope() throws {
+    let raw = #"{"id":1.0,"error":{"code":-1e0}}"#
+    let success = #"{"jsonrpc":"2.0","\u0069d": 1 ,"result":\#(raw)}"#
+    let payload = try json(raw)
+    #expect(RPCMessage(Data(success.utf8)) == .response(id: 1, outcome: .success(payload)))
+    let failure = #"{"jsonrpc":"2.0","error":{"message":"no","c\u006fde": -32001 },"id": 1}"#
+    #expect(RPCMessage(Data(failure.utf8)) == .response(id: 1, outcome: .failure(RPCError(.internal, "no"))))
+    let invalid = #"{"jsonrpc":"2.0","id":null,"error":{"code":-32600.0,"message":"bad"}}"#
+    #expect(RPCMessage(Data(invalid.utf8)) == nil)
+  }
+
   @Test func nestedResultAndQuotedPunctuationArePayload() throws {
     let raw = #"{"id":2,"result":[{"id":3,"text":"}]:,\"id\":1,\\{"},"a:b"]}"#
     let reply = #"{"jsonrpc":"2.0","id":1,"note":"\\\":{,}","result":\#(raw)}"#
