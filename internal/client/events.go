@@ -93,7 +93,7 @@ func (fields envelope) isNotification() bool {
 
 // Next waits for the next event. It returns io.EOF when the server closes
 // the stream normally, ctx's error when ctx is done, which also ends the
-// stream, and an *rpc.Error with code unavailable for any other end, such as
+// stream, and an error carrying code unavailable for any other end, such as
 // the server shutting down or dropping a client that fell behind.
 func (s *Stream) Next(ctx context.Context) (rpc.Event, error) {
 	for {
@@ -125,9 +125,13 @@ func (s *Stream) ended(err error) error {
 		if reason == "" {
 			reason = fmt.Sprintf("close code %d", ce.Code)
 		}
-		return rpc.Errorf(rpc.CodeUnavailable, "%s closed the event stream: %s", s.endpoint, reason)
+		report := rpc.Errorf(rpc.CodeUnavailable, "%s closed the event stream: %s", s.endpoint, reason)
+		if ce.Code == websocket.StatusGoingAway {
+			return &ConnectionError{Err: report}
+		}
+		return report
 	default:
-		return rpc.Errorf(rpc.CodeUnavailable, "lost the event stream from %s: %v", s.endpoint, err)
+		return connectionFailure(err, rpc.Errorf(rpc.CodeUnavailable, "lost the event stream from %s: %v", s.endpoint, err))
 	}
 }
 

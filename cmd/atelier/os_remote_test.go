@@ -541,13 +541,26 @@ func TestOSRemoteRebootGoesDown(t *testing.T) {
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	fake.steps[rebootNow] = osStep{release: release}
-	ts, host := osServer(t, true, fake)
+	ts, _ := osServer(t, true, fake)
+	// A graceful shutdown can still return a valid error. Cut the
+	// connection while op.wait is pending instead.
+	waiting := make(chan struct{})
+	proxy := newOSProxy(t, ts, nil, func(_ http.ResponseWriter, r *http.Request) {
+		close(waiting)
+		<-r.Context().Done()
+	})
+	host := proxy.host
 	var stdout, stderr lockedBuffer
 	done := make(chan error, 1)
 	go func() {
 		done <- run(context.Background(), []string{"-H", host, "os", "reboot"}, strings.NewReader(""), &stdout, &stderr)
 	}()
-	testutil.WaitFor(t, 5*time.Second, func() bool { return len(fake.changes()) == 1 })
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("os reboot never waited for its op")
+	}
+	proxy.close()
 	ts.Stop(t)
 	select {
 	case err := <-done:
@@ -563,11 +576,51 @@ func TestOSRemoteRebootGoesDown(t *testing.T) {
 	saved := rebootWait
 	t.Cleanup(func() { rebootWait = saved })
 	rebootWait = 300 * time.Millisecond
-	ts, _ = osServer(t, true, updatableOS())
-	proxy := newOSProxy(t, ts, nil, "op.wait")
+	checkRebootWait(t, "", 0, "")
+}
+
+func TestOSRemoteRebootWaitReply(t *testing.T) {
+	t.Run("mismatched ID", func(t *testing.T) {
+		checkRebootWait(t, `{"jsonrpc":"2.0","id":99,"result":{"state":"succeeded"}}`, 7, "invalid or mismatched")
+	})
+	t.Run("malformed", func(t *testing.T) {
+		checkRebootWait(t, `{"jsonrpc":"2.0","id":1}`, 7, "invalid or mismatched")
+	})
+	t.Run("unavailable", func(t *testing.T) {
+		checkRebootWait(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32003,"message":"the server is shutting down","data":{"code":"unavailable"}}}`, 7, "the server is shutting down")
+	})
+	t.Run("timeout", func(t *testing.T) {
+		checkRebootWait(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"op timed out","data":{"code":"timeout"}}}`, 6, "op timed out")
+	})
+}
+
+// Let os.reboot through once, then substitute reply for op.wait or stall it.
+func checkRebootWait(t *testing.T, reply string, wantExit int, wantMessage string) {
+	t.Helper()
+	fake := updatableOS()
+	ts, _ := osServer(t, true, fake)
+	proxy := newOSProxy(t, ts, nil, func(w http.ResponseWriter, r *http.Request) {
+		if reply == "" {
+			<-r.Context().Done()
+			return
+		}
+		io.WriteString(w, reply)
+	})
 	start := time.Now()
 	out, errOut, code := cli(t, "", "-H", proxy.host, "--timeout", "0", "os", "reboot", "--json")
 	var w op.Waited
+	testutil.WaitFor(t, 5*time.Second, func() bool { return len(fake.changes()) > 0 })
+	if got := fake.changes(); !slices.Equal(got, []string{rebootNow}) {
+		t.Errorf("os reboot ran %q", got)
+	}
+	if wantExit != 0 {
+		var report jsonError
+		oneLine(t, errOut, &report)
+		if code != wantExit || out != "" || !strings.Contains(report.Error.Message, wantMessage) {
+			t.Errorf("os reboot: exit %d, stdout %q, stderr %q; want exit %d and %q", code, out, errOut, wantExit, wantMessage)
+		}
+		return
+	}
 	oneLine(t, out, &w)
 	if code != 0 || errOut != "" || w.Done || w.State != op.Running || w.Kind != "os.reboot" || time.Since(start) > 5*time.Second {
 		t.Errorf("os reboot --timeout 0 with op.wait stalled: exit %d after %v, stdout %s, stderr %q", code, time.Since(start), out, errOut)
@@ -637,18 +690,18 @@ func TestOSRemoteOpCanceled(t *testing.T) {
 
 // osProxy forwards to a test server, recording the methods it has answered
 // over /rpc. It can hold the event stream back until gate is closed, and
-// never answer calls to stall, as a server that stopped answering.
+// substitute a handler for op.wait.
 type osProxy struct {
 	host   string
+	close  func()
 	gate   chan struct{}
-	stall  string
 	mu     sync.Mutex
 	served []string
 }
 
-func newOSProxy(t *testing.T, ts *testserver.Server, gate chan struct{}, stall string) *osProxy {
+func newOSProxy(t *testing.T, ts *testserver.Server, gate chan struct{}, wait http.HandlerFunc) *osProxy {
 	t.Helper()
-	p := &osProxy{gate: gate, stall: stall}
+	p := &osProxy{gate: gate}
 	socket := filepath.Join(testutil.SocketDir(t), "proxy.sock")
 	ln, err := net.Listen("unix", socket)
 	if err != nil {
@@ -674,8 +727,8 @@ func newOSProxy(t *testing.T, ts *testserver.Server, gate chan struct{}, stall s
 			body, _ := io.ReadAll(r.Body)
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			json.Unmarshal(body, &call)
-			if call.Method == p.stall {
-				<-r.Context().Done()
+			if call.Method == "op.wait" && wait != nil {
+				wait(w, r)
 				return
 			}
 		}
@@ -687,7 +740,8 @@ func newOSProxy(t *testing.T, ts *testserver.Server, gate chan struct{}, stall s
 		}
 	})}
 	go srv.Serve(ln)
-	t.Cleanup(func() { srv.Close() })
+	p.close = func() { srv.Close() }
+	t.Cleanup(p.close)
 	p.host = "unix://" + socket
 	return p
 }
@@ -707,7 +761,7 @@ func rebootThrough(t *testing.T, fake *fakeOS, args ...string) (stdout, stderr, 
 	t.Helper()
 	ts, _ := osServer(t, true, fake)
 	gate := make(chan struct{})
-	proxy := newOSProxy(t, ts, gate, "")
+	proxy := newOSProxy(t, ts, gate, nil)
 	var out, errOut lockedBuffer
 	done := make(chan error, 1)
 	go func() {
@@ -720,6 +774,9 @@ func rebootThrough(t *testing.T, fake *fakeOS, args ...string) (stdout, stderr, 
 	// command reads that in the log it fetches.
 	close(gate)
 	testutil.WaitFor(t, 5*time.Second, func() bool { return proxy.answered("op.get") })
+	// The listener goes down too. Otherwise the proxy could answer
+	// server.status or op.wait with HTTP 502 after the backend stops.
+	proxy.close()
 	ts.Stop(t)
 	select {
 	case err = <-done:
@@ -734,9 +791,12 @@ func rebootThrough(t *testing.T, fake *fakeOS, args ...string) (stdout, stderr, 
 // canceled as the server shut down.
 func checkRebooted(t *testing.T, name, kind, stdout, stderr string, err error) {
 	t.Helper()
+	if err != nil {
+		t.Fatalf("%s = %v, stdout %q, stderr %q", name, err, stdout, stderr)
+	}
 	var w op.Waited
 	oneLine(t, stdout, &w)
-	if err != nil || stderr != "" || w.Kind != kind || w.OpID == "" || (w.State != op.Running && w.State != op.Canceled) || w.Done != (w.State != op.Running) {
+	if stderr != "" || w.Kind != kind || w.OpID == "" || (w.State != op.Running && w.State != op.Canceled) || w.Done != (w.State != op.Running) {
 		t.Errorf("%s = %v, stdout %s, stderr %q; want it to succeed, printing the op", name, err, stdout, stderr)
 	}
 }
@@ -904,13 +964,16 @@ func TestOSRemoteLostBeforeReboot(t *testing.T) {
 
 func TestDisconnected(t *testing.T) {
 	for err, want := range map[error]bool{
-		rpc.NewError(rpc.CodeUnavailable, "lost the event stream"): true,
-		rpc.NewError(rpc.CodeTimeout, "ws1 didn't answer in time"): true,
-		context.DeadlineExceeded:                                   true,
-		rpc.NewError(rpc.CodeRefused, "no"):                        false,
-		rpc.NewError(rpc.CodeNotFound, "no op"):                    false,
-		errors.New("decoding"):                                     false,
-		exitError{7}:                                               false,
+		&client.ConnectionError{Err: rpc.NewError(rpc.CodeUnavailable, "")}: true,
+		&client.ConnectionError{Err: rpc.NewError(rpc.CodeTimeout, "")}:     true,
+		rpc.NewError(rpc.CodeUnavailable, "lost the event stream"):          false,
+		rpc.NewError(rpc.CodeTimeout, "ws1 didn't answer in time"):          false,
+		context.DeadlineExceeded:                false,
+		context.Canceled:                        false,
+		rpc.NewError(rpc.CodeRefused, "no"):     false,
+		rpc.NewError(rpc.CodeNotFound, "no op"): false,
+		errors.New("decoding"):                  false,
+		exitError{7}:                            false,
 	} {
 		if got := disconnected(err); got != want {
 			t.Errorf("disconnected(%v) = %v, want %v", err, got, want)

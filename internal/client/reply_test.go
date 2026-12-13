@@ -130,6 +130,10 @@ func TestReplies(t *testing.T) {
 				if calls.Load() != 1 {
 					t.Errorf("got %d calls, want one", calls.Load())
 				}
+				var failure *ConnectionError
+				if errors.As(err, &failure) {
+					t.Errorf("classified a reply as a disconnect: %v", err)
+				}
 				var e *rpc.Error
 				if tc.want == "" {
 					if err != nil {
@@ -141,6 +145,28 @@ func TestReplies(t *testing.T) {
 					t.Errorf("missing uncertainty: %v", e)
 				}
 			})
+		}
+	}
+}
+
+func TestOversizedReplyIsNotADisconnect(t *testing.T) {
+	const reply = `{"jsonrpc":"2.0","id":1,"result":{"subscription_id":"sub_1"}}`
+	httpClient := replyClient(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, reply)
+	})
+	wsClient := subscriptionClient(t, func(ctx context.Context, conn *websocket.Conn) {
+		if err := conn.Write(ctx, websocket.MessageText, []byte(reply)); err != nil {
+			t.Error(err)
+		}
+	})
+	httpClient.SetReadLimit(int64(len(reply) - 1))
+	wsClient.SetReadLimit(int64(len(reply) - 1))
+	_, httpErr := httpClient.Call(ctx(t), "fake.mutate", nil)
+	_, wsErr := wsClient.Subscribe(ctx(t), []string{"*"})
+	for transport, err := range map[string]error{"HTTP": httpErr, "WebSocket": wsErr} {
+		var failure *ConnectionError
+		if err == nil || rpc.AsError(err).Data.Code != rpc.CodeUnavailable || errors.As(err, &failure) {
+			t.Errorf("%s oversized reply = %T %v, want unavailable without a disconnect", transport, err, err)
 		}
 	}
 }
@@ -353,6 +379,10 @@ func TestLostMutationReply(t *testing.T) {
 					t.Errorf("canceled call = %v", err)
 				}
 				return
+			}
+			var failure *ConnectionError
+			if !errors.As(err, &failure) {
+				t.Errorf("lost reply did not report a connection failure: %v", err)
 			}
 			var e *rpc.Error
 			if !errors.As(err, &e) || e.Data.Code != tc.want || !strings.Contains(e.Message, "may have") {

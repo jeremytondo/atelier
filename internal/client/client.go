@@ -1,10 +1,9 @@
 // Package client talks to an Atelier server: the one on this machine over
 // server.sock, or a tailnet peer's over its tailnet listener.
 //
-// Every error a Client returns for a call that didn't succeed is an
-// *rpc.Error, whether the server sent it or the client couldn't reach the
-// server, so callers can branch on error.data.code alone. The exception is a
-// call whose context was canceled, which returns the context's error.
+// Call errors are or wrap an *rpc.Error, except when the caller canceled
+// the context. A *ConnectionError distinguishes a lost connection or
+// transport timeout from a reply with the same RPC error code.
 package client
 
 import (
@@ -360,6 +359,30 @@ func (c *Client) invalidReply(transport string) error {
 	return rpc.Errorf(rpc.CodeUnavailable, "%s returned an invalid or mismatched JSON-RPC response over %s; the request may have taken effect", c.target.Endpoint, transport)
 }
 
+// ConnectionError marks a connection failure observed by the client.
+// A peer's own unavailable or timeout error says nothing about the link.
+type ConnectionError struct {
+	Err *rpc.Error
+}
+
+func (e *ConnectionError) Error() string { return e.Err.Error() }
+func (e *ConnectionError) Unwrap() error { return e.Err }
+
+// A transport can also fail while parsing a response or enforcing a size
+// limit. Only mark errors that indicate a lost or unreachable connection.
+func connectionFailure(cause error, report *rpc.Error) error {
+	for _, err := range []error{
+		io.EOF, io.ErrUnexpectedEOF, net.ErrClosed, os.ErrNotExist,
+		syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.ECONNABORTED,
+		syscall.EPIPE, syscall.ENETUNREACH, syscall.EHOSTUNREACH,
+	} {
+		if errors.Is(cause, err) {
+			return &ConnectionError{Err: report}
+		}
+	}
+	return report
+}
+
 // transportError reports timeouts and other connection failures, warning
 // when the request could have reached the server. A canceled ctx returns
 // its error as is.
@@ -373,18 +396,18 @@ func (c *Client) transportError(ctx context.Context, err error, sent bool) error
 	}
 	var netErr net.Error
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout() {
-		return rpc.Errorf(rpc.CodeTimeout, "%s didn't answer in time%s", c.target.Endpoint, warning)
+		return &ConnectionError{Err: rpc.Errorf(rpc.CodeTimeout, "%s didn't answer in time%s", c.target.Endpoint, warning)}
 	}
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		err = urlErr.Err
 	}
 	if sent {
-		return rpc.Errorf(rpc.CodeUnavailable, "reading the reply from %s: %v%s", c.target.Endpoint, err, warning)
+		return connectionFailure(err, rpc.Errorf(rpc.CodeUnavailable, "reading the reply from %s: %v%s", c.target.Endpoint, err, warning))
 	}
 	msg := fmt.Sprintf("can't reach the Atelier server at %s: %v", c.target.Endpoint, err)
 	if c.target.Socket != "" && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
 		msg += "; is it running? Check with `atelier server status`, and start it with `atelier server install` (as a service) or `atelier server run`"
 	}
-	return rpc.NewError(rpc.CodeUnavailable, msg)
+	return connectionFailure(err, rpc.NewError(rpc.CodeUnavailable, msg))
 }

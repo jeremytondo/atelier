@@ -179,7 +179,7 @@ func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method
 	})()
 	result, err := c.Call(ctx, method, raw)
 	if err != nil && !connected.Load() && errors.Is(connectCtx.Err(), context.DeadlineExceeded) {
-		return nil, rpc.Errorf(rpc.CodeTimeout, "%s didn't answer in time", c.Target().Endpoint)
+		return nil, &client.ConnectionError{Err: rpc.Errorf(rpc.CodeTimeout, "%s didn't answer in time", c.Target().Endpoint)}
 	}
 	return result, err
 }

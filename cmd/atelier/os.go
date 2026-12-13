@@ -244,7 +244,10 @@ func changeRemotely(g *globalFlags, cmd *cobra.Command, method string, params an
 	}
 	if g.json && !reboot {
 		err := g.waitOp(cmd, s.OpID, op.MaxWait)
-		if disconnected(err) {
+		// Keep the recovery hint even if the server replied that the
+		// wait was unavailable. The operation may still be running.
+		var e *rpc.Error
+		if disconnected(err) || (errors.As(err, &e) && e.Data.Code == rpc.CodeUnavailable) {
 			return lostOp(g, s.OpID, err, false)
 		}
 		return err
@@ -358,19 +361,13 @@ func rebootRemotely(g *globalFlags, cmd *cobra.Command) error {
 	return nil
 }
 
-// disconnected reports whether err is losing the target's server, which
-// can't be reached (unavailable) or doesn't answer (timeout), as when it
-// goes down.
+// Only a connection failure can stand in for a successful reboot.
 func disconnected(err error) bool {
-	var exit exitError
-	if err == nil || errors.As(err, &exit) {
-		return false
-	}
-	code := rpc.AsError(err).Data.Code
-	return code == rpc.CodeUnavailable || code == rpc.CodeTimeout
+	var failure *client.ConnectionError
+	return errors.As(err, &failure)
 }
 
-// lostOp is the error for losing the target's server, from err, before op id
+// lostOp is the error for losing track of op id, from err, before it
 // ended or started rebooting: the op may still be running. reboot says the
 // change was to reboot, so the machine may also be rebooting.
 func lostOp(g *globalFlags, id string, err error, reboot bool) error {
