@@ -350,8 +350,8 @@ fetched="$temporary/fetched/atelier"
 cat >"$core_fixtures/bin/dev" <<'CORE_BIN'
 #!/usr/bin/env bash
 [[ $* == version && -z $ATELIER_SERVER$ATELIER_HOST ]] || exit 1
+[[ $ATELIER_PACKAGE_BUILD_ONLY == 1 ]] || exit 1
 echo 'Atelier CLI  v0.5.1-dev.2+abc1234'
-echo 'Commit       abc1234567890123456789012345678901234567'
 CORE_BIN
 chmod 755 "$core_fixtures/bin/dev"
 [[ $(ATELIER_SERVER=peer ATELIER_HOST=old "$root/scripts/binary-version.sh" "$core_fixtures/bin/dev") == v0.5.1-dev.2+abc1234 ]] ||
