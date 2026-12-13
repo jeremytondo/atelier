@@ -125,8 +125,7 @@ struct ServerCheck: Equatable, Codable {
       check.failure = error.reason
     }
     guard check.service?.serverSocket.answering == true else { return check }
-    // This Mac's own server, whatever ATELIER_HOST the shell has.
-    switch run(atelier, ["status", "--json", "--timeout", "5s", "-H", "local"]) {
+    switch run(atelier, ["status", "--json", "--timeout", "5s"]) {
     case .success(let output):
       check.serverStatus = try? decoder.decode(ServerStatus.self, from: Data(output.utf8))
       if check.serverStatus == nil { check.statusFailure = "its answer could not be read" }
@@ -140,12 +139,11 @@ struct ServerCheck: Equatable, Codable {
   /// hang doctor.
   static let timeout = 15
 
-  /// The environment `live` runs a program with: `inherited`, less
-  /// ATELIER_HOST.
+  /// Check this Mac's server even if the shell selects a peer. The installed
+  /// app's CLI may predate --server, so clear both defaults for both probes.
   static func environment(from inherited: [String: String]) -> [String: String] {
-    // Doctor checks this Mac's own server: an ATELIER_HOST the shell exports
-    // would make atelier's local-only commands, such as server status, refuse.
     var environment = inherited
+    environment["ATELIER_SERVER"] = nil
     environment["ATELIER_HOST"] = nil
     return environment
   }

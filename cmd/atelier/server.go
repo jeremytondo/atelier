@@ -29,8 +29,6 @@ func newServerCmd(g *globalFlags) *cobra.Command {
 		Use:   "server",
 		Short: "Run the Atelier server, which serves the API on this machine, or manage its service",
 		RunE:  g.group,
-		// The server and its service are always this machine's.
-		PersistentPreRunE: g.refuseHost,
 	}
 	cmd.AddCommand(
 		newServerRunCmd(),

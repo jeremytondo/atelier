@@ -260,7 +260,7 @@ func TestCallUnreachable(t *testing.T) {
 }
 
 // TestCallOverTailnet calls a peer's tailnet listener by its address, as
-// -H 100.64.0.2 does, and is admitted as the tailnet owner.
+// -S 100.64.0.2 does, and is admitted as the tailnet owner.
 func TestCallOverTailnet(t *testing.T) {
 	const owner = "me@example.com"
 	ts := testserver.StartWith(t, testserver.Options{

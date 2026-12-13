@@ -126,10 +126,10 @@ jobs:
           done
           # The binary for this runner reports the version it was stamped with,
           # its commit, and a clean working tree.
-          version_out=$("$RUNNER_TEMP/linux-amd64/atelier" version)
+          version_out=$("$RUNNER_TEMP/linux-amd64/atelier" -S local version --json)
           printf '%s\n' "$version_out"
-          test "$(awk '/^Atelier Core / {print $3}' <<<"$version_out")" = "$VERSION"
-          test "$(awk '/^Commit / {sub(/^Commit[[:space:]]+/, ""); print}' <<<"$version_out")" = "$expected_commit"
+          jq -e --arg version "$VERSION" --arg commit "$expected_commit" \
+            '.atelier_version == $version and .commit == $commit and .dirty == false' <<<"$version_out"
           mkdir -p dist
           for target in $TARGETS; do
             os=${target%/*}

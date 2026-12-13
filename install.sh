@@ -74,6 +74,9 @@ main() {
         exit 1
     fi
 
+    # Setup always runs here, including with older releases.
+    unset ATELIER_SERVER ATELIER_HOST
+
     # A subshell tries the terminal: a redirection that fails on a builtin
     # such as : would end the whole script.
     if [ "$token_stdin" = 0 ] && [ ! -t 0 ] && (: </dev/tty) 2>/dev/null; then

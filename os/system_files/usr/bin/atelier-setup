@@ -155,4 +155,6 @@ fi
 # from here on.
 exec 9>&-
 trap - INT
+# Setup always runs here, including with older releases.
+unset ATELIER_SERVER ATELIER_HOST
 exec "$atelier" setup "${args[@]}"

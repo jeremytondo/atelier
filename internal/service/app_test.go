@@ -291,6 +291,8 @@ func TestAppAgentPlistMatches(t *testing.T) {
 	for _, want := range []string{
 		"<key>Label</key>\n\t<string>" + Label + "</string>",
 		"<key>BundleProgram</key>\n\t<string>Contents/Helpers/atelier</string>",
+		"<key>ATELIER_SERVER</key>\n\t\t<string>local</string>",
+		"<key>ATELIER_HOST</key>\n\t\t<string></string>",
 		"<string>server</string>\n\t\t<string>run</string>\n\t\t<string>--log</string>\n\t</array>",
 	} {
 		if !strings.Contains(string(data), want) {

@@ -96,7 +96,7 @@ jobs:
           CORE_VERSION: ${{ steps.plan.outputs.core_version }}
           CORE_SHA256: ${{ steps.fetch-core.outputs.core_sha256 }}
         run: |
-          core_name=$("$RUNNER_TEMP/atelier" version | awk '/^Atelier Core / {print $3}')
+          core_name=$(mac/scripts/binary-version.sh "$RUNNER_TEMP/atelier")
           [[ $core_name == "$CORE_VERSION" ]] || {
             echo "::error::bundled atelier reported $core_name, expected $CORE_VERSION"
             exit 1

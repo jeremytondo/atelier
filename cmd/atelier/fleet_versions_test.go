@@ -34,7 +34,7 @@ func svc(name serviceapi.Name, v serviceapi.Versions, verdict *serviceapi.Verdic
 // TestFleetStatusVersions shows this machine beside its peer, each one's
 // versions and channels, what their services need, and what differs.
 func TestFleetStatusVersions(t *testing.T) {
-	t.Setenv("ATELIER_HOST", "")
+	t.Setenv("ATELIER_SERVER", "")
 	local := testserver.StartWith(t, testserver.Options{Hostname: "mini"})
 	// air sorts before mini, which fleet status shows first all the same.
 	air := testserver.StartWith(t, testserver.Options{Hostname: "air"})
@@ -67,14 +67,14 @@ func TestFleetStatusVersions(t *testing.T) {
 	}
 
 	host := "unix://" + local.Socket
-	stdout, stderr, code := cli(t, "", "-H", host, "fleet", "status")
+	stdout, stderr, code := cli(t, "", "-S", host, "fleet", "status")
 	if code != 0 {
 		t.Fatalf("fleet status: exit %d: %s", code, stderr)
 	}
 	lines := strings.Split(stdout, "\n")
 	var versions []string
 	for i, l := range lines {
-		if strings.HasPrefix(l, "HOST") && strings.Contains(l, "CORE") {
+		if strings.HasPrefix(l, "HOST") && strings.Contains(l, "NEEDS") {
 			versions = lines[i:]
 		}
 	}
@@ -94,7 +94,7 @@ func TestFleetStatusVersions(t *testing.T) {
 	}
 
 	// One peer, asked for alone, comes without this machine.
-	stdout, _, code = cli(t, "", "-H", host, "--json", "fleet", "status", "air")
+	stdout, _, code = cli(t, "", "-S", host, "--json", "fleet", "status", "air")
 	if code != 0 || strings.Contains(stdout, `"self"`) || strings.Contains(stdout, `"mini"`) || !strings.Contains(stdout, `"needs_restart":true`) {
 		t.Errorf("fleet status air --json = %d %s", code, stdout)
 	}
@@ -188,18 +188,18 @@ esac
 	})
 
 	h := "unix://" + local.Socket
-	_, stderr, code := cli(t, "", "-H", h, "fleet", "call", "ws1", "service.repair", `{"name":"rex"}`)
+	_, stderr, code := cli(t, "", "-S", h, "fleet", "call", "ws1", "service.repair", `{"name":"rex"}`)
 	if code != exitCode(rpc.CodeRefused) {
 		t.Errorf("repairing ws1's rex = %d %s, want refused", code, stderr)
 	}
-	stdout, stderr, code := cli(t, "", "-H", h, "fleet", "call", "ws1", "service.repair", `{"name":"t3"}`)
+	stdout, stderr, code := cli(t, "", "-S", h, "fleet", "call", "ws1", "service.repair", `{"name":"t3"}`)
 	var started struct {
 		OpID string `json:"op_id"`
 	}
 	if code != 0 || json.Unmarshal([]byte(stdout), &started) != nil || started.OpID == "" {
 		t.Fatalf("fleet call ws1 service.repair = %d %q %q", code, stdout, stderr)
 	}
-	stdout, stderr, code = cli(t, "", "-H", h, "--timeout", "30s", "fleet", "call", "ws1", "op.wait", `{"op_id":"`+started.OpID+`","timeout":"20s"}`)
+	stdout, stderr, code = cli(t, "", "-S", h, "--timeout", "30s", "fleet", "call", "ws1", "op.wait", `{"op_id":"`+started.OpID+`","timeout":"20s"}`)
 	if code != 0 || !strings.Contains(stdout, `"state":"succeeded"`) || !strings.Contains(stdout, `"repaired":true`) {
 		t.Fatalf("op.wait = %d %q %q", code, stdout, stderr)
 	}

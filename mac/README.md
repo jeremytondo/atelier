@@ -86,9 +86,9 @@ When it starts, the one running `Atelier.app` connects to the [Atelier server](.
 `atelier api describe mac.notify` and the others give the full schemas, and the server checks params against them before forwarding a call. A slot, position or Desktop with nothing in it is `not_found`, and without the Accessibility permission the window and Space methods are `refused`. `mac.app.open` opens by `bundle_id` only an app in the usual app folders (`/Applications`, `/System/Applications`, `~/Applications` and the like) or one already running; any other is `not_found`. `mac.notify` takes a burst of 5, then one every 2 seconds; past that it's `unavailable`.
 
 ```sh
-atelier api call mac.notify '{"title":"Test"}'          # on this Mac
-atelier -H <mac> api call mac.notify '{"title":"Test"}' # from a peer
-atelier status --json                                   # "mac" is in capabilities while the app runs
+atelier -S local api call mac.notify '{"title":"Test"}' # on this Mac
+atelier -S <mac> api call mac.notify '{"title":"Test"}' # from a peer
+atelier -S local status --json                          # "mac" is in capabilities while the app runs
 ```
 
 When the app starts, macOS asks whether Atelier may send notifications, if it hasn't been answered yet. Until that's allowed, and while notifications for Atelier are off in System Settings, under Notifications, `mac.notify` answers `{"delivered": false, "reason": "…"}` at once rather than failing or waiting for the answer.

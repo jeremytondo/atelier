@@ -397,7 +397,7 @@ import Testing
     let (check, asked) = checked(service: service(), status: status())
     #expect(
       asked == [
-        ["server", "status", "--json"], ["status", "--json", "--timeout", "5s", "-H", "local"],
+        ["server", "status", "--json"], ["status", "--json", "--timeout", "5s"],
       ])
     #expect(check.problems(core: core).isEmpty)
     #expect(check.serverText(core: core) == "v0.4.2-dev.8+afc9184")
@@ -610,9 +610,10 @@ import Testing
     #expect(asked == [atelier.path])
   }
 
-  @Test func theServerIsCheckedWithoutTheShellsAtelierHost() {
+  @Test func theServerIsCheckedWithoutTheShellsServerSelection() {
     let inherited = [
-      "ATELIER_HOST": "studio", "PATH": "/usr/bin:/bin", "HOME": "/Users/someone",
+      "ATELIER_SERVER": "mini", "ATELIER_HOST": "studio",
+      "PATH": "/usr/bin:/bin", "HOME": "/Users/someone",
     ]
     #expect(
       ServerCheck.environment(from: inherited) == [
@@ -620,7 +621,7 @@ import Testing
       ])
   }
 
-  @Test func anEnvironmentWithoutAtelierHostIsKeptAsItIs() {
+  @Test func anEnvironmentWithoutServerSelectionIsKeptAsItIs() {
     let inherited = ["PATH": "/usr/bin:/bin", "HOME": "/Users/someone", "TERM": "xterm"]
     #expect(ServerCheck.environment(from: inherited) == inherited)
   }

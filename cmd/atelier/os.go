@@ -31,19 +31,19 @@ var localBootc = func(streams command.Streams) bootc.Bootc { return bootc.Bootc{
 
 func newOSCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "os [-H HOST] [--json]",
+		Use:   "os [-S SERVER] [--json]",
 		Short: "Show and manage a machine's Atelier OS system",
 		Long: `Shows the version the machine runs, any downloaded update, the version a
 rollback returns to, and the channel the machine follows: stable, dev or a
 release it stays on. --json prints os.status's result.
 
-On this machine (no -H, or -H local), atelier os runs bootc itself, through
+With local selected (-S local), atelier os runs bootc itself, through
 sudo, so it works without a running server. update, channel and rollback
 prepare their change, then ask before rebooting into it. --reboot reboots
 without asking. Without a terminal to ask on, they never reboot unless
 --reboot is given, and the change starts at the next reboot.
 
-With -H, or $ATELIER_HOST, naming another server, atelier os calls its os.*
+With -S, or $ATELIER_SERVER, naming another server, atelier os calls its os.*
 methods instead: os.status, os.update, os.switch, os.rollback and os.reboot.
 Nothing asks there: a change reboots only with --reboot. A change follows its
 op's log until it ends, then shows the machine's status; with --json it
@@ -149,11 +149,11 @@ func newOSRebootCmd(g *globalFlags) *cobra.Command {
 		Use:   "reboot [--json]",
 		Short: "Reboot now, into whatever is staged for the next boot",
 		Long: `Reboots the machine now, without asking, whether or not anything is staged.
-With -H naming another server, it calls os.reboot and waits a few seconds (at
+For a remote server, it calls os.reboot and waits a few seconds (at
 most --timeout) to see it fail, which exits 8, as op wait does. Otherwise it
 exits 0: the machine is rebooting. --json prints the op as op wait does;
 "done": false, with state running, means its server went down with the
-machine, or is about to. Once the machine is back, atelier -H HOST os shows
+machine, or is about to. Once the machine is back, atelier -S SERVER os shows
 what it booted.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -184,7 +184,7 @@ func addRebootFlag(cmd *cobra.Command, reboot *bool) {
 
 // remoteOS reports whether atelier os acts on another server, through os.*,
 // rather than on this machine, through bootc.
-func remoteOS(g *globalFlags) bool { return !client.IsLocal(g.target()) }
+func remoteOS(g *globalFlags) bool { return !client.IsLocal(g.server) }
 
 // osStatus reads the machine's status: through os.status from another
 // server, or bootc on this machine. With --json it prints the status, as
@@ -212,9 +212,9 @@ func osStatus(g *globalFlags, cmd *cobra.Command) (status osapi.Status, printed 
 // this machine: only a server runs changes as ops, here method.
 func newLocalMachine(g *globalFlags, cmd *cobra.Command, method string, reboot bool) (linux.Machine, error) {
 	if g.json {
-		// -H can't name this machine's own server over the tailnet, whose
+		// -S can't name this machine's own server over the tailnet, whose
 		// listener refuses calls from the machine itself.
-		return linux.Machine{}, rpc.Errorf(rpc.CodeBadRequest, "%s --json reports the change's op, which only a server runs; for this machine's server, use atelier api call %s and atelier op wait, or drop --json to run bootc here", cmd.CommandPath(), method)
+		return linux.Machine{}, rpc.Errorf(rpc.CodeBadRequest, "%s --json reports the change's op, which only a server runs; for this machine's server, use atelier -S local api call %s and atelier -S local op wait, or drop --json to run bootc here", cmd.CommandPath(), method)
 	}
 	return newMachine(cmd, reboot)
 }
@@ -254,7 +254,7 @@ func changeRemotely(g *globalFlags, cmd *cobra.Command, method string, params an
 	out := io.Discard
 	if !g.json {
 		out = cmd.OutOrStdout()
-		fmt.Fprintf(out, "Started %s as op %s on %s.\n", method, s.OpID, g.target())
+		fmt.Fprintf(out, "Started %s as op %s on %s.\n", method, s.OpID, g.server)
 	}
 	rebooting := false
 	final, err := g.streamLogs(cmd, s.OpID, out, func(l op.LogLine) {
@@ -264,7 +264,7 @@ func changeRemotely(g *globalFlags, cmd *cobra.Command, method string, params an
 	})
 	switch {
 	case final == nil && err == nil:
-		fmt.Fprintf(cmd.ErrOrStderr(), "atelier: stopped following op %s, which keeps running; atelier -H %s op wait %s waits for it\n", s.OpID, g.target(), s.OpID)
+		fmt.Fprintf(cmd.ErrOrStderr(), "atelier: stopped following op %s, which keeps running; atelier -S %s op wait %s waits for it\n", s.OpID, g.server, s.OpID)
 		return nil
 	case final == nil && disconnected(err):
 		if rebooting {
@@ -302,8 +302,8 @@ func rebooted(g *globalFlags, cmd *cobra.Command, last op.Snapshot) error {
 	if g.json {
 		return printValue(cmd.OutOrStdout(), op.Waited{Snapshot: last, Done: last.Done()})
 	}
-	target := g.target()
-	_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s went away as it rebooted into the change (op %s). Once it's back, atelier -H %s os shows what it booted.\n", target, last.OpID, target)
+	target := g.server
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s went away as it rebooted into the change (op %s). Once it's back, atelier -S %s os shows what it booted.\n", target, last.OpID, target)
 	return err
 }
 
@@ -353,7 +353,7 @@ func rebootRemotely(g *globalFlags, cmd *cobra.Command) error {
 		return g.opEnded(cmd, s, "")
 	}
 	if !g.json {
-		fmt.Fprintf(cmd.OutOrStdout(), "Rebooting %s (op %s). Once it's back, atelier -H %s os shows what it booted.\n", g.target(), s.OpID, g.target())
+		fmt.Fprintf(cmd.OutOrStdout(), "Rebooting %s (op %s). Once it's back, atelier -S %s os shows what it booted.\n", g.server, s.OpID, g.server)
 	}
 	return nil
 }
@@ -374,10 +374,10 @@ func disconnected(err error) bool {
 // ended or started rebooting: the op may still be running. reboot says the
 // change was to reboot, so the machine may also be rebooting.
 func lostOp(g *globalFlags, id string, err error, reboot bool) error {
-	target := g.target()
-	hint := fmt.Sprintf("atelier -H %s op wait %s", target, id)
+	target := g.server
+	hint := fmt.Sprintf("atelier -S %s op wait %s", target, id)
 	if reboot {
-		hint += fmt.Sprintf(", or, if it rebooted, atelier -H %s os once it's back", target)
+		hint += fmt.Sprintf(", or, if it rebooted, atelier -S %s os once it's back", target)
 	}
 	return rpc.Errorf(rpc.CodeUnavailable, "lost op %s on %s (%s); it may still be running: %s", id, target, rpc.AsError(err).Message, hint)
 }

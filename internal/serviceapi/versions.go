@@ -374,21 +374,22 @@ func (s *svc) atelierInstalled(ctx context.Context) string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeVersionTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, core, "version", "--json")
-	// version --json describes the machine $ATELIER_HOST names, if it's
-	// set; this one's bundled core is asked of itself.
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "ATELIER_HOST=") })
+	// Inspect the bundled CLI itself. It may predate --server and JSON
+	// version output, so read the local build label from the first line.
+	cmd := exec.CommandContext(ctx, core, "version")
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "ATELIER_SERVER=") || strings.HasPrefix(kv, "ATELIER_HOST=")
+	})
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
-	var v struct {
-		AtelierVersion string `json:"atelier_version"`
-	}
-	if json.Unmarshal(out, &v) != nil {
+	line, _, _ := strings.Cut(string(out), "\n")
+	fields := strings.Fields(line)
+	if len(fields) != 3 || fields[0] != "Atelier" || (fields[1] != "Core" && fields[1] != "CLI") {
 		return ""
 	}
-	return v.AtelierVersion
+	return fields[2]
 }
 
 // unitBinary is the program a systemd unit's ExecStart runs, with %h as

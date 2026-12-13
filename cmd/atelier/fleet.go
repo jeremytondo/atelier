@@ -25,10 +25,10 @@ servers on the tailnet that its owner owns. It keeps a live snapshot of each
 member. list shows the members and whether the server is connected to them,
 status shows their cached snapshots, and call runs any method on one of
 them. The server's own machine comes first, marked (this machine), or
-(server) when -H names another machine's server.
+(server) when -S names another machine's server.
 
-These ask the server -H names, this machine's by default. To talk to a peer
-directly instead, use atelier -H <peer> api call.`,
+These commands use the selected server's view of the fleet. To call a peer
+directly, use atelier -S <peer> api call.`,
 		RunE: g.group,
 	}
 	cmd.AddCommand(newFleetListCmd(g), newFleetStatusCmd(g), newFleetCallCmd(g))
@@ -40,7 +40,7 @@ func newFleetListCmd(g *globalFlags) *cobra.Command {
 		Use:   "list [--json]",
 		Short: "List the fleet's members and whether the server is connected to each",
 		Long: `Calls fleet.list. The server's own machine comes first, marked
-(this machine), or (server) when -H names another machine's.
+(this machine), or (server) when -S names another machine's.
 
 --json prints {"peers": [...]} as the API returns it, with the server's own
 machine flagged "self": true.`,
@@ -66,9 +66,9 @@ func newFleetStatusCmd(g *globalFlags) *cobra.Command {
 		Use:   "status [HOST] [--json]",
 		Short: "Show the fleet's cached snapshots, this machine's and every peer's, or one member's",
 		Long: `Calls fleet.status, which the server answers from memory. The server's own
-machine comes first, marked (this machine), or (server) when -H names
+machine comes first, marked (this machine), or (server) when -S names
 another machine's. A second table shows each machine's versions: the
-Atelier core, its Atelier OS image, Rex and T3, each with the channel it
+Atelier server, its Atelier OS image, Rex and T3, each with the channel it
 follows, and what its services need (restart, repair or update), as each
 machine's own service.list says. A version or channel that differs from the
 rest of the fleet's, among the machines online, is marked ≠: the goal is
@@ -90,7 +90,7 @@ the server's own machine flagged "self": true.`,
 			machines := st.Peers
 			slices.SortStableFunc(machines, func(a, b fleet.Snapshot) int { return selfFirst(a.Self, b.Self) })
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "HOST\tSTATUS\tROLE\tOS\tATELIER\tAPI\tLAST SEEN\tLAST EVENT")
+			fmt.Fprintln(tw, "HOST\tSTATUS\tROLE\tOS\tSERVER\tAPI\tLAST SEEN\tLAST EVENT")
 			for _, s := range machines {
 				role, osName := "", ""
 				if s.HostStatus != nil {
@@ -171,8 +171,7 @@ func memberName(e fleet.ListEntry, remote bool) string {
 // remote reports whether the server the command asks is another machine's,
 // over the tailnet, rather than this machine's, over a local socket.
 func (g *globalFlags) remote() bool {
-	target := strings.TrimSpace(g.target())
-	return !client.IsLocal(target) && !strings.HasPrefix(target, "unix://")
+	return !client.IsLocal(g.server) && !strings.HasPrefix(g.server, "unix://")
 }
 
 // seen formats a last_seen time, or - if there's none.
@@ -302,7 +301,7 @@ func printVersions(w io.Writer, machines []fleet.Snapshot, remote bool) error {
 	marked := drift(machines)
 	fmt.Fprintln(w)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "HOST\tCORE\tOS\tREX\tT3\tNEEDS")
+	fmt.Fprintln(tw, "HOST\tSERVER\tOS\tREX\tT3\tNEEDS")
 	for _, s := range machines {
 		parts := partsOf(s)
 		cells := []string{memberName(s.ListEntry, remote)}

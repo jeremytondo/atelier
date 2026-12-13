@@ -19,9 +19,9 @@ import (
 
 func newStatusCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "status [-H HOST] [--json]",
+		Use:   "status [-S SERVER] [--json]",
 		Short: "Describe the server: versions, identity, capabilities and listeners",
-		Long: `Calls server.status on the server -H names, this machine's by default.
+		Long: `Calls server.status on the selected Atelier server.
 --json prints the result as the API returns it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -30,7 +30,7 @@ func newStatusCmd(g *globalFlags) *cobra.Command {
 				return err
 			}
 			rows := [][2]string{
-				{"Atelier", s.AtelierVersion},
+				{"Atelier server", s.AtelierVersion},
 			}
 			if s.Commit != "" {
 				rows = append(rows, [2]string{"Commit", formatCommit(s.Commit, s.Dirty)})
@@ -59,7 +59,7 @@ func newStatusCmd(g *globalFlags) *cobra.Command {
 
 func newWhoamiCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "whoami [-H HOST] [--json]",
+		Use:   "whoami [-S SERVER] [--json]",
 		Short: "Show which machine you're talking to, its role, and who you are",
 		Long: `Calls server.whoami: the machine's hostname, host_id, role and capabilities,
 and how the server admitted you. Run it first, to be sure you're on the

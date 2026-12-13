@@ -114,7 +114,7 @@ if [[ -n $verified_core_sha256 ]]; then
   [[ $actual_core_sha256 == "$verified_core_sha256" ]] ||
     die "fetched atelier SHA-256 ($actual_core_sha256) does not match pre-verified digest ($verified_core_sha256)"
 else
-  core_name=$("$go_built" version | awk '/^Atelier Core / {print $3}')
+  core_name=$("$scripts/binary-version.sh" "$go_built")
   [[ $core_name == "$core_version" ]] || die "the bundled atelier names itself $core_name, not $core_version"
 fi
 
@@ -211,7 +211,7 @@ command_name=$("$app/Contents/Helpers/atelier-mac" --version)
 [[ $app_name == "$version ($build)" ]] || die "the app names itself $app_name, not $version ($build)"
 [[ $command_name == "$version ($build)" ]] || die "the command names itself $command_name, not $version ($build)"
 if [[ -z $verified_core_sha256 ]]; then
-  core_name=$("$app/Contents/Helpers/atelier" version | awk '/^Atelier Core / {print $3}')
+  core_name=$("$scripts/binary-version.sh" "$app/Contents/Helpers/atelier")
   [[ $core_name == "$core_version" ]] || die "the bundled atelier names itself $core_name, not $core_version"
 fi
 [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist") == com.elevenideas.Atelier ]] ||

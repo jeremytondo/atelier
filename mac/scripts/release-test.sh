@@ -294,6 +294,7 @@ core_fixtures="$temporary/core-fixtures"
 mkdir -p "$core_fixtures/bin"
 cat >"$core_fixtures/bin/atelier" <<'CORE_BIN'
 #!/usr/bin/env bash
+[[ $* == version && -z $ATELIER_SERVER$ATELIER_HOST ]] || exit 1
 echo 'Atelier Core  v0.4.1'
 CORE_BIN
 chmod 755 "$core_fixtures/bin/atelier"
@@ -315,8 +316,22 @@ export FAKE_CORE_CHECKSUMS_FILE="$core_fixtures/checksums.txt"
 fetched="$temporary/fetched/atelier"
 "$root/scripts/fetch-core.sh" v0.4.1 "$fetched"
 [[ -x $fetched ]] || fail 'fetch-core.sh did not produce an executable atelier binary'
-[[ $("$fetched" version | awk '/^Atelier Core / {print $3}') == 'v0.4.1' ]] ||
+[[ $(ATELIER_SERVER=peer ATELIER_HOST=old "$root/scripts/binary-version.sh" "$fetched") == v0.4.1 ]] ||
   fail 'fetched atelier binary did not report v0.4.1'
+
+# A dev build uses the CLI label. A server answer must never pass this check.
+cat >"$core_fixtures/bin/dev" <<'CORE_BIN'
+#!/usr/bin/env bash
+[[ $* == version && -z $ATELIER_SERVER$ATELIER_HOST ]] || exit 1
+echo 'Atelier CLI  v0.5.1-dev.2+abc1234'
+echo 'Commit       abc1234567890123456789012345678901234567'
+CORE_BIN
+chmod 755 "$core_fixtures/bin/dev"
+[[ $(ATELIER_SERVER=peer ATELIER_HOST=old "$root/scripts/binary-version.sh" "$core_fixtures/bin/dev") == v0.5.1-dev.2+abc1234 ]] ||
+  fail 'development atelier binary did not report its CLI version'
+printf '#!/usr/bin/env bash\necho "Atelier server  v0.4.1"\n' >"$core_fixtures/bin/server"
+chmod 755 "$core_fixtures/bin/server"
+expect_failure "$root/scripts/binary-version.sh" "$core_fixtures/bin/server"
 
 # Missing, draft, prerelease, or incomplete core releases must fail loudly.
 FAKE_CORE_RELEASE_EXISTS=false expect_failure "$root/scripts/fetch-core.sh" v0.4.1 "$temporary/bad/missing"
@@ -353,8 +368,8 @@ expect_failure "$root/scripts/fetch-core.sh" v0.4.2-dev.8+afc9184 "$temporary/ba
 
 # Duplicate or symlink atelier members in the archive must be refused.
 mkdir -p "$core_fixtures/dup-a" "$core_fixtures/dup-b" "$core_fixtures/symlink"
-printf '#!/usr/bin/env bash\necho "Atelier Core  v0.4.1"\n' >"$core_fixtures/dup-a/atelier"
-printf '#!/usr/bin/env bash\necho "Atelier Core  v9.9.9"\n' >"$core_fixtures/dup-b/atelier"
+printf '#!/usr/bin/env bash\necho "Atelier CLI  v0.4.1"\n' >"$core_fixtures/dup-a/atelier"
+printf '#!/usr/bin/env bash\necho "Atelier CLI  v9.9.9"\n' >"$core_fixtures/dup-b/atelier"
 tar -cf "$core_fixtures/dup.tar" -C "$core_fixtures/dup-a" atelier
 tar -rf "$core_fixtures/dup.tar" -C "$core_fixtures/dup-b" atelier
 gzip -c "$core_fixtures/dup.tar" >"$core_fixtures/dup.tar.gz"

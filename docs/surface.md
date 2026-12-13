@@ -16,7 +16,7 @@ API revision: `4` (min supported: `1`) · Namespaces: `13` · Methods: `40`
 | [`mac.*`](#mac) | 6 | `mac` | `atelier api call` (separate `atelier-mac` CLI on Mac) |
 | [`mise.*`](#mise) | 2 | `mise` | `atelier api call` |
 | [`op.*`](#op) | 4 | `op` | `atelier op` |
-| [`os.*`](#os) | 5 | `os` | `atelier os` (this machine through bootc, or `-H` through `os.*`) |
+| [`os.*`](#os) | 5 | `os` | `atelier os` (`local` through bootc, other servers through `os.*`) |
 | [`provider.*`](#provider) | 2 | always | local `/ws` only (providers like `Atelier.app`) |
 | [`rex.*`](#rex) | 3 | `rex` | `atelier api call` |
 | [`server.*`](#server) | 3 | always | `atelier status`, `atelier whoami` |
@@ -25,19 +25,21 @@ API revision: `4` (min supported: `1`) · Namespaces: `13` · Methods: `40`
 
 ## CLI command tree
 
-Persistent root flags (accepted before or after the subcommand): `-H/--host`, `--json`, `--timeout` (default `10s`). Local-only commands, which refuse a `-H`, or else `$ATELIER_HOST`, other than `local` with `bad_request` (so `-H local` overrides `$ATELIER_HOST`): `setup`, `server`, `doctor`, `skill`.
+Persistent root flags (accepted before or after the subcommand): `--json`, `-S/--server`, `--timeout` (default `10s`). Choose one server with `-S` or `--server`. Without a flag the CLI uses `$ATELIER_SERVER`, then `local`. A blank flag value is an error. A failed connection never falls back to local.
+
+Use `-S local` to override a configured peer. These commands reject any other selection with `bad_request`: `setup`, `server`, `doctor`, `skill`.
 
 Plain-text commands, which refuse `--json` with `bad_request`: `setup`, `server logs`, `skill show`, `help`, `completion bash`, `completion zsh`, `completion fish`, `completion powershell`, and every command group, `atelier` included, run without a subcommand. The `--help` flag still shows help with `--json`, since help was asked for.
 
 ```text
-atelier                                                                       The Atelier core
+atelier                                                                       The Atelier CLI and server
   setup [--role desktop|workstation] [--token-stdin] [--dotfiles OWNER/REPO]  Set up this machine for its owner, and wire the whole stack
-  os [-H HOST] [--json]                                                       Show and manage a machine's Atelier OS system
+  os [-S SERVER] [--json]                                                     Show and manage a machine's Atelier OS system
     update [--reboot] [--json]                                                Apply the downloaded update, downloading one first if none is waiting
     channel [stable|dev|vX.Y.Z] [--reboot] [--json]                           Show the channel the machine follows, or switch it
     rollback [--reboot] [--json]                                              Boot the previous version
     reboot [--json]                                                           Reboot now, into whatever is staged for the next boot
-  version [-H HOST] [--json]                                                  Print the versions of the parts of Atelier on this machine, or the one -H names
+  version [-S SERVER] [--json]                                                Show the local CLI build or the selected server build
   server                                                                      Run the Atelier server, which serves the API on this machine, or manage its service
     run [--socket PATH] [--fleet=false] [--log] [--json]                      Run the server in the foreground until interrupted
     install [--no-serve] [--json]                                             Run the server as a service, now and at every login
@@ -46,8 +48,8 @@ atelier                                                                       Th
     stop [--json]                                                             Stop the installed service, or the server Atelier.app runs, until start or the next login
     status [--json]                                                           Show the service's state, whether server.sock answers, and where it listens on the tailnet
     logs [-n LINES] [-f]                                                      Show the service's log
-  status [-H HOST] [--json]                                                   Describe the server: versions, identity, capabilities and listeners
-  whoami [-H HOST] [--json]                                                   Show which machine you're talking to, its role, and who you are
+  status [-S SERVER] [--json]                                                 Describe the server: versions, identity, capabilities and listeners
+  whoami [-S SERVER] [--json]                                                 Show which machine you're talking to, its role, and who you are
   api                                                                         Explore and call the server's API
     list [--json]                                                             List the methods the server offers
     describe METHOD [--json]                                                  Describe a method: its params and result schemas, notes and examples
@@ -84,7 +86,7 @@ atelier                                                                       Th
 
 ## RPC API
 
-Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-H <host>`). All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. `op` denotes an async `op.Snapshot` (wait with `op.wait` or `atelier op wait`). Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.
+Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-S <host>`). All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. `op` denotes an async `op.Snapshot` (wait with `op.wait` or `atelier op wait`). Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.
 
 ### `events.*`
 
@@ -157,7 +159,7 @@ Capability: `op` · CLI: `atelier op`
 
 ### `os.*`
 
-Capability: `os` · CLI: `atelier os` (this machine through bootc, or `-H` through `os.*`)
+Capability: `os` · CLI: `atelier os` (`local` through bootc, other servers through `os.*`)
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |

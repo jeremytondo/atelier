@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -32,9 +33,9 @@ func newServiceCmd(g *globalFlags) *cobra.Command {
 		Use:   "service",
 		Short: "Show, restart, repair and read the logs of the user services Atelier manages",
 		Long: `The server manages three user services: atelier (itself), rex and t3, as
-systemd user units on Linux and launchd agents on macOS. These ask the server
--H names, this machine's by default, through service.list, service.restart,
-service.repair and service.logs.`,
+systemd user units on Linux and launchd agents on macOS. The CLI calls
+service.list, service.restart, service.repair and service.logs on the
+selected server.`,
 		RunE: g.group,
 	}
 	cmd.AddCommand(newServiceListCmd(g), newServiceRestartCmd(g), newServiceRepairCmd(g), newServiceLogsCmd(g))
@@ -86,8 +87,8 @@ the exit code says how it ended, as op wait's does.
 
 Restarting atelier restarts the server itself, so it doesn't wait: it says
 so (with --json, prints the op) and returns, and the server goes away a
-second later. Reconnect, and check that atelier status shows a new instance
-ID.`,
+second later. Run atelier status with the same server selection to check
+for a new instance ID.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			result, s, err := g.callSnapshot(cmd, 0, "service.restart", serviceapi.RestartParams{Name: serviceapi.Name(args[0])})
@@ -98,7 +99,7 @@ ID.`,
 				if g.json {
 					return printJSON(cmd.OutOrStdout(), result)
 				}
-				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Restarting the server (op %s): it goes away in a moment, so reconnect and check that atelier status shows a new instance ID.\n", s.OpID)
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Restarting the server (op %s): it goes away in a moment, so reconnect and check that atelier -S %s status shows a new instance ID.\n", s.OpID, cmp.Or(g.server, "local"))
 				return err
 			}
 			result, s, err = g.callSnapshot(cmd, restartWait, "op.wait", op.WaitParams{OpID: s.OpID, Timeout: restartWait.String()})
@@ -139,7 +140,7 @@ code says how it ended, as op wait's does. Only t3 has a repair.
 When t3 service status says the service needs an update or repair, it runs
 t3 service install with the build T3 names, only from T3's runtime/versions,
 else with ~/.local/bin/t3. That restarts T3's server, which interrupts every
-thread running in it. With -H, it repairs another machine's.`,
+thread running in it. Use -S local to repair T3 on this machine.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_, s, err := g.callSnapshot(cmd, 0, "service.repair", serviceapi.RepairParams{Name: serviceapi.Name(args[0])})

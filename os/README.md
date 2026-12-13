@@ -24,12 +24,12 @@ On top of `quay.io/fedora/fedora-bootc:44`, which already has openssh-server, po
 
 cloud-init and qemu-guest-agent stay inactive on bare metal. Tailscale runs everywhere. First-login setup offers to join the tailnet on bare metal. VMs can join manually.
 
-Check which version a machine runs with `atelier version`, which also shows the Atelier core's version:
+Check this machine’s OS image and CLI build with `atelier -S local version`.
 
 ```console
-$ atelier version
-Atelier Core  vX.Y.Z
-Atelier OS    vX.Y.Z
+$ atelier -S local version
+Atelier CLI  vX.Y.Z
+Atelier OS   vX.Y.Z
 ```
 
 Production images report `vX.Y.Z`. `dev` images report `dev-<commit>`. `atelier os` and `bootc status` show it too, and `grep IMAGE_VERSION /etc/os-release` works before setup has installed the core.
@@ -160,6 +160,8 @@ Setup uses gh's login. Revoking a shared token invalidates it on every machine t
 
 ## Updating a machine
 
+The examples below assume `ATELIER_SERVER` is unset. Use `-S local` to override a configured peer.
+
 Machines follow `:stable`. Every 8 hours or so, the update timer downloads any newer version without applying it. `atelier os` shows what the machine runs:
 
 ```console
@@ -180,7 +182,7 @@ When no update is waiting, it downloads one first. Then it asks before rebooting
 
 To reboot into whatever is staged, without asking, run `atelier os reboot`.
 
-From another machine, `atelier -H <host> os` and its subcommands do the same through that machine's server, which needs the sudoers rule in [OS updates over the API](../docs/setup.md#os-updates-over-the-api). They never ask: a change reboots only with `--reboot`, and prints the change's log as it runs. `atelier -H <host> os reboot` returns once the machine is rebooting, or fails if it can't reboot.
+From another machine, `atelier -S <host> os` and its subcommands do the same through that machine's server, which needs the sudoers rule in [OS updates over the API](../docs/setup.md#os-updates-over-the-api). They never ask: a change reboots only with `--reboot`, and prints the change's log as it runs. `atelier -S <host> os reboot` returns once the machine is rebooting, or fails if it can't reboot.
 
 Updates and rollbacks never touch home directories, mise tools or project files.
 

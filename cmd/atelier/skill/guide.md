@@ -10,28 +10,28 @@ This guide comes from the `atelier` binary ({{version}}), so it always matches t
 - Commands never prompt for input, so they can't hang waiting for you. `--timeout` (default `{{default_timeout}}`) bounds connecting and each call.
 - Check a method's `safety` before calling it. `read_only` methods change nothing; `mutating` ones change the machine, so call them only when the user asked for that change.
 
-## Choose the machine
+## Choose one server
 
-Every command talks to one server, chosen by `-H`/`--host`, which works before or after the subcommand:
+A host is a machine. The same `atelier` binary runs as the Atelier CLI and the Atelier server. Use `-S` or `--server` before or after the subcommand. The flag wins over `$ATELIER_SERVER`. A blank flag value is an error. With neither set, the CLI uses `local`. A failed connection never falls back to local. Use `fleet` to work across machines.
 
 | Target | Means |
 | --- | --- |
-| `local` or nothing | This machine's server, over its local socket |
+| `local` | This machine's server, over its local socket |
 | `ws1` | The tailnet machine `ws1`, whose server listens on the tailnet at `http://ws1.<tailnet>.ts.net:8443` (plain HTTP, which WireGuard encrypts). A short name is expanded to the machine's MagicDNS name with this machine's `tailscale status`; if Tailscale's status can't be read, pass the full `ws1.<tailnet>.ts.net`. A name with dots, or a tailnet IP address, is used as is |
 | `http://ws1.example.ts.net:8443` | That URL, as is |
 | `unix:///path/to/server.sock` | The server listening on that socket |
 
-`$ATELIER_HOST` sets the target when `-H` isn't given.
+`setup`, `server`, `doctor` and `skill` work on this machine only. They reject any selection other than `local` with `bad_request` (2). Use `-S local` to override a configured peer.
 
-`setup`, `server`, `doctor` and `skill` work on this machine only: they fail with `bad_request` (2) when `-H`, or else `$ATELIER_HOST`, names another machine. With `$ATELIER_HOST` set to one, run them here with `-H local` or unset it.
-
-`atelier version --json` gives the target machine's versions: `atelier_version`, `commit` and `dirty`, and `os_image_version` on Atelier OS. On this machine it needs no running server; `atelier -H ws1 version --json`, or `$ATELIER_HOST`, asks that machine's server.
+`atelier version --json` gives the target machine's versions: `atelier_version`, `commit` and `dirty`, and `os_image_version` on Atelier OS. For `local` this is the CLI build and needs no running server. For any other selection it is the queried server build. Use `atelier -S local status --json` to check the running local server.
 
 ## Orient first
 
 ```sh
-atelier whoami --json          # this machine
-atelier -H ws1 whoami --json   # another one
+atelier whoami --json                # configured server or local
+atelier -S local whoami --json       # this machine
+atelier -S ws1 whoami --json         # a peer
+atelier whoami --server ws1 --json   # the same peer
 ```
 
 `whoami` returns the machine's `host` name, its stable `host_id`, its `role` (`workstation`, `vm` or `mac`—distinct from `atelier setup`'s dotfiles role, which is `desktop` on macOS and `workstation` on all Linux machines including VMs), its `capabilities`, and `you`: how the server admitted you. Check it before acting, so you never act on the wrong machine. `atelier status --json` adds versions, `api_revision`, `instance_id` (which changes when the server restarts) and listeners.
@@ -51,7 +51,7 @@ echo '{"method": "host.status"}' | atelier api call help.method -   # params fro
 
 ## The whole fleet
 
-The fleet is this machine and its peers, the tailnet's other Atelier servers (the machines its owner owns). The local server keeps a live snapshot of each member, so one call sees them all:
+The fleet is the selected server’s host and its peers on the tailnet. The server keeps a live snapshot of each member. The examples below assume a local server.
 
 ```sh
 atelier fleet list --json                    # members, and whether the server is connected: status online, connecting or unreachable
@@ -61,24 +61,24 @@ atelier fleet call ws1 host.status           # run any method on a member throug
 atelier fleet call ws1 os.update '{"reboot": false}'
 ```
 
-This machine is a member like any other, flagged `"self": true`, with endpoint `local`; it's always `online`, and the CLI shows it first, marked `(this machine)`, or `(server)` when `-H` names another machine's server. `fleet status` answers from memory, so it's quick even when peers are slow. `fleet call` returns the member's result, or its error with the matching exit code; for this machine it runs the method on the local server, as `api call` would, so every entry of `fleet list` is called the same way. It fails with `not_found` (3) for a host not in the fleet and `unavailable` (7) for a peer that isn't online. It works only on the local server, never with `-H` to a peer. `atelier events --topic 'fleet.*' --json` streams changes: `fleet.peer.added`, `fleet.peer.updated` and `fleet.peer.removed` carry the member's snapshot, `fleet.peer.restarted` a peer's old and new `instance_id`, and `fleet.ready`, sent once when `fleet.*` goes live, has no data. This machine is added once it's first read, just after `fleet.ready` (until then `fleet status` doesn't list it), and updated as its own events come, such as `service.versions`. It's named as its peers know it, by its MagicDNS name, so if Tailscale comes up after the server, it's removed under its hostname and added again under that name. Until then, a peer with the same name is listed in its place.
+The selected server’s own host is flagged `"self": true`, with endpoint `local`; it's always `online`, and the CLI shows it first, marked `(this machine)`, or `(server)` when `-S` names another machine's server. `fleet status` answers from memory, so it's quick even when peers are slow. `fleet call` returns the member's result, or its error with the matching exit code; for this machine it runs the method on the local server, as `api call` would, so every entry of `fleet list` is called the same way. It fails with `not_found` (3) for a host not in the fleet and `unavailable` (7) for a peer that isn't online. It works only on the local server, never with `-S` to a peer. `atelier events --topic 'fleet.*' --json` streams changes: `fleet.peer.added`, `fleet.peer.updated` and `fleet.peer.removed` carry the member's snapshot, `fleet.peer.restarted` a peer's old and new `instance_id`, and `fleet.ready`, sent once when `fleet.*` goes live, has no data. This machine is added once it's first read, just after `fleet.ready` (until then `fleet status` doesn't list it), and updated as its own events come, such as `service.versions`. It's named as its peers know it, by its MagicDNS name, so if Tailscale comes up after the server, it's removed under its hostname and added again under that name. Until then, a peer with the same name is listed in its place.
 
-Each snapshot's `services` is what that machine's `service.list` says of its services' versions (see Services), so `fleet status` shows every machine's core, OS, Rex and T3 versions and channels, what needs a restart, repair or update, and marks with `≠` a running version or channel that differs from the rest of the fleet. An offline machine's needs aren't shown, and it isn't compared. To repair a peer's T3: `atelier fleet call ws1 service.repair '{"name":"t3"}'`, then `fleet call ws1 op.wait` on its `op_id`.
+Each snapshot's `services` is what that machine's `service.list` says of its services' versions (see Services), so `fleet status` shows every machine's Atelier server, OS, Rex and T3 versions and channels, what needs a restart, repair or update, and marks with `≠` a running version or channel that differs from the rest of the fleet. An offline machine's needs aren't shown, and it isn't compared. To repair a peer's T3: `atelier fleet call ws1 service.repair '{"name":"t3"}'`, then `fleet call ws1 op.wait` on its `op_id`.
 
 ## Atelier OS
 
-For another machine running Atelier OS (the `os` capability), `atelier -H <host> os` shows and changes its system through its server's `os.*` methods; `$ATELIER_HOST` works too. Without `-H`, or with `-H local`, `atelier os` runs `sudo bootc` on this machine itself, which may ask for a password. `-H` reaches peers only: the tailnet listener refuses calls from the machine itself, so for this machine's own server use `atelier api call os.*` and `atelier op wait`.
+For another machine running Atelier OS (the `os` capability), `atelier -S <host> os` shows and changes its system through its server's `os.*` methods; `$ATELIER_SERVER` works too. With `local` selected, `atelier os` runs `sudo bootc` on this machine itself, which may ask for a password. The tailnet listener refuses calls from the machine itself. For this machine’s own server use `atelier -S local api call os.*` and `atelier -S local op wait`.
 
 ```sh
-atelier -H ws1 os --json                  # os.status: channel, booted, downloaded, staged, rollback, reboot_required
-atelier -H ws1 os channel                 # the channel it follows: stable, dev or a release such as v0.2.1
-atelier -H ws1 os update --json           # os.update: waits for the op, prints it as op wait does
-atelier -H ws1 os channel dev --json      # os.switch to another channel
-atelier -H ws1 os rollback --json         # os.rollback: queue the previous version
-atelier -H ws1 os reboot --json           # os.reboot: prints the op as op wait does, or fails with 8
+atelier -S ws1 os --json                  # os.status: channel, booted, downloaded, staged, rollback, reboot_required
+atelier -S ws1 os channel                 # the channel it follows: stable, dev or a release such as v0.2.1
+atelier -S ws1 os update --json           # os.update: waits for the op, prints it as op wait does
+atelier -S ws1 os channel dev --json      # os.switch to another channel
+atelier -S ws1 os rollback --json         # os.rollback: queue the previous version
+atelier -S ws1 os reboot --json           # os.reboot: prints the op as op wait does, or fails with 8
 ```
 
-`update`, `channel <channel>` and `rollback` are `mutating`: they stage the change for the next boot, and reboot into it only with `--reboot`. With `--json` they exit as `op wait` does (below); without it they print the op's log as it runs, then the machine's status. With `--reboot`, once the op's log says `Rebooting into …`, a server that goes away went down with the machine: they exit 0, and `--json` prints the op as last seen, often `"done": false` and `running`. So does an op that then ends `failed` or `canceled` when its server no longer answers; one whose server still answers exits as `op wait` does. Losing the server before that fails with `unavailable` (7), naming the op, which may still be running: wait for it with `atelier -H ws1 op wait <op_id>`. `os reboot` exits 0 unless the reboot fails (8): `"done": false` means the server went down with the machine. Once the machine is back, `atelier -H ws1 os --json` shows what it booted.
+`update`, `channel <channel>` and `rollback` are `mutating`: they stage the change for the next boot, and reboot into it only with `--reboot`. With `--json` they exit as `op wait` does (below); without it they print the op's log as it runs, then the machine's status. With `--reboot`, once the op's log says `Rebooting into …`, a server that goes away went down with the machine: they exit 0, and `--json` prints the op as last seen, often `"done": false` and `running`. So does an op that then ends `failed` or `canceled` when its server no longer answers; one whose server still answers exits as `op wait` does. Losing the server before that fails with `unavailable` (7), naming the op, which may still be running: wait for it with `atelier -S ws1 op wait <op_id>`. `os reboot` exits 0 unless the reboot fails (8): `"done": false` means the server went down with the machine. Once the machine is back, `atelier -S ws1 os --json` shows what it booted.
 
 ## Tools (mise)
 
@@ -115,7 +115,7 @@ When the machine runs T3 Code (the `t3` capability), `atelier api call t3.status
 
 ## Mac actions
 
-On a Mac running `Atelier.app`, the app provides `mac.*` methods (the `mac` capability, present only while the app is connected): `atelier -H mac api list` shows them, and they're called like any other method, from the Mac or from a peer. They fail with `not_found` (3) when the app isn't running, `timeout` (6) if it doesn't answer in time, and `unavailable` (7) if it's busy or quits mid-call. Only local clients register methods (`provider.register`); agents call them, never register them.
+On a Mac running `Atelier.app`, the app provides `mac.*` methods (the `mac` capability, present only while the app is connected): `atelier -S mac api list` shows them, and they're called like any other method, from the Mac or from a peer. They fail with `not_found` (3) when the app isn't running, `timeout` (6) if it doesn't answer in time, and `unavailable` (7) if it's busy or quits mid-call. Only local clients register methods (`provider.register`); agents call them, never register them.
 
 ## Errors and exit codes
 
@@ -131,7 +131,7 @@ A failed command exits non-zero and prints the error on standard error. With `--
 | --- | --- | --- |
 {{exit_codes}}
 
-Errors that come from the CLI itself, such as invalid JSON params or a malformed `-H`, use `bad_request`. When the server can't be reached at all, the error is `unavailable`, or `timeout` if it didn't answer within `--timeout`. On this machine, `atelier server status --json` shows whether the server's service is installed and running, whether server.sock answers, and where it listens on the tailnet; `atelier server logs -n 100` shows its log.
+Errors that come from the CLI itself, such as invalid JSON params or a malformed `-S`, use `bad_request`. When the server can't be reached at all, the error is `unavailable`, or `timeout` if it didn't answer within `--timeout`. On this machine, `atelier server status --json` shows whether the server's service is installed and running, whether server.sock answers, and where it listens on the tailnet; `atelier server logs -n 100` shows its log.
 
 ## Live events
 

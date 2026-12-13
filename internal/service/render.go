@@ -14,6 +14,8 @@ import (
 // carries it, and install only replaces one that does.
 const marker = "Installed by `atelier server install`; `atelier server uninstall` removes it."
 
+// Service managers may inherit the user's server selection. Keep startup
+// local even when the installed binary predates --server.
 var systemdUnit = template.Must(template.New("atelier.service").Parse(`# ` + marker + `
 [Unit]
 Description=Atelier server
@@ -21,6 +23,7 @@ Documentation=https://github.com/jeremytondo/atelier
 
 [Service]
 Type=simple
+UnsetEnvironment=ATELIER_SERVER ATELIER_HOST
 ExecStart={{.ExecStart}}
 Restart=on-failure
 RestartSec=2
@@ -45,6 +48,10 @@ var launchdPlist = template.Must(template.New("plist").Funcs(template.FuncMap{"x
 	</array>
 	<key>EnvironmentVariables</key>
 	<dict>
+		<key>ATELIER_SERVER</key>
+		<string>local</string>
+		<key>ATELIER_HOST</key>
+		<string></string>
 		<key>PATH</key>
 		<string>{{xml .Path}}</string>
 	</dict>
