@@ -132,6 +132,6 @@ Check `atelier -S local server logs -n 50` and try `atelier -S local server star
 
 ### Stale or missing services
 
-Check `atelier -S local service list` and `atelier -S local service logs NAME -n 50`. After `mise upgrade` on Linux, use `atelier -S local service restart atelier` or `atelier -S local service restart rex` if the running version is stale. Wait for active work first. On Mac, open Rex.app to run Rex. On Linux, rerun setup after joining the tailnet to configure Rex's Serve mapping on `7297`.
+Check `atelier -S local service list` and `atelier -S local service logs name=rex lines=50`. After `mise upgrade` on Linux, use `atelier -S local service restart name=atelier` or `atelier -S local service restart name=rex` if the running version is stale. Wait for active work first. On Mac, open Rex.app to run Rex. On Linux, rerun setup after joining the tailnet to configure Rex's Serve mapping on `7297`.
 
-If T3 reports `needs_repair`, wait until its threads are idle. **`atelier -S local service repair t3` restarts T3 and interrupts running threads.** If repair was interrupted, repeat it. For a missing installation, restore T3 first.
+If T3 reports `needs_repair`, wait until its threads are idle. **`atelier -S local service repair name=t3` restarts T3 and interrupts running threads.** If repair was interrupted, repeat it. For a missing installation, restore T3 first.

@@ -13,20 +13,29 @@ import (
 )
 
 // Give the binary an empty home and PATH, and only the test's socket.
-func compiledCLI(t *testing.T, socket string) func(*testing.T, ...string) (string, string, int) {
+func buildCLI(t *testing.T, socket string) func(context.Context, ...string) *exec.Cmd {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "atelier")
 	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("building atelier: %v\n%s", err, out)
 	}
 	home := t.TempDir()
+	return func(ctx context.Context, args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, binary, args...)
+		cmd.Dir = home
+		cmd.Env = []string{"HOME=" + home, "PATH=" + home, "ATELIER_SOCKET=" + socket}
+		return cmd
+	}
+}
+
+func compiledCLI(t *testing.T, socket string) func(*testing.T, ...string) (string, string, int) {
+	t.Helper()
+	command := buildCLI(t, socket)
 	return func(t *testing.T, args ...string) (string, string, int) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, binary, args...)
-		cmd.Dir = home
-		cmd.Env = []string{"HOME=" + home, "PATH=" + home, "ATELIER_SOCKET=" + socket}
+		cmd := command(ctx, args...)
 		var stdout, stderr strings.Builder
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil && (cmd.ProcessState == nil || !cmd.ProcessState.Exited()) {

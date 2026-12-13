@@ -66,10 +66,10 @@ atelier                                                                       Th
     status [HOST] [--json]                                                    Show the fleet's cached snapshots, this machine's and every peer's, or one member's
     call HOST METHOD [JSON | @FILE | -] [--json]                              Call any method on a member of the fleet, through the server
   service                                                                     Show, restart, repair and read the logs of the user services Atelier manages
-    list [--json]                                                             List the managed services, their state and versions
-    restart NAME [--json]                                                     Restart atelier, rex or t3, and wait for it
-    repair NAME [--json]                                                      Repair t3's service, as T3's own status says to, and wait for it
-    logs NAME [-n LINES] [-f] [--json]                                        Print the latest lines of atelier's, rex's or t3's log, or follow it
+    list [--json]                                                             List the user services Atelier manages (atelier, rex, t3), their state in systemd or launchd, and their versions.
+    restart name=atelier|rex|t3 [force=true|false] [--json]                   Restart one of the user services Atelier manages (atelier, rex or t3), as an op.
+    repair name=t3 [--json]                                                   Repair t3's service, as T3's own status says to, as an op.
+    logs name=atelier|rex|t3 [lines=INTEGER] [-f] [--json]                    Stream one managed service's log (atelier, rex or t3) as an op's log lines.
   doctor [--json]                                                             Check how this machine's parts of Atelier fit together
   skill                                                                       Show the agent guide, and install it as a skill for coding agents
     show                                                                      Print the agent guide, as Markdown

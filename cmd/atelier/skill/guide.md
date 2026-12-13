@@ -96,14 +96,17 @@ The server manages three user services, `atelier`, `rex` and `t3` (systemd units
 
 ```sh
 atelier service list --json                  # each one's state, active, pid and since, and its versions
-atelier service restart rex --json           # restarts it, and waits for the op, as op wait does
-atelier service repair t3 --json             # repairs T3's service, as t3 service status says to, and waits
-atelier service logs t3 -n 100               # its latest lines; -f follows until interrupted
+atelier service restart name=rex --json      # restarts it, and waits for the op, as op wait does
+atelier service repair name=t3 --json        # repairs T3's service, as t3 service status says to, and waits
+atelier service logs name=t3 lines=100       # its latest lines
+atelier -S ws1 service logs name=rex lines=20 -f --json  # follow as NDJSON
 ```
 
-Only those names work; any other fails with `not_found` (3). `service restart atelier` restarts the server you're talking to: it returns at once, and the server goes away a second later, so reconnect and check that `atelier status --json` shows a new `instance_id`. It's refused (5) when that server doesn't run as the atelier service, and fails with `unavailable` (7), naming them, while other ops run; wait for those, or pass `force` (`atelier api call service.restart '{"name":"atelier","force":true}'`) to cut them short.
+Use `key=value` for service parameters. The CLI splits at the first `=`, preserves quoted text, and expects `true` or `false` for booleans. Only arrays accept repeated keys. Use `-f` to follow logs. Interrupting the stream asks the server to stop it. Use `atelier service logs --help` offline or `atelier api describe service.logs` on your target to inspect the API. Before dispatch the CLI checks the selected server's API revision, availability and schema.
 
-Each service's `versions` sit beside its state: `running` (what runs now), `installed` (what a restart would start), `needs_restart` (they differ), `behind` (a newer version is out, from `mise outdated`, Linux only), `latest`, `checked_at` and `channel` (`stable`, `dev`, `preview`, `snapshot`, `nightly`, or `unknown`). A field that can't be known is left out rather than guessed, so a missing `needs_restart` or `behind` means unknown, not false. `rex` on macOS is `unsupported` as a service but still has versions. `t3` also has `verdict`, T3's own: `installed`, `not_installed`, `needs_repair` or `unknown`. `needs_repair` is fixed by `service repair t3`, which restarts T3's server and interrupts its running threads, so ask before running it; any other name is refused (5). The server publishes the versions as a `service.versions` event whenever they change.
+Invalid CLI arguments fail with `bad_request` (2). `service restart name=atelier` restarts the server you're talking to: it returns at once, and the server goes away a second later, so reconnect and check that `atelier status --json` shows a new `instance_id`. It's refused (5) when that server doesn't run as the atelier service, and fails with `unavailable` (7), naming them, while other ops run; wait for those, or pass `force=true` (`atelier service restart name=atelier force=true`) to cut them short.
+
+Each service's `versions` sit beside its state: `running` (what runs now), `installed` (what a restart would start), `needs_restart` (they differ), `behind` (a newer version is out, from `mise outdated`, Linux only), `latest`, `checked_at` and `channel` (`stable`, `dev`, `preview`, `snapshot`, `nightly`, or `unknown`). A field that can't be known is left out rather than guessed, so a missing `needs_restart` or `behind` means unknown, not false. `rex` on macOS is `unsupported` as a service but still has versions. `t3` also has `verdict`, T3's own: `installed`, `not_installed`, `needs_repair` or `unknown`. `needs_repair` is fixed by `service repair name=t3`, which restarts T3's server and interrupts its running threads, so ask before running it. The server publishes the versions as a `service.versions` event whenever they change.
 
 ## Rex terminals
 

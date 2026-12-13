@@ -44,4 +44,6 @@ Start server-backed capabilities as RPC methods reachable through `atelier api c
 
 Use the registry for validation, schemas and discovery. Reject unknown fields. Clients should check the target's API revision and live capabilities, use `host_id` for persistent identity and `instance_id` to detect server restarts. Choose one server in order of precedence with `-S`/`--server`, `ATELIER_SERVER`, then `local`. A connection failure must never redirect a command to a different server. Keep automation predictable with JSON results or NDJSON streams where supported, stable error codes and bounded waits for long-running operations.
 
+For ordinary RPC commands such as `service restart name=rex`, select methods explicitly. Derive offline help and completion from their registry definitions. Use exact `snake_case` keys with `key=value`, splitting at the first `=`. Quote strings in the shell, use `true` or `false` for booleans and repeat a key only for array elements. Keep complex input in `api call`. Reserve flags for CLI behavior such as `-f` to follow a log. Check the selected server's API revision and `help.method` over the dispatch transport before acting.
+
 See the [generated API and CLI reference](surface.md) for this checkout. Run `atelier api describe METHOD` to check what a particular server supports.
