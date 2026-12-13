@@ -72,7 +72,7 @@ shortcut = "ctrl+option+p"
 
 When it starts, the one running `Atelier.app` connects to the [Atelier server](../docs/architecture.md#topology-and-ownership) on the same Mac, at `server.sock`'s `GET /ws`, and registers the `mac` namespace with `provider.register`. The socket is `~/Library/Application Support/Atelier/server.sock`, or `$ATELIER_SOCKET` when the app is started with it set. The server then lists the `mac` capability and the methods below, and forwards each call to one, from this Mac or a tailnet peer, to the app, which runs it and answers.
 
-**Who can call them.** Registering is local-only over `server.sock`; once registered, any local caller or tailnet peer admitted by the server's `tailscale_owner` boundary can call `mac.*`. See [the trust model](../docs/architecture.md#transport--trust).
+**Who can call them.** The app registers only over `server.sock` after checking for API revision 7 and the required access declaration on that connection. Update both builds and restart an older server if Mac commands are unavailable. Local callers and tailnet peers admitted by the server's `tailscale_owner` boundary can call methods with `admitted` access. The server restricts `local_only` actions to its own socket. See [the trust model](../docs/architecture.md#transport--trust).
 
 | Method | Safety | What it does |
 | -- | -- | -- |
@@ -86,6 +86,9 @@ When it starts, the one running `Atelier.app` connects to the [Atelier server](.
 `atelier api describe mac.notify` and the others give the full schemas, and the server checks params against them before forwarding a call. A slot, position or Desktop with nothing in it is `not_found`, and without the Accessibility permission the window and Space methods are `refused`. `mac.app.open` opens by `bundle_id` only an app in the usual app folders (`/Applications`, `/System/Applications`, `~/Applications` and the like) or one already running; any other is `not_found`. `mac.notify` takes a burst of 5, then one every 2 seconds; past that it's `unavailable`.
 
 ```sh
+atelier -S mini mac window list
+atelier -S mini mac window focus slot=2 --json
+atelier -S mini mac app open bundle_id=com.apple.Safari
 atelier -S local api call mac.notify '{"title":"Test"}' # on this Mac
 atelier -S <mac> api call mac.notify '{"title":"Test"}' # from a peer
 atelier -S local status --json                          # "mac" is in capabilities while the app runs

@@ -3,7 +3,7 @@
 > Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.
 > Do not edit by hand — run `mise run core:surface` to update.
 
-API revision: `5` (min supported: `5`) · Namespaces: `13` · Methods: `40`
+API revision: `7` (min supported: `7`) · Namespaces: `13` · Methods: `40`
 
 ## Namespace overview
 
@@ -13,7 +13,7 @@ API revision: `5` (min supported: `5`) · Namespaces: `13` · Methods: `40`
 | [`fleet.*`](#fleet) | 3 | `fleet` | `atelier fleet` |
 | [`help.*`](#help) | 2 | none | `atelier api list`, `atelier api describe` |
 | [`host.*`](#host) | 1 | none | `atelier api call` |
-| [`mac.*`](#mac) | 6 | `mac` | `atelier api call` (separate `atelier-mac` CLI on Mac) |
+| [`mac.*`](#mac) | 6 | `mac` | `atelier mac` (connected Atelier.app) |
 | [`mise.*`](#mise) | 2 | `mise` | `atelier api call` |
 | [`op.*`](#op) | 4 | `op` | `atelier op` |
 | [`os.*`](#os) | 5 | `os` | `atelier os` (`local` through bootc, other servers through `os.*`) |
@@ -70,6 +70,16 @@ atelier                                                                       Th
     restart name=atelier|rex|t3 [force=true|false] [--json]                   Restart one of the user services Atelier manages (atelier, rex or t3), as an op.
     repair name=t3 [--json]                                                   Repair t3's service, as T3's own status says to, as an op.
     logs name=atelier|rex|t3 [lines=INTEGER] [-f] [--json]                    Stream one managed service's log (atelier, rex or t3) as an op's log lines.
+  mac                                                                         Control the Mac workspace through Atelier.app
+    app                                                                       Open a Mac app
+      open (bundle_id=STRING | name=STRING) [--json]                          Launch a Mac app, or reopen it if it's running.
+    window                                                                    Inspect and focus numbered windows on the current Desktop
+      list [--json]                                                           List the current Desktop's windows in Atelier's numbered order.
+      focus slot=INTEGER [--json]                                             Bring the current Desktop's window in a numbered slot forward.
+    space                                                                     Navigate Spaces by Mission Control position or Desktop number
+      list [--json]                                                           List the Spaces of the display with the keyboard, in Mission Control order.
+      focus (desktop=INTEGER | position=INTEGER) [--json]                     Switch to a Space of the display with the keyboard.
+    notify title=STRING [body=STRING] [subtitle=STRING] [--json]              Show a macOS notification from Atelier.
   doctor [--json]                                                             Check how this machine's parts of Atelier fit together
   skill                                                                       Show the agent guide, and install it as a skill for coding agents
     show                                                                      Print the agent guide, as Markdown
@@ -137,7 +147,7 @@ Capability: none · CLI: `atelier api call`
 
 ### `mac.*`
 
-Capability: `mac` · CLI: `atelier api call` (separate `atelier-mac` CLI on Mac)
+Capability: `mac` · CLI: `atelier mac` (connected Atelier.app)
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |

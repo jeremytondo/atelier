@@ -25,7 +25,11 @@ The direct listener avoids a proxy trust problem. Sandboxed Tailscale Serve on m
 **An admitted peer can make changes**, including rebooting a machine with [OS permissions](setup.md#os-updates-over-the-api). Method safety labels describe effects and grant no permissions.
 
 - Only local callers can use `fleet.call`, so a peer cannot relay requests through another server.
-- Only a WebSocket on `server.sock` can call `provider.register`. Its methods, including `mac.*`, are then callable by admitted peers. The provider receives the method and parameters without the caller's identity. Expose only actions safe for every admitted caller.
+- Only a WebSocket on `server.sock` can call `provider.register`. Each method declares `access` independently of `safety`. The server checks `local_only` (server.sock) or `admitted` (including trusted peers) in discovery and again before forwarding. A relay arrives as a peer. The provider receives the method and parameters without the caller's identity.
+
+## Migrating to API revision 7
+
+Upgrade the core and provider together. Registration rejects the entire namespace if any method lacks a valid access declaration. Before registering on each new connection, Atelier.app checks revision compatibility and verifies that `help.method` for `provider.register` requires access and supports both values. Older servers must be restarted with the new core before Mac actions become available.
 
 ## Migrating to API revision 5
 

@@ -41,6 +41,13 @@ case $channel in
     ' "$mac/Sources/AtelierKit/Provider/provider-register.json") ||
       die "could not check mac.* schemas against $latest"
     [[ -z $missing ]] || die "$latest lacks mac.* schema keywords ($missing); cut a compatible core release first"
+    access=$(git -C "$repo" cat-file blob "refs/tags/$latest:internal/server/provider-access.json" 2>/dev/null) ||
+      die "$latest lacks provider access checks; cut a compatible core release first"
+    jq -e --argjson core "$access" '
+      ($core.api_revision >= 7 and $core.api_min_revision <= 7) and
+      all(.methods[]; .access as $a | $core.access | index($a) != null)
+    ' "$mac/Sources/AtelierKit/Provider/provider-register.json" >/dev/null ||
+      die "$latest cannot enforce mac.* access; cut a compatible core release first"
     printf '%s\n' "${latest#core/}"
     ;;
   dev)

@@ -10,8 +10,8 @@ import Synchronization
 /// closed schemas in `registration` before forwarding a call. The provider
 /// also checks its arguments before looking up targets on the Mac.
 ///
-/// Any device on the tailnet its owner admits can call these, and the server
-/// does not say which, so each call is taken as coming from any of them.
+/// The server enforces each method's access before forwarding it. Only a
+/// connection known to enforce that policy may receive the registration.
 final class MacProvider: Sendable {
   let atelier: Atelier
   let notifier: any Notifier
@@ -199,6 +199,26 @@ final class MacProvider: Sendable {
 }
 
 extension MacProvider {
+  /// Check each new connection, including when an upgrade left a previous
+  /// core running. Never send even a partial namespace to an older server.
+  static func registration(for status: JSONValue?, method: JSONValue) throws(RPCError)
+    -> JSONValue
+  {
+    let item = method["params"]?["properties"]?["methods"]?["items"]
+    guard case .int(let revision)? = status?["api_revision"], revision >= 7,
+      case .int(let minimum)? = status?["api_min_revision"], (1...7).contains(minimum),
+      method["name"] == "provider.register", method["available"] == true,
+      case .array(let required)? = item?["required"], required.contains("access"),
+      case .array(let access)? = item?["properties"]?["access"]?["enum"],
+      access.contains("admitted"), access.contains("local_only")
+    else {
+      throw RPCError(
+        .notSupported,
+        "Mac commands require API revision 7 with provider access checks. Update Atelier and restart the local server.")
+    }
+    return registration
+  }
+
   /// `provider.register`'s params: the namespace and each method's summary,
   /// safety, and closed JSON Schemas, which the server publishes in
   /// `help.all` and `/llms.txt`. The one copy is `provider-register.json`

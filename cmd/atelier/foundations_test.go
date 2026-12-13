@@ -135,7 +135,7 @@ func TestFoundations(t *testing.T) {
 		t.Fatal(err)
 	}
 	if who.Host != "ws1" || who.You.Admission != "tailscale_owner" || who.HostID == "" || who.HostID != status.HostID ||
-		status.InstanceID == "" || status.Revision < 5 || status.Minimum < 1 || status.Minimum > 5 || !slices.Contains(status.Capabilities, "mac") {
+		status.InstanceID == "" || status.Revision < 7 || status.Minimum < 1 || status.Minimum > 7 || !slices.Contains(status.Capabilities, "mac") {
 		t.Fatalf("unexpected peer: %+v %+v", who, status)
 	}
 
@@ -240,7 +240,7 @@ func TestFoundations(t *testing.T) {
 // Register the app's shipped catalog. Every forwarded request must be an
 // expected read. In particular, invalid focus calls must never reach the app.
 // An empty result disconnects the provider instead of answering.
-func serveMac(t *testing.T, socket string, results ...string) {
+func registerMacFixture(t *testing.T, socket string) (context.Context, context.CancelFunc, *websocket.Conn) {
 	t.Helper()
 	reg, err := os.ReadFile("../../mac/Sources/AtelierKit/Provider/provider-register.json")
 	if err != nil {
@@ -263,6 +263,12 @@ func serveMac(t *testing.T, socket string, results ...string) {
 	if err := wsjson.Read(ctx, conn, &registered); err != nil || !registered.Result.Registered {
 		t.Fatalf("provider.register: %+v %v", registered, err)
 	}
+	return ctx, cancel, conn
+}
+
+func serveMac(t *testing.T, socket string, results ...string) {
+	t.Helper()
+	ctx, cancel, conn := registerMacFixture(t, socket)
 	done := make(chan struct{})
 	t.Cleanup(func() {
 		cancel()

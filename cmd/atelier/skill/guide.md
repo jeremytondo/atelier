@@ -118,7 +118,9 @@ When the machine runs T3 Code (the `t3` capability), `atelier api call t3.status
 
 ## Mac actions
 
-On a Mac running `Atelier.app`, the app provides `mac.*` methods (the `mac` capability, present only while the app is connected): `atelier -S mac api list` shows them, and they're called like any other method, from the Mac or from a peer. They fail with `not_found` (3) when the app isn't running, `timeout` (6) if it doesn't answer in time, and `unavailable` (7) if it's busy or quits mid-call. Only local clients register methods (`provider.register`); agents call them, never register them.
+Use `atelier -S mini mac window list`, `atelier -S mini mac window focus slot=2 --json`, `atelier -S mini mac app open bundle_id=com.apple.Safari`, `atelier mac notify title=Done`, `atelier mac space list` or `atelier mac space focus desktop=1`. The selected Mac needs API revision 7 with Atelier.app connected. Check `atelier -S mini api list` for live methods and access. Run local-only actions on the Mac with `-S local`. Only providers register methods.
+
+When the app is absent, `atelier mac` reports `not_supported` (4) and raw RPC reports `not_found` (3). A busy app or mid-call disconnect can return `unavailable` (7), and a late reply can return `timeout` (6). Check state before repeating any change.
 
 If a provider returns a result that violates its advertised schema, the server reports `internal`. A mutating call may already have taken effect. Check the current state before retrying. For example, use `mac.window.list` to check which window has focus after a bad `mac.window.focus` reply.
 

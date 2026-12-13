@@ -879,8 +879,8 @@ func TestChattyPeerOp(t *testing.T) {
 // TestCallReachesProvider checks fleet.call reaches a method a local client
 // provides on the peer, such as Atelier.app's mac.*.
 func TestCallReachesProvider(t *testing.T) {
-	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
-	h := newHarness(t, peerOf("ws1", ws1))
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1", Tailscale: tailnet, WhoIs: fromWS1})
+	h := newHarness(t, fleet.Peer{Host: "ws1", Target: "http://" + ws1.Tailnet})
 	h.waitPeer("ws1", online)
 
 	// The provider, on ws1's server.sock.
@@ -913,11 +913,20 @@ func TestCallReachesProvider(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(`{"jsonrpc":"2.0","id":1,"method":"provider.register","params":{"namespace":"mac","methods":[{"name":"mac.notify","safety":"mutating","result_schema":{"type":"object"},"params_schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}}]}}`)
+	write(`{"jsonrpc":"2.0","id":1,"method":"provider.register","params":{"namespace":"mac","methods":[{"name":"mac.notify","access":"admitted","safety":"mutating","result_schema":{"type":"object"},"params_schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}},{"name":"mac.secret","access":"local_only","safety":"read_only","result_schema":{"type":"object"}}]}}`)
 	if m := read(); m["error"] != nil {
 		t.Fatalf("provider.register = %s", m["error"])
 	}
 
+	doc, err := h.call("fleet.call", fleet.CallParams{Host: "ws1", Method: "help.method", Params: json.RawMessage(`{"method":"mac.secret"}`)})
+	var live rpc.MethodDoc
+	if err != nil || json.Unmarshal(doc, &live) != nil || live.Available || live.UnavailableReason != "local_only" {
+		t.Fatalf("relay discovery: %s %v", doc, err)
+	}
+	if _, err := h.call("fleet.call", fleet.CallParams{Host: "ws1", Method: "mac.secret"}); err == nil || rpc.AsError(err).Data.Code != rpc.CodeRefused {
+		t.Fatalf("local_only via fleet.call: %v", err)
+	}
+	// The next forwarded call must be mac.notify, never the denied read.
 	type answer struct {
 		raw json.RawMessage
 		err error
@@ -1366,7 +1375,7 @@ func TestCallSelfOverWS(t *testing.T) {
 	}
 	for i, m := range []fleet.CallParams{
 		{Host: "mac", Method: "events.subscribe", Params: json.RawMessage(`{"topics":["*"]}`)},
-		{Host: "mac", Method: "provider.register", Params: json.RawMessage(`{"namespace":"mac","methods":[{"name":"mac.notify","safety":"mutating","result_schema":{"type":"object"}}]}`)},
+		{Host: "mac", Method: "provider.register", Params: json.RawMessage(`{"namespace":"mac","methods":[{"name":"mac.notify","access":"admitted","safety":"mutating","result_schema":{"type":"object"}}]}`)},
 	} {
 		if r := call(i+1, "fleet.call", m); !bytes.Contains(r["error"], []byte(`"code":"not_supported"`)) {
 			t.Errorf("fleet.call %s over /ws = %s %s, want not_supported", m.Method, r["result"], r["error"])

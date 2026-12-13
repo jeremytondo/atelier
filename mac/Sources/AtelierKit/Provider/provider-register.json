@@ -5,6 +5,7 @@
       "name": "mac.notify",
       "summary": "Show a macOS notification from Atelier.",
       "description": "Posts to Notification Center at once. Atelier asks macOS whether it may notify when it starts, or on a call before it has; until that's allowed, and while notifications for Atelier are off in System Settings, nothing is shown and the result says why at once, without waiting for an answer.",
+      "access": "admitted",
       "safety": "mutating",
       "params_schema": {
         "type": "object",
@@ -63,6 +64,7 @@
         "A name is never a path: one with a slash or .., or starting with ~ or ., is bad_request.",
         "An app that can't be found is not_found; one macOS won't launch is unavailable."
       ],
+      "access": "admitted",
       "safety": "mutating",
       "params_schema": {
         "type": "object",
@@ -119,6 +121,7 @@
       "name": "mac.space.list",
       "summary": "List the Spaces of the display with the keyboard, in Mission Control order.",
       "description": "Desktops, full-screen windows and Split View pairs, numbered by position. Desktops also have a desktop_number, which skips the others.",
+      "access": "admitted",
       "safety": "read_only",
       "result_schema": {
         "type": "object",
@@ -197,6 +200,7 @@
         "A position or Desktop number with no Space is not_found.",
         "Atelier needs the Accessibility permission; without it calls are refused."
       ],
+      "access": "admitted",
       "safety": "mutating",
       "params_schema": {
         "type": "object",
@@ -247,6 +251,7 @@
       "name": "mac.window.list",
       "summary": "List the current Desktop's windows in Atelier's numbered order.",
       "description": "slot is the number mac.window.focus takes. On a full-screen or Split View Space, on_desktop is false and there are no windows.",
+      "access": "admitted",
       "safety": "read_only",
       "result_schema": {
         "type": "object",
@@ -333,6 +338,7 @@
         "A slot with no window is not_found, and so is any slot off a Desktop.",
         "Atelier needs the Accessibility permission; without it calls are refused."
       ],
+      "access": "admitted",
       "safety": "mutating",
       "params_schema": {
         "type": "object",

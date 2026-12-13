@@ -45,11 +45,11 @@ import (
 // The API revision this server speaks, and the oldest a client may assume.
 // APIRevision grows whenever the API gains something a client might depend
 // on; APIMinRevision grows only when something is taken away or changed.
-// Revision 5 changes the meaning of available and requires typed provider
-// results, so clients cannot rely on the revision 4 contract.
+// Revision 7 requires provider access declarations and enforces local_only
+// before forwarding. Older providers must upgrade before registering.
 const (
-	APIRevision    = 5
-	APIMinRevision = 5
+	APIRevision    = 7
+	APIMinRevision = 7
 )
 
 // maxRequest bounds a request body or WebSocket message.

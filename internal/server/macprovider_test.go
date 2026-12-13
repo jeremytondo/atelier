@@ -243,3 +243,14 @@ func TestMacProviderLiveResults(t *testing.T) {
 		})
 	}
 }
+
+// Stable app builds read this contract from the selected core tag.
+func TestProviderAccessContract(t *testing.T) {
+	data, err := os.ReadFile("provider-access.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enum := rpc.SchemaFor[RegisterParams]().Properties["methods"].Items.Properties["access"].Enum
+	raw, _ := json.Marshal(enum)
+	testutil.SameJSON(t, "provider access", data, fmt.Sprintf(`{"api_revision":%d,"api_min_revision":%d,"access":%s}`, APIRevision, APIMinRevision, raw))
+}

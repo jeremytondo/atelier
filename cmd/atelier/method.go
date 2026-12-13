@@ -18,9 +18,11 @@ import (
 // methodCommand opts one registry method into the CLI. Keep the wire values
 // until dispatch so explicit false, zero and empty strings survive omitempty.
 type methodCommand struct {
-	Method  rpc.MethodDefinition
-	Detail  string
-	Example string
+	Method      rpc.MethodDefinition
+	MinRevision int // Defaults to revision 5 (caller-aware discovery).
+	Missing     func(*cobra.Command, string) error
+	Detail      string
+	Example     string
 	// StreamLogs handles the op instead of Result, reserving follow for -f.
 	StreamLogs bool
 	Validate   func(map[string]any) error
@@ -58,7 +60,7 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 					return err
 				}
 			}
-			if err := g.checkMethod(cmd, def, params, data); err != nil {
+			if err := g.checkMethod(cmd, m, params, data); err != nil {
 				return err
 			}
 			raw, err := g.call(cmd, def.Name, data)
@@ -83,16 +85,21 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 
 // checkMethod checks the selected server over the same transport as the
 // action. Availability is advisory. Dispatch enforces policy again.
-func (g *globalFlags) checkMethod(cmd *cobra.Command, def rpc.MethodDefinition, params map[string]any, data json.RawMessage) error {
+func (g *globalFlags) checkMethod(cmd *cobra.Command, m methodCommand, params map[string]any, data json.RawMessage) error {
+	def := m.Method
+	minimum := max(5, m.MinRevision)
 	var status server.Status
 	if err := g.callInto(cmd, "server.status", &status); err != nil {
 		return err
 	}
-	if status.APIRevision < server.APIMinRevision || status.APIMinRevision > server.APIRevision ||
+	if status.APIRevision < minimum || status.APIMinRevision > server.APIRevision ||
 		status.APIMinRevision < 1 || status.APIMinRevision > status.APIRevision {
-		return rpc.Errorf(rpc.CodeNotSupported, "%s requires compatible API revisions (CLI %d–%d, server %d–%d). Update the older build", def.Name, server.APIMinRevision, server.APIRevision, status.APIMinRevision, status.APIRevision)
+		return rpc.Errorf(rpc.CodeNotSupported, "%s requires compatible API revisions (CLI %d–%d, server %d–%d). Update the older build", def.Name, minimum, server.APIRevision, status.APIMinRevision, status.APIRevision)
 	}
 	raw, err := g.call(cmd, "help.method", rpc.HelpMethodParams{Method: def.Name})
+	if err != nil && m.Missing != nil && rpc.AsError(err).Data.Code == rpc.CodeNotFound {
+		return m.Missing(cmd, def.Name)
+	}
 	if err != nil {
 		return err
 	}
@@ -112,6 +119,9 @@ func (g *globalFlags) checkMethod(cmd *cobra.Command, def rpc.MethodDefinition, 
 	}
 	incompatible := func(detail string) error {
 		return rpc.Errorf(rpc.CodeNotSupported, "%s has an incompatible schema on this server (%s). Check atelier api describe %s on the same target and update the CLI or server", def.Name, detail, def.Name)
+	}
+	if def.Access == "local_only" && live.Access != def.Access {
+		return incompatible("the server does not enforce local access")
 	}
 	if live.Safety != def.Safety || !slices.Contains(live.Transports, "post") {
 		return incompatible("safety or transport changed")
