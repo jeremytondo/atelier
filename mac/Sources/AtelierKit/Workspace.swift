@@ -49,8 +49,9 @@ actor Workspace {
   var quickApp = QuickAppState()
   private var file: WindowListFile?
   private var hasRestored = false
-  /// A command is running, and no other may.
-  private var isRunning = false
+  /// Only workspace commands take their own census when they finish.
+  private enum CommandKind { case workspace, other }
+  private var running: CommandKind?
   /// Atelier is leaving, and no command may start.
   private(set) var isClosed = false
   /// Atelier is leaving whatever is asked, as from the menu's Quit or
@@ -80,7 +81,7 @@ actor Workspace {
   func watch() async {
     for await _ in mac.changes() {
       await followQuickApps()
-      if !isRunning { _ = try? await observe() }
+      if running != .workspace { _ = try? await observe() }
     }
   }
 
@@ -217,8 +218,7 @@ actor Workspace {
     _ command: (Observation) async throws(AtelierError) -> T
   ) async throws(AtelierError) -> T {
     guard mac.hasAccessibility else { throw .accessibilityRequired }
-    guard !isRunning, !isClosed else { throw .busy }
-    isRunning = true
+    try begin(.workspace)
     defer {
       finish()
       // Whatever happened should show in the lists and reach listeners, but
@@ -228,8 +228,23 @@ actor Workspace {
     return try await command(try await observe())
   }
 
+  /// Commands that need no window census or Accessibility permission still
+  /// have to finish before Atelier can quit or restart.
+  func runCommand<T: Sendable>(
+    _ command: @Sendable () async throws(AtelierError) -> T
+  ) async throws(AtelierError) -> T {
+    try begin(.other)
+    defer { finish() }
+    return try await command()
+  }
+
+  private func begin(_ kind: CommandKind) throws(AtelierError) {
+    guard !isBusy, !isClosed else { throw .busy }
+    running = kind
+  }
+
   /// Whether a command is running now.
-  var isBusy: Bool { isRunning }
+  var isBusy: Bool { running != nil }
 
   /// Atelier is leaving, so no command may start from now on; one started
   /// now would be cut short. Changing nothing, `quitting` when Atelier is
@@ -239,7 +254,7 @@ actor Workspace {
       quitRefusedAsBusy = nil
       throw .quitting
     }
-    guard !isRunning else {
+    guard !isBusy else {
       quitRefusedAsBusy = .now
       throw .busy
     }
@@ -257,7 +272,7 @@ actor Workspace {
 
   /// Returns once the command running, which is never cut short, is done.
   func waitUntilIdle() async {
-    while isRunning {
+    while isBusy {
       await withCheckedContinuation { idleWaiters.append($0) }
     }
   }
@@ -284,7 +299,7 @@ actor Workspace {
 
   /// The running command is done, which whoever waits to close is told.
   private func finish() {
-    isRunning = false
+    running = nil
     let waiters = idleWaiters
     idleWaiters = []
     for waiter in waiters { waiter.resume() }
