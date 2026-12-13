@@ -92,16 +92,17 @@ type Config struct {
 
 // Server is the Atelier daemon.
 type Server struct {
-	reg        *rpc.Registry
-	host       *host.Host
-	log        *slog.Logger
-	uid        int
-	instanceID string
-	pid        int
-	startedAt  time.Time
-	listeners  []Listener
-	bus        *bus
-	jobs       *job.Engine
+	reg         *rpc.Registry
+	host        *host.Host
+	log         *slog.Logger
+	uid         int
+	instanceID  string
+	pid         int
+	startedAt   time.Time
+	listeners   []Listener
+	bus         *bus
+	jobs        *job.Engine
+	historyPath string
 
 	tailnet      tailnetListener
 	tailnetAddrs func(ctx context.Context) ([]netip.Addr, error)
@@ -161,6 +162,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{
 		host:          host.New(id, cfg.Probes),
+		historyPath:   filepath.Join(filepath.Dir(cfg.HostIDPath), "jobs.json"),
 		log:           cfg.Logger,
 		uid:           os.Geteuid(),
 		instanceID:    host.NewUUID(),
@@ -341,6 +343,7 @@ func (s *Server) Start() error {
 	if err != nil {
 		return err
 	}
+	s.jobs.Restore(s.historyPath, s.host.ID, func(err error) { s.log.Warn("job history", "err", err) })
 	removeOldServeSocket(filepath.Dir(local.Path), s.log)
 	routes := s.routes()
 	for _, l := range s.listeners {

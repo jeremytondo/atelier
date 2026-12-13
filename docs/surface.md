@@ -60,7 +60,7 @@ atelier                                                                       Th
   job                                                                         List, inspect, follow or cancel jobs on the selected server
     cancel job_id=STRING [--json]                                             Ask a job to stop.
     get job_id=STRING [include_logs=true|false] [--json]                      Describe a job: its state, progress, result or error, and optionally its log.
-    list [state=running|succeeded|failed|canceled] [--json]                   List the jobs this server is running or has recently finished.
+    list [state=running|succeeded|failed|canceled|unknown] [--json]           List the jobs this server is running or has recently finished.
     wait job_id=STRING [timeout=STRING] [--json]                              Wait for a job to end, up to a timeout, and describe it.
     logs job_id=STRING [-f] [--json]                                          Print a job's log, or follow it until the job ends
   fleet                                                                       See and call the fleet: this machine and the tailnet's other Atelier servers
@@ -182,7 +182,7 @@ Capability: `job` · CLI: `atelier job`
 | --- | --- | --- | --- |
 | `job.cancel` | `mutating` | `{job_id: str}` → `job` | Ask a job to stop. |
 | `job.get` | `read_only` | `{job_id: str, include_logs?: bool}` → `job` | Describe a job: its state, progress, result or error, and optionally its log. |
-| `job.list` | `read_only` | `{state?: running \| succeeded \| failed \| canceled}` → `{jobs[]}` | List the jobs this server is running or has recently finished. |
+| `job.list` | `read_only` | `{state?: running \| succeeded \| failed \| canceled \| unknown}` → `{jobs[]}` | List the jobs this server is running or has recently finished. |
 | `job.wait` | `read_only` | `{job_id: str, timeout?: str}` → `job` | Wait for a job to end, up to a timeout, and describe it. |
 
 ### `mac.*`
@@ -304,4 +304,5 @@ Capability: `t3` · CLI: `atelier api call`
 | `succeeded` | `0` | The job succeeded; `result` holds what it did. |
 | `failed` | `8` | The job failed; `error.code` and `error.message` say why, and `atelier job logs job_id=<job_id>` shows its output. |
 | `canceled` | `9` | The job was canceled, by `atelier job cancel` or the server shutting down. |
+| `unknown` | `11` | The server could not verify the outcome. Inspect the same host before any further change. |
 | `running` | `10` | Still running when the wait ended. Use `job wait` with the same `job_id` on the same server. |

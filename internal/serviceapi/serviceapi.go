@@ -751,3 +751,19 @@ func (s *svc) readLogs(m managed, source string, lines int, follow bool) job.Fun
 		return LogsResult{Name: m.name, Source: source}, nil
 	}
 }
+
+// HistoryResult excludes diagnostics and T3's raw status line.
+func (s Service) HistoryResult() any {
+	s.Error, s.Detail = "", ""
+	if s.Verdict != nil {
+		v := *s.Verdict
+		v.Detail = ""
+		s.Verdict = &v
+	}
+	return s
+}
+
+func (r RepairResult) HistoryResult() any {
+	r.Verdict.Detail = ""
+	return r
+}

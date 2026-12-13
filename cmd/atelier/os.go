@@ -99,7 +99,7 @@ const directHint = "For local recovery, inspect the machine with atelier -S loca
 
 func (g *globalFlags) osError(err error) error {
 	e := rpc.AsError(err)
-	if client.IsLocal(g.server) && (e.Data.Code == rpc.CodeUnavailable || e.Data.Code == rpc.CodeTimeout || e.Data.Code == rpc.CodeRefused) {
+	if e.Data.Acceptance == "" && client.IsLocal(g.server) && (e.Data.Code == rpc.CodeUnavailable || e.Data.Code == rpc.CodeTimeout || e.Data.Code == rpc.CodeRefused) {
 		return rpc.Errorf(e.Data.Code, "%s. %s", e.Message, directHint)
 	}
 	return err

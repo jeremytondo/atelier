@@ -845,7 +845,7 @@ func TestMethods(t *testing.T) {
 		t.Fatalf("help.method job.list = %s, %v", raw, err)
 	}
 	states := doc.Params.Properties["state"].Enum
-	if !slices.Equal(states, []string{"running", "succeeded", "failed", "canceled"}) {
+	if !slices.Equal(states, []string{"running", "succeeded", "failed", "canceled", "unknown"}) {
 		t.Fatalf("job.list state enum = %q", states)
 	}
 	for _, state := range states {
@@ -931,5 +931,75 @@ func TestStartExclusiveClosedEngine(t *testing.T) {
 		if e := rpc.AsError(err); e.Data.Code != rpc.CodeUnavailable || !strings.Contains(e.Message, "shutting down") {
 			t.Fatalf("StartExclusive = %v; want unavailable, shutting down", err)
 		}
+	}
+}
+
+type observed struct {
+	Changed int `json:"changed"`
+}
+
+func (v observed) HistoryResult() any { return v }
+
+func TestHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "jobs.json")
+	now := time.Now()
+	open := func() *Engine {
+		e, _ := newTestEngine(t)
+		e.keepFinished = 2
+		e.now = func() time.Time { return now }
+		e.Restore(path, "host", func(err error) { t.Error(err) })
+		return e
+	}
+	e := open()
+	var last string
+	for i := range 3 {
+		now = now.Add(time.Minute)
+		s := start(t, e, "mise.upgrade", func(ctx context.Context, o *Job) (any, error) {
+			b, err := os.ReadFile(path)
+			if err != nil || !strings.Contains(string(b), o.ID()) {
+				t.Error("missing acceptance before change", err)
+			}
+			o.Logf("raw-output")
+			o.Progress("raw-output", nil)
+			return observed{i}, fmt.Errorf("raw-output")
+		})
+		last = s.JobID
+		await(t, e, last)
+	}
+	log := start(t, e, "service.logs", func(context.Context, *Job) (any, error) { return nil, nil })
+	await(t, e, log.JobID)
+	e.Wait()
+	b, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(b), "raw-output") || strings.Contains(string(b), "service.logs") {
+		t.Fatalf("history %s %v", b, err)
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0600 {
+		t.Fatalf("permissions %v %v", st, err)
+	}
+	e = open()
+	list := e.List("")
+	if len(list) != 2 || list[0].JobID != last || !list[0].LogsUnavailable || list[0].LogLines != 0 || list[0].Progress != nil || list[0].State != Failed || string(list[0].Result) != `{"changed":2}` {
+		t.Fatalf("list %+v", list)
+	}
+	now = now.Add(24 * time.Hour)
+	if len(e.List("")) != 0 {
+		t.Fatal("expired jobs visible")
+	}
+	e.Wait()
+	if got := open().List(""); len(got) > 0 {
+		t.Fatalf("expired jobs restored: %v", got)
+	}
+}
+
+func TestHistoryAdmissionFailsClosed(t *testing.T) {
+	e, _ := newTestEngine(t)
+	path := filepath.Join(t.TempDir(), "jobs.json")
+	e.Restore(path, "host", func(error) {})
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.Start("os.reboot", func(context.Context, *Job) (any, error) { t.Error("dispatched on failed write"); return nil, nil })
+	if code(err) != rpc.CodeUnavailable || len(e.List("")) != 0 {
+		t.Fatalf("admission %v", err)
 	}
 }

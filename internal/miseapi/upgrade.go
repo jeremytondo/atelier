@@ -184,3 +184,11 @@ func compare(before, after Status, checkErr error) Result {
 	}
 	return res
 }
+
+// HistoryResult keeps observed versions without command diagnostics.
+func (r Result) HistoryResult() any {
+	if r.VerificationError != "" {
+		r.VerificationError = "verification failed. Check tools status"
+	}
+	return r
+}

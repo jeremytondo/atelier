@@ -420,3 +420,5 @@ func mapErr(err error) error {
 	}
 	return err
 }
+
+func (r Result) HistoryResult() any { return r }

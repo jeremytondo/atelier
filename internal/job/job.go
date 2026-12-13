@@ -34,10 +34,11 @@ const (
 	Succeeded State = "succeeded"
 	Failed    State = "failed"
 	Canceled  State = "canceled"
+	Unknown   State = "unknown"
 )
 
 // States are every state, running first.
-var States = []State{Running, Succeeded, Failed, Canceled}
+var States = []State{Running, Succeeded, Failed, Canceled, Unknown}
 
 // Stream is where a log line came from.
 type Stream string
@@ -107,11 +108,13 @@ type LogLine struct {
 
 // Snapshot describes a job at one moment.
 type Snapshot struct {
-	JobID     string     `json:"job_id" doc:"Names the job in job.get, job.wait, job.cancel and its events."`
-	Kind      string     `json:"kind" doc:"What the job does, usually the method that started it, such as os.update."`
-	State     State      `json:"state" doc:"running, then succeeded, failed or canceled."`
-	StartedAt time.Time  `json:"started_at"`
-	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	HostID          string     `json:"host_id,omitempty" doc:"Stable identity of the server that accepted the job."`
+	LogsUnavailable bool       `json:"logs_unavailable,omitempty" doc:"The server restarted and no longer has this log."`
+	JobID           string     `json:"job_id" doc:"Names the job in job.get, job.wait, job.cancel and its events."`
+	Kind            string     `json:"kind" doc:"What the job does, usually the method that started it, such as os.update."`
+	State           State      `json:"state" doc:"running, then succeeded, failed, canceled or unknown."`
+	StartedAt       time.Time  `json:"started_at"`
+	EndedAt         *time.Time `json:"ended_at,omitempty"`
 	// CancelRequested is set once job.cancel, or shutdown, asks the job to
 	// stop; a job that finishes anyway still succeeds.
 	CancelRequested bool            `json:"cancel_requested,omitempty" doc:"Whether the job has been asked to stop. It's canceled once the job stops, unless it finished first."`
@@ -156,6 +159,7 @@ func (ev Event) Topic() string {
 
 // Engine runs jobs and remembers them. It's safe for concurrent use.
 type Engine struct {
+	history *history
 	ctx     context.Context
 	publish func(Event)
 	now     func() time.Time
@@ -219,6 +223,7 @@ type Job struct {
 	logBytes int
 	// uncancelable is set once the job can't safely be stopped.
 	uncancelable bool
+	historical   json.RawMessage
 }
 
 // ID is the job's ID.
@@ -234,7 +239,7 @@ func errShuttingDown() error {
 // down.
 func (e *Engine) Start(kind string, fn Func) (Snapshot, error) {
 	e.mu.Lock()
-	if e.closed {
+	if e.closed || e.ctx.Err() != nil {
 		e.mu.Unlock()
 		return Snapshot{}, errShuttingDown()
 	}
@@ -242,6 +247,14 @@ func (e *Engine) Start(kind string, fn Func) (Snapshot, error) {
 	now := e.now().UTC()
 	o := &Job{e: e, cancel: cancel, stopped: ctx.Done(), done: make(chan struct{}),
 		snap: Snapshot{JobID: newID(now), Kind: kind, State: Running, StartedAt: now}}
+	if e.history != nil {
+		o.snap.HostID = e.history.hostID
+	}
+	if err := e.admit(o.snap); err != nil {
+		cancel()
+		e.mu.Unlock()
+		return Snapshot{}, err
+	}
 	e.jobs[o.snap.JobID] = o
 	e.order = append(e.order, o)
 	e.workers.Add(1)
@@ -260,9 +273,6 @@ func (e *Engine) Start(kind string, fn Func) (Snapshot, error) {
 		}()
 		raw, internal, err := run(ctx, o, fn)
 		o.finish(raw, err, ctx.Err() != nil && !internal)
-		e.mu.Lock()
-		e.prune()
-		e.mu.Unlock()
 	}()
 	return snap, nil
 }
@@ -359,6 +369,9 @@ func run(ctx context.Context, o *Job, fn Func) (raw json.RawMessage, internal bo
 	if result == nil {
 		return nil, false, err
 	}
+	if h, ok := result.(HistoricalResult); ok {
+		o.historical, _ = json.Marshal(h.HistoryResult())
+	}
 	raw, marshalErr := json.Marshal(result)
 	if marshalErr != nil {
 		return nil, true, rpc.Errorf(rpc.CodeInternal, "encoding %s's result: %v", o.snap.Kind, marshalErr)
@@ -368,6 +381,9 @@ func run(ctx context.Context, o *Job, fn Func) (raw json.RawMessage, internal bo
 
 // finish ends the job, as canceled if it failed with canceled set.
 func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
+	e := o.e
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	o.mu.Lock()
 	ended := o.e.now().UTC()
 	o.snap.EndedAt = &ended
@@ -380,6 +396,20 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 		e := rpc.AsError(err)
 		o.snap.State, o.snap.Result, o.snap.Error = Failed, raw, &Error{Code: e.Data.Code, Message: e.Message, Field: e.Data.Field}
 	}
+	if h := e.history; h != nil && o.snap.Kind != "service.logs" && e.ctx.Err() == nil {
+		stored := o.snap
+		stored.LogLines, stored.Progress, stored.Result = 0, nil, o.historical
+		if stored.Error != nil {
+			stored.Error = &Error{Code: stored.Error.Code, Field: stored.Error.Field, Message: "job failed. Diagnostic output was not retained"}
+		}
+		h.records[stored.JobID] = stored
+	}
+	o.mu.Unlock()
+	e.prune()
+	if o.snap.Kind != "service.logs" {
+		e.flush()
+	}
+	o.mu.Lock()
 	o.e.publish(Event{JobID: o.snap.JobID, JobKind: o.snap.Kind, Kind: EventDone, State: o.snap.State, Result: o.snap.Result, Error: o.snap.Error})
 	close(o.done)
 	o.mu.Unlock()
@@ -589,6 +619,9 @@ func (e *Engine) Cancel(ctx context.Context, id string, grace time.Duration) (Sn
 func (e *Engine) Wait() {
 	e.mu.Lock()
 	e.closed = true
+	if h := e.history; h != nil && h.expiry != nil {
+		h.expiry.Stop()
+	}
 	e.mu.Unlock()
 	e.workers.Wait()
 }
@@ -602,23 +635,55 @@ func (e *Engine) prune() {
 		id    string
 		ended time.Time
 	}
-	var kept []finished
+	var changes, streams []finished
+	var earliest time.Time
+	dirty := false
+	forget := func(id string) {
+		delete(e.jobs, id)
+		if h := e.history; h != nil {
+			if _, ok := h.records[id]; ok {
+				delete(h.records, id)
+				dirty = true
+			}
+		}
+	}
 	for id, o := range e.jobs {
 		o.mu.Lock()
 		ended := o.snap.EndedAt
 		o.mu.Unlock()
 		switch {
 		case ended == nil:
-		case ended.Before(cutoff):
-			delete(e.jobs, id)
+		case !ended.After(cutoff):
+			forget(id)
+		case o.snap.Kind == "service.logs":
+			streams = append(streams, finished{id, *ended})
 		default:
-			kept = append(kept, finished{id, *ended})
+			changes = append(changes, finished{id, *ended})
 		}
 	}
-	if excess := len(kept) - e.keepFinished; excess > 0 {
-		slices.SortFunc(kept, func(a, b finished) int { return a.ended.Compare(b.ended) })
-		for _, f := range kept[:excess] {
-			delete(e.jobs, f.id)
+	for _, kept := range [][]finished{changes, streams} {
+		if excess := len(kept) - e.keepFinished; excess > 0 {
+			slices.SortFunc(kept, func(a, b finished) int { return a.ended.Compare(b.ended) })
+			for _, f := range kept[:excess] {
+				forget(f.id)
+			}
+			kept = kept[excess:]
+		}
+		for _, f := range kept {
+			if earliest.IsZero() || f.ended.Before(earliest) {
+				earliest = f.ended
+			}
+		}
+	}
+	if dirty {
+		e.flush()
+	}
+	if h := e.history; h != nil && !e.closed && !earliest.IsZero() {
+		delay := earliest.Add(e.keepFor).Sub(e.now())
+		if h.expiry == nil {
+			h.expiry = time.AfterFunc(delay, func() { e.mu.Lock(); defer e.mu.Unlock(); e.prune() })
+		} else {
+			h.expiry.Reset(delay)
 		}
 	}
 	if len(e.order) != len(e.jobs) {

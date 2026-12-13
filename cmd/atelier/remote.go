@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,7 @@ import (
 // any subcommand.
 type globalFlags struct {
 	server          string
+	hostID          string
 	target          *client.Target // resolve once for discovery, dispatch and any follow-up
 	timeout         time.Duration
 	json            bool
@@ -256,7 +258,41 @@ func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method
 	if err != nil && !connected.Load() && errors.Is(connectCtx.Err(), context.DeadlineExceeded) {
 		return nil, &client.ConnectionError{Err: rpc.Errorf(rpc.CodeTimeout, "%s didn't answer in time", c.Target().Endpoint)}
 	}
+	if job.StartsChange(method) {
+		var lost *client.LostReply
+		if errors.As(err, &lost) || connected.Load() && errors.Is(err, context.Canceled) {
+			return nil, g.unknownAcceptance(method, err)
+		}
+		if err == nil {
+			s, bad := startedJob(method, result)
+			if bad != nil || s.State != job.Running || s.HostID != "" && s.HostID != g.hostID {
+				return nil, g.unknownAcceptance(method, rpc.NewError(rpc.CodeUnavailable, "invalid acceptance reply"))
+			}
+		}
+	}
 	return result, err
+}
+
+func (g *globalFlags) targetName() string { return cmp.Or(g.server, "local") }
+
+func stateCheck(method string) string {
+	switch {
+	case strings.HasPrefix(method, "os."):
+		return "os status"
+	case method == "mise.upgrade":
+		return "tools status"
+	case strings.HasPrefix(method, "service."):
+		return "service list"
+	}
+	return "status"
+}
+
+func (g *globalFlags) unknownAcceptance(method string, err error) *rpc.Error {
+	cause := rpc.AsError(err)
+	target, check := g.targetName(), stateCheck(method)
+	e := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. Check atelier -S %s job list and atelier -S %s %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, target, target, target, check, cause.Message)
+	e.Data.Acceptance, e.Data.Target, e.Data.HostID, e.Data.StateCheck = "unknown", target, g.hostID, check
+	return e
 }
 
 // follow streams the events on topics. It connects and subscribes within
@@ -339,6 +375,7 @@ var jobExits = []struct {
 	{job.Succeeded, 0, "The job succeeded; `result` holds what it did."},
 	{job.Failed, 8, "The job failed; `error.code` and `error.message` say why, and `atelier job logs job_id=<job_id>` shows its output."},
 	{job.Canceled, 9, "The job was canceled, by `atelier job cancel` or the server shutting down."},
+	{job.Unknown, 11, "The server could not verify the outcome. Inspect the same host before any further change."},
 	{job.Running, 10, "Still running when the wait ended. Use `job wait` with the same `job_id` on the same server."},
 }
 

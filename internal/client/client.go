@@ -228,9 +228,16 @@ func (c *Client) Target() Target { return c.target }
 // Close releases the client's idle connections.
 func (c *Client) Close() { c.http.CloseIdleConnections() }
 
+// LostReply marks a POST that may have reached dispatch but for which no
+// trustworthy RPC reply arrived. A method's own error is never a LostReply.
+type LostReply struct{ Err error }
+
+func (e *LostReply) Error() string { return e.Err.Error() }
+func (e *LostReply) Unwrap() error { return e.Err }
+
 // Call calls method over POST /rpc with params, a JSON object or empty for
 // {}, and returns its result.
-func (c *Client) Call(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
+func (c *Client) Call(ctx context.Context, method string, params json.RawMessage) (result json.RawMessage, callErr error) {
 	if len(bytes.TrimSpace(params)) == 0 {
 		params = json.RawMessage("{}")
 	}
@@ -242,6 +249,12 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	// A deadline can return from Do before the writer reports completion.
 	// Once we have a connection, the POST may have reached the server.
 	var connected atomic.Bool
+	replied := false
+	defer func() {
+		if callErr != nil && !replied && connected.Load() && callErr != context.Canceled {
+			callErr = &LostReply{callErr}
+		}
+	}()
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
 	})
@@ -266,6 +279,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	if !ok || (r.Error == nil && resp.StatusCode/100 != 2) {
 		return nil, c.invalidReply(fmt.Sprintf("HTTP %d", resp.StatusCode))
 	}
+	replied = true
 	if r.Error != nil {
 		return nil, r.Error
 	}

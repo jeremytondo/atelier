@@ -81,8 +81,14 @@ type Error struct {
 // ErrorData carries the readable string code and, when one field is to
 // blame, its dotted path within params, such as "filter.topics[1]".
 type ErrorData struct {
-	Code  ErrorCode `json:"code"`
-	Field string    `json:"field,omitempty"`
+	// CLI recovery details when the first reply or a subsequent read is lost.
+	Acceptance string    `json:"acceptance,omitempty"`
+	JobID      string    `json:"job_id,omitempty"`
+	Target     string    `json:"target,omitempty"`
+	HostID     string    `json:"host_id,omitempty"`
+	StateCheck string    `json:"state_check,omitempty"`
+	Code       ErrorCode `json:"code"`
+	Field      string    `json:"field,omitempty"`
 }
 
 // NewError returns an error with the string code, its numeric code and the

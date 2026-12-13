@@ -452,3 +452,20 @@ func TestJobContractRejectsLegacyArguments(t *testing.T) {
 		t.Fatal("obsolete method registered")
 	}
 }
+
+func TestInterruptedJobSurvivesRestart(t *testing.T) {
+	ts, _ := jobServer(t)
+	id := startJob(t, ts, stepsParams{Block: true, DelayMS: 20})
+	ts.Stop(t)
+	again := testserver.StartWith(t, testserver.Options{Dir: ts.Dir})
+	out, stderr, code := cli(t, "", "-S", "unix://"+again.Socket, "job", "wait", "job_id="+id, "--json")
+	var w job.Waited
+	oneLine(t, out, &w)
+	if code != 11 || stderr != "" || !w.Done || w.State != job.Unknown || w.Error == nil || w.JobID != id || w.EndedAt == nil || !w.LogsUnavailable {
+		t.Fatalf("exit %d %s %s", code, out, stderr)
+	}
+	_, stderr, code = cli(t, "", "-S", "unix://"+again.Socket, "job", "logs", "job_id="+id)
+	if code != 7 || !strings.Contains(stderr, "unavailable after restart") {
+		t.Fatalf("logs %d %s", code, stderr)
+	}
+}

@@ -157,8 +157,8 @@ func (g *globalFlags) jobEnded(cmd *cobra.Command, s job.Snapshot, running strin
 	if !g.json {
 		why := running
 		switch s.State {
-		case job.Failed:
-			why = "failed"
+		case job.Failed, job.Unknown:
+			why = string(s.State)
 			if s.Error != nil {
 				why += fmt.Sprintf(": %s: %s", s.Error.Code, s.Error.Message)
 			}
@@ -200,6 +200,9 @@ stream is stdout, stderr or info.
 			if err != nil {
 				return err
 			}
+			if s.LogsUnavailable {
+				return missingLogs(id)
+			}
 			return printLogs(cmd.OutOrStdout(), g.json, s.Logs)
 		},
 	}
@@ -240,6 +243,9 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer) (
 		s, err := decodeSnapshot("job.get", result)
 		if err != nil {
 			return false, err
+		}
+		if s.LogsUnavailable {
+			return false, missingLogs(id)
 		}
 		if err := show(s.Logs); err != nil {
 			return false, err
@@ -357,7 +363,11 @@ func printJob(w io.Writer, s job.Snapshot) error {
 		}
 		rows = append(rows, [2]string{"Progress", progress})
 	}
-	rows = append(rows, [2]string{"Log lines", fmt.Sprint(s.LogLines)})
+	if s.LogsUnavailable {
+		rows = append(rows, [2]string{"Log lines", "unavailable after restart"})
+	} else {
+		rows = append(rows, [2]string{"Log lines", fmt.Sprint(s.LogLines)})
+	}
 	if s.Error != nil {
 		rows = append(rows, [2]string{"Error", fmt.Sprintf("%s: %s", s.Error.Code, s.Error.Message)})
 	}
@@ -366,4 +376,8 @@ func printJob(w io.Writer, s job.Snapshot) error {
 	}
 	_, err := io.WriteString(w, columns(rows))
 	return err
+}
+
+func missingLogs(id string) error {
+	return rpc.Errorf(rpc.CodeUnavailable, "logs for job %s are unavailable after restart. Use job get job_id=%s", id, id)
 }

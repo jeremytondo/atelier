@@ -236,5 +236,11 @@ func (g *globalFlags) checkRevision(cmd *cobra.Command, method string) error {
 	if status.Compatibility() != "compatible" {
 		return rpc.Errorf(rpc.CodeNotSupported, "%s requires compatible API revisions (CLI %d–%d, server %d–%d). Update the older build", method, server.APIMinRevision, server.APIRevision, status.APIMinRevision, status.APIRevision)
 	}
+	if job.StartsChange(method) || strings.HasPrefix(method, "job.") || method == "service.logs" {
+		if status.HostID == "" || g.hostID != "" && g.hostID != status.HostID {
+			return rpc.NewError(rpc.CodeRefused, "missing or different host identity. Check the selected server")
+		}
+		g.hostID = status.HostID
+	}
 	return nil
 }

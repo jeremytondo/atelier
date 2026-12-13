@@ -86,12 +86,12 @@ func Register(reg *rpc.Registry, e *Engine) {
 	running := Snapshot{JobID: exampleID, Kind: "os.update", State: Running, StartedAt: started, LogLines: 12}
 	succeeded := Snapshot{JobID: exampleID, Kind: "os.update", State: Succeeded, StartedAt: started, EndedAt: &ended, LogLines: 40,
 		Result: []byte(`{"staged":"v0.9.3","reboot_required":true}`)}
-	lifetime := fmt.Sprintf("Finished jobs are kept for %s, at most %d of them; after that, job_id is not_found. Each job keeps its last %d log lines, fewer if they come to more than %d KiB.", keepFor, keepFinished, maxLogLines, maxLogBytes>>10)
+	lifetime := fmt.Sprintf("Finished jobs are kept for %s, at most %d of them; after that, job_id is not_found. Logs and progress are memory only. After restart logs_unavailable is true. Service logs are never saved. Each job keeps its last %d log lines, fewer if they come to more than %d KiB.", keepFor, keepFinished, maxLogLines, maxLogBytes>>10)
 
 	rpc.Register(reg, rpc.Spec{
 		Name:    "job.list",
 		Summary: "List the jobs this server is running or has recently finished.",
-		Description: "Jobs are long-running jobs, such as os.update, that a method starts and returns at once with their job_id. " +
+		Description: "Methods such as os.update return a job_id on acceptance. " +
 			"Use job.wait to wait for one, job.get to inspect it, and job.cancel to stop it.",
 		Notes: []string{lifetime},
 		Examples: []rpc.Example{
@@ -107,7 +107,7 @@ func Register(reg *rpc.Registry, e *Engine) {
 	rpc.Register(reg, rpc.Spec{
 		Name:        "job.get",
 		Summary:     "Describe a job: its state, progress, result or error, and optionally its log.",
-		Description: "state is running until the job ends as succeeded (with result), failed (with error) or canceled. Failed or canceled jobs can include a partial result.",
+		Description: "state is running until the job ends as succeeded (with result), failed (with error), canceled or unknown (with a reason). Failed or canceled jobs can include a partial result.",
 		Notes:       []string{eventNote, lifetime},
 		Examples: []rpc.Example{
 			{Title: "A finished job", Params: GetParams{JobID: exampleID}, Result: succeeded},
