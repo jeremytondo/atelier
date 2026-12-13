@@ -79,7 +79,7 @@ type Status struct {
 
 // Params are mise.status's and mise.upgrade's params.
 type Params struct {
-	Tools []string `json:"tools,omitempty" doc:"One or more global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20."`
+	Tools []string `json:"tools,omitempty" doc:"One or more global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20. Any unmatched selector fails the whole selection with not_found before any upgrade."`
 	Bump  bool     `json:"bump,omitempty" doc:"Look past the configured range to the newest release overall. mise.upgrade then updates the config to match."`
 }
 
