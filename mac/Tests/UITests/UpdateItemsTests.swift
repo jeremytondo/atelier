@@ -1,6 +1,6 @@
 import AppKit
 import AtelierKit
-import MacOS
+import Client
 import Testing
 
 @testable import UI

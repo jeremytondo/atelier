@@ -324,7 +324,7 @@ struct Diagnosis: Equatable {
     send: (Request) throws(SocketError) -> Reply = { request throws(SocketError) in
       try request.send()
     },
-    run: ServerCheck.Run = ServerCheck.live,
+    run: ServerCheck.Run? = ServerCheck.live,
     restart: () -> RestartMarker.Record? = { RestartMarker.underWay() },
     pause: () -> Void = { usleep(50_000) }
   ) -> Diagnosis {
@@ -339,7 +339,7 @@ struct Diagnosis: Equatable {
     let foreign = contents.map { !$0.contains("Installed by `atelier server install`") } ?? false
     return Diagnosis(
       commandPath: commandPath, installed: installed, app: app,
-      server: installed.flatMap { ServerCheck.make(app: $0, run: run) },
+      server: run.flatMap { probe in installed.flatMap { ServerCheck.make(app: $0, run: probe) } },
       installedAgent: FileManager.default.fileExists(atPath: agent.path) ? agent.path : nil,
       installedAgentIsForeign: foreign, restart: underWay)
   }

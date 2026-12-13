@@ -2,7 +2,7 @@ import Foundation
 import Synchronization
 import Testing
 
-@testable import MacOS
+@testable import Client
 
 /// The app on disk under the running one, for real: its Info.plist read
 /// afresh, its signature checked against the team, and its own `atelier-mac
