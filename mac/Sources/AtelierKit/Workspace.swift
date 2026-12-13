@@ -209,6 +209,13 @@ actor Workspace {
   func run(
     _ command: (Observation) async throws(AtelierError) -> Outcome
   ) async throws(AtelierError) -> Outcome {
+    try await runReporting(command)
+  }
+
+  /// Return details from the same observation that selected the target.
+  func runReporting<T: Sendable>(
+    _ command: (Observation) async throws(AtelierError) -> T
+  ) async throws(AtelierError) -> T {
     guard mac.hasAccessibility else { throw .accessibilityRequired }
     guard !isRunning, !isClosed else { throw .busy }
     isRunning = true

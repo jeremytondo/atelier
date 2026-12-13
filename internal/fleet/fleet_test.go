@@ -32,6 +32,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 	"github.com/jeremytondo/atelier/internal/version"
+	"github.com/jeremytondo/atelier/mac"
 )
 
 const owner = "me@example.com"
@@ -913,20 +914,21 @@ func TestCallReachesProvider(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(`{"jsonrpc":"2.0","id":1,"method":"provider.register","params":{"namespace":"mac","methods":[{"name":"mac.notify","access":"admitted","safety":"mutating","result_schema":{"type":"object"},"params_schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}},{"name":"mac.secret","access":"local_only","safety":"read_only","result_schema":{"type":"object"}}]}}`)
+	write(`{"jsonrpc":"2.0","id":1,"method":"provider.register","params":` + mac.Registration + `}`)
 	if m := read(); m["error"] != nil {
 		t.Fatalf("provider.register = %s", m["error"])
 	}
-
-	doc, err := h.call("fleet.call", fleet.CallParams{Host: "ws1", Method: "help.method", Params: json.RawMessage(`{"method":"mac.secret"}`)})
-	var live rpc.MethodDoc
-	if err != nil || json.Unmarshal(doc, &live) != nil || live.Available || live.UnavailableReason != "local_only" {
-		t.Fatalf("relay discovery: %s %v", doc, err)
+	for _, method := range []string{"mac.config.init", "mac.config.reload"} {
+		doc, err := h.call("fleet.call", fleet.CallParams{Host: "ws1", Method: "help.method", Params: json.RawMessage(`{"method":"` + method + `"}`)})
+		var live rpc.MethodDoc
+		if err != nil || json.Unmarshal(doc, &live) != nil || live.Available || live.UnavailableReason != "local_only" {
+			t.Fatalf("relay discovery: %s %v", doc, err)
+		}
+		if _, err := h.call("fleet.call", fleet.CallParams{Host: "ws1", Method: method}); err == nil || rpc.AsError(err).Data.Code != rpc.CodeRefused {
+			t.Fatalf("%s via fleet.call: %v", method, err)
+		}
 	}
-	if _, err := h.call("fleet.call", fleet.CallParams{Host: "ws1", Method: "mac.secret"}); err == nil || rpc.AsError(err).Data.Code != rpc.CodeRefused {
-		t.Fatalf("local_only via fleet.call: %v", err)
-	}
-	// The next forwarded call must be mac.notify, never the denied read.
+	// The next forwarded call must be mac.notify, never a denied write.
 	type answer struct {
 		raw json.RawMessage
 		err error

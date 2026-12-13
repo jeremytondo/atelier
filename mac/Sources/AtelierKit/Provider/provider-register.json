@@ -79,8 +79,16 @@
           }
         },
         "oneOf": [
-          { "required": ["bundle_id"] },
-          { "required": ["name"] }
+          {
+            "required": [
+              "bundle_id"
+            ]
+          },
+          {
+            "required": [
+              "name"
+            ]
+          }
         ]
       },
       "result_schema": {
@@ -219,8 +227,16 @@
           }
         },
         "oneOf": [
-          { "required": ["position"] },
-          { "required": ["desktop"] }
+          {
+            "required": [
+              "position"
+            ]
+          },
+          {
+            "required": [
+              "desktop"
+            ]
+          }
         ]
       },
       "result_schema": {
@@ -348,6 +364,12 @@
             "minimum": 1,
             "maximum": 9223372036854775807,
             "description": "One-based slot, as mac.window.list numbers it."
+          },
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295,
+            "description": "Optional window ID from mac.window.list. Refuse if this slot now holds a different window."
           }
         },
         "required": [
@@ -360,10 +382,14 @@
           "focused": {
             "type": "boolean",
             "description": "Always true."
+          },
+          "changed": {
+            "type": "boolean"
           }
         },
         "required": [
-          "focused"
+          "focused",
+          "changed"
         ],
         "additionalProperties": false
       },
@@ -374,7 +400,710 @@
             "slot": 2
           },
           "result": {
-            "focused": true
+            "focused": true,
+            "changed": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.window.cycle",
+      "summary": "Focus the next or previous numbered window, wrapping at the ends.",
+      "access": "admitted",
+      "safety": "mutating",
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "next",
+              "previous"
+            ]
+          }
+        },
+        "required": [
+          "direction"
+        ],
+        "additionalProperties": false
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {
+            "direction": "next"
+          },
+          "result": {
+            "changed": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.window.move",
+      "summary": "Reorder the focused window without moving its frame.",
+      "description": "Move by offset or to a slot. Movement stops at either end.",
+      "access": "admitted",
+      "safety": "mutating",
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": -9223372036854775808,
+            "maximum": 9223372036854775807,
+            "description": "Relative movement. Negative values move earlier, for example offset=-1."
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
+            "description": "One-based window slot on the current Desktop."
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "offset"
+            ]
+          },
+          {
+            "required": [
+              "slot"
+            ]
+          }
+        ]
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {
+            "offset": -1
+          },
+          "result": {
+            "changed": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.window.arrange",
+      "summary": "Apply a native arrangement to the focused window.",
+      "description": "Uses the frontmost app’s Window menu. Availability depends on macOS and the focused window.",
+      "access": "admitted",
+      "safety": "mutating",
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "arrangement": {
+            "type": "string",
+            "enum": [
+              "fill",
+              "center",
+              "left",
+              "right",
+              "top",
+              "bottom",
+              "top-left",
+              "top-right",
+              "bottom-left",
+              "bottom-right",
+              "left-right",
+              "right-left",
+              "top-bottom",
+              "bottom-top",
+              "left-quarters",
+              "right-quarters",
+              "top-quarters",
+              "bottom-quarters",
+              "quarters"
+            ]
+          }
+        },
+        "required": [
+          "arrangement"
+        ],
+        "additionalProperties": false
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {
+            "arrangement": "fill"
+          },
+          "result": {
+            "changed": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.space.next",
+      "summary": "Switch to the next Space in Mission Control order, wrapping at the end.",
+      "access": "admitted",
+      "safety": "mutating",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "changed": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.space.previous",
+      "summary": "Switch to the previous Space in Mission Control order, wrapping at the end.",
+      "access": "admitted",
+      "safety": "mutating",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "changed": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.space.move",
+      "summary": "Move a Space between two Mission Control positions.",
+      "description": "Requires one display. Equal or out-of-range positions leave the order unchanged.",
+      "access": "admitted",
+      "safety": "mutating",
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
+            "description": "One-based Mission Control position, including full-screen and Split View Spaces."
+          },
+          "to": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
+            "description": "One-based Mission Control position, including full-screen and Split View Spaces."
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "additionalProperties": false
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {
+            "from": 1,
+            "to": 2
+          },
+          "result": {
+            "changed": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.space.shift",
+      "summary": "Move the current Space by offset or to a Mission Control position.",
+      "description": "Requires one display. Movement stops at either end.",
+      "access": "admitted",
+      "safety": "mutating",
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": -9223372036854775808,
+            "maximum": 9223372036854775807,
+            "description": "Relative movement. Negative values move earlier, for example offset=-1."
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
+            "description": "One-based Mission Control position, including full-screen and Split View Spaces."
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "offset"
+            ]
+          },
+          {
+            "required": [
+              "position"
+            ]
+          }
+        ]
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {
+            "offset": -1
+          },
+          "result": {
+            "changed": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.desktop.create",
+      "summary": "Create a Desktop after the last Space and switch to it.",
+      "description": "Requires one display. If switched is false the Desktop was created but the switch was not confirmed. Check mac.space.list before doing anything else.",
+      "access": "admitted",
+      "safety": "mutating",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "switched": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "switched"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "id": 100,
+            "switched": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.desktop.delete",
+      "summary": "Delete the current Desktop only if its listed ID still matches.",
+      "description": "Requires one display and at least two Desktops. Windows move to the next Desktop, or the previous one when deleting the last in order.",
+      "access": "admitted",
+      "safety": "mutating",
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
+            "description": "Current Desktop ID from mac.space.list."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "destination_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "destination_id"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {
+            "id": 1
+          },
+          "result": {
+            "id": 1,
+            "destination_id": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.quick_app.list",
+      "summary": "List configured Quick Apps and their visibility.",
+      "access": "admitted",
+      "safety": "read_only",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "apps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "app": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "leader": {
+                  "type": "string"
+                },
+                "shortcut": {
+                  "type": "string"
+                },
+                "shown": {
+                  "type": "boolean"
+                },
+                "problem": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "app",
+                "shown"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "apps"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "apps": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.quick_app.toggle",
+      "summary": "Show or hide a configured Quick App.",
+      "description": "Only configured Quick Apps can be toggled. Ambiguous choices are refused.",
+      "access": "admitted",
+      "safety": "mutating",
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "Configured name, bundle ID or path. See mac.quick_app.list."
+          }
+        },
+        "required": [
+          "app"
+        ],
+        "additionalProperties": false
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "shown": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "app",
+          "shown"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {
+            "app": "Safari"
+          },
+          "result": {
+            "app": "Safari",
+            "shown": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.config.show",
+      "summary": "Show the running app’s active configuration.",
+      "access": "admitted",
+      "safety": "read_only",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "report": {
+            "type": "string"
+          },
+          "theme": {
+            "type": "string"
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "location": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "location",
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "report",
+          "theme",
+          "problems"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {}
+        }
+      ]
+    },
+    {
+      "name": "mac.config.check",
+      "summary": "Check the running app’s configuration file without applying it.",
+      "description": "Missing files use built-in defaults. Problems are reported individually.",
+      "access": "admitted",
+      "safety": "read_only",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "valid": {
+            "type": "boolean"
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "location": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "location",
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "valid",
+          "problems"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "valid": true,
+            "problems": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.config.path",
+      "summary": "Print the configuration path used by the running app.",
+      "access": "admitted",
+      "safety": "read_only",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {}
+        }
+      ]
+    },
+    {
+      "name": "mac.config.init",
+      "summary": "Create a starter configuration if the file is missing.",
+      "access": "local_only",
+      "safety": "mutating",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "changed": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.config.reload",
+      "summary": "Reload configuration, keeping active settings if reading fails.",
+      "access": "local_only",
+      "safety": "mutating",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "location": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "location",
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "changed",
+          "problems"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "changed": false,
+            "problems": []
           }
         }
       ]

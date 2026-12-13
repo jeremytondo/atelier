@@ -81,13 +81,22 @@ When it starts, the one running `Atelier.app` connects to the [Atelier server](.
 | `mac.space.list` | read_only | The Spaces of the display with the keyboard, as `spaces list` shows them |
 | `mac.space.focus` | mutating | Switches Space: exactly one of `{"position"}` or `{"desktop"}` → `{"changed"}` |
 | `mac.window.list` | read_only | The current Desktop's numbered windows, as `windows list` shows them |
-| `mac.window.focus` | mutating | Focuses the window in a slot: `{"slot"}` → `{"focused"}` |
+| `mac.window.focus` | mutating | Focuses a slot, with an optional listed ID guard. Returns `focused` and `changed` |
+| `mac.window.cycle`, `move`, `arrange` | mutating | Cycle by direction, reorder by offset or slot, or apply a native arrangement |
+| `mac.space.next`, `previous`, `move`, `shift` | mutating | Navigate all Spaces, move between positions, or shift the current Space by offset or to a position |
+| `mac.desktop.create`, `delete` | mutating | Make and enter a Desktop or delete the current Desktop by ID on a single display |
+| `mac.quick_app.list` | read_only | Configured Quick Apps and their visibility |
+| `mac.quick_app.toggle` | mutating | Show or hide a configured app by name, bundle ID or path |
+| `mac.config.path`, `show`, `check` | read_only | The running app's path, effective settings and file problems, including its `ATELIER_CONFIG` override |
+| `mac.config.init`, `reload` | mutating, local only | Create a starter if missing or load settings, retaining the last good configuration on read failure |
+
+Use `atelier mac space list` for IDs and Mission Control positions. Full-screen and Split View Spaces count toward positions and have no Desktop number. Deleting requires the current Desktop's listed ID. Windows move to the next Desktop, or the preceding one if the last is deleted. A creation result with `switched=false` means a Desktop was made and switching could not be confirmed. Inspect the current list before continuing. Partial creation and a configuration check with problems both print their results and exit 1.
 
 `atelier api describe mac.notify` and the others give the full schemas, and the server checks params against them before forwarding a call. A slot, position or Desktop with nothing in it is `not_found`, and without the Accessibility permission the window and Space methods are `refused`. `mac.app.open` opens by `bundle_id` only an app in the usual app folders (`/Applications`, `/System/Applications`, `~/Applications` and the like) or one already running; any other is `not_found`. `mac.notify` takes a burst of 5, then one every 2 seconds; past that it's `unavailable`.
 
 ```sh
 atelier -S mini mac window list
-atelier -S mini mac window focus slot=2 --json
+atelier -S mini mac window focus slot=2 id=42 --json
 atelier -S mini mac app open bundle_id=com.apple.Safari
 atelier -S local api call mac.notify '{"title":"Test"}' # on this Mac
 atelier -S <mac> api call mac.notify '{"title":"Test"}' # from a peer

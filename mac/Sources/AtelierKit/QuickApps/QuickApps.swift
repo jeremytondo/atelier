@@ -49,7 +49,8 @@ public struct QuickApps: Sendable {
     guard let found = workspace.mac.findApp(settings.app) else {
       throw .failed(Self.notFound(settings.app))
     }
-    return try await workspace.toggleQuickApp(found, size: settings.size)
+    _ = try await workspace.toggleQuickApp(found, size: settings.size)
+    return .changed
   }
 
   static func notFound(_ app: String) -> String {
@@ -104,13 +105,14 @@ enum QuickAppPlacement {
 }
 
 extension Workspace {
+  /// Returns the confirmed visibility after toggling.
   func toggleQuickApp(_ app: AppReference, size: QuickAppSettings.Size?) async throws(AtelierError)
-    -> Outcome
+    -> Bool
   {
-    try await run { observation async throws(AtelierError) in
+    try await runReporting { observation async throws(AtelierError) in
       if let pid = mac.runningApp(app), quickApp.shown?.app == pid {
         try await hideQuickApp(pid, name: app.name)
-        return .changed
+        return false
       }
       guard observation.space.isDesktop else {
         throw .failed("Quick Apps appear on Desktops; leave the full-screen or Split View Space.")
@@ -137,7 +139,7 @@ extension Workspace {
       quickApp.shown = QuickAppState.Shown(app: pid, space: origin.space)
       quickApp.summoned.insert(pid)
       quickApp.lastWindow[pid] = window
-      return .changed
+      return true
     }
   }
 

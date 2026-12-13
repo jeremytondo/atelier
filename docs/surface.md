@@ -3,7 +3,7 @@
 > Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.
 > Do not edit by hand — run `mise run core:surface` to update.
 
-API revision: `7` (min supported: `7`) · Namespaces: `13` · Methods: `40`
+API revision: `7` (min supported: `7`) · Namespaces: `13` · Methods: `56`
 
 ## Namespace overview
 
@@ -13,7 +13,7 @@ API revision: `7` (min supported: `7`) · Namespaces: `13` · Methods: `40`
 | [`fleet.*`](#fleet) | 3 | `fleet` | `atelier fleet` |
 | [`help.*`](#help) | 2 | none | `atelier api list`, `atelier api describe` |
 | [`host.*`](#host) | 1 | none | `atelier api call` |
-| [`mac.*`](#mac) | 6 | `mac` | `atelier mac` (connected Atelier.app) |
+| [`mac.*`](#mac) | 22 | `mac` | `atelier mac` (connected Atelier.app) |
 | [`mise.*`](#mise) | 2 | `mise` | `atelier api call` |
 | [`op.*`](#op) | 4 | `op` | `atelier op` |
 | [`os.*`](#os) | 5 | `os` | `atelier os` (`local` through bootc, other servers through `os.*`) |
@@ -73,12 +73,31 @@ atelier                                                                       Th
   mac                                                                         Control the Mac workspace through Atelier.app
     app                                                                       Open a Mac app
       open (bundle_id=STRING | name=STRING) [--json]                          Launch a Mac app, or reopen it if it's running.
-    window                                                                    Inspect and focus numbered windows on the current Desktop
+    window                                                                    Inspect and manage numbered windows on the current Desktop
       list [--json]                                                           List the current Desktop's windows in Atelier's numbered order.
-      focus slot=INTEGER [--json]                                             Bring the current Desktop's window in a numbered slot forward.
+      focus slot=INTEGER [id=INTEGER] [--json]                                Bring the current Desktop's window in a numbered slot forward.
+      cycle direction=next|previous [--json]                                  Focus the next or previous numbered window, wrapping at the ends.
+      move (offset=INTEGER | slot=INTEGER) [--json]                           Reorder the focused window without moving its frame.
+      arrange arrangement=STRING [--json]                                     Apply a native arrangement to the focused window.
     space                                                                     Navigate Spaces by Mission Control position or Desktop number
       list [--json]                                                           List the Spaces of the display with the keyboard, in Mission Control order.
       focus (desktop=INTEGER | position=INTEGER) [--json]                     Switch to a Space of the display with the keyboard.
+      next [--json]                                                           Switch to the next Space in Mission Control order, wrapping at the end.
+      previous [--json]                                                       Switch to the previous Space in Mission Control order, wrapping at the end.
+      move from=INTEGER to=INTEGER [--json]                                   Move a Space between two Mission Control positions.
+      shift (offset=INTEGER | position=INTEGER) [--json]                      Move the current Space by offset or to a Mission Control position.
+    desktop                                                                   Create or delete a Desktop on a single display
+      create [--json]                                                         Create a Desktop after the last Space and switch to it.
+      delete id=INTEGER [--json]                                              Delete the current Desktop only if its listed ID still matches.
+    quick-app                                                                 List and toggle configured Quick Apps
+      list [--json]                                                           List configured Quick Apps and their visibility.
+      toggle app=STRING [--json]                                              Show or hide a configured Quick App.
+    config                                                                    Inspect or maintain the running app's configuration
+      show [--json]                                                           Show the running app’s active configuration.
+      check [--json]                                                          Check the running app’s configuration file without applying it.
+      path [--json]                                                           Print the configuration path used by the running app.
+      init [--json]                                                           Create a starter configuration if the file is missing.
+      reload [--json]                                                         Reload configuration, keeping active settings if reading fails.
     notify title=STRING [body=STRING] [subtitle=STRING] [--json]              Show a macOS notification from Atelier.
   doctor [--json]                                                             Check how this machine's parts of Atelier fit together
   skill                                                                       Show the agent guide, and install it as a skill for coding agents
@@ -105,6 +124,8 @@ This reference lists requirements. `admitted` includes local callers and admitte
 | `events.subscribe` | `admitted` | `websocket` |
 | `events.unsubscribe` | `admitted` | `websocket` |
 | `fleet.call` | `local_only` | `post`, `websocket` |
+| `mac.config.init` | `local_only` | `post`, `websocket` |
+| `mac.config.reload` | `local_only` | `post`, `websocket` |
 | `provider.register` | `local_only` | `websocket` |
 | `provider.unregister` | `local_only` | `websocket` |
 | All other methods | `admitted` | `post`, `websocket` |
@@ -152,11 +173,27 @@ Capability: `mac` · CLI: `atelier mac` (connected Atelier.app)
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
 | `mac.app.open` | `mutating` | `{exactly one of (bundle_id: str, name: str)}` → `{name, opened, bundle_id?}` | Launch a Mac app, or reopen it if it's running. |
+| `mac.config.check` | `read_only` | `{}` → `{problems[], valid}` | Check the running app’s configuration file without applying it. |
+| `mac.config.init` | `mutating` | `{}` → `{changed}` | Create a starter configuration if the file is missing. |
+| `mac.config.path` | `read_only` | `{}` → `{path}` | Print the configuration path used by the running app. |
+| `mac.config.reload` | `mutating` | `{}` → `{changed, problems[]}` | Reload configuration, keeping active settings if reading fails. |
+| `mac.config.show` | `read_only` | `{}` → `{problems[], report, theme}` | Show the running app’s active configuration. |
+| `mac.desktop.create` | `mutating` | `{}` → `{id, switched, reason?}` | Create a Desktop after the last Space and switch to it. |
+| `mac.desktop.delete` | `mutating` | `{id: positive int64}` → `{destination_id, id}` | Delete the current Desktop only if its listed ID still matches. |
 | `mac.notify` | `mutating` | `{title: str, body?: str, subtitle?: str}` → `{delivered, reason?}` | Show a macOS notification from Atelier. |
+| `mac.quick_app.list` | `read_only` | `{}` → `{apps[]}` | List configured Quick Apps and their visibility. |
+| `mac.quick_app.toggle` | `mutating` | `{app: str}` → `{app, shown}` | Show or hide a configured Quick App. |
 | `mac.space.focus` | `mutating` | `{exactly one of (position: positive int64, desktop: positive int64)}` → `{changed}` | Switch to a Space of the display with the keyboard. |
 | `mac.space.list` | `read_only` | `{}` → `{display, spaces[]}` | List the Spaces of the display with the keyboard, in Mission Control order. |
-| `mac.window.focus` | `mutating` | `{slot: positive int64}` → `{focused}` | Bring the current Desktop's window in a numbered slot forward. |
+| `mac.space.move` | `mutating` | `{from: positive int64, to: positive int64}` → `{changed}` | Move a Space between two Mission Control positions. |
+| `mac.space.next` | `mutating` | `{}` → `{changed}` | Switch to the next Space in Mission Control order, wrapping at the end. |
+| `mac.space.previous` | `mutating` | `{}` → `{changed}` | Switch to the previous Space in Mission Control order, wrapping at the end. |
+| `mac.space.shift` | `mutating` | `{exactly one of (offset: int[-9223372036854775808..9223372036854775807], position: positive int64)}` → `{changed}` | Move the current Space by offset or to a Mission Control position. |
+| `mac.window.arrange` | `mutating` | `{arrangement: fill \| center \| left \| right \| top \| bottom \| top-left \| top-right \| bottom-left \| bottom-right \| left-right \| right-left \| top-bottom \| bottom-top \| left-quarters \| right-quarters \| top-quarters \| bottom-quarters \| quarters}` → `{changed}` | Apply a native arrangement to the focused window. |
+| `mac.window.cycle` | `mutating` | `{direction: next \| previous}` → `{changed}` | Focus the next or previous numbered window, wrapping at the ends. |
+| `mac.window.focus` | `mutating` | `{slot: positive int64, id?: int[1..4294967295]}` → `{changed, focused}` | Bring the current Desktop's window in a numbered slot forward. |
 | `mac.window.list` | `read_only` | `{}` → `{on_desktop, windows[]}` | List the current Desktop's windows in Atelier's numbered order. |
+| `mac.window.move` | `mutating` | `{exactly one of (offset: int[-9223372036854775808..9223372036854775807], slot: positive int64)}` → `{changed}` | Reorder the focused window without moving its frame. |
 
 ### `mise.*`
 

@@ -186,7 +186,7 @@ extension Workspace {
     case .sent: break
     case .changed: throw .targetChanged("The Spaces changed before Atelier could switch.")
     case .refused(let reason): throw .unsupported(reason)
-    case .uncertain(let reason): throw .failed(reason)
+    case .uncertain(let reason): throw .uncertain(reason)
     }
     let arrived = await wait(patience.transition) {
       mac.spaces().first { $0.id == displayID }?.currentSpace == target
