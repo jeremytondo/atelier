@@ -52,7 +52,7 @@ Check status before repeating any change.`,
 				if direct {
 					return g.directOS(cmd, name, params)
 				}
-				raw, err := g.callMethod(cmd, def, params, data)
+				raw, err := g.callMethod(cmd, methodCommand{Method: def}, params, data)
 				if err != nil {
 					return g.osError(err)
 				}

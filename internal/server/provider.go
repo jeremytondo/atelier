@@ -96,12 +96,25 @@ func (p *provider) closed() bool {
 // providerReply is a provider's answer to a forwarded call.
 type providerReply map[string]json.RawMessage
 
+// ProviderAccess is independent of whether the method mutates state.
+type ProviderAccess string
+
+const (
+	admitted  ProviderAccess = "admitted"
+	localOnly ProviderAccess = "local_only"
+)
+
+func (ProviderAccess) JSONSchema() *rpc.Schema {
+	return &rpc.Schema{Type: "string", Enum: []string{string(admitted), string(localOnly)}}
+}
+
 // ProvidedMethod describes a method a provider offers.
 type ProvidedMethod struct {
 	Name         string            `json:"name" doc:"namespace.method in snake_case, such as mac.notify. It must be in the registered namespace."`
 	Summary      string            `json:"summary,omitempty" doc:"One line on what the method does."`
 	Description  string            `json:"description,omitempty"`
 	Safety       rpc.Safety        `json:"safety" doc:"read_only or mutating."`
+	Access       ProviderAccess    `json:"access" doc:"admitted for all admitted callers or local_only for server.sock."`
 	ParamsSchema json.RawMessage   `json:"params_schema,omitempty" doc:"JSON Schema of the params: an object schema. It's closed: additionalProperties must be false or absent, which means false, and nested objects with properties are closed too unless they say otherwise. Absent means the method takes no params."`
 	ResultSchema json.RawMessage   `json:"result_schema" doc:"JSON Schema of the result. A top-level type is required. Use additionalProperties: false to reject extra fields."`
 	Notes        []string          `json:"notes,omitempty"`
@@ -153,9 +166,10 @@ func (s *Server) registerProviders() {
 		Name:    "provider.register",
 		Summary: "Offer a namespace of methods that this connection answers.",
 		Description: "Only for local callers on server.sock, over GET /ws. The methods join the catalog, gated by a capability named after the namespace, " +
-			`and each call to one, from either listener, reaches this connection as a JSON-RPC request with an id such as "fwd_42", which it answers with a response carrying the same id.`,
+			`and each allowed call to one reaches this connection as a JSON-RPC request with an id such as "fwd_42", which it answers with a response carrying the same id.`,
 		Notes: []string{
 			"A peer gets refused. A local POST fails with not_supported because the provider answers calls on the same WebSocket.",
+			"Declare access on every method. The server enforces local_only before forwarding, including on relayed calls. Safety alone grants no access.",
 			"The namespace must be one snake_case segment that no built-in namespace (server, help, host, events, op, os, fleet, mise, service, rex, t3, provider, ...) or other provider uses; otherwise it's refused. A connection provides one namespace at a time.",
 			"Params schemas are closed objects: unknown params are rejected before a call is forwarded. Schemas may use type, format (date-time), description, properties, required, additionalProperties, items, nullable, enum (distinct strings), minimum and maximum (signed 64-bit integer bounds), and oneOf (each branch requires one distinct optional property).",
 			fmt.Sprintf("The provider's own calls over its connection are limited to %d in flight; past that they fail with unavailable rather than wait, so its answers keep being read.", wsMaxCalls),
@@ -170,6 +184,7 @@ func (s *Server) registerProviders() {
 				Name:         "mac.notify",
 				Summary:      "Show a macOS notification.",
 				Safety:       rpc.Mutating,
+				Access:       admitted,
 				ParamsSchema: json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title"]}`),
 				ResultSchema: json.RawMessage(`{"type":"object","properties":{"delivered":{"type":"boolean"}},"required":["delivered"]}`),
 			}}},
@@ -209,10 +224,11 @@ func (s *Server) registerProviders() {
 // after the namespace. Returned methods carry a placeholder handler and are
 // intended for offline catalog inspection and reference generation.
 func ParseProviderRegistration(data []byte) (string, []rpc.Method, error) {
+	if err := rpc.SchemaFor[RegisterParams]().ValidateParams(data); err != nil {
+		return "", nil, err
+	}
 	var p RegisterParams
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil {
+	if err := json.Unmarshal(data, &p); err != nil {
 		return "", nil, fmt.Errorf("decoding provider registration: %w", err)
 	}
 	methods, _, err := buildProvidedMethods(p)
@@ -390,6 +406,7 @@ func providedMethod(pm ProvidedMethod, field string) (rpc.Method, error) {
 			Notes:       pm.Notes,
 			Examples:    examples,
 			Safety:      pm.Safety,
+			LocalOnly:   pm.Access == localOnly,
 		},
 		Params:   params,
 		Result:   result,

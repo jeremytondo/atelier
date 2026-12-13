@@ -25,12 +25,15 @@ The direct listener avoids a proxy trust problem. Sandboxed Tailscale Serve on m
 **An admitted peer can make changes**, including rebooting a machine with [OS permissions](setup.md#os-updates-over-the-api). Method safety labels describe effects and grant no permissions.
 
 - Only local callers can use `fleet.call`, so a peer cannot relay requests through another server.
-- Only a WebSocket on `server.sock` can call `provider.register`. Its methods, including `mac.*`, are then callable by admitted peers. The provider receives the method and parameters without the caller's identity. Expose only actions safe for every admitted caller.
+- Only a WebSocket on `server.sock` can call `provider.register`. Each method declares `access` independently of `safety`. The server checks `local_only` (server.sock) or `admitted` (including trusted peers) in discovery and again before forwarding. A relay arrives as a peer. The provider receives the method and parameters without the caller's identity.
 
-## Migrating to API revision 5
+## Migrating to API revision 7
 
-`server.status` reports `api_revision` 6 and `api_min_revision` 5. Revision 6 adds `host.mac_version` for the installed and running Mac builds, including pending updates. The native helper keeps permissions, configuration details and lifecycle actions local. The minimum is the oldest contract this server promises to honor. It does not gate connections. Clients can still talk to older peers using each peer's reported revision and capabilities.
+Upgrade the core and provider together. Registration rejects the entire namespace if any method lacks a valid access declaration. Before registering on each new connection, Atelier.app checks revision compatibility and verifies that `help.method` for `provider.register` requires access and supports both values. Older servers must be restarted with the new core before Mac actions become available.
 
+`server.status` reports both `api_revision` and `api_min_revision` as 7. Revision 6 introduced `host.mac_version` for the installed and running Mac builds, including pending updates. The native helper keeps permissions, configuration details and lifecycle actions local. The minimum is the oldest contract this server promises to honor. It does not gate connections. Clients can still talk to older peers using each peer's reported revision and capabilities.
+
+- **Managed tools.** Omit `tools` for all global requests. An empty array is invalid. A version selector such as `node@22` matches the configured request and never overrides it. Check the advertised upgrade result schema before acting.
 - **Clients.** On older peers, `available` only reports capability. From revision 5 it accounts for the caller and transport too. Check `unavailable_reason` and query discovery over the transport you plan to use. Follow the method's schema for string choices (`enum`), inclusive integer bounds (`minimum`, `maximum`) and mutually exclusive arguments (`oneOf` requires exactly one of the listed fields).
 - **Providers.** Include a `result_schema` with an explicit top-level `type` for every method in `provider.register`. Check example results and successful replies against it before upgrading. When declaring `oneOf`, have each branch require one distinct optional property. Older servers may reject these new schema keywords.
 

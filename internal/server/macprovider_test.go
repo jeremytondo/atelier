@@ -43,10 +43,29 @@ func TestMacAppProvider(t *testing.T) {
 	ts := newTestServer(t, nil)
 	p := dialProvider(t, ts.socket, nil)
 
+	// The app checks this connection before sharing any local actions.
+	status := result[Status](t, p.call("server.status", struct{}{}))
+	doc := result[rpc.MethodDoc](t, p.call("help.method", map[string]string{"method": "provider.register"}))
+	item := doc.Params.Properties["methods"].Items
+	if status.APIRevision < 7 || status.APIMinRevision > 7 || !doc.Available ||
+		!slices.Contains(item.Required, "access") ||
+		!slices.Equal(item.Properties["access"].Enum, []string{"admitted", "local_only"}) {
+		t.Fatalf("Mac registration cannot verify access: %+v, %+v", status, item)
+	}
+
 	// The app sends its bundled registration as provider.register's params.
 	params := compactJSON(t, macFile(t, "Sources", "AtelierKit", "Provider", "provider-register.json"))
 	got := result[Registered](t, p.register(string(params)))
-	want := []string{"mac.app.open", "mac.notify", "mac.space.focus", "mac.space.list", "mac.window.focus", "mac.window.list"}
+	want := []string{
+		"mac.app.open", "mac.config.check", "mac.config.init",
+		"mac.config.path", "mac.config.reload", "mac.config.show",
+		"mac.desktop.create", "mac.desktop.delete", "mac.notify",
+		"mac.quick_app.list", "mac.quick_app.toggle", "mac.space.focus",
+		"mac.space.list", "mac.space.move", "mac.space.next",
+		"mac.space.previous", "mac.space.shift", "mac.window.arrange",
+		"mac.window.cycle", "mac.window.focus", "mac.window.list",
+		"mac.window.move",
+	}
 	if !got.Registered || got.Namespace != "mac" || !slices.Equal(got.Methods, want) {
 		t.Fatalf("provider.register = %+v, want %v", got, want)
 	}
@@ -66,11 +85,26 @@ func TestMacAppProvider(t *testing.T) {
 		}
 	}
 
-	// A peer's call reaches the app with its params unchanged, and the
-	// app's answer is the call's.
+	// Only allowed calls reach the app. The forwarded params and the
+	// returned result must both survive unchanged.
 	checkForward := func(method, params, reply string) {
 		t.Helper()
-		call := asyncCall(ts.serve, method, params, nil)
+		client := ts.serve
+		if method == "mac.config.init" || method == "mac.config.reload" {
+			if doc := docs[method]; doc.Available || doc.UnavailableReason != "local_only" {
+				t.Fatalf("peer discovery: %+v", doc)
+			}
+			select {
+			case req := <-p.reqs:
+				t.Fatalf("peer write forwarded: %s", req.Method)
+			case r := <-asyncCall(ts.serve, method, params, nil):
+				wantCode(t, method, r, rpc.CodeRefused)
+			case <-time.After(5 * time.Second):
+				t.Fatal("no response to peer write")
+			}
+			client = ts.socket
+		}
+		call := asyncCall(client, method, params, nil)
 		req := p.next()
 		if req.Method != method || string(req.Params) != params {
 			t.Fatalf("forwarded %s %s, want %s %s", req.Method, req.Params, method, params)
@@ -96,7 +130,15 @@ func TestMacAppProvider(t *testing.T) {
 	for _, m := range reg.Methods {
 		for _, ex := range m.Examples {
 			examples++
-			checkForward(m.Name, string(ex.Params), string(ex.Result))
+			reply := string(ex.Result)
+			// Paths and full reports vary with the app's environment.
+			switch m.Name {
+			case "mac.config.path":
+				reply = `{"path":"/tmp/config.toml"}`
+			case "mac.config.show":
+				reply = `{"report":"Theme: system","theme":"system","problems":[]}`
+			}
+			checkForward(m.Name, string(ex.Params), reply)
 		}
 	}
 	if examples == 0 {
@@ -122,6 +164,10 @@ func TestMacAppProvider(t *testing.T) {
 			t.Fatal("no response to invalid call")
 		}
 	}
+	reject("mac.desktop.delete", "{}", "id")
+	reject("mac.window.focus", `{"slot":1,"id":4294967296}`, "id")
+	reject("mac.window.arrange", `{"arrangement":"unknown"}`, "arrangement")
+	reject("mac.config.path", `{"path":"/tmp/other"}`, "path")
 	checkForward("mac.notify", `{"title":"hi"}`, `{"delivered":true}`)
 	for _, field := range []string{"subtitle", "body"} {
 		reject("mac.notify", fmt.Sprintf(`{"title":"hi",%q:null}`, field), field)
@@ -130,6 +176,8 @@ func TestMacAppProvider(t *testing.T) {
 	for method, values := range map[string]map[string]string{
 		"mac.app.open":    {"bundle_id": `"com.apple.Safari"`, "name": `"Safari"`},
 		"mac.space.focus": {"position": "2", "desktop": "2"},
+		"mac.space.shift": {"offset": "-1", "position": "1"},
+		"mac.window.move": {"offset": "-1", "slot": "1"},
 	} {
 		choices := docs[method].Params.OneOf
 		if len(choices) != 2 {
@@ -242,4 +290,15 @@ func TestMacProviderLiveResults(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Stable app builds read this contract from the selected core tag.
+func TestProviderAccessContract(t *testing.T) {
+	data, err := os.ReadFile("provider-access.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enum := rpc.SchemaFor[RegisterParams]().Properties["methods"].Items.Properties["access"].Enum
+	raw, _ := json.Marshal(enum)
+	testutil.SameJSON(t, "provider access", data, fmt.Sprintf(`{"api_revision":%d,"api_min_revision":%d,"access":%s}`, APIRevision, APIMinRevision, raw))
 }

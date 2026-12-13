@@ -33,7 +33,7 @@ var namespaceCLI = map[string]string{
 	"fleet":    "`atelier fleet`",
 	"help":     "`atelier api list`, `atelier api describe`",
 	"host":     "`atelier version`, `atelier api call`",
-	"mac":      "`atelier api call` (separate `atelier-mac` CLI on Mac)",
+	"mac":      "`atelier mac` (connected Atelier.app)",
 	"mise":     "`atelier tools`",
 	"op":       "`atelier op`",
 	"os":       "`atelier os` (selected server through `os.*`, `--direct` for local bootc recovery)",

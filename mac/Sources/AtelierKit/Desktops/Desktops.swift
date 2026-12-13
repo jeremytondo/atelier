@@ -14,7 +14,8 @@ public struct Desktops: Sendable {
 
   /// `desktops.new`: adds one Desktop after the last Space and switches to it.
   public func new() async throws(AtelierError) -> Outcome {
-    try await workspace.newDesktop()
+    _ = try await workspace.newDesktop()
+    return .changed
   }
 
   /// `desktops.select`: the Desktop with a one-based number, counting Desktops
@@ -28,7 +29,8 @@ public struct Desktops: Sendable {
   /// Desktop's windows to the one now showing, where they join the list as
   /// arrivals. The only Desktop left cannot be deleted.
   public func delete() async throws(AtelierError) -> Outcome {
-    try await workspace.deleteDesktop()
+    _ = try await workspace.deleteDesktop(expecting: nil)
+    return .changed
   }
 }
 
@@ -83,8 +85,8 @@ extension Workspace {
     }
   }
 
-  func newDesktop() async throws(AtelierError) -> Outcome {
-    try await run { observation async throws(AtelierError) in
+  func newDesktop() async throws(AtelierError) -> UInt64 {
+    try await runReporting { observation async throws(AtelierError) in
       let (display, _) = try desktopTarget(observation, to: "create")
       switch await mac.isMissionControlOpen() {
       case false: break
@@ -114,13 +116,18 @@ extension Workspace {
         throw .desktopCreated(
           created, then: "The new Desktop was made, but Atelier could not switch to it.")
       }
-      return .changed
+      return created
     }
   }
 
-  func deleteDesktop() async throws(AtelierError) -> Outcome {
-    try await run { observation async throws(AtelierError) in
+  /// Check the caller's selection before leaving the Desktop. The dispatches
+  /// below also guard against macOS changing the selection mid-command.
+  func deleteDesktop(expecting id: UInt64?) async throws(AtelierError) -> UInt64 {
+    try await runReporting { observation async throws(AtelierError) in
       let (display, doomed) = try desktopTarget(observation, to: "delete")
+      if let id, id != doomed.id {
+        throw .targetChanged("The current Desktop changed. List Spaces and check its ID again.")
+      }
       let desktops = display.desktops
       guard desktops.count > 1, let place = desktops.firstIndex(of: doomed) else {
         throw .failed("The only Desktop cannot be deleted.")
@@ -139,7 +146,7 @@ extension Workspace {
         throw .uncertain("macOS did not confirm the deletion. Check Mission Control.")
       }
       forgetList(of: doomed.id)
-      return .changed
+      return destination.id
     }
   }
 }

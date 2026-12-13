@@ -133,11 +133,11 @@ func (p *fakeProvider) register(params string) rpc.Response {
 }
 
 const macParams = `{"namespace":"mac","methods":[{
-	"name":"mac.notify","summary":"Show a notification.","safety":"mutating",
+	"name":"mac.notify","summary":"Show a notification.","access":"admitted","safety":"mutating",
 	"params_schema":{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"opts":{"type":"object","properties":{"sound":{"type":"boolean"}}}},"required":["title"]},
 	"result_schema":{"type":"object","properties":{"delivered":{"type":"boolean"}},"required":["delivered"]},
 	"examples":[{"title":"Notify","params":{"title":"hi"},"result":{"delivered":true}}]
-},{"name":"mac.space.focus","safety":"read_only","result_schema":{"type":"object"}}]}`
+},{"name":"mac.space.focus","access":"admitted","safety":"read_only","result_schema":{"type":"object"}}]}`
 
 func registerMac(t *testing.T, ts *testServer) *fakeProvider {
 	t.Helper()
@@ -232,7 +232,7 @@ func TestProviderParams(t *testing.T) {
 	ts := newTestServer(t, nil)
 	p := dialProvider(t, ts.socket, nil)
 	if r := p.register(`{"namespace":"pad","methods":[{
-		"name":"pad.save","safety":"mutating","result_schema":{"type":"boolean"},"params_schema":{
+		"name":"pad.save","access":"admitted","safety":"mutating","result_schema":{"type":"boolean"},"params_schema":{
 			"type":"object","properties":{"name":{"type":"string","nullable":true},"count":{"type":"integer"}},
 			"required":["name"]
 		},
@@ -617,10 +617,10 @@ func TestProviderRegisterValidation(t *testing.T) {
 	p := dialProvider(t, ts.socket, nil)
 
 	offer := func(ns, name string) string {
-		return fmt.Sprintf(`{"namespace":%q,"methods":[{"name":%q,"safety":"read_only","result_schema":{"type":"object"}}]}`, ns, name)
+		return fmt.Sprintf(`{"namespace":%q,"methods":[{"name":%q,"access":"admitted","safety":"read_only","result_schema":{"type":"object"}}]}`, ns, name)
 	}
 	method := func(fields string) string {
-		return `{"namespace":"pad","methods":[{"name":"pad.do","safety":"read_only","result_schema":{"type":"object"}` + fields + `}]}`
+		return `{"namespace":"pad","methods":[{"name":"pad.do","access":"admitted","safety":"read_only","result_schema":{"type":"object"}` + fields + `}]}`
 	}
 	for name, tt := range map[string]struct {
 		params string
@@ -638,9 +638,9 @@ func TestProviderRegisterValidation(t *testing.T) {
 		"another provider's":        {offer("mac", "mac.beep"), rpc.CodeRefused, "namespace"},
 		"outside the namespace":     {offer("pad", "server.stop"), rpc.CodeBadRequest, "methods[0].name"},
 		"bad method name":           {offer("pad", "pad.Do"), rpc.CodeBadRequest, "methods[0]"},
-		"listed twice":              {`{"namespace":"pad","methods":[{"name":"pad.do","safety":"read_only","result_schema":{"type":"object"}},{"name":"pad.do","safety":"read_only","result_schema":{"type":"object"}}]}`, rpc.CodeBadRequest, "methods[1].name"},
-		"no safety":                 {`{"namespace":"pad","methods":[{"name":"pad.do","result_schema":{"type":"object"}}]}`, rpc.CodeBadRequest, "methods[0].safety"},
-		"bad safety":                {`{"namespace":"pad","methods":[{"name":"pad.do","safety":"maybe","result_schema":{"type":"object"}}]}`, rpc.CodeBadRequest, "methods[0].safety"},
+		"listed twice":              {`{"namespace":"pad","methods":[{"name":"pad.do","access":"admitted","safety":"read_only","result_schema":{"type":"object"}},{"name":"pad.do","access":"admitted","safety":"read_only","result_schema":{"type":"object"}}]}`, rpc.CodeBadRequest, "methods[1].name"},
+		"no safety":                 {`{"namespace":"pad","methods":[{"name":"pad.do","access":"admitted","result_schema":{"type":"object"}}]}`, rpc.CodeBadRequest, "methods[0].safety"},
+		"bad safety":                {`{"namespace":"pad","methods":[{"name":"pad.do","access":"admitted","safety":"maybe","result_schema":{"type":"object"}}]}`, rpc.CodeBadRequest, "methods[0].safety"},
 		"params not an object":      {method(`,"params_schema":{"type":"string"}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"open params":               {method(`,"params_schema":{"type":"object","additionalProperties":{"type":"string"}}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"additionalProperties true": {method(`,"params_schema":{"type":"object","additionalProperties":true}`), rpc.CodeBadRequest, "methods[0].params_schema"},
@@ -828,8 +828,8 @@ func TestProviderRequiresResultSchema(t *testing.T) {
 		{`,"result_schema":{"type":"boolean"},"examples":[{"result":null}]`, "methods[1]"},
 	} {
 		params := `{"namespace":"pad","methods":[
-			{"name":"pad.list","safety":"read_only","result_schema":{"type":"array"}},
-			{"name":"pad.save","safety":"mutating"` + tt.fields + `}]}`
+			{"name":"pad.list","access":"admitted","safety":"read_only","result_schema":{"type":"array"}},
+			{"name":"pad.save","access":"admitted","safety":"mutating"` + tt.fields + `}]}`
 		r := p.register(params)
 		if r.Error == nil || r.Error.Data.Code != rpc.CodeBadRequest || r.Error.Data.Field != tt.wantField {
 			t.Fatalf("register with %q = %s, %v", tt.fields, r.Result, r.Error)
@@ -838,7 +838,7 @@ func TestProviderRequiresResultSchema(t *testing.T) {
 			t.Fatalf("partial registration: %v", names)
 		}
 	}
-	result[Registered](t, p.register(`{"namespace":"pad","methods":[{"name":"pad.save","safety":"mutating","result_schema":{"type":"boolean"}}]}`))
+	result[Registered](t, p.register(`{"namespace":"pad","methods":[{"name":"pad.save","access":"admitted","safety":"mutating","result_schema":{"type":"boolean"}}]}`))
 }
 
 // A result shown by help.method must pass exactly the same checks on the wire.
@@ -862,7 +862,7 @@ func TestProviderResultExamples(t *testing.T) {
 			ts := newTestServer(t, nil)
 			p := dialProvider(t, ts.socket, nil)
 			register := func(example string) rpc.Response {
-				return p.register(`{"namespace":"pad","methods":[{"name":"pad.read","safety":"read_only",
+				return p.register(`{"namespace":"pad","methods":[{"name":"pad.read","access":"admitted","safety":"read_only",
 					"result_schema":` + tt.schema + `,"examples":[{` + example + `}]}]}`)
 			}
 			r := register(`"result":` + tt.reply)
@@ -899,5 +899,82 @@ func TestProviderResultExamples(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestProviderAccess(t *testing.T) {
+	ts := newTestServer(t, nil)
+	p := dialProvider(t, ts.socket, nil)
+	params := func(access string) string {
+		return `{"namespace":"pad","methods":[
+			{"name":"pad.open","safety":"mutating","access":"admitted","result_schema":{"type":"boolean"}},
+			{"name":"pad.read","safety":"read_only","result_schema":{"type":"boolean"}` + access + `} ]}`
+	}
+	for _, access := range []string{"", `,"access":"public"`, `,"access":null`, `,"access":"local_only","access":"admitted"`} {
+		r := p.register(params(access))
+		wantCode(t, "invalid access", r, rpc.CodeBadRequest)
+		if r.Error.Data.Field != "methods[1].access" || slices.Contains(catalogNames(t, ts), "pad.open") {
+			t.Fatalf("invalid access: %v", r.Error)
+		}
+		if _, _, err := ParseProviderRegistration([]byte(params(access))); err == nil {
+			t.Fatalf("offline parse accepted %q", access)
+		}
+	}
+	for _, restricted := range []bool{true, false} {
+		access := "admitted"
+		if restricted {
+			access = "local_only"
+		}
+		result[Registered](t, p.register(params(`,"access":"`+access+`"`)))
+		for _, c := range []*client{ts.socket, ts.serve} {
+			ws := dialProvider(t, c, nil)
+			for _, viaWS := range []bool{false, true} {
+				for _, name := range []string{"pad.open", "pad.read"} {
+					query := map[string]string{"method": name}
+					var r rpc.Response
+					if viaWS {
+						r = ws.call("help.method", query)
+					} else {
+						_, r = c.call(t, "help.method", query, nil)
+					}
+					doc := result[rpc.MethodDoc](t, r)
+					deny := restricted && name == "pad.read" && c == ts.serve
+					if doc.Available == deny || (doc.UnavailableReason == "local_only") != deny || (doc.Access == "local_only") != (restricted && name == "pad.read") {
+						t.Fatalf("discovery = %+v", doc)
+					}
+					var answer <-chan rpc.Response
+					if viaWS {
+						ws.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":88,"method":%q}`, name))
+						answer = ws.resps
+					} else {
+						answer = asyncCall(c, name, "{}", nil)
+					}
+					if deny {
+						select {
+						case req := <-p.reqs:
+							t.Fatalf("denied request forwarded: %s", req.Method)
+						case r := <-answer:
+							wantCode(t, name, r, rpc.CodeRefused)
+						case <-time.After(5 * time.Second):
+							t.Fatal("no refusal")
+						}
+					} else {
+						req := p.next()
+						if req.Method != name {
+							t.Fatalf("forwarded %s instead of %s", req.Method, name)
+						}
+						p.answer(req, "result", "true")
+						if !result[bool](t, wait(t, answer)) {
+							t.Fatal("missing result")
+						}
+					}
+				}
+			}
+		}
+		p.close()
+		testutil.WaitFor(t, 5*time.Second, func() bool { return ts.waiting("pad") == -1 })
+		if restricted {
+			p = dialProvider(t, ts.socket, nil)
+		}
 	}
 }
