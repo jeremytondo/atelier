@@ -130,14 +130,14 @@ func (g *globalFlags) checkMethod(cmd *cobra.Command, def rpc.MethodDefinition, 
 		return incompatible("expected a closed params object")
 	}
 	for key := range params {
-		if !sameType(def.Params.Properties[key], live.Params.Properties[key]) {
+		if !acceptsType(live.Params.Properties[key], def.Params.Properties[key]) {
 			return incompatible("missing or changed parameter " + key)
 		}
 	}
 	if err := live.Params.ValidateParams(data); err != nil {
 		return incompatible(err.Message)
 	}
-	if !sameType(def.Result, live.Result) {
+	if !acceptsType(def.Result, live.Result) {
 		return incompatible("changed result type or required fields")
 	}
 	// A running op omits its terminal result. If the CLI relies on a
@@ -148,21 +148,22 @@ func (g *globalFlags) checkMethod(cmd *cobra.Command, def rpc.MethodDefinition, 
 	return nil
 }
 
-// Allow additional result fields and updated prose. The fields the CLI
-// depends on must still be present and have the same wire types.
-func sameType(want, got *rpc.Schema) bool {
-	if want == nil || got == nil || want.Type != got.Type {
+// The server receives parameters and the CLI receives results. The sender
+// must provide required fields and cannot introduce null where the receiver
+// expects a concrete value. Extra result fields and updated prose are fine.
+func acceptsType(want, got *rpc.Schema) bool {
+	if want == nil || got == nil || want.Type != got.Type || (got.Nullable && !want.Nullable) {
 		return false
 	}
 	if want.Type == "array" {
-		return sameType(want.Items, got.Items)
+		return acceptsType(want.Items, got.Items)
 	}
 	for key, field := range want.Properties {
 		required := slices.Contains(want.Required, key)
 		if required && !slices.Contains(got.Required, key) {
 			return false
 		}
-		if actual, ok := got.Properties[key]; (ok || required) && !sameType(field, actual) {
+		if actual, ok := got.Properties[key]; (ok || required) && !acceptsType(field, actual) {
 			return false
 		}
 	}

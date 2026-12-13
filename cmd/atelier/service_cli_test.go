@@ -171,6 +171,9 @@ func TestServicePreflight(t *testing.T) {
 		}, 4, "not_supported", "name"},
 		{"required", func(m map[string]any) { m["params"].(map[string]any)["required"] = []string{"name", "force"} }, 4, "not_supported", "force"},
 		{"result", func(m map[string]any) { delete(m, "result") }, 4, "not_supported", "result"},
+		{"nullable result field", func(m map[string]any) {
+			m["result"].(map[string]any)["properties"].(map[string]any)["op_id"].(map[string]any)["nullable"] = true
+		}, 4, "not_supported", "result"},
 		{"older", nil, 4, "not_supported", "revision"},
 		{"lost reply", func(map[string]any) {}, 7, "unavailable", "may have"},
 	} {
