@@ -27,6 +27,13 @@ The direct listener avoids a proxy trust problem. Sandboxed Tailscale Serve on m
 - Only local callers can use `fleet.call`, so a peer cannot relay requests through another server.
 - Only a WebSocket on `server.sock` can call `provider.register`. Its methods, including `mac.*`, are then callable by admitted peers. The provider receives the method and parameters without the caller's identity. Expose only actions safe for every admitted caller.
 
+## Migrating to API revision 5
+
+`server.status` reports both `api_revision` and `api_min_revision` as 5. The minimum is the oldest contract this server promises to honor. It does not gate connections. Clients can still talk to older peers using each peer's reported revision and capabilities.
+
+- **Clients.** On older peers, `available` only reports capability. From revision 5 it accounts for the caller and transport too. Check `unavailable_reason` and query discovery over the transport you plan to use. Follow the method's schema for string choices (`enum`), inclusive integer bounds (`minimum`, `maximum`) and mutually exclusive arguments (`oneOf` requires exactly one of the listed fields).
+- **Providers.** Include a `result_schema` with an explicit top-level `type` for every method in `provider.register`. Check example results and successful replies against it before upgrading. When declaring `oneOf`, have each branch require one distinct optional property. Older servers may reject these new schema keywords.
+
 ## CLI design
 
 Start server-backed capabilities as RPC methods reachable through `atelier api call`. Keep flag parsing and terminal output in the CLI. A dedicated subcommand should meet at least one of these criteria.
