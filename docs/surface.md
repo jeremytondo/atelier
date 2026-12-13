@@ -14,7 +14,7 @@ API revision: `5` (min supported: `5`) · Namespaces: `13` · Methods: `40`
 | [`help.*`](#help) | 2 | none | `atelier api list`, `atelier api describe` |
 | [`host.*`](#host) | 1 | none | `atelier api call` |
 | [`mac.*`](#mac) | 6 | `mac` | `atelier api call` (separate `atelier-mac` CLI on Mac) |
-| [`mise.*`](#mise) | 2 | `mise` | `atelier api call` |
+| [`mise.*`](#mise) | 2 | `mise` | `atelier tools` |
 | [`op.*`](#op) | 4 | `op` | `atelier op` |
 | [`os.*`](#os) | 5 | `os` | `atelier os` (`local` through bootc, other servers through `os.*`) |
 | [`provider.*`](#provider) | 2 | none | local `/ws` only (providers like `Atelier.app`) |
@@ -70,6 +70,9 @@ atelier                                                                       Th
     restart name=atelier|rex|t3 [force=true|false] [--json]                   Restart one of the user services Atelier manages (atelier, rex or t3), as an op.
     repair name=t3 [--json]                                                   Repair t3's service, as T3's own status says to, as an op.
     logs name=atelier|rex|t3 [lines=INTEGER] [-f] [--json]                    Stream one managed service's log (atelier, rex or t3) as an op's log lines.
+  tools                                                                       Inspect and upgrade global mise tools on the selected server
+    status [bump=true|false] [tools=STRING...] [--json]                       Show global mise tools and available upgrades.
+    upgrade [bump=true|false] [tools=STRING...] [--json]                      Upgrade global mise tools and verify the installed versions.
   doctor [--json]                                                             Check how this machine's parts of Atelier fit together
   skill                                                                       Show the agent guide, and install it as a skill for coding agents
     show                                                                      Print the agent guide, as Markdown
@@ -150,12 +153,12 @@ Capability: `mac` · CLI: `atelier api call` (separate `atelier-mac` CLI on Mac)
 
 ### `mise.*`
 
-Capability: `mise` · CLI: `atelier api call`
+Capability: `mise` · CLI: `atelier tools`
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
-| `mise.status` | `read_only` | `{bump?: bool, tools?: str[]}` → `{outdated[]}` | List the mise tools whose installed version is older than the newest their config allows. |
-| `mise.upgrade` | `mutating` | `{bump?: bool, tools?: str[]}` → `op` | Upgrade outdated mise tools, as an op. |
+| `mise.status` | `read_only` | `{bump?: bool, tools?: str[]}` → `{outdated[], tools[]}` | Show global mise tools and available upgrades. |
+| `mise.upgrade` | `mutating` | `{bump?: bool, tools?: str[]}` → `op` | Upgrade global mise tools and verify the installed versions. |
 
 ### `op.*`
 

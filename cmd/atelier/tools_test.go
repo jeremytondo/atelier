@@ -1,0 +1,366 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/command"
+	"github.com/jeremytondo/atelier/internal/miseapi"
+	"github.com/jeremytondo/atelier/internal/op"
+	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/testutil/testserver"
+)
+
+// A home owns both the fake program and its state. Refuse any invocation
+// outside that home or without the global scope, including readbacks.
+func serveTools(t *testing.T, ts *testserver.Server) string {
+	t.Helper()
+	home := t.TempDir()
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "mise"), []byte(`#!/bin/sh
+set -eu
+[ "$1" = --cd ] && [ "$2/.local/bin/mise" = "$0" ] || exit 41
+cd "$2"
+shift 2
+echo "$*" >> calls
+case "$*" in
+"ls --global --json")
+    if [ -f changed ] && [ -f unreadable ]; then echo "readback failed" >&2; exit 42; fi
+    node=20.0; req=20; go=1.26
+    if [ -f changed ]; then
+        node=20.1
+        if [ -f bump ]; then node=24.2; req=24; fi
+        if [ ! -f partial ]; then go=1.27; fi
+    fi
+    echo '{"node":[{"version":"'$node'","requested_version":"'$req'","installed":true,"active":true}],"go":[{"version":"'$go'","requested_version":"latest","installed":true,"active":true}],"uv":[{"version":"1","requested_version":"latest","installed":true,"active":true}]}'
+    ;;
+"outdated --json --global"*)
+    if [ -f changed ]; then
+        if [ -f partial ]; then echo '{"go":{"current":"1.26","requested":"latest","latest":"1.27"}}'; else echo '{}'; fi
+    else
+        case "$*" in
+        *--bump*) next='"latest":"24.1","bump":"24"' ;;
+        *) next='"latest":"20.1"' ;;
+        esac
+        echo '{"node":{"current":"20.0","requested":"20",'$next'},"go":{"current":"1.26","requested":"latest","latest":"1.27"}}'
+    fi
+    ;;
+"--yes upgrade --global -- go node"|"--yes upgrade --global --bump -- go node")
+    case "$*" in *--bump*) touch bump;; esac
+    touch changed
+    if [ -f partial ]; then echo "go install failed" >&2; exit 9; fi
+    ;;
+*) echo "unexpected arguments $*" >&2; exit 43 ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	miseapi.Register(ts.Server, miseapi.Config{Home: home})
+	return home
+}
+
+func TestCompiledTools(t *testing.T) {
+	local, remote := startServer(t), tailnetServer(t, 1, "me@example.com")
+	run := compiledCLI(t, local.Socket)
+	t.Setenv("HOME", t.TempDir())
+	here, there := serveTools(t, local), serveTools(t, remote)
+	for _, tc := range []struct {
+		target, home string
+		prefix       []string
+		bump         bool
+	}{
+		{"unix://" + local.Socket, here, nil, false},
+		{"http://" + remote.Tailnet, there, []string{"-S", "http://" + remote.Tailnet}, true},
+	} {
+		post := func(method, params string) json.RawMessage {
+			t.Helper()
+			r := peerPOST(t, tc.target, method, params)
+			if !r.valid() || r.Error != nil {
+				t.Fatalf("%s: %+v", method, r.Error)
+			}
+			return r.Result
+		}
+		command := func(exit int, args ...string) string {
+			t.Helper()
+			out, stderr, code := run(t, append(append(tc.prefix, "tools"), args...)...)
+			if code != exit || (exit == 0 && stderr != "") {
+				t.Fatalf("%v: exit %d stdout %q stderr %q", args, code, out, stderr)
+			}
+			return out
+		}
+		reset := func() {
+			t.Helper()
+			if err := os.Remove(filepath.Join(tc.home, "changed")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		params := fmt.Sprintf(`{"tools":["node","go"],"bump":%t}`, tc.bump)
+		bump := fmt.Sprintf("bump=%t", tc.bump)
+		status := command(0, "status", "tools=node", "tools=go", bump, "--json")
+		testutil.SameJSON(t, "status", []byte(status), string(post("mise.status", params)))
+		if strings.Contains(status, `"uv"`) || strings.Contains(status, `"bump":"24"`) != tc.bump {
+			t.Fatalf("status %s", status)
+		}
+		if text := command(0, "status", bump); !strings.Contains(text, "20.0") || !strings.Contains(text, "uv") || strings.Contains(text, "PROPOSED REQUEST") != tc.bump {
+			t.Fatalf("text %s", text)
+		}
+		var start op.Snapshot
+		if err := json.Unmarshal(post("mise.upgrade", params), &start); err != nil || start.OpID == "" {
+			t.Fatal("missing op")
+		}
+		wait := post("op.wait", fmt.Sprintf(`{"op_id":%q,"timeout":"5s"}`, start.OpID))
+		var direct op.Waited
+		if err := json.Unmarshal(wait, &direct); err != nil {
+			t.Fatal(err)
+		}
+		if direct.State != op.Succeeded || !direct.Done {
+			t.Fatalf("rpc wait %s", wait)
+		}
+		reset()
+		var cli op.Waited
+		oneLine(t, command(0, "upgrade", "tools=node", "tools=go", bump, "--json"), &cli)
+		if cli.State != op.Succeeded || !cli.Done || cli.Kind != "mise.upgrade" {
+			t.Fatalf("cli wait %+v", cli)
+		}
+		testutil.SameJSON(t, "upgrade", cli.Result, string(direct.Result))
+		if strings.Contains(string(cli.Result), `"to":"24.2"`) != tc.bump || strings.Contains(string(cli.Result), `"requested_after":"24"`) != tc.bump || strings.Contains(string(cli.Result), `"uv"`) {
+			t.Fatalf("upgrade %s", cli.Result)
+		}
+		text := command(0, "upgrade")
+		if !strings.Contains(text, "Nothing to upgrade") || !strings.Contains(text, "unchanged at") {
+			t.Fatalf("no-op %s", text)
+		}
+		calls, err := os.ReadFile(filepath.Join(tc.home, "calls"))
+		if err != nil || strings.Count(string(calls), "--yes upgrade") != 2 {
+			t.Fatalf("calls %s %v", calls, err)
+		}
+	}
+	// Exercise failure output in both modes against the same fixture.
+	for _, problem := range []string{"partial", "unreadable"} {
+		marker := filepath.Join(there, problem)
+		if err := os.WriteFile(marker, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, jsonMode := range []bool{true, false} {
+			if err := os.Remove(filepath.Join(there, "changed")); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"-S", "http://" + remote.Tailnet, "tools", "upgrade", "bump=true"}
+			if jsonMode {
+				args = append(args, "--json")
+			}
+			out, stderr, exit := run(t, args...)
+			if exit != 8 || (jsonMode && stderr != "") {
+				t.Fatalf("exit %d %s %s", exit, out, stderr)
+			}
+			if jsonMode {
+				var w op.Waited
+				oneLine(t, out, &w)
+				var result miseapi.Result
+				if json.Unmarshal(w.Result, &result) != nil || w.State != op.Failed || !w.Done || w.Error == nil {
+					t.Fatalf("op %s", out)
+				}
+				if problem == "partial" {
+					if !strings.Contains(w.Error.Message, "go install failed") || len(result.Upgraded) != 1 || result.Upgraded[0].To != "24.2" || len(result.Unchanged) != 2 || result.Outdated == nil || len(*result.Outdated) != 1 {
+						t.Fatalf("partial %s", out)
+					}
+				} else if result.Outdated != nil || len(result.Unverified) != 3 || !strings.Contains(result.VerificationError, "readback failed") {
+					t.Fatalf("unknown %s", out)
+				}
+			} else if problem == "partial" {
+				if !strings.Contains(out, "request 20 → 24") || !strings.Contains(out, "still outdated") || !strings.Contains(stderr, "go install failed") {
+					t.Fatalf("partial %q %q", out, stderr)
+				}
+			} else if !strings.Contains(out, "unknown") || !strings.Contains(stderr, "verification failed") || strings.Contains(out, "Nothing to upgrade") {
+				t.Fatalf("unknown %q %q", out, stderr)
+			}
+		}
+		if err := os.Remove(marker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls, err := os.ReadFile(filepath.Join(here, "calls")); err != nil || strings.Count(string(calls), "--yes upgrade") != 2 {
+		t.Fatalf("unexpected local calls %s %v", calls, err)
+	}
+}
+
+func TestToolsPreflightAndLostReplies(t *testing.T) {
+	local := startServer(t)
+	run := compiledCLI(t, local.Socket)
+	t.Setenv("HOME", t.TempDir())
+	miseapi.Register(local.Server, miseapi.Config{Home: t.TempDir(), Find: func() (string, error) { return "", os.ErrNotExist }})
+	for _, verb := range []string{"upgrade", "status"} {
+		out, stderr, code := run(t, "tools", verb, "--json")
+		if code != 4 || out != "" || !strings.Contains(stderr, "mise") {
+			t.Fatalf("missing mise %d %q %q", code, out, stderr)
+		}
+	}
+	ts := tailnetServer(t, 1, "me@example.com")
+	home := serveTools(t, ts)
+	target := "http://" + ts.Tailnet
+	def := peerPOST(t, target, "help.method", `{"method":"mise.upgrade"}`).Result
+	status := peerPOST(t, target, "server.status", "{}").Result
+	for _, tc := range []string{"bad input", "legacy", "missing", "lost start", "lost wait"} {
+		t.Run(tc, func(t *testing.T) {
+			var doc map[string]any
+			if err := json.Unmarshal(def, &doc); err != nil {
+				t.Fatal(err)
+			}
+			props := doc["result"].(map[string]any)["properties"].(map[string]any)
+			switch tc {
+			case "legacy":
+				props["result"] = map[string]any{}
+			case "missing":
+				delete(props, "result")
+			}
+			method, _ := json.Marshal(doc)
+			var actions, requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				var q struct {
+					Method     string
+					ID, Params json.RawMessage
+				}
+				if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+					t.Error(err)
+					return
+				}
+				var result json.RawMessage
+				switch q.Method {
+				case "help.method":
+					result = method
+				case "server.status":
+					result = status
+				case "mise.upgrade":
+					actions.Add(1)
+					if string(q.Params) != `{"bump":false,"tools":["node","go"]}` {
+						t.Errorf("params %s", q.Params)
+					}
+					if tc == "lost start" {
+						panic(http.ErrAbortHandler)
+					}
+					result = []byte(`{"kind":"mise.upgrade","state":"running","op_id":"op_test"}`)
+				case "op.wait":
+					panic(http.ErrAbortHandler)
+				default:
+					t.Errorf("unexpected %s", q.Method)
+				}
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, q.ID, result)
+			}))
+			defer server.Close()
+			fail := func(exit int, hint string, args ...string) {
+				t.Helper()
+				out, stderr, got := run(t, append([]string{"--json", "-S", server.URL, "tools", "upgrade"}, args...)...)
+				var reply peerReply
+				oneLine(t, stderr, &reply)
+				if got != exit || out != "" || reply.Error == nil || !strings.Contains(reply.Error.Message, hint) {
+					t.Fatalf("%v exit %d %q %q", args, got, out, stderr)
+				}
+			}
+			args := []string{"tools=node", "tools=go", "bump=false"}
+			var want int32
+			switch tc {
+			case "bad input":
+				for _, input := range []string{"tools=", "tools=--bump", "node", "bump=1", "bump=true bump=true", "--bump"} {
+					fail(2, "", strings.Fields(input)...)
+				}
+				if requests.Load() != 0 {
+					t.Errorf("bad input contacted server")
+				}
+			case "lost start":
+				want = 1
+				fail(7, "may have", args...)
+			case "lost wait":
+				want = 1
+				fail(7, "op_test", args...)
+			default:
+				fail(4, "schema", args...)
+			}
+			if actions.Load() != want {
+				t.Errorf("%d dispatches, wanted %d", actions.Load(), want)
+			}
+		})
+	}
+	if _, err := os.Stat(filepath.Join(home, "calls")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected mise invocation %v", err)
+	}
+}
+
+// Hold each inventory read until the competing CLI request returns.
+type pausedUpgrade struct {
+	reading chan chan struct{}
+	changes atomic.Int32
+}
+
+func (p *pausedUpgrade) Output(ctx context.Context, _ string, args ...string) (string, error) {
+	if slices.Contains(args, "ls") {
+		resume := make(chan struct{})
+		select {
+		case p.reading <- resume:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		select {
+		case <-resume:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		version := 1 + p.changes.Load()
+		return fmt.Sprintf(`{"node":[{"requested_version":"latest","version":"%d","installed":true,"active":true}]}`, version), nil
+	}
+	if p.changes.Load() == 0 {
+		return `{"node":{"requested":"latest","current":"1","latest":"2"}}`, nil
+	}
+	return "{}", nil
+}
+
+func (p *pausedUpgrade) Run(_ context.Context, _ string, _ ...string) error {
+	p.changes.Add(1)
+	return nil
+}
+
+func TestToolsExclusiveThroughReadback(t *testing.T) {
+	ts := tailnetServer(t, 1, "me@example.com")
+	run := compiledCLI(t, filepath.Join(testutil.SocketDir(t), "unused.sock"))
+	p := &pausedUpgrade{reading: make(chan chan struct{})}
+	miseapi.Register(ts.Server, miseapi.Config{
+		Home: t.TempDir(), Find: func() (string, error) { return "/fake/mise", nil },
+		Runner: func(*op.Op) command.Runner { return p },
+	})
+	peer := "http://" + ts.Tailnet
+	reply := peerPOST(t, peer, "mise.upgrade", `{"tools":["node"]}`)
+	var start op.Snapshot
+	if json.Unmarshal(reply.Result, &start) != nil || start.OpID == "" {
+		t.Fatalf("start %+v", reply)
+	}
+	for i := range 2 {
+		select {
+		case resume := <-p.reading:
+			out, stderr, code := run(t, "-S", peer, "tools", "upgrade", "tools=go", "--json")
+			close(resume)
+			if code != 7 || out != "" || !strings.Contains(stderr, start.OpID) {
+				t.Fatalf("read %d, competing upgrade %d %q %q", i, code, out, stderr)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("missing inventory read %d", i)
+		}
+	}
+	reply = peerPOST(t, peer, "op.wait", fmt.Sprintf(`{"op_id":%q,"timeout":"2s"}`, start.OpID))
+	var end op.Waited
+	if json.Unmarshal(reply.Result, &end) != nil || !end.Done || end.State != op.Succeeded || p.changes.Load() != 1 {
+		t.Fatalf("changes %d, wait %s", p.changes.Load(), reply.Result)
+	}
+}

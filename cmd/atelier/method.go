@@ -130,6 +130,11 @@ func (g *globalFlags) checkMethod(cmd *cobra.Command, def rpc.MethodDefinition, 
 	if !sameType(def.Result, live.Result) {
 		return incompatible("changed result type or required fields")
 	}
+	// A running op omits its terminal result. If the CLI relies on a
+	// typed result at completion, the server must advertise it now.
+	if result := def.Result.Properties["result"]; def.Result.Properties["op_id"] != nil && result != nil && result.Type != "" && live.Result.Properties["result"] == nil {
+		return incompatible("missing op result schema")
+	}
 	return nil
 }
 

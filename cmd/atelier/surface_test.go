@@ -34,7 +34,7 @@ var namespaceCLI = map[string]string{
 	"help":     "`atelier api list`, `atelier api describe`",
 	"host":     "`atelier api call`",
 	"mac":      "`atelier api call` (separate `atelier-mac` CLI on Mac)",
-	"mise":     "`atelier api call`",
+	"mise":     "`atelier tools`",
 	"op":       "`atelier op`",
 	"os":       "`atelier os` (`local` through bootc, other servers through `os.*`)",
 	"provider": "local `/ws` only (providers like `Atelier.app`)",
