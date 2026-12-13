@@ -133,7 +133,7 @@ func (g *globalFlags) waitError(start job.Snapshot, err error) *rpc.Error {
 	if errors.Is(err, io.EOF) {
 		err = rpc.NewError(rpc.CodeUnavailable, "the server closed the stream")
 	}
-	target, check := g.targetName(), stateCheck(start.Kind)
+	target, check := g.targetName(), job.StateCheck(start.Kind)
 	var report *rpc.Error
 	if errors.Is(err, context.Canceled) {
 		report = rpc.Errorf(rpc.CodeUnavailable, "interrupted wait for job %s on %s. The CLI left the job alone. Check atelier -S %s job wait job_id=%s or atelier -S %s %s", start.JobID, target, target, start.JobID, target, check)

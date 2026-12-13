@@ -368,6 +368,11 @@ func decodeError(raw json.RawMessage) *rpc.Error {
 		e.Data.Code = name
 	}
 	_ = json.Unmarshal(data["field"], &e.Data.Field)
+	_ = json.Unmarshal(data["acceptance"], &e.Data.Acceptance)
+	_ = json.Unmarshal(data["target"], &e.Data.Target)
+	_ = json.Unmarshal(data["host_id"], &e.Data.HostID)
+	_ = json.Unmarshal(data["job_id"], &e.Data.JobID)
+	_ = json.Unmarshal(data["state_check"], &e.Data.StateCheck)
 	return e
 }
 

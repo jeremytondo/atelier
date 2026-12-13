@@ -2,7 +2,9 @@ package job
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -193,6 +195,26 @@ func StartsChange(method string) bool {
 		return true
 	}
 	return false
+}
+
+// StateCheck is the CLI read that helps investigate a change.
+func StateCheck(method string) string {
+	switch {
+	case strings.HasPrefix(method, "os."):
+		return "os status"
+	case method == "mise.upgrade":
+		return "tools status"
+	case strings.HasPrefix(method, "service."):
+		return "service list"
+	}
+	return "status"
+}
+
+// ValidAcceptance checks a change's initial reply. Only a client behind
+// a relay may not have an independent host identity to check it against.
+func ValidAcceptance(raw json.RawMessage, method, hostID string) bool {
+	var s Snapshot
+	return json.Unmarshal(raw, &s) == nil && s.JobID != "" && s.Kind == method && s.State == Running && s.HostID != "" && (hostID == "" || s.HostID == hostID)
 }
 
 // RegisterStart advertises the optional terminal result of an asynchronous

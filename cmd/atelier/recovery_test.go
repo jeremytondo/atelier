@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -578,5 +579,55 @@ func TestRecoveryLogIdentity(t *testing.T) {
 				t.Fatal(stderr.String())
 			}
 		}
+	}
+}
+
+func TestRecoveryFleetFirstReply(t *testing.T) {
+	for _, hop := range []string{"peer", "relay"} {
+		t.Run(hop, func(t *testing.T) {
+			peer := startServer(t)
+			serveServices(t, peer, &fakeSystemd{})
+			var mutations, relays atomic.Int32
+			drop := func(ts *testserver.Server, methodName string, count *atomic.Int32, lose bool) string {
+				return recoveryProxy(t, ts, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
+					if method == methodName {
+						count.Add(1)
+						if lose {
+							next.ServeHTTP(httptest.NewRecorder(), r)
+							panic(http.ErrAbortHandler)
+						}
+					}
+					next.ServeHTTP(w, r)
+				}).host
+			}
+			target := drop(peer, "service.restart", &mutations, hop == "peer")
+			relay := testserver.StartWith(t, testserver.Options{Hostname: "mini"})
+			fleet.Register(relay.Server, fleet.Config{Source: func(context.Context) ([]fleet.Peer, error) {
+				return []fleet.Peer{{Host: "ws1", Target: target}}, nil
+			}})
+			host := drop(relay, "fleet.call", &relays, hop == "relay")
+			testutil.WaitFor(t, 5*time.Second, func() bool {
+				r := peerPOST(t, host, "fleet.status", `{"host":"ws1"}`)
+				return strings.Contains(string(r.Result), `"status":"online"`)
+			})
+			for i, args := range [][]string{
+				{"fleet", "call", "ws1", "service.restart", `{"name":"rex"}`},
+				{"api", "call", "fleet.call", `{"host":"ws1","method":"service.restart","params":{"name":"rex"}}`},
+			} {
+				out, stderr, code := cli(t, "", append([]string{"-S", host, "--json"}, args...)...)
+				list := peer.Jobs().List("")
+				if code != 7 || out != "" || relays.Load() != int32(i+1) || mutations.Load() != relays.Load() || len(list) != i+1 {
+					t.Fatalf("%v %d %s %s effects %d", args, code, out, stderr, len(list))
+				}
+				for _, part := range []string{`"acceptance":"unknown"`, `"target":"ws1"`, `"state_check":"service list"`, "fleet call ws1 job.list", "fleet call ws1 service.list"} {
+					if !strings.Contains(stderr, part) {
+						t.Fatal(stderr)
+					}
+				}
+				if hop == "peer" && !strings.Contains(stderr, `"host_id":"`+list[0].HostID+`"`) || hop == "relay" && strings.Contains(stderr, `"host_id":`) {
+					t.Fatal(stderr)
+				}
+			}
+		})
 	}
 }

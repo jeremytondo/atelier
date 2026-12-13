@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/jeremytondo/atelier/internal/client"
+	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
@@ -259,16 +260,26 @@ func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method
 	if err != nil && !connected.Load() && errors.Is(connectCtx.Err(), context.DeadlineExceeded) {
 		return nil, &client.ConnectionError{Err: rpc.Errorf(rpc.CodeTimeout, "%s didn't answer in time", c.Target().Endpoint)}
 	}
-	if job.StartsChange(method) {
-		var lost *client.LostReply
-		if errors.As(err, &lost) || connected.Load() && errors.Is(err, context.Canceled) {
+	var lost *client.LostReply
+	uncertain := errors.As(err, &lost) || connected.Load() && errors.Is(err, context.Canceled)
+	if method == "fleet.call" {
+		var call fleet.CallParams
+		if json.Unmarshal(raw, &call) == nil && job.StartsChange(call.Method) {
+			if err == nil && !job.ValidAcceptance(result, call.Method, "") {
+				err = rpc.NewError(rpc.CodeUnavailable, "invalid acceptance reply")
+				uncertain = true
+			}
+			if uncertain {
+				// At this hop the only known server identity is the relay's.
+				return nil, fleet.UnknownAcceptance(call.Host, call.Method, "", err)
+			}
+		}
+	} else if job.StartsChange(method) {
+		if uncertain {
 			return nil, g.unknownAcceptance(method, err)
 		}
-		if err == nil {
-			s, bad := startedJob(method, result)
-			if bad != nil || s.State != job.Running || s.HostID != g.hostID {
-				return nil, g.unknownAcceptance(method, rpc.NewError(rpc.CodeUnavailable, "invalid acceptance reply"))
-			}
+		if err == nil && !job.ValidAcceptance(result, method, g.hostID) {
+			return nil, g.unknownAcceptance(method, rpc.NewError(rpc.CodeUnavailable, "invalid acceptance reply"))
 		}
 	}
 	return result, err
@@ -276,21 +287,9 @@ func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method
 
 func (g *globalFlags) targetName() string { return cmp.Or(g.server, "local") }
 
-func stateCheck(method string) string {
-	switch {
-	case strings.HasPrefix(method, "os."):
-		return "os status"
-	case method == "mise.upgrade":
-		return "tools status"
-	case strings.HasPrefix(method, "service."):
-		return "service list"
-	}
-	return "status"
-}
-
 func (g *globalFlags) unknownAcceptance(method string, err error) *rpc.Error {
 	cause := rpc.AsError(err)
-	target, check := g.targetName(), stateCheck(method)
+	target, check := g.targetName(), job.StateCheck(method)
 	e := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. Check atelier -S %s job list and atelier -S %s %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, target, target, target, check, cause.Message)
 	e.Data.Acceptance, e.Data.Target, e.Data.HostID, e.Data.StateCheck = "unknown", target, g.hostID, check
 	return e

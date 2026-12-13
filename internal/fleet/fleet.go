@@ -1069,5 +1069,29 @@ func (f *manager) call(ctx context.Context, host, method string, params json.Raw
 			return nil, rpc.Errorf(rpc.CodeRefused, "host identity changed for %s", host)
 		}
 	}
-	return p.client.Call(ctx, method, params)
+	result, err := p.client.Call(ctx, method, params)
+	if job.StartsChange(method) {
+		var lost *client.LostReply
+		if errors.As(err, &lost) {
+			return nil, UnknownAcceptance(host, method, snap.HostID, err)
+		}
+		if err == nil && !job.ValidAcceptance(result, method, snap.HostID) {
+			return nil, UnknownAcceptance(host, method, snap.HostID, rpc.NewError(rpc.CodeUnavailable, "invalid acceptance reply"))
+		}
+	}
+	return result, err
+}
+
+// UnknownAcceptance names the destination even when the relay itself lost
+// contact. Use fleet.call again only for reads, including for the self member.
+func UnknownAcceptance(host, method, hostID string, err error) *rpc.Error {
+	cause := rpc.AsError(err)
+	check := job.StateCheck(method)
+	read := strings.Replace(check, " ", ".", 1)
+	if method == "mise.upgrade" {
+		read = "mise.status"
+	}
+	report := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. On the same relay, check fleet call %s job.list and fleet call %s %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, host, host, host, read, cause.Message)
+	report.Data.Acceptance, report.Data.Target, report.Data.HostID, report.Data.StateCheck = "unknown", host, hostID, check
+	return report
 }
