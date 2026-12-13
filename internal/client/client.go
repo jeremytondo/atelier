@@ -280,36 +280,10 @@ func (c *Client) id() json.RawMessage {
 // Match keys exactly and distinguish an absent field from an explicit null.
 type envelope map[string]json.RawMessage
 
-func decodeObject(data []byte) map[string]json.RawMessage {
-	// Read the decoded names before a map could overwrite duplicates.
-	// Values stay raw, including any nested keys in the result.
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
-		return nil
-	}
-	fields := make(map[string]json.RawMessage)
-	for dec.More() {
-		key, err := dec.Token()
-		name, ok := key.(string)
-		if err != nil || !ok || fields[name] != nil {
-			return nil
-		}
-		var value json.RawMessage
-		if dec.Decode(&value) != nil {
-			return nil
-		}
-		fields[name] = value
-	}
-	if end, err := dec.Token(); err != nil || end != json.Delim('}') || len(bytes.Trim(data[dec.InputOffset():], " \t\r\n")) > 0 {
-		return nil
-	}
-	return fields
-}
-
 func decodeEnvelope(data []byte) envelope {
-	fields := decodeObject(data)
+	fields, ok := rpc.DecodeObject(data)
 	var version string
-	if json.Unmarshal(fields["jsonrpc"], &version) != nil || version != "2.0" {
+	if !ok || json.Unmarshal(fields["jsonrpc"], &version) != nil || version != "2.0" {
 		return nil
 	}
 	return fields
@@ -358,36 +332,27 @@ func protocolError(code int) bool {
 	return code == -32700 || code == -32600
 }
 
-// JSON-RPC requires an integer code and a string message. Data is optional.
+// A server may omit Atelier hints or use an error code we don't know yet.
 func decodeError(raw json.RawMessage) *rpc.Error {
-	fields := decodeObject(raw)
-	var code *int
-	var message *string
-	if fields == nil || json.Unmarshal(fields["code"], &code) != nil || code == nil ||
-		json.Unmarshal(fields["message"], &message) != nil || message == nil {
+	e, data := rpc.DecodeErrorFields(raw)
+	if e == nil {
 		return nil
 	}
-	e := &rpc.Error{Code: *code, Message: *message}
 	e.Data.Code = rpc.CodeInternal
 	if protocolError(e.Code) {
 		e.Data.Code = rpc.CodeBadRequest
 	}
-	// Only object data can carry Atelier's hints. Keep other JSON-RPC
-	// data opaque and never case-fold extension keys into known fields.
-	if rawData := fields["data"]; len(rawData) > 0 && rawData[0] == '{' {
-		data := decodeObject(rawData)
-		if data == nil {
-			return nil
-		}
-		var name rpc.ErrorCode
-		if json.Unmarshal(data["code"], &name) == nil && name != "" {
-			if !name.Known() {
-				name = rpc.CodeInternal
-			}
-			e.Data.Code = name
-		}
-		_ = json.Unmarshal(data["field"], &e.Data.Field)
+	if data == nil {
+		return e
 	}
+	var name rpc.ErrorCode
+	if json.Unmarshal(data["code"], &name) == nil && name != "" {
+		if !name.Known() {
+			name = rpc.CodeInternal
+		}
+		e.Data.Code = name
+	}
+	_ = json.Unmarshal(data["field"], &e.Data.Field)
 	return e
 }
 
