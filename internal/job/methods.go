@@ -157,7 +157,7 @@ func Register(reg *rpc.Registry, e *Engine) {
 		Name:    "job.cancel",
 		Summary: "Ask a job to stop.",
 		Description: fmt.Sprintf("The job is told to stop, and the call waits up to %s for it to, then describes the job. "+
-			"If it's still running then, cancel_requested is true; job.wait for it to end as canceled. "+
+			"If it's still running, cancel_requested is true. Use job.wait to check the outcome. Only state=canceled confirms cancellation. "+
 			"Canceling a job that has ended changes nothing.", cancelGrace),
 		Notes: []string{"Some jobs can't be stopped once they've started changing the system, such as os.* jobs once bootc runs: canceling one fails with refused, and job.wait waits for it to end."},
 		Examples: []rpc.Example{

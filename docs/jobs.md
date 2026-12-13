@@ -24,8 +24,9 @@ The CLI and server were built from the same API revision 8 checkout with Go 1.26
 | Interrupt after acceptance | CLI retains the job ID and target. A fresh wait, RPC and the completion event agree. | One update, one apply, no cancellation |
 | Lost first reply with similar entries | Both text and JSON report uncertain acceptance | One request per run, zero effects before acceptance or one afterward |
 | Lost peer or relay reply | Both fleet and generic CLI calls identify the destination. Only a verified peer ID is reported. | One change per call |
+| Relay stops during the peer identity check | Exit 7 without an uncertain acceptance warning | Zero changes |
 | Relay stops after peer acceptance | Exit 7 with unknown acceptance, peer ID and readback commands for that peer | One restart |
-| Server stops during a change | The event and old waiter report unknown. The replacement returns the same outcome with safe partial effects. | No replay |
+| Server stops during a change | The wait after reconnect and any delivered completion event report `unknown`. The replacement retains safe partial results. | No replay |
 | Shutdown during a completed change’s history write | The completion event and both waiters retain the verified success. | No replay |
 | Independent outages or repeated read drops | A stable long poll can recover again. Repeated immediate drops exhaust the reconnect budget. | One restart per case |
 | Two sockets sharing history | The second server refuses startup until the first releases the lock. | One writer |

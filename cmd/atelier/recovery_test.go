@@ -661,26 +661,31 @@ func TestRecoveryEventSnapshot(t *testing.T) {
 	}
 }
 
-// Shut down the relay while it is waiting for a peer that already accepted
-// the change. The relay can still reply to the CLI, including the peer ID.
 func TestRecoveryFleetShutdown(t *testing.T) {
+	t.Run("before dispatch", func(t *testing.T) { testFleetShutdown(t, "server.status") })
+	t.Run("after acceptance", func(t *testing.T) { testFleetShutdown(t, "service.restart") })
+}
+
+// Hold the peer's reply until shutdown cancels the relay's outgoing call.
+func testFleetShutdown(t *testing.T, hold string) {
 	t.Setenv("HOME", t.TempDir())
 	peer := startServer(t)
 	serveServices(t, peer, &fakeSystemd{})
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	accepted := make(chan struct{})
+	held := make(chan struct{})
+	var armed atomic.Bool
 	var requests atomic.Int32
 	target := recoveryProxy(t, peer, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
-		if method != "service.restart" {
+		if method == "service.restart" {
+			requests.Add(1)
+		}
+		if method != hold || !armed.Swap(false) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		n := requests.Add(1)
 		next.ServeHTTP(httptest.NewRecorder(), r)
-		if n == 1 {
-			close(accepted)
-		}
+		close(held)
 		select {
 		case <-r.Context().Done():
 		case <-ctx.Done():
@@ -695,6 +700,8 @@ func TestRecoveryFleetShutdown(t *testing.T) {
 		r := peerPOST(t, host, "fleet.status", `{"host":"ws1"}`)
 		return strings.Contains(string(r.Result), `"status":"online"`)
 	})
+	// Let initial discovery finish before intercepting the identity check.
+	armed.Store(true)
 	var out, stderr strings.Builder
 	done := make(chan error, 1)
 	go func() {
@@ -702,20 +709,32 @@ func TestRecoveryFleetShutdown(t *testing.T) {
 		done <- run(ctx, args, strings.NewReader(""), &out, &stderr)
 	}()
 	select {
-	case <-accepted:
+	case <-held:
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
 	relay.Stop(t)
 	err := <-done
 	jobs := peer.Jobs().List("")
-	if err != (exitError{7}) || out.Len() != 0 || requests.Load() != 1 || len(jobs) != 1 {
+	if err != (exitError{7}) || out.Len() != 0 {
 		t.Fatalf("exit %v, %d dispatches, %d jobs, stdout %s stderr %s", err, requests.Load(), len(jobs), out.String(), stderr.String())
 	}
 	var reply struct{ Error rpc.Error }
 	oneLine(t, stderr.String(), &reply)
 	data := reply.Error.Data
-	if data.Code != rpc.CodeUnavailable || data.Acceptance != "unknown" || data.Target != "ws1" || data.HostID == "" || data.HostID != jobs[0].HostID || data.JobID != "" || data.StateCheck != "service list" || !strings.Contains(reply.Error.Message, "fleet call ws1 job.list") || !strings.Contains(reply.Error.Message, "fleet call ws1 service.list") {
+	if data.Code != rpc.CodeUnavailable || data.JobID != "" {
+		t.Fatal(stderr.String())
+	}
+	if hold == "server.status" {
+		if requests.Load() != 0 || len(jobs) != 0 || data.Acceptance != "" || strings.Contains(reply.Error.Message, "acceptance unknown") {
+			t.Fatalf("before dispatch: %d requests, %d jobs, %s", requests.Load(), len(jobs), stderr.String())
+		}
+		return
+	}
+	if requests.Load() != 1 || len(jobs) != 1 {
+		t.Fatalf("after acceptance: %d requests, %d jobs", requests.Load(), len(jobs))
+	}
+	if data.Acceptance != "unknown" || data.Target != "ws1" || data.HostID == "" || data.HostID != jobs[0].HostID || data.StateCheck != "service list" || !strings.Contains(reply.Error.Message, "fleet call ws1 job.list") || !strings.Contains(reply.Error.Message, "fleet call ws1 service.list") {
 		t.Fatal(stderr.String())
 	}
 }

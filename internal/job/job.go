@@ -116,9 +116,9 @@ type Snapshot struct {
 	State           State         `json:"state" doc:"running, then succeeded, failed, canceled or unknown."`
 	StartedAt       time.Time     `json:"started_at"`
 	EndedAt         *time.Time    `json:"ended_at,omitempty"`
-	// CancelRequested is set once job.cancel, or shutdown, asks the job to
-	// stop; a job that finishes anyway still succeeds.
-	CancelRequested bool            `json:"cancel_requested,omitempty" doc:"Whether the job has been asked to stop. It's canceled once the job stops, unless it finished first."`
+	// CancelRequested records an explicit request to stop a running job.
+	// Server shutdown alone leaves it false.
+	CancelRequested bool            `json:"cancel_requested,omitempty" doc:"Whether job.cancel requested a stop. Only state=canceled confirms the job stopped due to cancellation."`
 	Progress        *Progress       `json:"progress,omitempty" doc:"The job's latest progress report, if it makes any."`
 	Result          json.RawMessage `json:"result,omitempty" doc:"The result for this kind of job. Failed or canceled jobs can report partial effects."`
 	Error           *Error          `json:"error,omitempty" doc:"Why a failed job failed."`
@@ -190,6 +190,10 @@ type key struct {
 // NewEngine returns an engine whose jobs run until ctx, the server's
 // lifetime, is done, and which calls publish with each job event. publish
 // must not block, and is called in each job's event order.
+//
+// Without Restore, jobs report the worker's outcome even during shutdown.
+// Servers call Restore so interrupted changes remain unknown unless the
+// replacement can verify them.
 func NewEngine(ctx context.Context, publish func(Event)) *Engine {
 	if publish == nil {
 		publish = func(Event) {}
