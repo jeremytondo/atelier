@@ -6,6 +6,8 @@ Use [setup](docs/setup.md) for machine provisioning and recovery. Keep personal 
 
 ## Verify
 
+Use a temporary home and a private socket for test servers. Keep the process handle or PID returned at launch and stop only that process during cleanup. Never kill by name or pattern, including with `pkill` or `killall`. A test binary can share its name with the user's running Atelier service.
+
 - Core — run `mise run core:test` for formatting, vet and race tests.
 - After changing CLI flags, RPC methods or `mac/Sources/AtelierKit/Provider/provider-register.json`, regenerate [the reference](docs/surface.md) with `mise run core:surface`. `TestSurface` checks it.
 - Mac — run `mise run mac:test` on macOS with Xcode 26. Follow [Mac test precautions](mac/AGENTS.md).
