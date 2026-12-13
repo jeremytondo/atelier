@@ -1065,3 +1065,91 @@ func TestPendingVerificationHasNoOldVerdict(t *testing.T) {
 		t.Fatalf("expired verification %+v %v", got, err)
 	}
 }
+
+// An interrupted worker may return an error or a nominal success. Neither
+// establishes the outcome of the change. Keep any safe partial result.
+func TestHistoryShutdown(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"canceled worker", context.Canceled},
+		{"worker returned success", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "jobs.json")
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			rec := &recorder{}
+			e := NewEngine(ctx, rec.publish)
+			warn := func(err error) { t.Error(err) }
+			if err := e.Restore(path, "host", warn); err != nil {
+				t.Fatal(err)
+			}
+			ready := make(chan struct{})
+			s := start(t, e, "mise.upgrade", func(ctx context.Context, o *Job) (any, error) {
+				close(ready)
+				<-ctx.Done()
+				return observed{1}, tc.err
+			})
+			<-ready
+			stop()
+			e.Wait()
+			events := rec.of(s.JobID)
+			old := await(t, e, s.JobID)
+			next, _ := newTestEngine(t)
+			if err := next.Restore(path, "host", warn); err != nil {
+				t.Fatal(err)
+			}
+			got := await(t, next, s.JobID)
+			if len(events) != 1 || events[0].Kind != EventDone || events[0].State != Unknown || events[0].Error == nil || string(events[0].Result) != `{"changed":1}` {
+				t.Fatalf("completion events %+v", events)
+			}
+			for _, snap := range []Snapshot{old, got} {
+				if snap.JobID != s.JobID || snap.State != Unknown || snap.CancelRequested || snap.EndedAt == nil || snap.Error == nil || *snap.Error != *events[0].Error || string(snap.Result) != string(events[0].Result) {
+					t.Fatalf("wait %+v disagrees with event %+v", snap, events[0])
+				}
+			}
+			if !got.EndedAt.Equal(*old.EndedAt) {
+				t.Fatalf("replacement changed verdict time %v to %v", old.EndedAt, got.EndedAt)
+			}
+		})
+	}
+}
+
+// Inject cancellation after finish has recorded the worker's actual
+// completion in memory, just as prune is about to flush that record.
+func TestHistoryShutdownDuringCommit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "jobs.json")
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	rec := &recorder{}
+	e := NewEngine(ctx, rec.publish)
+	warn := func(err error) { t.Error(err) }
+	if err := e.Restore(path, "host", warn); err != nil {
+		t.Fatal(err)
+	}
+	e.now = func() time.Time {
+		for _, s := range e.history.records {
+			if s.State == Succeeded {
+				stop()
+			}
+		}
+		return time.Now()
+	}
+	s := start(t, e, "mise.upgrade", func(context.Context, *Job) (any, error) { return observed{1}, nil })
+	e.Wait()
+	if ctx.Err() == nil {
+		t.Fatal("shutdown did not overlap completion")
+	}
+	events := rec.of(s.JobID)
+	old := await(t, e, s.JobID)
+	next, _ := newTestEngine(t)
+	if err := next.Restore(path, "host", warn); err != nil {
+		t.Fatal(err)
+	}
+	got := await(t, next, s.JobID)
+	if len(events) != 1 || events[0].Kind != EventDone || events[0].State != Succeeded || old.State != Succeeded || got.State != Succeeded || string(got.Result) != `{"changed":1}` {
+		t.Fatalf("events %+v, old %+v, recovered %+v", events, old, got)
+	}
+}

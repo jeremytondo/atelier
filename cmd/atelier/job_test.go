@@ -15,6 +15,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
 
@@ -494,14 +495,49 @@ func TestJobContractRejectsLegacyArguments(t *testing.T) {
 
 func TestInterruptedJobSurvivesRestart(t *testing.T) {
 	ts, _ := jobServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	events, err := testclient.New(t, ts).Subscribe(ctx, []string{job.Topic, job.LogTopic})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer events.CloseNow()
 	id := startJob(t, ts, stepsParams{Block: true, DelayMS: 20})
-	ts.Stop(t)
+	first, err := events.Next(ctx)
+	var tick job.Event
+	if err != nil || json.Unmarshal(first.Data, &tick) != nil || tick.JobID != id || tick.Kind != job.EventLog {
+		t.Fatalf("first event %s, %v", first.Data, err)
+	}
+	// Shutdown can close the socket before delivery. Any verdict that does
+	// reach a subscriber must agree with both the old waiter and the new CLI.
+	stopped := make(chan error, 1)
+	go func() { stopped <- ts.Shutdown(ctx) }()
+	for {
+		ev, err := events.Next(ctx)
+		if err != nil {
+			break
+		}
+		var data job.Event
+		if json.Unmarshal(ev.Data, &data) != nil || data.JobID != id || data.Kind == job.EventDone && data.State != job.Unknown {
+			t.Errorf("unexpected event during shutdown: %s", ev.Data)
+		}
+	}
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+	old, err := ts.Jobs().Await(ctx, id, 0)
+	if err != nil || old.JobID != id || old.State != job.Unknown || old.Error == nil || old.EndedAt == nil {
+		t.Fatalf("old waiter %+v, %v", old, err)
+	}
 	again := testserver.StartWith(t, testserver.Options{Dir: ts.Dir})
 	out, stderr, code := cli(t, "", "-S", "unix://"+again.Socket, "job", "wait", "job_id="+id, "--json")
 	var w job.Waited
 	oneLine(t, out, &w)
 	if code != 11 || stderr != "" || !w.Done || w.State != job.Unknown || w.Error == nil || w.JobID != id || w.EndedAt == nil || !w.LogsUnavailable {
 		t.Fatalf("exit %d %s %s", code, out, stderr)
+	}
+	if w.HostID != old.HostID || !w.EndedAt.Equal(*old.EndedAt) || *w.Error != *old.Error {
+		t.Fatalf("different outcome on replacement: old %+v, new %+v", old, w)
 	}
 	out, stderr, code = cli(t, "", "-S", "unix://"+again.Socket, "job", "get", "job_id="+id)
 	if code != 0 || strings.Contains(out, "took ") || !strings.Contains(out, "Recorded unknown") {

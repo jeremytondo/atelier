@@ -388,10 +388,13 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	o.mu.Lock()
-	// Shutdown interrupts the old worker, not the verification pending
-	// on disk. Keep its snapshot running and publish no terminal event.
-	// Await wakes on e.ctx and the replacement supplies the verdict.
-	if o.snap.Verification != nil && e.ctx.Err() != nil {
+	// Decide once under e.mu. If shutdown wins, the worker's return cannot
+	// prove what happened. An uncancelable worker can even outlive our
+	// history lock. Only the replacement can resolve pending verification.
+	h := e.history
+	persisted := h != nil && o.snap.Kind != "service.logs"
+	interrupted := persisted && (e.ctx.Err() != nil || h.lock == nil)
+	if interrupted && o.snap.Verification != nil {
 		o.mu.Unlock()
 		o.cancel()
 		return
@@ -399,6 +402,9 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 	ended := o.e.now().UTC()
 	o.snap.EndedAt = &ended
 	switch {
+	case interrupted:
+		o.snap.unknown(ended, interruptedReason)
+		o.snap.Result = raw
 	case err == ErrUnverified:
 		o.snap.unknown(ended, ErrUnverified.Error())
 		o.snap.Result = raw
@@ -410,7 +416,7 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 		e := rpc.AsError(err)
 		o.snap.State, o.snap.Result, o.snap.Error = Failed, raw, &Error{Code: e.Data.Code, Message: e.Message, Field: e.Data.Field}
 	}
-	if h := e.history; h != nil && o.snap.Kind != "service.logs" && e.ctx.Err() == nil {
+	if persisted && h.lock != nil {
 		stored := o.snap
 		stored.LogLines, stored.Progress, stored.Result = 0, nil, o.historical
 		if stored.Error != nil && stored.State != Unknown {
@@ -419,7 +425,7 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 		h.records[stored.JobID] = stored
 	}
 	o.mu.Unlock()
-	e.prune(o.snap.Kind != "service.logs")
+	e.prune(persisted)
 	o.mu.Lock()
 	o.e.publish(Event{JobID: o.snap.JobID, JobKind: o.snap.Kind, Kind: EventDone, Verification: o.snap.Verification, State: o.snap.State, Result: o.snap.Result, Error: o.snap.Error})
 	close(o.done)

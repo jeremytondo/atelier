@@ -571,11 +571,13 @@ func TestSudoDenialRefuses(t *testing.T) {
 }
 
 // TestUncancelable checks a change can't be canceled once bootc runs, and
-// that one bootc finishes after the server began shutting down still
-// succeeds, with the state read afterwards.
+// that a late bootc readback can describe effects but cannot change the
+// verdict after the server handed history to its replacement.
 func TestUncancelable(t *testing.T) {
 	fake := updatable()
 	release := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
 	s := fake.steps[downloadOnly]
 	s.block, s.stubborn = release, true
 	fake.steps[downloadOnly] = s
@@ -601,14 +603,26 @@ func TestUncancelable(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Shutdown waited for bootc")
 	}
-	close(release)
+	next := testserver.StartWith(t, testserver.Options{Dir: ts.Dir})
+	replacement := testclient.New(t, next)
+	before := testclient.Wait(t, replacement, id)
+	if before.State != job.Unknown || before.Error == nil || before.EndedAt == nil {
+		t.Fatalf("replacement before late completion = %+v, want unknown", before)
+	}
+	finish()
 	testutil.WaitFor(t, 5*time.Second, func() bool {
 		s, _ := ts.Jobs().Get(id, false)
 		return s.Done()
 	})
 	snap, _ := ts.Jobs().Get(id, false)
-	if snap.State != job.Succeeded || !strings.Contains(string(snap.Result), `"staged":"v0.9.3"`) {
-		t.Errorf("job after shutdown = %s %s %+v, want succeeded with the state read after", snap.State, snap.Result, snap.Error)
+	if snap.State != job.Unknown || snap.Error == nil || *snap.Error != *before.Error || !strings.Contains(string(snap.Result), `"staged":"v0.9.3"`) {
+		t.Errorf("late completion = %s %s %+v, want unknown with the observed staged version", snap.State, snap.Result, snap.Error)
+	}
+	next.Stop(t)
+	again := testserver.StartWith(t, testserver.Options{Dir: ts.Dir})
+	after := testclient.Wait(t, testclient.New(t, again), id)
+	if after.State != job.Unknown || after.Error == nil || *after.Error != *before.Error || after.EndedAt == nil || !after.EndedAt.Equal(*before.EndedAt) {
+		t.Errorf("late worker altered recovered history: before %+v after %+v", before, after)
 	}
 }
 

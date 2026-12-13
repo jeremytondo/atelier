@@ -66,7 +66,7 @@ func (o *Job) Expect(v Verification) error {
 }
 
 func (e *Engine) recoverJob(ctx context.Context, s *Snapshot) {
-	s.unknown(e.now(), "server restarted before the outcome could be verified")
+	s.unknown(e.now(), interruptedReason)
 	verify := e.verifiers[s.Kind]
 	if verify == nil || s.Verification == nil {
 		return

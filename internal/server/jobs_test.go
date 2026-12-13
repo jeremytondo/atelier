@@ -173,8 +173,8 @@ func TestShutdownCancelsJobs(t *testing.T) {
 		t.Fatal("Shutdown returned before the job's job stopped")
 	}
 	s, err := ts.Jobs().Get(snap.JobID, false)
-	if err != nil || s.State != job.Canceled {
-		t.Errorf("job after shutdown = %+v, %v", s, err)
+	if err != nil || s.State != job.Unknown || s.CancelRequested || s.Error == nil || s.Error.Code != rpc.CodeUnavailable {
+		t.Errorf("interrupted job after shutdown = %+v, %v, want unknown without a user cancellation", s, err)
 	}
 	select {
 	case data := <-waited:

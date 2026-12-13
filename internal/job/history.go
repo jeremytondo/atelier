@@ -111,6 +111,8 @@ func (h *history) read() ([]Snapshot, error) {
 	return list, nil
 }
 
+const interruptedReason = "server stopped before the outcome could be verified"
+
 func (s *Snapshot) unknown(now time.Time, reason string) {
 	s.State = Unknown
 	s.EndedAt = new(now.UTC())
@@ -146,9 +148,11 @@ func (e *Engine) admit(s Snapshot) error {
 	return nil
 }
 
+// The history lock, held under e.mu, grants write ownership until Wait
+// releases it. A shutdown racing a decided outcome must not skip its save.
 func (e *Engine) flush() {
 	h := e.history
-	if h == nil || h.lock == nil || h.records == nil || e.ctx.Err() != nil {
+	if h == nil || h.lock == nil || h.records == nil {
 		return
 	}
 	if err := h.save(); err != nil {
