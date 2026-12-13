@@ -31,7 +31,7 @@ struct FullScreenSwitch: Sendable {
     -> SpaceDispatch
   {
     guard let activation = skyLight.windowActivation else {
-      return .refused("Direct full-screen switching is unavailable on this macOS.")
+      return .unsupported("Direct full-screen switching is unavailable on this macOS.")
     }
     let result = await Background.run {
       activate(space: space, display: display, expecting: expecting, with: activation)
@@ -64,7 +64,7 @@ struct FullScreenSwitch: Sendable {
       let process = activation.process(for: target.app),
       let element = resolve(target, with: activation)
     else {
-      return .stopped(.refused("The full-screen window is unavailable or did not answer."))
+      return .stopped(.unavailable("The full-screen window is unavailable or did not answer."))
     }
 
     // The origin Space's front app is restored afterwards when it can be

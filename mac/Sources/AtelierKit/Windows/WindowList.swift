@@ -83,14 +83,13 @@ enum WindowAction: Sendable {
 extension Workspace {
   func selectWindow(_ slot: Int, expecting id: UInt32?) async throws(AtelierError) -> WindowAction {
     try await runReporting { observation async throws(AtelierError) in
-      guard observation.space.isDesktop else { return .notDesktop }
-      guard slot >= 1, let list = lists.byDesktop[observation.space.id],
-        list.indices.contains(slot - 1)
-      else { return .missing }
-      let target = list[slot - 1]
-      if let id, target.id != id {
+      let list = lists.byDesktop[observation.space.id] ?? []
+      let target = slot >= 1 && list.indices.contains(slot - 1) ? list[slot - 1] : nil
+      if let id, !observation.space.isDesktop || target?.id != id {
         throw .targetChanged("The window in slot \(slot) changed. List windows and check its ID again.")
       }
+      guard observation.space.isDesktop else { return .notDesktop }
+      guard let target else { return .missing }
       if observation.focusedWindow(in: [target]) != nil { return .alreadyFocused }
       try await focus(target, from: observation)
       return .changed
@@ -144,7 +143,7 @@ extension Workspace {
       observation.snapshot.windows.first { WindowIdentity($0) == window }?.appName ?? "the app"
     switch await mac.raise(window: window.id, of: window.app) {
     case .asked: break
-    case .closed: throw .failed("The selected window closed.")
+    case .closed: throw .targetChanged("The selected window closed.")
     case .unanswered: throw .failed("\(name) is not responding.")
     }
     let hasFocus = await wait(patience.focus) {
@@ -152,6 +151,6 @@ extension Workspace {
       return focus.app == window.app
         && (focus.window == window.id || focus.window != nil && !focus.windowIsOrdinary)
     }
-    guard hasFocus else { throw .failed("Could not bring the window in \(name) forward.") }
+    guard hasFocus else { throw .uncertain("Could not bring the window in \(name) forward.") }
   }
 }

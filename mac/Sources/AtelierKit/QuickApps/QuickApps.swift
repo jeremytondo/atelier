@@ -115,25 +115,30 @@ extension Workspace {
         return false
       }
       guard observation.space.isDesktop else {
-        throw .failed("Quick Apps appear on Desktops; leave the full-screen or Split View Space.")
+        throw .refused("Quick Apps appear on Desktops; leave the full-screen or Split View Space.")
       }
       let origin = (display: observation.display.id, space: observation.space.id)
       // The window is found, launching if need be, before the Quick App
       // showing now is hidden, so a launch that fails leaves it as it was.
-      let (pid, window, brought) = try await findWindow(of: app, in: observation.snapshot)
+      let (pid, window, brought, launched) = try await findWindow(of: app, in: observation.snapshot)
+      var acted = launched
       if let other = quickApp.shown, other.app != pid {
         let name =
           observation.snapshot.windows.first { $0.app == other.app }?.appName ?? "the other"
         try await hideQuickApp(other.app, name: name + " Quick App")
+        acted = true
       }
       quickApp.summoning = pid
       defer { quickApp.summoning = nil }
       do throws(AtelierError) {
-        try await present(window, of: pid, name: app.name, size: size, at: origin)
+        try await present(window, of: pid, name: app.name, size: size, at: origin, acted: &acted)
       } catch {
         // What Atelier brought out it puts away again; an app the user had
         // out stays out.
         if brought { _ = mac.setAppHidden(pid, true) }
+        // A late guard may follow a launch, hide, move or resize. Even
+        // putting the app away cannot undo all of those effects.
+        if acted { throw .uncertain(error.message) }
         throw error
       }
       quickApp.shown = QuickAppState.Shown(app: pid, space: origin.space)
@@ -148,7 +153,7 @@ extension Workspace {
   private func hideQuickApp(_ pid: Int32, name: String) async throws(AtelierError) {
     guard mac.setAppHidden(pid, true) else { throw .failed("\(name) is not running.") }
     guard await wait(patience.focus, until: { mac.isAppHidden(pid) == true }) else {
-      throw .failed("Could not hide \(name).")
+      throw .uncertain("Could not hide \(name).")
     }
     if quickApp.shown?.app == pid { quickApp.shown = nil }
   }
@@ -159,12 +164,12 @@ extension Workspace {
   /// Atelier's hand from then on, so its coming to the front is not a normal
   /// opening.
   private func findWindow(of app: AppReference, in snapshot: Snapshot) async throws(AtelierError)
-    -> (Int32, UInt32, brought: Bool)
+    -> (Int32, UInt32, brought: Bool, launched: Bool)
   {
     let running = mac.runningApp(app)
     let brought = running.map { mac.isAppHidden($0) == true } ?? true
     if let pid = running, let window = eligibleWindow(of: pid, in: snapshot) {
-      return (pid, window, brought)
+      return (pid, window, brought, false)
     }
     guard let pid = await mac.launch(app) else { throw .failed("\(app.name) would not launch.") }
     quickApp.summoning = pid
@@ -174,8 +179,8 @@ extension Workspace {
       if let snapshot = await mac.snapshot() { window = eligibleWindow(of: pid, in: snapshot) }
       return window != nil
     }
-    guard found, let window else { throw .failed("\(app.name) did not open a window in time.") }
-    return (pid, window, brought)
+    guard found, let window else { throw .uncertain("\(app.name) did not open a window in time.") }
+    return (pid, window, brought, true)
   }
 
   /// The window last shown, else the frontmost ordinary one.
@@ -191,14 +196,14 @@ extension Workspace {
   /// keyboard, checking at each step that the origin is still current.
   private func present(
     _ window: UInt32, of pid: Int32, name: String, size: QuickAppSettings.Size?,
-    at origin: (display: String, space: UInt64)
+    at origin: (display: String, space: UInt64), acted: inout Bool
   ) async throws(AtelierError) {
     func stillThere() throws(AtelierError) {
       guard mac.spaces().first(where: { $0.id == origin.display })?.currentSpace == origin.space
       else { throw .targetChanged("The Desktop changed, so \(name) was not shown.") }
     }
     try stillThere()
-    if mac.isAppHidden(pid) == true { _ = mac.setAppHidden(pid, false) }
+    if mac.isAppHidden(pid) == true, mac.setAppHidden(pid, false) { acted = true }
     // A window just made has no membership for a moment; one that never
     // reports any is taken to be where it was made, on the current Desktop.
     // A window on this Desktop among others, as one assigned to every
@@ -210,6 +215,7 @@ extension Workspace {
       try check(
         await mac.moveWindow(window, toSpace: origin.space, expecting: displays), "moved",
         of: "Spaces")
+      acted = true
       let arrived = await wait(patience.confirmation) {
         mac.spaces(ofWindow: window).contains(origin.space)
       }
@@ -225,6 +231,7 @@ extension Workspace {
       throw .failed("\(name) did not describe its window.")
     }
     let wanted = QuickAppPlacement.frame(for: current, in: usable, size: size)
+    acted = true
     guard await mac.setFrame(wanted, ofWindow: window, in: pid) else {
       throw .failed("The \(name) window closed.")
     }

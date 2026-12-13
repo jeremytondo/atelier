@@ -141,7 +141,7 @@ actor ConfigStore {
     if let rejection = loaded.rejection {
       self.rejection = rejection
       announce()
-      throw .failed(
+      throw .refused(
         "The configuration was not reloaded, so the previous one stays in effect. \(rejection.text)"
       )
     }

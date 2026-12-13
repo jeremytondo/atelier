@@ -200,13 +200,13 @@ final class MacProvider: Sendable {
 
   static func rpcError(_ error: AtelierError) -> RPCError {
     switch error {
-    case .accessibilityRequired: RPCError(.refused, error.message)
+    case .accessibilityRequired, .targetChanged, .refused: RPCError(.refused, error.message)
     case .unsupported: RPCError(.notSupported, error.message)
-    case .unavailable, .busy, .quitting, .targetChanged, .failed:
+    case .unavailable, .busy, .quitting, .failed:
       RPCError(.unavailable, error.message)
     case .uncertain:
-      RPCError(.internal, "Completion uncertain. \(error.message) Check Spaces before retrying.")
-    case .desktopCreated: RPCError(.internal, error.message)
+      RPCError(.internal, "Completion uncertain. \(error.message) Check the current state before retrying.")
+    case .incomplete, .desktopCreated: RPCError(.internal, error.message)
     }
   }
 

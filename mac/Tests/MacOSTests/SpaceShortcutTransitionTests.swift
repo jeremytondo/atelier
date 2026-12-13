@@ -92,6 +92,17 @@ import Testing
     #expect(result == .changed)
   }
 
+  @Test func aLaterRefusalDoesNotEraseAnEarlierSwitch() {
+    for result in [
+      SpaceDispatch.changed, .refused("blocked"), .unavailable("busy"), .unsupported("no route"),
+    ] {
+      guard case .uncertain = result.afterEarlierSwitch else {
+        Issue.record("Lost the first switch after \(result)")
+        continue
+      }
+    }
+  }
+
   @Test func aFailureToPostIsReported() async {
     let result = await transition.run(displays: { displays() }, post: { false }, canRetry: true)
     guard case .refused = result else {

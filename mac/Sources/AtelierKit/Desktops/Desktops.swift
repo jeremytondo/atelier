@@ -44,7 +44,7 @@ extension Workspace {
       throw .unsupported("Atelier can \(what) Desktops only with one display for now.")
     }
     guard observation.space.isDesktop else {
-      throw .failed("Leave the full-screen or Split View Space to \(what) a Desktop.")
+      throw .refused("Leave the full-screen or Split View Space to \(what) a Desktop.")
     }
     // With one display these agree unless something changed mid-census.
     guard observation.space.id == display.currentSpace else {
@@ -66,7 +66,9 @@ extension Workspace {
     case .sent: break
     case .changed:
       throw .targetChanged("The \(what) changed just before, so nothing was \(done).")
-    case .refused(let reason): throw .unsupported(reason)
+    case .unsupported(let reason): throw .unsupported(reason)
+    case .unavailable(let reason): throw .failed(reason)
+    case .refused(let reason): throw .refused(reason)
     case .uncertain(let reason): throw .uncertain(reason)
     }
   }
@@ -90,8 +92,8 @@ extension Workspace {
       let (display, _) = try desktopTarget(observation, to: "create")
       switch await mac.isMissionControlOpen() {
       case false: break
-      case true: throw .failed("Close Mission Control to create a Desktop.")
-      case nil: throw .unsupported("Dock would not say whether Mission Control is open.")
+      case true: throw .refused("Close Mission Control to create a Desktop.")
+      case nil: throw .failed("Dock would not say whether Mission Control is open.")
       }
 
       let created: UInt64
@@ -99,7 +101,8 @@ extension Workspace {
       case .created(let id): created = id
       case .changed:
         throw .targetChanged("The Desktops changed just before, so none was created.")
-      case .refused(let reason): throw .unsupported(reason)
+      case .unsupported(let reason): throw .unsupported(reason)
+      case .refused(let reason): throw .refused(reason)
       case .uncertain(let reason): throw .uncertain(reason)
       }
       // Exactly one new Desktop, last, with everything else as it was.
@@ -130,7 +133,7 @@ extension Workspace {
       }
       let desktops = display.desktops
       guard desktops.count > 1, let place = desktops.firstIndex(of: doomed) else {
-        throw .failed("The only Desktop cannot be deleted.")
+        throw .refused("The only Desktop cannot be deleted.")
       }
       let destination = desktops[place + 1 < desktops.count ? place + 1 : place - 1]
       try await go(to: destination.id, on: display.id, in: [display])
@@ -138,7 +141,14 @@ extension Workspace {
       // Only the Desktop just left, still where it was, is deleted.
       let left = DisplaySpaces(
         id: display.id, currentSpace: destination.id, spaces: display.spaces)
-      try check(await mac.destroySpace(doomed.id, expecting: [left]), "deleted")
+      // The switch has already taken effect. A subsequent guard may stop
+      // deletion, but cannot promise a caller that nothing changed.
+      do throws(AtelierError) {
+        try check(await mac.destroySpace(doomed.id, expecting: [left]), "deleted")
+      } catch {
+        if case .uncertain = error { throw error }
+        throw .incomplete("Switched to Desktop ID \(destination.id). \(error.message)")
+      }
       let expected = DisplaySpaces(
         id: display.id, currentSpace: destination.id,
         spaces: display.spaces.filter { $0 != doomed })

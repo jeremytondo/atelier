@@ -351,7 +351,7 @@
       "summary": "Bring the current Desktop's window in a numbered slot forward.",
       "description": "Shows the window if it's minimized or hidden, brings exactly that window forward, and confirms it has the keyboard.",
       "notes": [
-        "A slot with no window is not_found, and so is any slot off a Desktop.",
+        "With id, a changed or missing slot is refused before focus changes. Without id, a missing slot or a Space off a Desktop is not_found.",
         "Atelier needs the Accessibility permission; without it calls are refused."
       ],
       "access": "admitted",
@@ -770,7 +770,7 @@
     {
       "name": "mac.desktop.delete",
       "summary": "Delete the current Desktop only if its listed ID still matches.",
-      "description": "Requires one display and at least two Desktops. Windows move to the next Desktop, or the previous one when deleting the last in order.",
+      "description": "Requires one display and at least two Desktops. Windows move to the next Desktop, or the previous one when deleting the last in order. A stale ID, a non-Desktop or the only remaining Desktop is refused before switching.",
       "access": "admitted",
       "safety": "mutating",
       "params_schema": {
@@ -1064,6 +1064,7 @@
     {
       "name": "mac.config.reload",
       "summary": "Reload configuration, keeping active settings if reading fails.",
+      "description": "A file that cannot be read or parsed is refused. Previous settings stay active.",
       "access": "local_only",
       "safety": "mutating",
       "result_schema": {

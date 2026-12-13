@@ -20,10 +20,13 @@ public enum AtelierError: Error, Equatable, Sendable {
   case unsupported(String)
   /// What the command was aimed at changed before it could act. Nothing was done.
   case targetChanged(String)
-  /// Nothing was changed.
+  /// A precondition ruled the action out before any change was attempted.
+  case refused(String)
+  /// A dependency failed, for example an app did not answer a query.
   case failed(String)
-  /// macOS was asked to change Desktops and the result could not be
-  /// confirmed, so the change may have happened. Look before trying again.
+  /// An earlier step took effect before the command had to stop.
+  case incomplete(String)
+  /// A change was requested but its result could not be confirmed.
   case uncertain(String)
   /// A Desktop was made, with this number from macOS, and then something
   /// went wrong. Trying again would make another.
@@ -36,7 +39,8 @@ public enum AtelierError: Error, Equatable, Sendable {
     case .unavailable: "macOS did not describe its windows and Spaces. Try again."
     case .busy: "Atelier is busy with another command."
     case .quitting: "Atelier is already quitting."
-    case .unsupported(let reason), .targetChanged(let reason), .failed(let reason),
+    case .unsupported(let reason), .targetChanged(let reason), .refused(let reason),
+      .failed(let reason), .incomplete(let reason),
       .uncertain(let reason), .desktopCreated(_, let reason):
       reason
     }

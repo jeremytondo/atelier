@@ -304,7 +304,11 @@ package enum SpaceDispatch: Sendable, Equatable {
   case sent
   /// The Spaces were not as expected. Nothing was asked of macOS.
   case changed
-  /// macOS cannot do this. Nothing was asked of it.
+  /// This system has no way to perform the requested action.
+  case unsupported(String)
+  /// A dependency did not answer before dispatch.
+  case unavailable(String)
+  /// The action was blocked before dispatch.
   case refused(String)
   /// The request went out and failed part-way, so the outcome is unknown.
   case uncertain(String)
@@ -313,6 +317,7 @@ package enum SpaceDispatch: Sendable, Equatable {
 package enum DesktopCreation: Sendable, Equatable {
   case created(UInt64)
   case changed
+  case unsupported(String)
   case refused(String)
   case uncertain(String)
 }

@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -21,13 +20,18 @@ import (
 )
 
 type macCall struct {
-	command                       []string
-	method, params, result, human string
+	command                        []string
+	method, params, payload, human string
 }
 
 // Script the provider on its private local socket. Both clients must send
 // exactly the expected params in order, with no duplicate or fallback calls.
 func macScript(t *testing.T, socket string, calls []macCall) {
+	t.Helper()
+	scriptMacReplies(t, socket, "result", calls)
+}
+
+func scriptMacReplies(t *testing.T, socket, field string, calls []macCall) {
 	t.Helper()
 	ctx, cancel, conn := registerMacFixture(t, socket)
 	done := make(chan struct{})
@@ -53,10 +57,11 @@ func macScript(t *testing.T, socket string, calls []macCall) {
 				t.Errorf("call %s: got %s want %s", req.Method, req.Params, call.params)
 				return
 			}
-			if call.result == "" {
+			if call.payload == "" {
 				return
 			}
-			if err := conn.Write(ctx, websocket.MessageText, []byte(`{"jsonrpc":"2.0","id":`+string(req.ID)+`,"result":`+call.result+`}`)); err != nil {
+			reply := map[string]any{"jsonrpc": "2.0", "id": req.ID, field: json.RawMessage(call.payload)}
+			if err := wsjson.Write(ctx, conn, reply); err != nil {
 				t.Error(err)
 				return
 			}
@@ -143,6 +148,49 @@ func TestMacCommands(t *testing.T) {
 	out, stderr, exit := run(t, "-S", peer, "mac", "window", "focus", "slot=2", "--json")
 	if exit != 7 || out != "" || !strings.Contains(stderr, "may have taken effect") {
 		t.Fatalf("disconnect: %d %q %q", exit, out, stderr)
+	}
+}
+
+// The provider uses a generic JSON-RPC number. The server translates its
+// data.code, which must survive both the direct POST and the compiled CLI.
+func TestMacNativeFailures(t *testing.T) {
+	ts := tailnetServer(t, 1, "me@example.com")
+	run := compiledCLI(t, ts.Socket)
+	t.Setenv("HOME", t.TempDir())
+	peer, local := "http://"+ts.Tailnet, "unix://"+ts.Socket
+	cases := []struct {
+		target, command, method, params, code, message string
+		number, exit                                   int
+	}{
+		{peer, "window focus slot=2 id=42", "mac.window.focus", `{"slot":2,"id":42}`, "refused", "The slot changed.", -32001, 5},
+		{peer, "desktop delete id=17", "mac.desktop.delete", `{"id":17}`, "refused", "The Desktop changed.", -32001, 5},
+		{local, "config reload", "mac.config.reload", "{}", "refused", "The previous configuration stays active.", -32001, 5},
+		{peer, "window focus slot=2 id=42", "mac.window.focus", `{"slot":2,"id":42}`, "unavailable", "Atelier is busy.", -32003, 7},
+		{peer, "desktop delete id=17", "mac.desktop.delete", `{"id":17}`, "internal", "Completion uncertain. Check Mission Control.", -32603, 1},
+	}
+	var calls []macCall
+	for _, tc := range cases {
+		payload := fmt.Sprintf(`{"code":-32000,"message":%q,"data":{"code":%q}}`, tc.message, tc.code)
+		c := macCall{method: tc.method, params: tc.params, payload: payload}
+		calls = append(calls, c, c, c)
+	}
+	scriptMacReplies(t, ts.Socket, "error", calls)
+	for _, tc := range cases {
+		raw := peerPOST(t, tc.target, tc.method, tc.params)
+		if !raw.valid() || raw.Error == nil || raw.Error.Data.Code != tc.code || raw.Error.Code != tc.number || raw.Error.Message != tc.message {
+			t.Fatalf("%s: RPC error %+v", tc.method, raw.Error)
+		}
+		args := append([]string{"-S", tc.target, "mac"}, strings.Fields(tc.command)...)
+		out, stderr, exit := run(t, append(args, "--json")...)
+		var result peerReply
+		oneLine(t, stderr, &result)
+		if exit != tc.exit || out != "" || !reflect.DeepEqual(result.Error, raw.Error) {
+			t.Fatalf("%s: exit %d stdout %q stderr %q", tc.command, exit, out, stderr)
+		}
+		out, stderr, exit = run(t, args...)
+		if exit != tc.exit || out != "" || !strings.Contains(stderr, tc.message) {
+			t.Fatalf("%s: exit %d stdout %q stderr %q", tc.command, exit, out, stderr)
+		}
 	}
 }
 

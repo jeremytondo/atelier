@@ -234,6 +234,7 @@ package struct LiveMac: Mac {
   private enum BridgeResult {
     case sent(UInt64)
     case changed
+    case unsupported(String)
     case refused(String)
     case uncertain(String)
 
@@ -241,6 +242,7 @@ package struct LiveMac: Mac {
       switch self {
       case .sent: .sent
       case .changed: .changed
+      case .unsupported(let reason): .unsupported(reason)
       case .refused(let reason): .refused(reason)
       case .uncertain(let reason): .uncertain(reason)
       }
@@ -250,6 +252,7 @@ package struct LiveMac: Mac {
       switch self {
       case .sent(let id): .created(id)
       case .changed: .changed
+      case .unsupported(let reason): .unsupported(reason)
       case .refused(let reason): .refused(reason)
       case .uncertain(let reason): .uncertain(reason)
       }
@@ -265,13 +268,14 @@ package struct LiveMac: Mac {
     expecting: [DisplaySpaces], _ operation: @MainActor @Sendable () -> DesktopBridgeResult
   ) async -> BridgeResult {
     guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 else {
-      return .refused("This needs macOS 27.")
+      return .unsupported("This needs macOS 27.")
     }
     return await MainActor.run {
       guard spaces() == expecting else { return .changed }
       let result = operation()
       return switch result.status {
       case .sent: .sent(result.spaceID)
+      case .unsupported: .unsupported(result.reason ?? "Unsupported on this macOS.")
       case .refused: .refused(result.reason ?? "macOS refused.")
       default: .uncertain(result.reason ?? "macOS gave no reason.")
       }
