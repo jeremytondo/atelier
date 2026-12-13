@@ -29,12 +29,12 @@ final class SpaceShortcuts: Sendable {
       return .changed
     }
     guard let plan = SpaceRoute.plan(to: space, on: display, in: expecting) else {
-      return .refused("macOS has no keyboard shortcut that reaches that Space from here.")
+      return .unsupported("macOS has no keyboard shortcut that reaches that Space from here.")
     }
     var expected = expecting
-    for (press, arrivesAt) in plan {
+    for (step, (press, arrivesAt)) in plan.enumerated() {
       let result = await perform(press, to: arrivesAt, on: display, expecting: expected)
-      guard result == .sent else { return result }
+      guard result == .sent else { return step == 0 ? result : result.afterEarlierSwitch }
       expected = expected.map {
         $0.id == display
           ? DisplaySpaces(id: $0.id, currentSpace: arrivesAt, spaces: $0.spaces) : $0
@@ -54,7 +54,7 @@ final class SpaceShortcuts: Sendable {
       case .desktop(let number): UInt32(117 + number)
       }
     guard let (key, flags) = skyLight.symbolicHotKey(id), let name = KeyCodes().name(of: key)
-    else { return .refused("macOS has no keyboard shortcut for switching Spaces.") }
+    else { return .unsupported("macOS has no keyboard shortcut for switching Spaces.") }
     // macOS lists Fn on its arrow-key shortcuts, which no chord of Atelier's carries.
     let chord = Chord(
       Chord.Modifiers(CGEventFlags(rawValue: UInt64(flags))).subtracting(.function), name)
@@ -102,5 +102,18 @@ final class SpaceShortcuts: Sendable {
     down.post(tap: .cgSessionEventTap)
     up.post(tap: .cgSessionEventTap)
     return true
+  }
+}
+
+extension SpaceDispatch {
+  /// A guard for a later press says nothing about earlier presses. A
+  /// multi-step route has already changed the visible Space at least once.
+  var afterEarlierSwitch: SpaceDispatch {
+    switch self {
+    case .sent, .uncertain: self
+    case .changed: .uncertain("The Spaces changed after the first switch.")
+    case .refused(let why), .unsupported(let why), .unavailable(let why):
+      .uncertain("Stopped after an earlier Space switch. \(why)")
+    }
   }
 }

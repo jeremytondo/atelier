@@ -9,10 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"regexp"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -59,58 +57,11 @@ type Action struct {
 	Code    rpc.ErrorCode `json:"code,omitempty"`
 }
 
-// Helper is the absolute path of the companion executable. Never search
-// PATH or accept a program or arguments from a caller on the network.
+// Helper runs a fixed companion. Local binds Run to the verified launcher.
+// A path alone never authorizes execution.
 type Helper struct {
 	Path string
-	// Production helpers are checked against the signing team of the core
-	// that started this process, including after a bundle replacement.
-	verify func(context.Context) error
-}
-
-func Local() Helper {
-	if runtime.GOOS != "darwin" {
-		return Helper{}
-	}
-	self, err := os.Executable()
-	if err != nil {
-		return Helper{}
-	}
-	if real, err := filepath.EvalSymlinks(self); err == nil {
-		self = real
-	}
-	dir := filepath.Dir(self)
-	app := filepath.Dir(filepath.Dir(dir))
-	if filepath.Ext(app) != ".app" || dir != filepath.Join(app, "Contents", "Helpers") {
-		return Helper{}
-	}
-	path := filepath.Join(dir, "atelier-mac")
-	// Capture the team at startup, before the server can outlive an upgrade.
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	sign := func(ctx context.Context, args ...string) ([]byte, error) {
-		return exec.CommandContext(ctx, "/usr/bin/codesign", args...).CombinedOutput()
-	}
-	return Helper{Path: path, verify: helperVerifier(ctx, sign, self, path)}
-}
-
-// Check the fixed helper identity and Developer ID, as InstalledBuild does
-// for automatic updates. Never take the team from the replacement helper.
-func helperVerifier(ctx context.Context, sign func(context.Context, ...string) ([]byte, error), self, path string) func(context.Context) error {
-	out, err := sign(ctx, "-dv", self)
-	match := regexp.MustCompile(`(?m)^TeamIdentifier=([A-Z0-9]{10})$`).FindSubmatch(out)
-	if err != nil || match == nil {
-		return func(context.Context) error {
-			return rpc.NewError(rpc.CodeRefused, "cannot verify the bundled CLI's signing team. Reinstall Atelier.app")
-		}
-	}
-	requirement := fmt.Sprintf(`anchor apple generic and identifier "com.elevenideas.Atelier.cli" and certificate leaf[subject.OU] = "%s" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists`, match[1])
-	return func(ctx context.Context) error {
-		if _, err := sign(ctx, "--verify", "--strict", "-R="+requirement, path); err != nil {
-			return rpc.NewError(rpc.CodeRefused, "cannot verify the Mac helper's signature. Reinstall Atelier.app")
-		}
-		return nil
-	}
+	Run  func(context.Context, string) ([]byte, error)
 }
 
 func (h Helper) call(ctx context.Context, action string, result any) error {
@@ -120,17 +71,16 @@ func (h Helper) call(ctx context.Context, action string, result any) error {
 		}
 		return rpc.NewError(rpc.CodeNotFound, "use the atelier bundled with Atelier.app")
 	}
-	if h.verify != nil {
-		if err := h.verify(ctx); err != nil {
-			return err
-		}
+	if h.Run == nil {
+		return rpc.NewError(rpc.CodeRefused, "cannot verify the Mac helper")
 	}
-	cmd := exec.CommandContext(ctx, h.Path, "support", action)
-	cmd.WaitDelay = time.Second
-	data, err := cmd.Output()
+	data, err := h.Run(ctx, action)
+	var problem *rpc.Error
 	switch {
 	case ctx.Err() != nil:
 		return rpc.NewError(rpc.CodeTimeout, "Mac helper did not finish. Check atelier doctor before trying again")
+	case errors.As(err, &problem):
+		return problem
 	case errors.Is(err, os.ErrNotExist):
 		return rpc.NewError(rpc.CodeNotFound, "missing Mac helper. Reinstall Atelier.app")
 	case err != nil || json.Unmarshal(data, result) != nil:
@@ -177,6 +127,7 @@ const Capability = "mac_version"
 // A fixed read-only method keeps private doctor evidence and control off RPC.
 func (h Helper) Register(srv *server.Server) {
 	srv.AddCapability(Capability, func(context.Context) bool { return h.Path != "" })
+	versions := sharedVersions(srv.Context(), h.Report)
 	rpc.Register(srv.Registry(), rpc.Spec{
 		Capability: Capability,
 		Name:       "host.mac_version",
@@ -184,7 +135,42 @@ func (h Helper) Register(srv *server.Server) {
 		Examples:   []rpc.Example{{Title: "Check Mac builds", Params: struct{}{}}},
 		Safety:     rpc.ReadOnly,
 	}, func(ctx context.Context, _ struct{}) (Versions, error) {
-		report, err := h.Report(ctx)
-		return report.Versions, err
+		return versions(ctx)
 	})
+}
+
+// Share the signature check and helper process only while a read is in
+// flight. A caller can leave without canceling another caller's read.
+// The next read after a restart must see the replacement immediately.
+func sharedVersions(life context.Context, report func(context.Context) (Report, error)) func(context.Context) (Versions, error) {
+	type read struct {
+		done     chan struct{}
+		versions Versions
+		err      error
+	}
+	var mu sync.Mutex
+	var active *read
+	return func(ctx context.Context) (Versions, error) {
+		mu.Lock()
+		r := active
+		if r == nil {
+			r = &read{done: make(chan struct{})}
+			active = r
+			go func() {
+				result, err := report(life)
+				r.versions, r.err = result.Versions, err
+				mu.Lock()
+				active = nil
+				close(r.done)
+				mu.Unlock()
+			}()
+		}
+		mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return Versions{}, ctx.Err()
+		case <-r.done:
+			return r.versions, r.err
+		}
+	}
 }

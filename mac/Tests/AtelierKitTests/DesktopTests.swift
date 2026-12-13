@@ -28,7 +28,7 @@ import Testing
   @Test func newIsRefusedWhileMissionControlIsOpen() async throws {
     let mac = mac(current: 1)
     mac.change { $0.isMissionControlOpen = true }
-    await #expect(throws: AtelierError.failed("Close Mission Control to create a Desktop.")) {
+    await #expect(throws: AtelierError.refused("Close Mission Control to create a Desktop.")) {
       try await Atelier(mac).desktops.new()
     }
     #expect(mac.requests.isEmpty)
@@ -36,7 +36,7 @@ import Testing
 
   @Test func newIsRefusedWhenMacOSCannot() async throws {
     let mac = mac(current: 1)
-    mac.change { $0.creation = .refused("Changing Desktops needs macOS 27") }
+    mac.change { $0.creation = .unsupported("Changing Desktops needs macOS 27") }
     await #expect(throws: AtelierError.unsupported("Changing Desktops needs macOS 27")) {
       try await Atelier(mac).desktops.new()
     }
@@ -98,7 +98,7 @@ import Testing
 
   @Test func theOnlyDesktopCannotBeDeleted() async throws {
     let mac = FakeMac.oneDisplay(spaces: 1...2, notDesktops: [2])
-    await #expect(throws: AtelierError.failed("The only Desktop cannot be deleted.")) {
+    await #expect(throws: AtelierError.refused("The only Desktop cannot be deleted.")) {
       try await Atelier(mac).desktops.delete()
     }
     #expect(mac.requests.isEmpty)
@@ -126,8 +126,8 @@ import Testing
       state.afterSwitch = { $0.replaceSpaces { [$0[1], $0[0], $0[2], $0[3]] } }
     }
     await #expect(
-      throws: AtelierError.targetChanged(
-        "The Desktops changed just before, so nothing was deleted.")
+      throws: AtelierError.incomplete(
+        "Switched to Desktop ID 4. The Desktops changed just before, so nothing was deleted.")
     ) { try await Atelier(mac).desktops.delete() }
     #expect(mac.requests == ["switch to 4"])
   }
@@ -136,7 +136,7 @@ import Testing
     let mac = mac(current: 2)
     mac.change { $0.ignoresSwitches = true }
     await #expect(
-      throws: AtelierError.failed("macOS did not switch to the Space Atelier asked for.")
+      throws: AtelierError.uncertain("macOS did not switch to the Space Atelier asked for.")
     ) {
       try await Atelier(mac).desktops.delete()
     }

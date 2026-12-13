@@ -169,7 +169,7 @@ helper_built="$("${swift_build[@]}" --show-bin-path)/AtelierSupport"
 
 app="$stage/Atelier.app"
 ditto "$root/.build/xcode-release/Build/Products/Release/Atelier.app" "$app"
-mkdir -p "$app/Contents/Helpers"
+mkdir -p "$app/Contents/Helpers" "$app/Contents/Resources"
 # Older apps verify this exact path and signing identifier before "restart".
 # Only the core is linked onto PATH by the cask.
 ditto "$helper_built" "$app/Contents/Helpers/atelier-mac"
@@ -180,6 +180,10 @@ rm -f "$go_built"
 manifest=$(find "$app/Contents/Resources" -name provider-register.json -type f)
 [[ -f $manifest ]] && cmp -s "$manifest" "$root/Sources/AtelierKit/Provider/provider-register.json" ||
   die 'missing, duplicate or stale Mac provider registration'
+
+# Seal the verified Build.core stamp in the app for service.list to read
+# without launching either bundled command.
+printf '%s\n' "$core_version" >"$app/Contents/Resources/atelier-core-version"
 # The server's LaunchAgent, which runs Contents/Helpers/atelier; see "On a Mac
 # with Atelier.app" in docs/setup.md.
 agent="$app/Contents/Library/LaunchAgents/dev.atelier.server.plist"

@@ -126,13 +126,9 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 			}
 			wait = bounded.timeout
 		}
-		result, final, err = bounded.callSnapshot(cmd, wait, "op.wait", op.WaitParams{OpID: s.OpID, Timeout: wait.String()})
+		result, final, err = bounded.checkedWait(cmd, s, wait)
 		if err != nil {
 			return g.lostOS(s.OpID, err)
-		}
-		var reply struct{ Done *bool }
-		if json.Unmarshal(result, &reply) != nil || reply.Done == nil || *reply.Done != final.Done() {
-			return g.lostOS(s.OpID, rpc.NewError(rpc.CodeUnavailable, "op.wait returned an inconsistent outcome"))
 		}
 	} else {
 		fmt.Fprintf(out, "Started %s as op %s on %s.\n", method, s.OpID, target)

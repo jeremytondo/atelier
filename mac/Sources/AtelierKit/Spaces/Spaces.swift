@@ -185,12 +185,14 @@ extension Workspace {
     switch await mac.switchSpace(to: target, on: displayID, expecting: displays) {
     case .sent: break
     case .changed: throw .targetChanged("The Spaces changed before Atelier could switch.")
-    case .refused(let reason): throw .unsupported(reason)
+    case .unsupported(let reason): throw .unsupported(reason)
+    case .unavailable(let reason): throw .failed(reason)
+    case .refused(let reason): throw .refused(reason)
     case .uncertain(let reason): throw .uncertain(reason)
     }
     let arrived = await wait(patience.transition) {
       mac.spaces().first { $0.id == displayID }?.currentSpace == target
     }
-    guard arrived else { throw .failed("macOS did not switch to the Space Atelier asked for.") }
+    guard arrived else { throw .uncertain("macOS did not switch to the Space Atelier asked for.") }
   }
 }

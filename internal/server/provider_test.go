@@ -978,3 +978,13 @@ func TestProviderAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestProvidedMethodRequiresAccess(t *testing.T) {
+	for _, access := range []ProviderAccess{"", "public"} {
+		pm := ProvidedMethod{Name: "mac.test", Safety: rpc.ReadOnly, Access: access, ResultSchema: json.RawMessage(`{"type":"object"}`)}
+		_, err := providedMethod(pm, "methods[0]")
+		if err == nil || rpc.AsError(err).Data.Code != rpc.CodeBadRequest || rpc.AsError(err).Data.Field != "methods[0].access" {
+			t.Errorf("access %q: %v", access, err)
+		}
+	}
+}

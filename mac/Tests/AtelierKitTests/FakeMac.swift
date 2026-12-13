@@ -67,6 +67,7 @@ final class FakeMac: Mac, Sendable {
     var refusesCensus = false
     var frozenApps: Set<Int32> = []
     var ignoresRaise = false
+    var losesMenuPressReply = false
     var isMissionControlOpen: Bool? = false
     /// Says it switched Spaces and stays where it is.
     var ignoresSwitches = false
@@ -515,7 +516,7 @@ extension FakeMac {
       guard item.isEnabled else { return .disabled }
       guard state.focusedWindow == window else { return .windowChanged }
       state.requests.append("arrange \(arrangement.rawValue)")
-      return .pressed
+      return state.losesMenuPressReply ? .unconfirmed : .pressed
     }
   }
 

@@ -48,6 +48,17 @@ case $channel in
       all(.methods[]; .access as $a | $core.access | index($a) != null)
     ' "$mac/Sources/AtelierKit/Provider/provider-register.json" >/dev/null ||
       die "$latest cannot enforce mac.* access; cut a compatible core release first"
+    # The bundled CLI derives its offline commands from the core tag.
+    # Ignore documentation and method order when comparing contracts.
+    registration=Sources/AtelierKit/Provider/provider-register.json
+    git -C "$repo" cat-file blob "refs/tags/$latest:mac/$registration" |
+      jq -es '
+        def contract:
+          {namespace, methods: [.methods[] | {name, safety, access, params_schema, result_schema}]
+            | sort_by(.name) | walk(if type == "object" and has("type") then del(.description) else . end)};
+        length == 2 and (.[0] | contract) == (.[1] | contract)
+      ' - "$mac/$registration" >/dev/null ||
+      die "$latest has a different mac.* command contract; cut a compatible core release first"
     printf '%s\n' "${latest#core/}"
     ;;
   dev)

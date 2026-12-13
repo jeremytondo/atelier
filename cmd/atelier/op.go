@@ -131,10 +131,27 @@ on standard output.`,
 	return cmd
 }
 
+// checkedWait only accepts a consistent outcome for the requested operation.
+// A standalone op wait has no starting snapshot to supply the kind.
+func (g *globalFlags) checkedWait(cmd *cobra.Command, start op.Snapshot, wait time.Duration) (json.RawMessage, op.Snapshot, error) {
+	raw, s, err := g.callSnapshot(cmd, wait, "op.wait", op.WaitParams{OpID: start.OpID, Timeout: wait.String()})
+	if err != nil {
+		return nil, op.Snapshot{}, err
+	}
+	var reply struct{ Done *bool }
+	if json.Unmarshal(raw, &reply) != nil || reply.Done == nil || *reply.Done != s.Done() {
+		return nil, op.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, "op.wait returned an inconsistent outcome")
+	}
+	if s.OpID != start.OpID || s.Kind == "" || (start.Kind != "" && s.Kind != start.Kind) {
+		return nil, op.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, "the server returned a different op")
+	}
+	return raw, s, nil
+}
+
 // waitOp waits up to wait for op id to end, through op.wait, then prints the
 // op as JSON and exits with the status for how it ended.
 func (g *globalFlags) waitOp(cmd *cobra.Command, id string, wait time.Duration) error {
-	result, s, err := g.callSnapshot(cmd, wait, "op.wait", op.WaitParams{OpID: id, Timeout: wait.String()})
+	result, s, err := g.checkedWait(cmd, op.Snapshot{OpID: id}, wait)
 	if err != nil {
 		return err
 	}

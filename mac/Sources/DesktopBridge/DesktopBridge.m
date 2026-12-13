@@ -65,7 +65,7 @@ static DesktopBridgeResult *run(NSString *what, DesktopBridgeResult * (^body)(BO
 }
 
 static DesktopBridgeResult *unavailable(NSString *what) {
-  return result(DesktopBridgeStatusRefused,
+  return result(DesktopBridgeStatusUnsupported,
                 [what stringByAppendingString:@" is unavailable on this macOS"], 0);
 }
 

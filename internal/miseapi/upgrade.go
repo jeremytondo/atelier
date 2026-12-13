@@ -3,7 +3,6 @@ package miseapi
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/jeremytondo/atelier/internal/command"
@@ -41,16 +40,32 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 	if err != nil {
 		return Status{}, s.runErr(err)
 	}
-	all, err := mise.ParseGlobal([]byte(raw))
+	all, err := mise.ParseGlobal([]byte(raw), p.Tools)
 	if err != nil {
 		return Status{}, s.runErr(err)
 	}
 	st := Status{Tools: []mise.Version{}, Outdated: []Tool{}}
 	var names []string
 	seen := map[string]mise.Version{}
+	matched := make(map[string]bool, len(p.Tools))
+	for _, selector := range p.Tools {
+		matched[selector] = false
+	}
 	for i, v := range all {
-		if len(p.Tools) > 0 && !slices.Contains(p.Tools, v.Name) && !slices.Contains(p.Tools, v.Name+"@"+v.Requested) {
-			continue
+		if len(p.Tools) > 0 {
+			exact := v.Name + "@" + v.Requested
+			_, byName := matched[v.Name]
+			_, byRequest := matched[exact]
+			if !byName && !byRequest {
+				continue
+			}
+			if byName {
+				matched[v.Name] = true
+			}
+			if byRequest {
+				matched[exact] = true
+			}
+			names = append(names, v.Name)
 		}
 		// A name-only upgrade could also touch the other request. The
 		// inventory is sorted and mise outdated reports one row per name.
@@ -59,8 +74,12 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 		}
 		seen[v.Name] = v
 		st.Tools = append(st.Tools, v)
-		if len(p.Tools) > 0 {
-			names = append(names, v.Name)
+	}
+	for _, selector := range p.Tools {
+		if !matched[selector] {
+			// Keep the observed versions if a request disappeared during
+			// readback. Before an upgrade any mismatch stops the entire op.
+			return st, rpc.Errorf(rpc.CodeNotFound, "%q matches no global mise request. Check tools status without filters on this server", selector).WithField("tools")
 		}
 	}
 	if len(st.Tools) == 0 {

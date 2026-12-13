@@ -197,6 +197,47 @@ func TestCompiledTools(t *testing.T) {
 	}
 }
 
+func TestToolsRejectMixedSelection(t *testing.T) {
+	ts := tailnetServer(t, 1, "me@example.com")
+	run := compiledCLI(t, filepath.Join(testutil.SocketDir(t), "unused.sock"))
+	t.Setenv("HOME", t.TempDir())
+	home := serveTools(t, ts)
+	peer := "http://" + ts.Tailnet
+	for _, missing := range []string{"ggo", "node@24"} {
+		params := fmt.Sprintf(`{"tools":["node","go",%q],"bump":true}`, missing)
+		args := []string{"tools=node", "tools=go", "tools=" + missing, "bump=true", "--json"}
+		status := peerPOST(t, peer, "mise.status", params)
+		out, stderr, exit := run(t, append([]string{"-S", peer, "tools", "status"}, args...)...)
+		var cli peerReply
+		oneLine(t, stderr, &cli)
+		if !status.valid() || status.Error == nil || status.Error.Data.Code != "not_found" || status.Error.Data.Field != "tools" ||
+			exit != 3 || out != "" || cli.Error == nil || *cli.Error != *status.Error || !strings.Contains(status.Error.Message, missing) {
+			t.Fatalf("status for %s: RPC %+v CLI %d %q %q", missing, status.Error, exit, out, stderr)
+		}
+
+		start := peerPOST(t, peer, "mise.upgrade", params)
+		var opStart op.Snapshot
+		if json.Unmarshal(start.Result, &opStart) != nil || opStart.OpID == "" {
+			t.Fatalf("start %+v", start)
+		}
+		wait := peerPOST(t, peer, "op.wait", fmt.Sprintf(`{"op_id":%q,"timeout":"5s"}`, opStart.OpID))
+		out, stderr, exit = run(t, append([]string{"-S", peer, "tools", "upgrade"}, args...)...)
+		var direct, compiled op.Waited
+		oneLine(t, out, &compiled)
+		if json.Unmarshal(wait.Result, &direct) != nil || exit != 8 || stderr != "" {
+			t.Fatalf("RPC wait %s CLI %d %q %q", wait.Result, exit, out, stderr)
+		}
+		for _, w := range []op.Waited{direct, compiled} {
+			if !w.Done || w.State != op.Failed || w.Result != nil || w.Error == nil || w.Error.Code != "not_found" || w.Error.Field != "tools" || w.Error.Message != status.Error.Message {
+				t.Fatalf("upgrade for %s: %+v error %+v", missing, w, w.Error)
+			}
+		}
+	}
+	if calls, err := os.ReadFile(filepath.Join(home, "calls")); err != nil || string(calls) != strings.Repeat("ls --global --json\n", 8) {
+		t.Fatalf("want inventory reads only, got %s %v", calls, err)
+	}
+}
+
 func TestToolsPreflightAndLostReplies(t *testing.T) {
 	local := startServer(t)
 	run := compiledCLI(t, local.Socket)
@@ -213,7 +254,7 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 	target := "http://" + ts.Tailnet
 	def := peerPOST(t, target, "help.method", `{"method":"mise.upgrade"}`).Result
 	status := peerPOST(t, target, "server.status", "{}").Result
-	for _, tc := range []string{"bad input", "legacy", "missing", "lost start", "lost wait"} {
+	for _, tc := range []string{"bad input", "legacy", "missing", "lost start", "lost wait", "inconsistent wait", "wrong kind"} {
 		t.Run(tc, func(t *testing.T) {
 			var doc map[string]any
 			if err := json.Unmarshal(def, &doc); err != nil {
@@ -254,7 +295,14 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 					}
 					result = []byte(`{"kind":"mise.upgrade","state":"running","op_id":"op_test"}`)
 				case "op.wait":
-					panic(http.ErrAbortHandler)
+					switch tc {
+					case "inconsistent wait":
+						result = []byte(`{"op_id":"op_test","kind":"mise.upgrade","state":"running","done":true}`)
+					case "wrong kind":
+						result = []byte(`{"op_id":"op_test","kind":"service.restart","state":"running","done":false}`)
+					default:
+						panic(http.ErrAbortHandler)
+					}
 				default:
 					t.Errorf("unexpected %s", q.Method)
 				}
@@ -283,7 +331,7 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 			case "lost start":
 				want = 1
 				fail(7, "may have", args...)
-			case "lost wait":
+			case "lost wait", "inconsistent wait", "wrong kind":
 				want = 1
 				fail(7, "op_test", args...)
 			default:

@@ -92,8 +92,10 @@ package enum ArrangeResult: Equatable, Sendable {
   case disabled
   /// Another window took the keyboard since the caller chose its target.
   case windowChanged
-  /// The app did not answer in time.
+  /// The app did not answer the menu query in time.
   case unanswered
+  /// Pressing the item may have worked despite the missing acknowledgement.
+  case unconfirmed
 }
 
 /// Reads and presses the arrangement items of an app's Window menu through
@@ -133,7 +135,7 @@ struct WindowMenu: Sendable {
       app.element(kAXFocusedWindowAttribute).flatMap(skyLight.windowID) == window
     else { return .windowChanged }
     guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else {
-      return .unanswered
+      return .unconfirmed
     }
     return .pressed
   }

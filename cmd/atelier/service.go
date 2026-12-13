@@ -105,7 +105,7 @@ func (g *globalFlags) serviceList(cmd *cobra.Command, _ map[string]any, raw json
 }
 
 func (g *globalFlags) serviceRestart(cmd *cobra.Command, params map[string]any, raw json.RawMessage) error {
-	s, err := decodeSnapshot("service.restart", raw)
+	s, err := startedOp("service.restart", raw)
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func (g *globalFlags) serviceRestart(cmd *cobra.Command, params map[string]any, 
 		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Restarting the server (op %s): it goes away in a moment, so reconnect and check that atelier -S %s status shows a new instance ID.\n", s.OpID, cmp.Or(g.server, "local"))
 		return err
 	}
-	return g.waitResult(cmd, s.OpID, restartWait, func(data json.RawMessage) error {
+	return g.waitResult(cmd, s, restartWait, func(data json.RawMessage) error {
 		var svc serviceapi.Service
 		if err := json.Unmarshal(data, &svc); err != nil {
 			return rpc.Errorf(rpc.CodeInternal, "decoding service.restart's result: %v", err)
@@ -134,11 +134,11 @@ func (g *globalFlags) serviceRestart(cmd *cobra.Command, params map[string]any, 
 }
 
 func (g *globalFlags) serviceRepair(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
-	s, err := decodeSnapshot("service.repair", raw)
+	s, err := startedOp("service.repair", raw)
 	if err != nil {
 		return err
 	}
-	return g.waitResult(cmd, s.OpID, repairWait, func(data json.RawMessage) error {
+	return g.waitResult(cmd, s, repairWait, func(data json.RawMessage) error {
 		var res serviceapi.RepairResult
 		if err := json.Unmarshal(data, &res); err != nil {
 			return rpc.Errorf(rpc.CodeInternal, "decoding service.repair's result: %v", err)

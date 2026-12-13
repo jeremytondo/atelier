@@ -79,7 +79,7 @@ type Status struct {
 
 // Params are mise.status's and mise.upgrade's params.
 type Params struct {
-	Tools []string `json:"tools,omitempty" doc:"One or more global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20."`
+	Tools []string `json:"tools,omitempty" doc:"One or more global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20. Any unmatched selector fails the whole selection with not_found before any upgrade."`
 	Bump  bool     `json:"bump,omitempty" doc:"Look past the configured range to the newest release overall. mise.upgrade then updates the config to match."`
 }
 
@@ -264,13 +264,20 @@ func (s *service) status(ctx context.Context, p Params) (Status, error) {
 		r = &read{done: make(chan struct{})}
 		s.reads[key] = r
 		go func() {
+			// The RPC handler's recovery doesn't cover this goroutine.
+			// Release every waiter and allow the next call to read afresh.
+			defer func() {
+				if recover() != nil {
+					r.err = rpc.NewError(rpc.CodeInternal, "mise.status panicked while reading global tools")
+				}
+				s.mu.Lock()
+				delete(s.reads, key)
+				s.mu.Unlock()
+				close(r.done)
+			}()
 			rctx, cancel := context.WithTimeout(s.life, statusTimeout)
 			defer cancel()
 			r.status, r.err = s.inspect(rctx, s.runner(nil), path, p)
-			s.mu.Lock()
-			delete(s.reads, key)
-			s.mu.Unlock()
-			close(r.done)
 		}()
 	}
 	s.mu.Unlock()

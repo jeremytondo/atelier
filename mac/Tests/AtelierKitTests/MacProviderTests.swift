@@ -365,7 +365,8 @@ import Testing
     #expect(try await call("mac.window.move", ["slot": 2]).get() == ["changed": true])
     #expect(try await provider.atelier.slots() == [2, 1])
     let before = mac.requests
-    #expect(code(await call(focus, ["slot": 1, "id": 1])) == .unavailable)
+    #expect(code(await call(focus, ["slot": 1, "id": 1])) == .refused)
+    #expect(code(await call(focus, ["slot": 3, "id": 1])) == .refused)
     #expect(code(await call(focus, ["slot": 1, "id": .int(Int.max)])) == .badRequest)
     #expect(code(await call("mac.window.cycle", ["direction": "invalid"])) == .badRequest)
     #expect(code(await call("mac.window.arrange", ["arrangement": "invalid"])) == .badRequest)
@@ -379,7 +380,7 @@ import Testing
     mac.change { $0.windowMenus[1] = [.left: ArrangementItem(isEnabled: true)] }
     #expect(try await call("mac.window.arrange", ["arrangement": "left"]).get() == ["changed": true])
     #expect(mac.requests.last == "arrange left")
-    #expect(code(await call("mac.window.arrange", ["arrangement": "right"])) == .unavailable)
+    #expect(code(await call("mac.window.arrange", ["arrangement": "right"])) == .refused)
     let choices = Arrangement.allCases.map { JSONValue.string($0.rawValue) }
     guard case .array(let methods)? = MacProvider.registration["methods"] else {
       Issue.record("missing methods")
@@ -403,11 +404,11 @@ import Testing
     #expect(spaces[2]["name"] == "Notes & Safari")
     let delete = "mac.desktop.delete"
     #expect(code(await provider.answer(delete, [:])) == .badRequest)
-    #expect(code(await provider.answer(delete, ["id": 4])) == .unavailable)
+    #expect(code(await provider.answer(delete, ["id": 4])) == .refused)
     #expect(mac.requests.isEmpty)
     _ = try await provider.answer("mac.space.next", nil).get()
     #expect(mac.currentSpace == 2)
-    #expect(code(await provider.answer(delete, ["id": 2])) == .unavailable)
+    #expect(code(await provider.answer(delete, ["id": 2])) == .refused)
     #expect(mac.requests == ["switch to 2"])
     _ = try await provider.answer("mac.space.previous", nil).get()
     let result = try await provider.answer(delete, ["id": 1]).get()
@@ -416,7 +417,7 @@ import Testing
     #expect(mac.spaceOrder == [2, 3, 4])
     #expect(try await provider.atelier.slots() == [1])
     let before = mac.requests
-    #expect(code(await provider.answer(delete, ["id": 4])) == .unavailable)
+    #expect(code(await provider.answer(delete, ["id": 4])) == .refused)
     #expect(mac.requests == before)
     _ = try await provider.answer("mac.space.shift", ["offset": -1]).get()
     #expect(mac.spaceOrder == [2, 4, 3])
@@ -424,6 +425,65 @@ import Testing
     #expect(mac.spaceOrder == [4, 2, 3])
     _ = try await provider.answer("mac.space.move", ["from": 2, "to": 3]).get()
     #expect(mac.spaceOrder == [4, 3, 2])
+  }
+
+  @Test func missingAnswersBeforeAndAfterDispatchAreDifferent() async throws {
+    let arrange = "mac.window.arrange"
+    let params: JSONValue = ["arrangement": "left"]
+    // The menu cannot be read, then it is readable but the item is disabled.
+    #expect(code(await call(arrange, params)) == .unavailable)
+    mac.change { $0.windowMenus[1] = [.left: ArrangementItem(isEnabled: false)] }
+    #expect(code(await call(arrange, params)) == .refused)
+    #expect(mac.requests.isEmpty)
+
+    mac.change {
+      $0.windowMenus[1] = [.left: ArrangementItem(isEnabled: true)]
+      $0.losesMenuPressReply = true
+      $0.ignoresRaise = true
+    }
+    #expect(code(await call(arrange, params)) == .internal)
+    #expect(code(await call("mac.window.focus", ["slot": 2, "id": 2])) == .internal)
+    #expect(mac.requests == ["arrange left", "raise 2"])
+    #expect(mac.focusedWindow == 1)
+  }
+
+  @Test func desktopGuardsOnlyPromiseNoChangeBeforeSwitching() async {
+    let mac = FakeMac.oneDisplay()
+    let provider = MacProvider(atelier: Atelier(mac), notifier: notifier)
+    mac.change { $0.isMissionControlOpen = true }
+    #expect(code(await provider.answer("mac.desktop.create", nil)) == .refused)
+    mac.change { $0.isMissionControlOpen = nil }
+    #expect(code(await provider.answer("mac.desktop.create", nil)) == .unavailable)
+    #expect(mac.requests.isEmpty)
+
+    mac.change { state in
+      state.afterSwitch = { $0.replaceSpaces { [$0[1], $0[0], $0[2]] } }
+    }
+    guard case .failure(let error) = await provider.answer("mac.desktop.delete", ["id": 1]) else {
+      Issue.record("Reported deletion after the guard stopped it")
+      return
+    }
+    #expect(error.code == .internal)
+    #expect(error.message.contains("Switched to Desktop ID 2"))
+    #expect(mac.currentSpace == 2)
+    #expect(mac.requests == ["switch to 2"])
+    #expect(mac.spaceOrder == [2, 1, 3])
+  }
+
+  @Test func spaceDispatchUsesTypedReasons() async {
+    let mac = FakeMac.oneDisplay()
+    let provider = MacProvider(atelier: Atelier(mac), notifier: notifier)
+    let cases: [(SpaceDispatch, RPCError.Code)] = [
+      (.refused("blocked"), .refused),
+      (.changed, .refused), (.unsupported("blocked"), .notSupported),
+      (.unavailable("blocked"), .unavailable), (.uncertain("blocked"), .internal),
+    ]
+    for (dispatch, expected) in cases {
+      mac.change { $0.switchResult = dispatch }
+      #expect(code(await provider.answer("mac.space.next", nil)) == expected)
+    }
+    #expect(mac.currentSpace == 1)
+    #expect(mac.requests == Array(repeating: "switch to 2", count: 5))
   }
 
   @Test func partialAndUncertainCreationAreNeverRepeated() async throws {
@@ -441,9 +501,12 @@ import Testing
       Issue.record("reported success after an uncertain creation")
       return
     }
+    #expect(error.code == .internal)
     #expect(error.message.contains("uncertain"))
     #expect(mac.requests == ["create", "switch to 100", "create"])
-    mac.change { $0.creation = .refused("Unsupported on this macOS.") }
+    mac.change { $0.creation = .refused("The operation was blocked.") }
+    #expect(code(await provider.answer("mac.desktop.create", nil)) == .refused)
+    mac.change { $0.creation = .unsupported("Unsupported on this macOS.") }
     #expect(code(await provider.answer("mac.desktop.create", nil)) == .notSupported)
   }
 
@@ -478,7 +541,7 @@ import Testing
     }
     #expect(problems.first?["location"] == "line 1")
     #expect(problems.first?["message"] != nil)
-    #expect(code(await provider.answer("mac.config.reload", nil)) == .unavailable)
+    #expect(code(await provider.answer("mac.config.reload", nil)) == .refused)
     #expect(try await config("show")["theme"] == "dark")
     #expect(mac.hotKeys == bindings)
 
@@ -525,6 +588,11 @@ import Testing
       checkResult(list, for: "mac.quick_app.list")
       #expect(list == ["apps": [["app": "com.apple.Notes", "name": "Notes", "shown": .bool(shown)]]])
     }
+    // The hide was requested but its effect could not be confirmed.
+    mac.change { $0.ignoresHiding = true }
+    let count = mac.requests.count
+    #expect(code(await provider.answer(toggle, ["app": "Notes"])) == .internal)
+    #expect(Array(mac.requests.dropFirst(count)) == ["hide 2"])
     let duplicate = config + "[[quick-apps]]\napp = \"/Applications/Notes.app\"\n"
     try duplicate.write(to: file, atomically: true, encoding: .utf8)
     _ = try await provider.answer("mac.config.reload", nil).get()
@@ -546,7 +614,8 @@ import Testing
     (AtelierError.accessibilityRequired, RPCError.Code.refused),
     (.unavailable, .unavailable), (.busy, .unavailable), (.quitting, .unavailable),
     (.unsupported("x"), .notSupported),
-    (.targetChanged("x"), .unavailable), (.failed("x"), .unavailable),
+    (.targetChanged("x"), .refused), (.refused("x"), .refused), (.failed("x"), .unavailable),
+    (.incomplete("x"), .internal),
     (.uncertain("x"), .internal), (.desktopCreated(1, then: "x"), .internal),
   ])
   func atelierErrorsBecomeTheServersCodes(error: AtelierError, code: RPCError.Code) {

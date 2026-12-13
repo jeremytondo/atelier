@@ -74,7 +74,7 @@ type CancelParams struct {
 // eventNote documents op.event and op.log, which op.get and op.wait point
 // at.
 var eventNote = fmt.Sprintf(`Live progress: subscribe to op.event with events.subscribe over GET /ws (or run atelier events --topic op.event --json), and to op.log as well for the ops' log lines. Each is an "event" notification whose data is {"op_id", "kind", ...}. `+
-	`On op.event, kind progress adds "message" and "percent" (0 to 100, when known), and kind done, always an op's last event, adds "state" and, as they apply, "result" and "error" {"code", "message"}. `+
+	`On op.event, kind progress adds "message" and "percent" (0 to 100, when known), and kind done, always an op's last event, adds "state" and, as they apply, "result" and "error" with "code", "message" and optional "field". `+
 	`On op.log, kind log adds "line_no", "stream" (stdout, stderr or info) and "line" (left out when empty); after a burst of %d, an op logs at most %d lines a second, and a program that writes faster is slowed to that pace.`, logBurst, time.Second/logEvery)
 
 // Register adds op.list, op.get, op.wait and op.cancel, all needing

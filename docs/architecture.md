@@ -29,6 +29,12 @@ The direct listener avoids a proxy trust problem. Sandboxed Tailscale Serve on m
 - Only local callers can use `fleet.call`, so a peer cannot relay requests through another server.
 - Only a WebSocket on `server.sock` can call `provider.register`. Each method declares `access` independently of `safety`. The server checks `local_only` (server.sock) or `admitted` (including trusted peers) in discovery and again before forwarding. A relay arrives as a peer. The provider receives the method and parameters without the caller's identity.
 
+### Mac helper trust
+
+The bundled core uses the same private helper for local recovery and for the read-only `host.mac_version` report. It asks `codesign` about its own PID and verifies that running process against the Developer ID Application requirement for `com.elevenideas.Atelier.core` and the reported team. It remembers this verified team across bundle upgrades. A failed check leaves the helper unavailable until a later attempt succeeds.
+
+Each launch checks the installed helper against that team's Developer ID and `com.elevenideas.Atelier.cli`. As in the app's update handoff, the core starts the helper suspended and checks the child PID against the same requirement before resuming it. A replacement during launch must pass in its own right. The core kills and reaps a refused child. This trusts releases signed by the same team across versions, including downgrades. It assumes the OS and the user's process control are trusted. A local actor able to signal or debug the suspended child is outside this boundary.
+
 ## Migrating to API revision 7
 
 Upgrade the core and provider together. Registration rejects the entire namespace if any method lacks a valid access declaration. Before registering on each new connection, Atelier.app checks revision compatibility and verifies that `help.method` for `provider.register` requires access and supports both values. Older servers must be restarted with the new core before Mac actions become available.

@@ -58,15 +58,16 @@ extension Workspace {
   func arrange(_ arrangement: Arrangement) async throws(AtelierError) -> Outcome {
     try await run { observation async throws(AtelierError) in
       guard let app = observation.focus.app, let window = observation.focus.window else {
-        throw .failed("No window has the keyboard.")
+        throw .refused("No window has the keyboard.")
       }
       let name = observation.snapshot.windows.first { $0.app == app }?.appName ?? "The app"
       switch await mac.arrange(arrangement, in: app, window: window) {
       case .pressed: return .changed
-      case .missing: throw .failed("\(arrangement.label) is not in the Window menu of \(name).")
-      case .disabled: throw .failed("\(arrangement.label) is unavailable for the focused window.")
+      case .missing: throw .refused("\(arrangement.label) is not in the Window menu of \(name).")
+      case .disabled: throw .refused("\(arrangement.label) is unavailable for the focused window.")
       case .windowChanged:
         throw .targetChanged("The focused window changed, so \(arrangement.label) was not applied.")
+      case .unconfirmed: throw .uncertain("\(name) did not confirm the arrangement.")
       case .unanswered: throw .failed("\(name) is not responding.")
       }
     }

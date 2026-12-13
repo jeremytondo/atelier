@@ -129,7 +129,7 @@ import Testing
     }
     let atelier = try await start(mac)
     await #expect(
-      throws: AtelierError.failed("macOS did not move the 1Password window to this Desktop.")
+      throws: AtelierError.uncertain("macOS did not move the 1Password window to this Desktop.")
     ) {
       try await atelier.quickApps.toggle("1Password")
     }
@@ -174,7 +174,7 @@ import Testing
     #expect(await atelier.quickApps.list().map(\.isShown) == [false, true, false])
     // One that cannot be hidden keeps the other from showing.
     mac.change { $0.ignoresHiding = true }
-    await #expect(throws: AtelierError.failed("Could not hide Notes Quick App.")) {
+    await #expect(throws: AtelierError.uncertain("Could not hide Notes Quick App.")) {
       try await atelier.quickApps.toggle("1Password")
     }
   }
@@ -236,7 +236,7 @@ import Testing
       state.refusesLaunch = false
       state.onLaunch = nil
     }
-    await #expect(throws: AtelierError.failed("1Password did not open a window in time.")) {
+    await #expect(throws: AtelierError.uncertain("1Password did not open a window in time.")) {
       try await atelier.quickApps.toggle("1Password")
     }
     mac.change { $0.show(2) }
@@ -249,7 +249,7 @@ import Testing
       state.activeSpace = 2
     }
     await #expect(
-      throws: AtelierError.failed(
+      throws: AtelierError.refused(
         "Quick Apps appear on Desktops; leave the full-screen or Split View Space.")
     ) {
       try await atelier.quickApps.toggle("1Password")
@@ -281,7 +281,9 @@ import Testing
       state.afterSnapshot = { $0.show(2) }
     }
     let atelier = try await start(mac)
-    await #expect(throws: AtelierError.self) { try await atelier.quickApps.toggle("1Password") }
+    await #expect(
+      throws: AtelierError.uncertain("The Desktop changed, so 1Password was not shown.")
+    ) { try await atelier.quickApps.toggle("1Password") }
     #expect(mac.state.withLock(\.launches) == ["1Password"])
     #expect(mac.isAppHidden(50) == true)
   }
