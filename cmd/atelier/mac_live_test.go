@@ -202,7 +202,8 @@ func TestMissingMac(t *testing.T) {
 
 func TestMacReportsAndGuards(t *testing.T) {
 	ts := tailnetServer(t, 1, "me@example.com")
-	run := compiledCLI(t, ts.Socket)
+	file := filepath.Join(t.TempDir(), "caller.toml")
+	run := compiledCLI(t, ts.Socket, "ATELIER_CONFIG="+file)
 	t.Setenv("HOME", t.TempDir())
 	peer := "http://" + ts.Tailnet
 	partial := macCall{[]string{"desktop", "create"}, "mac.desktop.create", "{}", `{"id":73,"switched":false,"reason":"Switch failed."}`, "Created Desktop id=73"}
@@ -229,8 +230,6 @@ func TestMacReportsAndGuards(t *testing.T) {
 			t.Fatalf("%s: %d %q %q", c.method, exit, out, stderr)
 		}
 	}
-	file := filepath.Join(t.TempDir(), "caller.toml")
-	t.Setenv("ATELIER_CONFIG", file)
 	offline := "unix://" + filepath.Join(testutil.SocketDir(t), "offline.sock")
 	if _, _, exit := run(t, "-S", offline, "mac", "config", "init"); exit != 7 {
 		t.Errorf("offline init exit %d", exit)

@@ -68,6 +68,32 @@ func (r peerReply) valid() bool {
 	return r.JSONRPC == "2.0" && r.ID == "app" && (r.Result == nil) != (r.Error == nil)
 }
 
+func compiledReplies(t *testing.T, run func(*testing.T, ...string) (string, string, int)) func(string, int, ...string) peerReply {
+	t.Helper()
+	return func(target string, exit int, args ...string) peerReply {
+		t.Helper()
+		out, stderr, code := run(t, append([]string{"-S", target, "--json"}, args...)...)
+		if code != exit || (exit == 0 && stderr != "") || (exit != 0 && out != "") {
+			t.Fatalf("%v: exit %d (want %d), stdout %q, stderr %q", args, code, exit, out, stderr)
+		}
+		var r peerReply
+		if exit == 0 {
+			oneLine(t, out, &r.Result)
+		} else {
+			oneLine(t, stderr, &r)
+		}
+		return r
+	}
+}
+
+func checkPeerError(t *testing.T, r peerReply, number int, code, field string) {
+	t.Helper()
+	if r.Result != nil || r.Error == nil || r.Error.Message == "" ||
+		r.Error.Code != number || r.Error.Data.Code != code || r.Error.Data.Field != field {
+		t.Fatalf("want %d %s field %q, got error %+v, result %s", number, code, field, r.Error, r.Result)
+	}
+}
+
 // TestFoundations follows the same peer from orientation through discovery
 // and dispatch. Only the fixture provider connects to the local socket.
 func TestFoundations(t *testing.T) {
@@ -84,20 +110,7 @@ func TestFoundations(t *testing.T) {
 	// The provider disconnects during the next read.
 	serveMac(t, ts.Socket, windows, windows, malformed, malformed, "")
 
-	cliReply := func(target string, exit int, args ...string) peerReply {
-		t.Helper()
-		out, stderr, code := run(t, append([]string{"-S", target, "--json"}, args...)...)
-		if code != exit || (exit == 0 && stderr != "") || (exit != 0 && out != "") {
-			t.Fatalf("%v: exit %d (want %d), stdout %q, stderr %q", args, code, exit, out, stderr)
-		}
-		var r peerReply
-		if exit == 0 {
-			oneLine(t, out, &r.Result)
-		} else {
-			oneLine(t, stderr, &r)
-		}
-		return r
-	}
+	cliReply := compiledReplies(t, run)
 	call := func(method, params string) peerReply {
 		t.Helper()
 		r := peerPOST(t, peer, method, params)
@@ -189,17 +202,10 @@ func TestFoundations(t *testing.T) {
 		}
 	}
 
-	checkError := func(r peerReply, number int, code, field string) {
-		t.Helper()
-		if r.Result != nil || r.Error == nil || r.Error.Message == "" ||
-			r.Error.Code != number || r.Error.Data.Code != code || r.Error.Data.Field != field {
-			t.Fatalf("want %d %s field %q, got error %+v, result %s", number, code, field, r.Error, r.Result)
-		}
-	}
 	fail := func(method, params string, number int, code, field string, exit int) {
 		t.Helper()
-		checkError(call(method, params), number, code, field)
-		checkError(cliReply(peer, exit, "api", "call", method, params), number, code, field)
+		checkPeerError(t, call(method, params), number, code, field)
+		checkPeerError(t, cliReply(peer, exit, "api", "call", method, params), number, code, field)
 	}
 	fail("provider.unregister", `{"namespace":"mac"}`, -32001, "refused", "", 5)
 	fail("events.subscribe", `{"topics":["*"]}`, -32005, "not_supported", "", 4)
@@ -210,9 +216,9 @@ func TestFoundations(t *testing.T) {
 	fail(read, params, -32603, "internal", "", 1)
 
 	// Reconnect between clients so each loses its provider mid-call.
-	checkError(call(read, params), -32003, "unavailable", "")
+	checkPeerError(t, call(read, params), -32003, "unavailable", "")
 	serveMac(t, ts.Socket, "")
-	checkError(cliReply(peer, 7, "api", "call", read, params), -32003, "unavailable", "")
+	checkPeerError(t, cliReply(peer, 7, "api", "call", read, params), -32003, "unavailable", "")
 	fail(read, params, -32601, "not_found", "", 3)
 
 	// A plausible result for someone else's request must never reach stdout.
@@ -231,7 +237,7 @@ func TestFoundations(t *testing.T) {
 	if peerPOST(t, bad.URL, read, params).valid() {
 		t.Fatal("accepted a mismatched reply")
 	}
-	checkError(cliReply(bad.URL, 7, "api", "call", read, params), -32003, "unavailable", "")
+	checkPeerError(t, cliReply(bad.URL, 7, "api", "call", read, params), -32003, "unavailable", "")
 	if got := requests.Load(); got != 2 {
 		t.Errorf("got %d requests, want one per client", got)
 	}

@@ -28,7 +28,7 @@ func buildCLI(t *testing.T, socket string) func(context.Context, ...string) *exe
 	}
 }
 
-func compiledCLI(t *testing.T, socket string) func(*testing.T, ...string) (string, string, int) {
+func compiledCLI(t *testing.T, socket string, env ...string) func(*testing.T, ...string) (string, string, int) {
 	t.Helper()
 	command := buildCLI(t, socket)
 	return func(t *testing.T, args ...string) (string, string, int) {
@@ -36,6 +36,7 @@ func compiledCLI(t *testing.T, socket string) func(*testing.T, ...string) (strin
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		cmd := command(ctx, args...)
+		cmd.Env = append(cmd.Env, env...)
 		var stdout, stderr strings.Builder
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil && (cmd.ProcessState == nil || !cmd.ProcessState.Exited()) {
