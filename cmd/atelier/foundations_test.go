@@ -39,7 +39,14 @@ type peerReply struct {
 func peerPOST(t *testing.T, target, method, params string) peerReply {
 	t.Helper()
 	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"app","method":%q,"params":%s}`, method, params)
-	client := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
+	transport := &http.Transport{}
+	if socket, ok := strings.CutPrefix(target, "unix://"); ok {
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "unix", socket)
+		}
+		target = "http://atelier"
+	}
+	client := http.Client{Timeout: 5 * time.Second, Transport: transport}
 	defer client.CloseIdleConnections()
 	resp, err := client.Post(target+"/rpc", "application/json", strings.NewReader(body))
 	if err != nil {
