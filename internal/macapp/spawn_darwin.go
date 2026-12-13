@@ -11,6 +11,8 @@ import (
 // imports and syscall bridge as x/sys/unix so the core still builds without
 // cgo. Attributes and file actions are opaque pointers on Darwin.
 const (
+	setSigDefault  = 0x0004 // POSIX_SPAWN_SETSIGDEF
+	setSigMask     = 0x0008 // POSIX_SPAWN_SETSIGMASK
 	startSuspended = 0x0080 // POSIX_SPAWN_START_SUSPENDED
 	cloexecDefault = 0x4000 // POSIX_SPAWN_CLOEXEC_DEFAULT
 )
@@ -35,7 +37,17 @@ func spawnSuspended(args []string, stdout *os.File) (*os.Process, error) {
 		return nil, err
 	}
 	defer spawnCall(attrDestroy, &attr, 0, 0)
-	if err := spawnCall(attrSetflags, &attr, startSuspended|cloexecDefault, 0); err != nil {
+	if err := spawnCall(attrSetflags, &attr, startSuspended|cloexecDefault|setSigDefault|setSigMask, 0); err != nil {
+		return nil, err
+	}
+	// Darwin sigset_t is uint32. Start with an empty mask and restore
+	// default dispositions, matching the native restart handoff.
+	var none uint32
+	all := ^uint32(0)
+	if err := spawnSignals(attrSetSigMask, &attr, &none); err != nil {
+		return nil, err
+	}
+	if err := spawnSignals(attrSetSigDefault, &attr, &all); err != nil {
 		return nil, err
 	}
 	if err := spawnCall(actionsInit, &actions, 0, 0); err != nil {
@@ -67,10 +79,19 @@ func spawnCall(fn uintptr, object *uintptr, a, b uintptr) error {
 	return nil
 }
 
+func spawnSignals(fn uintptr, attr *uintptr, signals *uint32) error {
+	code, _, _ := callLibc(fn, uintptr(unsafe.Pointer(attr)), uintptr(unsafe.Pointer(signals)), 0, 0, 0, 0)
+	if code != 0 {
+		return syscall.Errno(code)
+	}
+	return nil
+}
+
 //go:linkname callLibc syscall.syscall6
 //go:uintptrescapes
 func callLibc(fn, a, b, c, d, e, f uintptr) (uintptr, uintptr, syscall.Errno)
 
+var attrSetSigMask, attrSetSigDefault uintptr
 var spawn, attrInit, attrDestroy, attrSetflags, actionsInit, actionsDestroy, actionsDup2 uintptr
 
 //go:cgo_import_dynamic libc_posix_spawn posix_spawn "/usr/lib/libSystem.B.dylib"
@@ -80,3 +101,5 @@ var spawn, attrInit, attrDestroy, attrSetflags, actionsInit, actionsDestroy, act
 //go:cgo_import_dynamic libc_posix_spawn_file_actions_init posix_spawn_file_actions_init "/usr/lib/libSystem.B.dylib"
 //go:cgo_import_dynamic libc_posix_spawn_file_actions_destroy posix_spawn_file_actions_destroy "/usr/lib/libSystem.B.dylib"
 //go:cgo_import_dynamic libc_posix_spawn_file_actions_adddup2 posix_spawn_file_actions_adddup2 "/usr/lib/libSystem.B.dylib"
+//go:cgo_import_dynamic libc_posix_spawnattr_setsigmask posix_spawnattr_setsigmask "/usr/lib/libSystem.B.dylib"
+//go:cgo_import_dynamic libc_posix_spawnattr_setsigdefault posix_spawnattr_setsigdefault "/usr/lib/libSystem.B.dylib"

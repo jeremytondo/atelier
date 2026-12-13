@@ -2,6 +2,8 @@ package macapp
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -71,6 +73,10 @@ func verifiedOutput(ctx context.Context, argv []string, check func(context.Conte
 	defer stop()
 	// Drain concurrently so a report larger than the pipe can complete.
 	// Bound the drain if a descendant inherits the pipe after the helper exits.
+	return waitForOutput(child, r, time.Second)
+}
+
+func waitForOutput(child *os.Process, r *os.File, drain time.Duration) ([]byte, error) {
 	var data []byte
 	var readErr error
 	done := make(chan struct{})
@@ -79,9 +85,19 @@ func verifiedOutput(ctx context.Context, argv []string, check func(context.Conte
 		close(done)
 	}()
 	state, err := child.Wait()
-	timer := time.AfterFunc(time.Second, func() { r.Close() })
+	timer := time.NewTimer(drain)
 	defer timer.Stop()
-	<-done
+	select {
+	case <-done:
+	case <-timer.C:
+		r.Close()
+		<-done
+		// A descendant may hold the pipe after the helper wrote its reply.
+		// Only ignore our own close, and only for a complete JSON response.
+		if errors.Is(readErr, os.ErrClosed) && json.Valid(data) {
+			readErr = nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
