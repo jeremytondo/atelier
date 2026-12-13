@@ -43,11 +43,11 @@ func localOnlyPaths(t *testing.T) [][]string {
 		}
 	}
 	for _, name := range localOnly {
-		cmd, _, err := root.Find([]string{name})
+		cmd, _, err := root.Find(strings.Fields(name))
 		if err != nil || cmd == root {
 			t.Fatalf("localOnly names %q, which isn't a command", name)
 		}
-		walk(cmd, []string{name})
+		walk(cmd, strings.Fields(name))
 	}
 	return paths
 }

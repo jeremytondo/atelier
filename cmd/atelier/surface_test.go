@@ -32,7 +32,7 @@ var namespaceCLI = map[string]string{
 	"events":   "`atelier events` (`/ws`)",
 	"fleet":    "`atelier fleet`",
 	"help":     "`atelier api list`, `atelier api describe`",
-	"host":     "`atelier api call`",
+	"host":     "`atelier version`, `atelier api call`",
 	"mac":      "`atelier api call` (separate `atelier-mac` CLI on Mac)",
 	"mise":     "`atelier api call`",
 	"op":       "`atelier op`",
@@ -187,20 +187,18 @@ func TestSurfaceInvariants(t *testing.T) {
 		}
 	}
 
-	// Verify local-only command lists name real top-level commands, and any
+	// Verify local-only command lists name real commands, and any
 	// top-level command not attached to globalFlags is accounted for.
-	topCmds := map[string]*cobra.Command{}
-	for _, sub := range root.Commands() {
-		if !sub.Hidden {
-			topCmds[sub.Name()] = sub
-		}
-	}
 	for _, name := range localOnly {
-		if _, ok := topCmds[name]; !ok {
-			t.Errorf("localOnly names %q, which isn't a top-level command", name)
+		if cmd, _, err := root.Find(strings.Fields(name)); err != nil || cmd.CommandPath() != "atelier "+name {
+			t.Errorf("localOnly names %q, which isn't a command", name)
 		}
 	}
-	for name, sub := range topCmds {
+	for _, sub := range root.Commands() {
+		if sub.Hidden {
+			continue
+		}
+		name := sub.Name()
 		if sub.Annotations[apiErrors] == "" && !slices.Contains(localOnly, name) {
 			t.Errorf("top-level command %q isn't attached to globalFlags; if it works on this machine only, add it to localOnly", name)
 		}

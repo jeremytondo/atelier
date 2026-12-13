@@ -42,47 +42,33 @@ func noLocalServer(t *testing.T) {
 func TestVersion(t *testing.T) {
 	const sha = testSHA
 	for name, tt := range map[string]struct {
-		info     version.Info
-		image    string
-		ok       bool
-		want     string
-		wantJSON string
+		info  version.Info
+		image string
+		ok    bool
 	}{
 		"stamped clean on Atelier OS": {
-			info:     version.Info{Version: "v1.2.3", Commit: sha, Dirty: false},
-			image:    "v0.2.1",
-			ok:       true,
-			want:     "Atelier CLI  v1.2.3\nCommit       " + sha + "\nAtelier OS   v0.2.1\n",
-			wantJSON: `{"atelier_version":"v1.2.3","commit":"` + sha + `","dirty":false,"os_image_version":"v0.2.1"}` + "\n",
+			info:  version.Info{Version: "v1.2.3", Commit: sha, Dirty: false},
+			image: "v0.2.1",
+			ok:    true,
 		},
 		"stamped dirty elsewhere": {
-			info:     version.Info{Version: "v1.2.3", Commit: sha, Dirty: true},
-			want:     "Atelier CLI  v1.2.3\nCommit       " + sha + " (dirty)\n",
-			wantJSON: `{"atelier_version":"v1.2.3","commit":"` + sha + `","dirty":true}` + "\n",
+			info: version.Info{Version: "v1.2.3", Commit: sha, Dirty: true},
 		},
 		"stamped no vcs on Atelier OS": {
-			info:     version.Info{Version: "v1.2.3"},
-			image:    "v0.2.1",
-			ok:       true,
-			want:     "Atelier CLI  v1.2.3\nAtelier OS   v0.2.1\n",
-			wantJSON: `{"atelier_version":"v1.2.3","dirty":false,"os_image_version":"v0.2.1"}` + "\n",
+			info:  version.Info{Version: "v1.2.3"},
+			image: "v0.2.1",
+			ok:    true,
 		},
 		"Atelier OS without an IMAGE_VERSION": {
-			info:     version.Info{Version: "v1.2.3", Commit: sha},
-			image:    "",
-			ok:       true,
-			want:     "Atelier CLI  v1.2.3\nCommit       " + sha + "\n",
-			wantJSON: `{"atelier_version":"v1.2.3","commit":"` + sha + `","dirty":false}` + "\n",
+			info:  version.Info{Version: "v1.2.3", Commit: sha},
+			image: "",
+			ok:    true,
 		},
 		"stamped no vcs elsewhere": {
-			info:     version.Info{Version: "v1.2.3"},
-			want:     "Atelier CLI  v1.2.3\n",
-			wantJSON: `{"atelier_version":"v1.2.3","dirty":false}` + "\n",
+			info: version.Info{Version: "v1.2.3"},
 		},
 		"devel dirty elsewhere": {
-			info:     version.Info{Version: "devel-" + sha + "-dirty", Commit: sha, Dirty: true},
-			want:     "Atelier CLI  devel-" + sha + "-dirty\nCommit       " + sha + " (dirty)\n",
-			wantJSON: `{"atelier_version":"devel-` + sha + `-dirty","commit":"` + sha + `","dirty":true}` + "\n",
+			info: version.Info{Version: "devel-" + sha + "-dirty", Commit: sha, Dirty: true},
 		},
 	} {
 		for _, env := range []*string{nil, ptr(""), ptr("  "), ptr("local")} {
@@ -101,13 +87,16 @@ func TestVersion(t *testing.T) {
 				}
 				for _, args := range [][]string{{"version"}, {"-S", "local", "version"}} {
 					stdout, stderr, code := cli(t, "", args...)
-					if code != 0 || stderr != "" || stdout != tt.want {
-						t.Errorf("atelier %s: exit %d, printed %q, %q; want %q", strings.Join(args, " "), code, stdout, stderr, tt.want)
+					first, _, _ := strings.Cut(stdout, "\n")
+					if code != 0 || stderr != "" || strings.Join(strings.Fields(first), " ") != "Atelier CLI "+tt.info.Version || !strings.Contains(stdout, "unavailable") || !strings.Contains(stdout, tt.image) {
+						t.Errorf("atelier %v: exit %d, printed %q, %q", args, code, stdout, stderr)
 					}
-					args = append(args, "--json")
-					stdout, stderr, code = cli(t, "", args...)
-					if code != 0 || stderr != "" || stdout != tt.wantJSON {
-						t.Errorf("atelier %s: exit %d, printed %q, %q; want %q", strings.Join(args, " "), code, stdout, stderr, tt.wantJSON)
+					stdout, stderr, code = cli(t, "", append(args, "--json")...)
+					var v versions
+					oneLine(t, stdout, &v)
+					if code != 0 || stderr != "" || v.Target != "local" || v.Server != nil || v.ServerError == "" ||
+						v.AtelierVersion != tt.info.Version || v.Commit != tt.info.Commit || v.Dirty != tt.info.Dirty || v.OSImageVersion != tt.image {
+						t.Errorf("atelier %v --json: exit %d, printed %q, %q", args, code, stdout, stderr)
 					}
 				}
 			})
@@ -124,35 +113,25 @@ func TestVersionRemote(t *testing.T) {
 	// that came from here instead shows.
 	fakeLocal(t, version.Info{Version: "v9.9.9", Commit: "local"}, "v9.9.9", true)
 	for name, tt := range map[string]struct {
-		info     version.Info
-		image    string
-		ok       bool
-		want     string
-		wantJSON string
+		info  version.Info
+		image string
+		ok    bool
 	}{
 		"clean on Atelier OS": {
-			info:     version.Info{Version: "v0.4.0", Commit: sha},
-			image:    "v0.2.1",
-			ok:       true,
-			want:     "Atelier server  v0.4.0\nCommit          " + sha + "\nAtelier OS      v0.2.1\n",
-			wantJSON: `{"atelier_version":"v0.4.0","commit":"` + sha + `","dirty":false,"os_image_version":"v0.2.1"}` + "\n",
+			info:  version.Info{Version: "v0.4.0", Commit: sha},
+			image: "v0.2.1",
+			ok:    true,
 		},
 		"dirty elsewhere": {
-			info:     version.Info{Version: "devel-" + sha + "-dirty", Commit: sha, Dirty: true},
-			want:     "Atelier server  devel-" + sha + "-dirty\nCommit          " + sha + " (dirty)\n",
-			wantJSON: `{"atelier_version":"devel-` + sha + `-dirty","commit":"` + sha + `","dirty":true}` + "\n",
+			info: version.Info{Version: "devel-" + sha + "-dirty", Commit: sha, Dirty: true},
 		},
 		"dirty on Atelier OS": {
-			info:     version.Info{Version: "v0.4.0", Commit: sha, Dirty: true},
-			image:    "v0.2.1",
-			ok:       true,
-			want:     "Atelier server  v0.4.0\nCommit          " + sha + " (dirty)\nAtelier OS      v0.2.1\n",
-			wantJSON: `{"atelier_version":"v0.4.0","commit":"` + sha + `","dirty":true,"os_image_version":"v0.2.1"}` + "\n",
+			info:  version.Info{Version: "v0.4.0", Commit: sha, Dirty: true},
+			image: "v0.2.1",
+			ok:    true,
 		},
 		"no vcs elsewhere": {
-			info:     version.Info{Version: "v0.4.0"},
-			want:     "Atelier server  v0.4.0\n",
-			wantJSON: `{"atelier_version":"v0.4.0","dirty":false}` + "\n",
+			info: version.Info{Version: "v0.4.0"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -189,13 +168,20 @@ func TestVersionRemote(t *testing.T) {
 			} {
 				t.Setenv(client.ServerEnv, c.env)
 				stdout, stderr, code := cli(t, "", c.args...)
-				if code != 0 || stderr != "" || stdout != tt.want {
-					t.Errorf("ATELIER_SERVER=%q atelier %s: exit %d, printed %q, %q; want %q", c.env, strings.Join(c.args, " "), code, stdout, stderr, tt.want)
+				if code != 0 || stderr != "" || !strings.Contains(stdout, "ws1") || !strings.Contains(stdout, "Atelier CLI") || !strings.Contains(stdout, "v9.9.9") || !strings.Contains(stdout, "Atelier server") || !strings.Contains(stdout, tt.info.Version) {
+					t.Errorf("atelier %v: exit %d, printed %q, %q", c.args, code, stdout, stderr)
 				}
-				args := append(c.args, "--json")
-				stdout, stderr, code = cli(t, "", args...)
-				if code != 0 || stderr != "" || stdout != tt.wantJSON {
-					t.Errorf("ATELIER_SERVER=%q atelier %s: exit %d, printed %q, %q; want %q", c.env, strings.Join(args, " "), code, stdout, stderr, tt.wantJSON)
+				stdout, stderr, code = cli(t, "", append(c.args, "--json")...)
+				var v versions
+				oneLine(t, stdout, &v)
+				target := unix
+				if strings.Contains(strings.Join(c.args, " "), "http://") {
+					target = "http://" + ts.Tailnet
+				}
+				if code != 0 || stderr != "" || v.Target != target || v.Hostname != "ws1" || v.HostID == "" ||
+					v.AtelierVersion != "v9.9.9" || v.Commit != "local" || v.OSImageVersion != tt.image || v.Server == nil ||
+					v.Server.AtelierVersion != tt.info.Version || v.Server.Commit != tt.info.Commit || v.Server.Dirty != tt.info.Dirty || v.Server.Compatibility != "compatible" {
+					t.Errorf("atelier %v --json: exit %d, printed %q, %q", c.args, code, stdout, stderr)
 				}
 			}
 		})

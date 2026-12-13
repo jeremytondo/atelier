@@ -22,6 +22,8 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/integrations/rex"
 	"github.com/jeremytondo/atelier/internal/integrations/t3"
+	"github.com/jeremytondo/atelier/internal/macapp"
+	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/service"
 	"github.com/jeremytondo/atelier/internal/setup"
 )
@@ -49,6 +51,8 @@ type Config struct {
 	// nil, with ServiceErr saying why.
 	Service    *service.Manager
 	ServiceErr error
+	// Mac asks the native helper, independently of the server, on macOS.
+	Mac func(context.Context) (macapp.Report, error)
 	// Rex asks the Rex server for its version.
 	Rex func(context.Context) (rex.Version, error)
 	// T3 asks T3 Code's server to describe itself.
@@ -72,7 +76,13 @@ const checkTimeout = 5 * time.Second
 // Run checks the machine. The checks never change anything.
 func Run(ctx context.Context, cfg Config) []Check {
 	tn := tailnet(ctx, cfg)
-	checks := []Check{copies(ctx, cfg), atelierService(ctx, cfg, tn)}
+	checks := []Check{copies(ctx, cfg)}
+	svc, running := atelierService(ctx, cfg, tn)
+	checks = append(checks, svc)
+	if cfg.Mac != nil {
+		report, err := cfg.Mac(ctx)
+		checks = append(checks, macChecks(report, err, running)...)
+	}
 	if cfg.Role == setup.Workstation && cfg.Service != nil {
 		checks = append(checks, operator(ctx, cfg, tn), rexWorkstation(ctx, cfg, tn))
 	} else {
@@ -234,18 +244,18 @@ func copies(ctx context.Context, cfg Config) Check {
 // atelierService checks that the server's service runs, that server.sock
 // answers, and that the server listens on the tailnet when the machine is
 // on it, with no Tailscale Serve rule in its way.
-func atelierService(ctx context.Context, cfg Config, tn tailnetState) Check {
+func atelierService(ctx context.Context, cfg Config, tn tailnetState) (Check, *server.Status) {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	c := Check{Name: "atelier service"}
 	if cfg.Service == nil {
 		c.Detail = cfg.ServiceErr.Error()
-		return c
+		return c, nil
 	}
-	s, err := cfg.Service.Status(ctx)
+	s, running, err := cfg.Service.Inspect(ctx, tn.joined)
 	if err != nil {
 		c.Detail = err.Error()
-		return c
+		return c, nil
 	}
 	var parts []string
 	switch {
@@ -267,7 +277,7 @@ func atelierService(ctx context.Context, cfg Config, tn tailnetState) Check {
 	}
 	c.OK = s.Installed && service.UnitState{State: s.State}.Running() && s.ServerSocket.Answering && listeningOK && !taken
 	c.Detail = strings.Join(parts, "; ")
-	return c
+	return c, running
 }
 
 // operator checks that the owner is Tailscale's operator, so they change

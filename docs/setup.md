@@ -50,7 +50,7 @@ atelier -S local server status --json
 atelier -S local whoami --json
 ```
 
-`atelier doctor` exits 1 when it finds a problem. Check that the service is running, `server.sock` answers and local admission is `peer_credentials`. On Mac, run `atelier-mac doctor` too. On the tailnet, expect the machine's Tailscale addresses on TCP `8443` and no mapping for that port in `tailscale serve status`.
+`atelier doctor` exits 1 when it finds a problem. Check that the service is running, `server.sock` answers and local admission is `peer_credentials`. On Mac, use the CLI bundled in Atelier.app. Its report also checks Accessibility, Login Items, automatic Space rearranging, configuration and the Mac provider. `atelier -S local version` identifies the CLI, running server and installed and running app builds even during an update. On the tailnet, expect the machine's Tailscale addresses on TCP `8443` and no mapping for that port in `tailscale serve status`.
 
 From a **different machine**, replace `ws1` with the peer's MagicDNS name or Tailscale IP address.
 
@@ -117,11 +117,11 @@ If mise can't update itself, run `mise self-update` and retry. Setup needs at le
 
 ### Server unavailable
 
-After upgrading, if systemd or launchd inherits `ATELIER_SERVER` or `ATELIER_HOST`, refresh the old service definition so the server always starts locally. Once active work finishes, run `atelier -S local setup` for a managed installation or `atelier -S local server install` for a standalone service. For the app’s bundled LaunchAgent, upgrade Atelier.app and run `atelier-mac restart`.
+After upgrading, if systemd or launchd inherits `ATELIER_SERVER` or `ATELIER_HOST`, refresh the old service definition so the server always starts locally. Once active work finishes, run `atelier -S local setup` for a managed installation or `atelier -S local server install` for a standalone service. For the app’s bundled LaunchAgent, upgrade Atelier.app and run `atelier -S local mac restart`.
 
-Check `atelier -S local server logs -n 50` and try `atelier -S local server start` if stopped. Linux uses the user journal for `atelier.service`. macOS writes `~/Library/Logs/Atelier/server.log`.
+Check `atelier -S local server logs -n 50` and try `atelier -S local server start` if stopped. Once active operations finish, `atelier -S local server restart` can restart an unresponsive server through its service manager. Linux uses the user journal for `atelier.service`. macOS writes `~/Library/Logs/Atelier/server.log`.
 
-- **Mac with the app.** If an older LaunchAgent holds the label `dev.atelier.server`, run `atelier -S local server install` to remove Atelier's old plist, then `atelier-mac restart`. Wait a few seconds and run `atelier-mac doctor`. For a pending upgrade, check **Update Installed** for work delaying the restart. Let it finish. See [Mac upgrades](../mac/docs/releases.md#with-mise).
+- **Mac with the app.** If an older LaunchAgent holds the label `dev.atelier.server`, run `atelier -S local server install` to remove Atelier's old plist, then `atelier -S local mac restart`. Wait a few seconds and run `atelier -S local doctor`. App quit and restart work with the server stopped. Restart leaves a closed or already quitting app closed. For a pending upgrade, check **Update Installed** for work delaying the restart. Let it finish. See [Mac upgrades](../mac/docs/releases.md#with-mise).
 - **Standalone server.** Without the app or full setup, run `atelier -S local server install` as your user. It writes a systemd user unit or launchd agent and restarts the server. Repeat after moving the binary or changing `ATELIER_SOCKET`. On headless Linux, run `sudo loginctl enable-linger "$USER"` once. `atelier -S local server uninstall` removes the standalone service and keeps its logs. It leaves the app's agent alone.
 
 ### Peer unreachable
