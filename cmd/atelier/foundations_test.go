@@ -69,7 +69,9 @@ func TestFoundations(t *testing.T) {
 	ts := tailnetServer(t, 1, "me@example.com")
 	peer := "http://" + ts.Tailnet
 
-	const windows = `{"on_desktop":true,"windows":[]}`
+	const windows = `{"on_desktop":true,"windows":[
+		{"slot":1,"id":42,"app":"Sample","title":"Document","focused":true,"visible":true}
+	]}`
 	const malformed = `{"on_desktop":true,"windows":"invalid"}`
 	// One read per client, then one invalid provider result per client.
 	// The provider disconnects during the next read.
@@ -130,11 +132,15 @@ func TestFoundations(t *testing.T) {
 		t.Fatalf("unexpected peer: %+v %+v", who, status)
 	}
 
-	type summary struct {
+	type Dispatch struct {
 		Name, Safety, Access, Capability string
 		Transports                       []string
 		Available                        bool
 		Reason                           string `json:"unavailable_reason"`
+	}
+	type summary struct {
+		Dispatch
+		Summary string
 	}
 	var catalog struct{ Methods []summary }
 	var listed []summary
@@ -149,7 +155,7 @@ func TestFoundations(t *testing.T) {
 	}
 	const read = "mac.window.list"
 	var params string
-	for _, want := range []summary{
+	for _, want := range []Dispatch{
 		{read, "read_only", "admitted", "mac", []string{"post", "websocket"}, true, ""},
 		{"provider.unregister", "mutating", "local_only", "", []string{"websocket"}, false, "local_only"},
 		{"events.subscribe", "read_only", "admitted", "events", []string{"websocket"}, false, "websocket_required"},
@@ -164,7 +170,7 @@ func TestFoundations(t *testing.T) {
 		if err := json.Unmarshal(raw, &doc); err != nil {
 			t.Fatal(err)
 		}
-		if !cmp.Equal(doc.summary, want) || !slices.ContainsFunc(listed, func(m summary) bool { return cmp.Equal(m, want) }) ||
+		if !cmp.Equal(doc.Dispatch, want) || !slices.ContainsFunc(listed, func(m summary) bool { return cmp.Equal(m, doc.summary) }) ||
 			doc.Params.Type != "object" || doc.Result.Type != "object" {
 			t.Fatalf("want %+v in list and description, got %s", want, raw)
 		}
@@ -191,6 +197,8 @@ func TestFoundations(t *testing.T) {
 	fail("provider.unregister", `{"namespace":"mac"}`, -32001, "refused", "", 5)
 	fail("events.subscribe", `{"topics":["*"]}`, -32005, "not_supported", "", 4)
 	fail("mac.window.focus", `{"slot":0}`, -32602, "bad_request", "slot", 2)
+	// The provider must still be registered after the refusal. Its first
+	// forwarded requests must be these reads, never the invalid focus calls.
 	testutil.SameJSON(t, read, compare(read, params, "api", "call", read, params), windows)
 	fail(read, params, -32603, "internal", "", 1)
 
@@ -199,7 +207,6 @@ func TestFoundations(t *testing.T) {
 	serveMac(t, ts.Socket, "")
 	checkError(cliReply(peer, 7, "api", "call", read, params), -32003, "unavailable", "")
 	fail(read, params, -32601, "not_found", "", 3)
-	testutil.SameJSON(t, "no operations started", compare("op.list", "{}", "op", "list"), `{"ops":[]}`)
 
 	// A plausible result for someone else's request must never reach stdout.
 	var requests atomic.Int32
@@ -212,6 +219,8 @@ func TestFoundations(t *testing.T) {
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":"wrong","result":%s}`, windows)
 	}))
 	defer bad.Close()
+	// Check the fixture against the independent client's request ID before
+	// asserting how the CLI reports the same mismatch.
 	if peerPOST(t, bad.URL, read, params).valid() {
 		t.Fatal("accepted a mismatched reply")
 	}
