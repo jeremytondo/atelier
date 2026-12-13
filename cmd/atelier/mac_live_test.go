@@ -329,3 +329,11 @@ func TestMacReportsAndGuards(t *testing.T) {
 		t.Fatalf("caller file after failed init: %v", err)
 	}
 }
+
+func TestPrintLargeDesktopIDs(t *testing.T) {
+	var out strings.Builder
+	err := printMacResult(&out, "desktop.delete", json.RawMessage(`{"id":9007199254740993,"destination_id":9007199254740995}`), false)
+	if err != nil || out.String() != "Deleted Desktop id=9007199254740993. Windows moved to Desktop id=9007199254740995.\n" {
+		t.Fatalf("large IDs: %q, %v", out.String(), err)
+	}
+}

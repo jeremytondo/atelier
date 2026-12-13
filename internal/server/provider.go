@@ -356,6 +356,9 @@ func providedMethod(pm ProvidedMethod, field string) (rpc.Method, error) {
 	if pm.Safety != rpc.ReadOnly && pm.Safety != rpc.Mutating {
 		return rpc.Method{}, rpc.Errorf(rpc.CodeBadRequest, "safety must be %s or %s", rpc.ReadOnly, rpc.Mutating).WithField(field + ".safety")
 	}
+	if pm.Access != admitted && pm.Access != localOnly {
+		return rpc.Method{}, rpc.Errorf(rpc.CodeBadRequest, "access must be %s or %s", admitted, localOnly).WithField(field + ".access")
+	}
 	summary := pm.Summary
 	if summary == "" {
 		summary = "Provided by a local client."

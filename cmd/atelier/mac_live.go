@@ -108,8 +108,8 @@ func (g *globalFlags) missingMacMethod(cmd *cobra.Command, method string) error 
 func printMacResult(w io.Writer, method string, raw json.RawMessage, asJSON bool) error {
 	var r struct {
 		Delivered, Opened, Changed, Shown, Switched, Valid bool
-		ID                                                 int
-		DestinationID                                      int `json:"destination_id"`
+		ID                                                 int64
+		DestinationID                                      int64 `json:"destination_id"`
 		Path, Report, App                                  string
 		Problems                                           []struct{ Location, Message string }
 		Apps                                               []struct {
@@ -119,13 +119,13 @@ func printMacResult(w io.Writer, method string, raw json.RawMessage, asJSON bool
 		Reason, Name, Display string
 		OnDesktop             bool `json:"on_desktop"`
 		Windows               []struct {
-			Slot, ID         int
+			Slot, ID         int64
 			App, Title       string
 			Visible, Focused bool
 		}
 		Spaces []struct {
-			Position, ID int
-			Desktop      int `json:"desktop_number"`
+			Position, ID int64
+			Desktop      int64 `json:"desktop_number"`
 			Name         string
 			Current      bool
 		}
