@@ -37,13 +37,21 @@ Each launch checks the installed helper against that team's Developer ID and `co
 
 ## Migrating to API revision 8
 
-Upgrade the CLI, server and Mac app together. Revision 8 uses the job namespace and job_id throughout. Older clients must upgrade before starting changes. Registration rejects the entire namespace if any method lacks a valid access declaration. Before registering on each new connection, Atelier.app checks revision compatibility and verifies that `help.method` for `provider.register` requires access and supports both values. Older servers must be restarted with the new core before Mac actions become available.
+Upgrade the CLI, server and Mac app together. Revision 8 uses the `job` namespace and `job_id` throughout. Older clients must upgrade before starting changes. Registration rejects the entire namespace if any method lacks a valid access declaration. Before registering on each new connection, Atelier.app checks revision compatibility and verifies that `help.method` for `provider.register` requires access and supports both values. Older servers must be restarted with the new core before Mac actions become available.
 
 `server.status` reports both `api_revision` and `api_min_revision` as 8. Revision 6 changed managed tool selection and upgrade results. Servers advertising `mac_version` provide `host.mac_version` for the installed and running Mac builds, including pending updates. The native helper keeps permissions, configuration details and lifecycle actions local. The minimum is the oldest contract this server promises to honor. It does not gate connections. Clients can still talk to older peers using each peer's reported revision and capabilities.
 
 - **Managed tools.** Omit `tools` for all global requests. An empty array is invalid. A version selector such as `node@22` matches the configured request and never overrides it. Check the advertised upgrade result schema before acting.
 - **Clients.** On older peers, `available` only reports capability. From revision 5 it accounts for the caller and transport too. Check `unavailable_reason` and query discovery over the transport you plan to use. Follow the method's schema for string choices (`enum`), inclusive integer bounds (`minimum`, `maximum`) and mutually exclusive arguments (`oneOf` requires exactly one of the listed fields).
 - **Providers.** Include a `result_schema` with an explicit top-level `type` for every method in `provider.register`. Check example results and successful replies against it before upgrading. When declaring `oneOf`, have each branch require one distinct optional property. Older servers may reject these new schema keywords.
+
+## Jobs and recovery
+
+A job belongs to the host that accepted it. The server records acceptance before starting work and returns the running snapshot. The CLI normally waits and can return immediately with `--no-wait`. After a disconnect, it checks the same target and stable host identity before retrying reads. The first request is never replayed. If its reply is lost, recent jobs and current state can inform an investigation but cannot identify that request.
+
+The server keeps private `jobs.json` beside `host_id`, replacing and syncing it on acceptance, before a requested restart, at completion and during eviction. It stores at most 200 finished changes for up to 24 hours. Only explicit structured results survive. Subprocess diagnostics, logs, progress and service log streams stay in memory.
+
+After acquiring the socket and before serving calls, the replacement resolves interrupted records once. A new managed server must have a different instance ID and its service manager must name this process. A reboot needs a changed Linux boot ID. For a deployment it also needs the full digest and, where relevant, the intended channel. The original job carries that evidence. An observed mismatch fails, insufficient evidence leaves the outcome unknown. No work resumes. See the [recovery walkthrough](jobs.md).
 
 ## CLI design
 

@@ -122,7 +122,7 @@ func (g *globalFlags) toolsUpgrade(cmd *cobra.Command, _ map[string]any, raw jso
 	} else if s.Result != nil {
 		showUpgrade(cmd.OutOrStdout(), result)
 	}
-	return g.jobEnded(cmd, s, "is still running after 15m. Wait again on the same server")
+	return g.jobEnded(cmd, s, "is still running after 15m")
 }
 
 func showUpgrade(w io.Writer, result miseapi.Result) {

@@ -64,6 +64,8 @@ func (g *globalFlags) checkedWait(cmd *cobra.Command, start job.Snapshot, wait t
 	original := cmd.Context()
 	cmd.SetContext(ctx)
 	defer cmd.SetContext(original)
+	reconnectCtx, stopReconnect := context.WithDeadline(ctx, end)
+	defer stopReconnect()
 	var r reconnect
 	for {
 		raw, s, err := g.readWait(cmd, start, max(0, time.Until(end)))
@@ -71,10 +73,10 @@ func (g *globalFlags) checkedWait(cmd *cobra.Command, start job.Snapshot, wait t
 			return raw, s, nil
 		}
 		for {
-			if time.Now().After(end) || !r.retry(ctx, err) {
+			if !r.retry(reconnectCtx, err) {
 				return nil, job.Snapshot{}, g.waitError(start, err)
 			}
-			probe, stop := context.WithDeadline(ctx, minTime(end, r.until))
+			probe, stop := context.WithDeadline(reconnectCtx, r.until)
 			cmd.SetContext(probe)
 			err = g.checkRevision(cmd, "job.wait")
 			stop()
@@ -84,13 +86,6 @@ func (g *globalFlags) checkedWait(cmd *cobra.Command, start job.Snapshot, wait t
 			}
 		}
 	}
-}
-
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
 }
 
 func (g *globalFlags) waitError(start job.Snapshot, err error) *rpc.Error {

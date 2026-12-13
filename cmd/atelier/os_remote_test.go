@@ -589,6 +589,17 @@ type osProxy struct {
 
 func newOSProxy(t *testing.T, ts *testserver.Server, wait http.HandlerFunc) *osProxy {
 	t.Helper()
+	return recoveryProxy(t, ts, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
+		if method == "job.wait" && wait != nil {
+			wait(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func recoveryProxy(t *testing.T, ts *testserver.Server, intercept func(http.ResponseWriter, *http.Request, string, http.Handler)) *osProxy {
+	t.Helper()
 	p := &osProxy{}
 	socket := filepath.Join(testutil.SocketDir(t), "proxy.sock")
 	ln, err := net.Listen("unix", socket)
@@ -608,12 +619,8 @@ func newOSProxy(t *testing.T, ts *testserver.Server, wait http.HandlerFunc) *osP
 			body, _ := io.ReadAll(r.Body)
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			json.Unmarshal(body, &call)
-			if call.Method == "job.wait" && wait != nil {
-				wait(w, r)
-				return
-			}
 		}
-		rp.ServeHTTP(w, r)
+		intercept(w, r, call.Method, rp)
 	})}
 	go srv.Serve(ln)
 	p.close = func() { srv.Close() }

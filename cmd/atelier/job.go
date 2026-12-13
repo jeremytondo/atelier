@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-
 	"fmt"
 	"io"
 	"os"
@@ -26,7 +25,12 @@ func newJobCmd(g *globalFlags) *cobra.Command {
 		Use: "job", Short: "List, inspect, follow or cancel jobs on the selected server",
 		Long: `Use the same -S target and job_id to check a change. Leaving a wait or
 log view leaves the job alone. Cancel asks the job to stop. It may refuse
-or finish first. Check result for partial effects even on failure.`,
+or finish first. Check result for partial effects even on failure.
+Use --no-wait on a change to get its ID immediately. After a disconnect,
+compare host_id with atelier status on that target. Check verification for
+the boot or replacement server. If the first reply was lost, acceptance is
+unknown. Inspect job list and service list, tools status or os status there.
+Similar jobs or missing history cannot identify a request. Do not replay it.`,
 		Example: `  atelier -S ws1 job list state=running
   atelier -S ws1 job wait job_id=job_01J... timeout=15m --json
   atelier -S ws1 job logs job_id=job_01J... -f`,
@@ -50,10 +54,15 @@ or finish first. Check result for partial effects even on failure.`,
 						return rpc.NewError(rpc.CodeBadRequest, "timeout must be a duration from 0s to 24h").WithField("timeout")
 					}
 				}
+				id := params["job_id"].(string)
 				if err := g.checkMethod(cmd, m, params, data); err != nil {
+					switch rpc.AsError(err).Data.Code {
+					case rpc.CodeTimeout, rpc.CodeUnavailable:
+						return g.waitError(job.Snapshot{JobID: id}, err)
+					}
 					return err
 				}
-				return g.waitJob(cmd, params["job_id"].(string), wait)
+				return g.waitJob(cmd, id, wait)
 			}
 		case "job.get", "job.cancel":
 			m.Detail = def.Description
@@ -67,12 +76,17 @@ or finish first. Check result for partial effects even on failure.`,
 }
 
 func (g *globalFlags) listJobs(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
-	if g.json {
-		return printJSON(cmd.OutOrStdout(), raw)
-	}
 	var list job.List
 	if json.Unmarshal(raw, &list) != nil || list.Jobs == nil {
 		return rpc.NewError(rpc.CodeUnavailable, "invalid job.list reply")
+	}
+	for _, s := range list.Jobs {
+		if s.HostID != g.hostID {
+			return rpc.NewError(rpc.CodeRefused, "the job belongs to a different host")
+		}
+	}
+	if g.json {
+		return printJSON(cmd.OutOrStdout(), raw)
 	}
 	tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "JOB_ID\tKIND\tSTATE\tSTARTED")
@@ -86,6 +100,9 @@ func (g *globalFlags) showJob(cmd *cobra.Command, params map[string]any, raw jso
 	s, err := decodeSnapshot(cmd.Name(), raw)
 	if err != nil {
 		return err
+	}
+	if s.HostID != g.hostID {
+		return rpc.NewError(rpc.CodeRefused, "the job belongs to a different host")
 	}
 	if s.JobID != params["job_id"] {
 		return rpc.NewError(rpc.CodeUnavailable, "the server returned a different job")
@@ -103,7 +120,7 @@ func (g *globalFlags) showJob(cmd *cobra.Command, params map[string]any, raw jso
 	return nil
 }
 
-// checkedWait only accepts a consistent outcome for the requested operation.
+// readWait only accepts a consistent outcome for the requested operation.
 // A standalone job wait has no starting snapshot to supply the kind.
 func (g *globalFlags) readWait(cmd *cobra.Command, start job.Snapshot, wait time.Duration) (json.RawMessage, job.Snapshot, error) {
 	raw, s, err := g.callSnapshot(cmd, wait, "job.wait", job.WaitParams{JobID: start.JobID, Timeout: wait.String()})
@@ -272,7 +289,16 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer) (
 		return nil
 	}
 	var retry reconnect
+	setupLimit := bounded.timeout
 	for {
+		bounded.timeout = setupLimit
+		if !retry.until.IsZero() {
+			if remaining := time.Until(retry.until); remaining <= 0 {
+				return nil, rpc.NewError(rpc.CodeTimeout, "reconnecting to the job timed out")
+			} else {
+				bounded.timeout = min(remaining, setupLimit)
+			}
+		}
 		err = bounded.follow(cmd, []string{job.LogTopic, job.Topic}, func(ctx context.Context, c *client.Client) (bool, error) {
 			params, _ := json.Marshal(job.GetParams{JobID: id, IncludeLogs: true})
 			result, err := c.Call(ctx, "job.get", params)
@@ -308,6 +334,9 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer) (
 			if json.Unmarshal(ev.Data, &e) != nil || e.JobID != id {
 				return false, nil
 			}
+			// A snapshot alone cannot prove that a flapping subscription
+			// is healthy. Start a fresh budget once live events resume.
+			retry = reconnect{}
 			switch e.Kind {
 			case job.EventLog:
 				if e.LineNo <= last {

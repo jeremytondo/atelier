@@ -122,8 +122,8 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 	out := cmd.OutOrStdout()
 	var result json.RawMessage
 	var final job.Snapshot
+	wait := job.MaxWait
 	if g.json || method == "os.reboot" {
-		wait := job.MaxWait
 		if method == "os.reboot" {
 			wait = rebootWait
 		}
@@ -177,7 +177,7 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 		fmt.Fprintln(out)
 		return printOSStatus(out, r.Status)
 	}
-	return g.jobEnded(cmd, final, fmt.Sprintf("is still running. Check with atelier -S %s job wait job_id=%s", target, s.JobID))
+	return g.jobEnded(cmd, final, fmt.Sprintf("is still running after %s", wait))
 }
 
 func printOSStatus(out io.Writer, status osapi.Status) error {
