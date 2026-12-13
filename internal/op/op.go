@@ -88,7 +88,7 @@ const (
 
 // Func is a job. It should stop soon after ctx is done, which happens when
 // the op is canceled or the server shuts down. What it returns becomes the
-// op's result, which must marshal to JSON. A failed job can return a
+// op's result, which must marshal to JSON. A failed or canceled job can return a
 // partial result alongside its error.
 type Func func(ctx context.Context, o *Op) (result any, err error)
 
@@ -124,7 +124,7 @@ type Snapshot struct {
 	// stop; a job that finishes anyway still succeeds.
 	CancelRequested bool            `json:"cancel_requested,omitempty" doc:"Whether the op has been asked to stop. It's canceled once the job stops, unless it finished first."`
 	Progress        *Progress       `json:"progress,omitempty" doc:"The job's latest progress report, if it makes any."`
-	Result          json.RawMessage `json:"result,omitempty" doc:"The result for this kind of op. A failed op can also report partial effects."`
+	Result          json.RawMessage `json:"result,omitempty" doc:"The result for this kind of op. Failed or canceled ops can report partial effects."`
 	Error           *Error          `json:"error,omitempty" doc:"Why a failed op failed."`
 	LogLines        int             `json:"log_lines,omitempty" doc:"How many lines the op has logged."`
 	Logs            []LogLine       `json:"logs,omitempty" doc:"The op's most recent log lines, when asked for."`
@@ -383,7 +383,7 @@ func (o *Op) finish(raw json.RawMessage, err error, canceled bool) {
 	case err == nil:
 		o.snap.State, o.snap.Result = Succeeded, raw
 	case canceled:
-		o.snap.State = Canceled
+		o.snap.State, o.snap.Result = Canceled, raw
 	default:
 		e := rpc.AsError(err)
 		o.snap.State, o.snap.Result, o.snap.Error = Failed, raw, &Error{Code: e.Data.Code, Message: e.Message, Field: e.Data.Field}

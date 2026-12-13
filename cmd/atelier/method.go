@@ -18,9 +18,10 @@ import (
 // methodCommand opts one registry method into the CLI. Keep the wire values
 // until dispatch so explicit false, zero and empty strings survive omitempty.
 type methodCommand struct {
-	Method  rpc.MethodDefinition
-	Detail  string
-	Example string
+	Method      rpc.MethodDefinition
+	MinRevision int // Defaults to revision 5 (caller-aware discovery).
+	Detail      string
+	Example     string
 	// StreamLogs handles the op instead of Result, reserving follow for -f.
 	StreamLogs bool
 	Validate   func(map[string]any) error
@@ -64,7 +65,7 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 			if m.Dispatch != nil {
 				return m.Dispatch(cmd, params, data)
 			}
-			raw, err := g.callMethod(cmd, def, params, data)
+			raw, err := g.callMethod(cmd, m, params, data)
 			if err != nil {
 				return err
 			}
@@ -84,23 +85,25 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 	return cmd
 }
 
-func (g *globalFlags) callMethod(cmd *cobra.Command, def rpc.MethodDefinition, params map[string]any, data json.RawMessage) (json.RawMessage, error) {
-	if err := g.checkMethod(cmd, def, params, data); err != nil {
+func (g *globalFlags) callMethod(cmd *cobra.Command, m methodCommand, params map[string]any, data json.RawMessage) (json.RawMessage, error) {
+	if err := g.checkMethod(cmd, m, params, data); err != nil {
 		return nil, err
 	}
-	return g.call(cmd, def.Name, data)
+	return g.call(cmd, m.Method.Name, data)
 }
 
 // checkMethod checks the selected server over the same transport as the
 // action. Availability is advisory. Dispatch enforces policy again.
-func (g *globalFlags) checkMethod(cmd *cobra.Command, def rpc.MethodDefinition, params map[string]any, data json.RawMessage) error {
+func (g *globalFlags) checkMethod(cmd *cobra.Command, m methodCommand, params map[string]any, data json.RawMessage) error {
+	def := m.Method
+	minimum := max(5, m.MinRevision)
 	var status server.Status
 	if err := g.callInto(cmd, "server.status", &status); err != nil {
 		return err
 	}
-	if status.APIRevision < server.APIMinRevision || status.APIMinRevision > server.APIRevision ||
+	if status.APIRevision < minimum || status.APIMinRevision > server.APIRevision ||
 		status.APIMinRevision < 1 || status.APIMinRevision > status.APIRevision {
-		return rpc.Errorf(rpc.CodeNotSupported, "%s requires compatible API revisions (CLI %d–%d, server %d–%d). Update the older build", def.Name, server.APIMinRevision, server.APIRevision, status.APIMinRevision, status.APIRevision)
+		return rpc.Errorf(rpc.CodeNotSupported, "%s requires compatible API revisions (CLI %d–%d, server %d–%d). Update the older build", def.Name, minimum, server.APIRevision, status.APIMinRevision, status.APIRevision)
 	}
 	raw, err := g.call(cmd, "help.method", rpc.HelpMethodParams{Method: def.Name})
 	if err != nil {

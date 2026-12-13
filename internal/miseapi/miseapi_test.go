@@ -405,18 +405,29 @@ func TestOneUpgradeAtATime(t *testing.T) {
 }
 
 func TestUpgradeCanceled(t *testing.T) {
-	fake := &fakeMise{outdated: []string{outdatedJSON("node=26.13.1=26.14.0")}, block: make(chan struct{})}
+	fake := &fakeMise{
+		outdated: []string{outdatedJSON("node=26.13.1=26.14.0"), "{}"},
+		after:    inventory("node=26.14.0"),
+		block:    make(chan struct{}),
+	}
 	c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
 	id := startUpgrade(t, c, "{}")
 	testutil.WaitFor(t, 5*time.Second, func() bool { return len(fake.Calls()) >= 3 })
+	// The installation changed before the process received cancellation.
+	fake.mu.Lock()
+	fake.upgraded = true
+	fake.mu.Unlock()
 	res, e := testclient.Call(t, c, "op.cancel", `{"op_id":"`+id+`"}`)
 	if e != nil {
 		t.Fatal(e)
 	}
 	var snap op.Snapshot
 	json.Unmarshal(res, &snap)
-	if snap.State != op.Canceled {
-		t.Errorf("op.cancel = %s, want canceled", res)
+	var result miseapi.Result
+	if snap.State != op.Canceled || json.Unmarshal(snap.Result, &result) != nil ||
+		!result.Attempted || len(result.Upgraded) != 1 || result.Upgraded[0].To != "26.14.0" ||
+		result.Outdated == nil || len(*result.Outdated) != 0 {
+		t.Errorf("op.cancel = %s, want canceled with verified change", res)
 	}
 	// The lock is free again.
 	close(fake.block)

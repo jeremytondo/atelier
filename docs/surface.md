@@ -3,7 +3,7 @@
 > Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.
 > Do not edit by hand — run `mise run core:surface` to update.
 
-API revision: `6` (min supported: `5`) · Namespaces: `13` · Methods: `41`
+API revision: `6` (min supported: `6`) · Namespaces: `13` · Methods: `41`
 
 ## Namespace overview
 
