@@ -36,6 +36,12 @@ On an upgrade Homebrew quits a running Atelier, which finishes any command in pr
 
 The app registers its bundled server as a LaunchAgent when it opens. See [server recovery](../../docs/setup.md#server-unavailable) if an older installation prevents it from loading. `atelier mac restart` returns before the server is back, so wait a few seconds before `atelier doctor`. If an older install left a legacy Tailscale Serve `:8443` mapping, run `atelier server uninstall` before `brew uninstall` while the command is still there.
 
+### Crossing the revision 8 boundary
+
+A revision 7 server cannot report jobs to the current app. An unreadable list keeps the update waiting and prevents an automatic server reload. The menu gives recovery instructions, including after the 15-minute notice. Restart Now cannot override an unreadable list. With a readable list, it can reopen the app while known work continues on the existing server.
+
+Follow [Upgrade a revision 7 server](../../docs/setup.md#upgrade-a-revision-7-server) on the Mac. Once active work is confirmed finished and the new app is installed, use `atelier -S local server restart` for the loaded LaunchAgent. Reopen the updated app if necessary. Check `atelier -S local status --json` for the original host, a new instance and support for revision 8, then check `atelier -S local job list --json` and `atelier -S local doctor`. If the revision already matches, check [private history](../../docs/setup.md#recover-private-job-history).
+
 ### With mise
 
 mise's `brew-cask:` backend installs the same casks without Homebrew. This is how the owner's desktop Macs get Atelier: the dotfiles' desktop module lists the cask, and `atelier setup` then removes its own bootstrap copy of `atelier`, so only the app's is on `PATH` (see [Mac setup](../../docs/setup.md#on-a-mac-with-atelierapp)):

@@ -126,6 +126,24 @@ Check `atelier -S local server logs -n 50` and try `atelier -S local server star
 - **Mac with the app.** If an older LaunchAgent holds the label `dev.atelier.server`, run `atelier -S local server install` to remove Atelier's old plist, then `atelier -S local mac restart`. Wait a few seconds and run `atelier -S local doctor`. App quit and restart work with the server stopped. Restart leaves a closed or already quitting app closed. For a pending upgrade, check **Update Installed** for work delaying the restart. Let it finish. See [Mac upgrades](../mac/docs/releases.md#with-mise).
 - **Standalone server.** Without the app or full setup, run `atelier -S local server install` as your user. It writes a systemd user unit or launchd agent and restarts the server. Repeat after moving the binary or changing `ATELIER_SOCKET`. On headless Linux, run `sudo loginctl enable-linger "$USER"` once. `atelier -S local server uninstall` removes the standalone service and keeps its logs. It leaves the app's agent alone.
 
+### Upgrade a revision 7 server
+
+If a new CLI refuses a change or the Mac update menu cannot read the server's jobs, check `atelier -S local status --json` on the affected machine. Record the `host_id`, `instance_id` and API revisions. A revision 7 server cannot answer `job.list`. An unavailable list gives no assurance that the server is idle.
+
+1. Pause new changes. Use the running build's own tools and the people or processes that started work to confirm that all changes have finished. If you cannot establish that, leave the server running.
+2. Install the current core on Linux or the current Atelier.app on Mac. Ensure the managed service points at that installation. For a standalone installation that moved or an older Mac plist, follow [Server unavailable](#server-unavailable).
+3. If the old server is still running, use `atelier -S local server restart` on that machine. This works through systemd or launchd independently of the API and can interrupt active work. For the bundled Mac agent, open the updated app if it is closed. If an older app is still running, use `atelier -S local mac restart` after its commands finish.
+4. Check `atelier -S local status --json` again. Confirm the same host, a new instance and `api_min_revision <= 8 <= api_revision`. Check `atelier -S local job list --json` and `atelier -S local doctor`. The new history cannot establish outcomes of work started on the old API. Check the affected tools, service or OS separately before deciding whether another change is needed.
+
+### Recover private job history
+
+When the server reports unavailable history, changes stay blocked. Check `atelier -S local server logs -n 50` privately. Look for another server using the same state directory, an unreadable file, a different host identity, permissions or a full disk. Two sockets under one user can share state. Leave `jobs.json.lock` in place, even if it appears old. The running process owns the lock.
+
+1. Pause new work and confirm all work has finished independently of the unavailable list. Identify every server using this directory. Stop the managed instance with `atelier -S local server stop` and let any test or foreground instance's owner close it normally.
+2. Back up `jobs.json` and `host_id` together in private storage. On Linux the directory is `$XDG_STATE_HOME/atelier` when that variable is absolute, otherwise `~/.local/state/atelier`. On Mac it is `~/Library/Application Support/Atelier`. Keep identifiers, local logs and history private.
+3. Check disk space and ownership by the service user. History must be a regular file readable and writable only by that user (mode `0600`). Repair access or restore a known-good same-host backup. Keep the original host identity. If history cannot be recovered, isolate the damaged file in the private backup while stopped. Starting without it creates an empty history and leaves previous outcomes unknown.
+4. Run `atelier -S local server start`, verify the same host with `atelier -S local status --json` and check `atelier -S local job list --json`. Investigate the actual state of each interrupted change before doing anything further.
+
 ### Peer unreachable
 
 - **Refused (5).** Use `-S local` on the same machine. For a peer, check both machines' owners, tags and sharing against the [admission rules](architecture.md#transport--trust).

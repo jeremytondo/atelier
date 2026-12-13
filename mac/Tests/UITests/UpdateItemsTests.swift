@@ -80,10 +80,8 @@ import Testing
     #expect(waiting.allSatisfy { !$0.isEnabled || $0.isSectionHeader })
     let overdue = UpdateItems.items(PendingReload(jobs: nil, isOverdue: true, core: "v0.4.1"))
     #expect(overdue[1].title == "Server v0.4.1, overdue")
-    #expect(
-      overdue[1].subtitle
-        == "The Atelier server has waited over 15 minutes to be reloaded as v0.4.1, and is reloaded once it can tell that no job is running. It waits on rather than cut one short."
-    )
+    #expect(overdue[1].subtitle?.contains("confirm all work has finished") == true)
+    #expect(overdue[1].subtitle?.contains("atelier -S local server restart") == true)
   }
 
   @Test func theBuildsAreThereToReadOnly() {

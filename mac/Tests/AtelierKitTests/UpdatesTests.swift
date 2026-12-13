@@ -262,20 +262,34 @@ import Testing
     #expect(restarts(mac) == 1)
   }
 
-  @Test func aServerThatCannotSayIsWaitedForUpToTheLimit() async {
+  @Test func anUnreadableJobListNeverAuthorizesRestart() async {
     let (mac, world, updates, notices) = setUp()
     let posted = notices.changes()
     mac.change { $0.buildOnDisk = installed }
     world.change { $0.jobs = nil }
     await updates.check()
     #expect(updates.status?.phase == .waitingForJobs([]))
-    #expect(updates.status?.summary.contains("it does not say which") == true)
+    #expect(updates.status?.summary.contains("atelier -S local status --json") == true)
+    #expect(updates.status?.canRestartNow == false)
     #expect(restarts(mac) == 0)
     world.pass(JobWait.limit)
     await updates.check()
+    #expect(restarts(mac) == 0)
+    #expect(await nextNotice(notices, posted)?.contains("atelier -S local server restart") == true)
+    await updates.restartNow()
+    #expect(restarts(mac) == 0)
+    world.change { $0.connected = false }
+    await updates.check()
+    #expect(restarts(mac) == 0)
+    world.change {
+      $0.connected = true
+      $0.jobs = ["job_1 (os.update)"]
+    }
+    await updates.check()
+    #expect(restarts(mac) == 0)
+    world.change { $0.jobs = [] }
+    await updates.check()
     #expect(restarts(mac) == 1)
-    // It went on, so there is nothing to say it still waits.
-    #expect(await nextNotice(notices, posted) == "(none)")
   }
 
   @Test func aBuildThatIsNotSignedByAteliersTeamIsNeverRun() async {
@@ -647,8 +661,10 @@ import Testing
     world.pass(120)
     await updates.check()
     #expect(restarts(mac) == 0)
-    // Only the limit of silence unbroken lets it go on.
     world.pass(JobWait.limit)
+    await updates.check()
+    #expect(restarts(mac) == 0)
+    world.change { $0.jobs = [] }
     await updates.check()
     #expect(restarts(mac) == 1)
   }

@@ -88,7 +88,8 @@ import Testing
       ]]]],
     ]
     let incompatible: [JSONValue?] = [
-      nil, [:], ["api_revision": 6, "api_min_revision": 5], ["api_revision": 8],
+      nil, [:], ["api_revision": 6, "api_min_revision": 5],
+      ["api_revision": 7, "api_min_revision": 7], ["api_revision": 8],
       ["api_revision": 9, "api_min_revision": 9],
     ]
     for status in incompatible {

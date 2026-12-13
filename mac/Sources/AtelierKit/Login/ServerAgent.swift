@@ -180,12 +180,13 @@ public final class ServerAgent: Sendable {
         return true
       case .wait(let notify):
         if notify {
-          let what =
-            running.map { "once its jobs are done: \($0.joined(separator: ", "))" }
-            ?? "once it can tell that no job is running"
-          notices?.post(
-            "The Atelier server is \(version), and this Atelier carries \(core). It is reloaded \(what)."
-          )
+          if let running {
+            notices?.post(
+              "The Atelier server is \(version), and this Atelier carries \(core). It is reloaded once its jobs are done: \(running.joined(separator: ", "))."
+            )
+          } else {
+            notices?.post(ServerJobs.recovery)
+          }
         }
         await waiting.sleep(waiting.interval)
       }
@@ -300,9 +301,8 @@ public struct PendingReload: Equatable, Sendable {
 
   /// What it waits for, as a person reads it.
   public var summary: String {
-    let what =
-      jobs.map { "once its jobs are done: \($0.joined(separator: ", "))" }
-      ?? "once it can tell that no job is running"
+    guard let jobs else { return ServerJobs.recovery }
+    let what = "once its jobs are done: \(jobs.joined(separator: ", "))"
     guard isOverdue else { return "The Atelier server is reloaded as \(core) \(what)." }
     return
       "The Atelier server has waited over \(Int(JobWait.limit / 60)) minutes to be reloaded as \(core), and is reloaded \(what). It waits on rather than cut one short."

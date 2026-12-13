@@ -187,6 +187,9 @@ func TestChangeRevisionOldServer(t *testing.T) {
 		{"-S", relay, "api", "call", "fleet.call", `{"host":"ws1","method":"mise.upgrade"}`},
 	} {
 		out, stderr, code := run(t, args...)
+		if args[1] == old.host && (!strings.Contains(stderr, "confirm all active work has finished") || !strings.Contains(stderr, "atelier -S local server restart") || !strings.Contains(stderr, "atelier -S local status --json")) {
+			t.Fatal(stderr)
+		}
 		if code != 4 || out != "" || !strings.Contains(stderr, "API revision") || sent.Load() != 0 {
 			t.Fatalf("%v exit %d stdout %s stderr %s, %d dispatches", args, code, out, stderr, sent.Load())
 		}

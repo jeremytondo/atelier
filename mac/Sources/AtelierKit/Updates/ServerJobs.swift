@@ -7,6 +7,9 @@ import Synchronization
 /// counts them the same way: `service.logs` jobs, which only follow a log,
 /// do not count.
 package struct ServerJobs: Sendable {
+  static let recovery =
+    "Atelier cannot read the server’s jobs. Check atelier -S local status --json. If the server is older, update Atelier, confirm all work has finished, then run atelier -S local server restart and check the revision again. For history errors see docs/setup.md."
+
   /// How long a server is given to answer.
   static let timeout = Duration.seconds(10)
 
@@ -35,7 +38,7 @@ package struct ServerJobs: Sendable {
           let result = try await link.call("job.list", params: ["state": "running"])
           return Self.running(in: result).map { .running($0) } ?? .unknown
         } catch {
-          return link.isConnected ? .unknown : .notConnected
+          return .unknown
         }
       } ?? .unknown
     }

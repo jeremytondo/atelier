@@ -262,7 +262,11 @@ func (g *globalFlags) checkRevision(cmd *cobra.Command, method string) error {
 		return err
 	}
 	if status.Compatibility() != "compatible" {
-		return rpc.Errorf(rpc.CodeNotSupported, "%s requires compatible API revisions (CLI %d–%d, server %d–%d). Update the older build", method, server.APIMinRevision, server.APIRevision, status.APIMinRevision, status.APIRevision)
+		advice := "Update the older build"
+		if status.APIRevision > 0 && status.APIRevision < server.APIMinRevision {
+			advice += ". On the server machine, confirm all active work has finished before running atelier -S local server restart. Verify with atelier -S local status --json"
+		}
+		return rpc.Errorf(rpc.CodeNotSupported, "%s requires compatible API revisions (CLI %d–%d, server %d–%d). %s", method, server.APIMinRevision, server.APIRevision, status.APIMinRevision, status.APIRevision, advice)
 	}
 	if job.StartsChange(method) || strings.HasPrefix(method, "job.") || method == "service.logs" {
 		if status.HostID == "" || g.hostID != "" && g.hostID != status.HostID {

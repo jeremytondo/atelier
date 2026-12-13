@@ -59,15 +59,12 @@ public struct UpdateStatus: Equatable, Sendable {
   /// Whether choosing Restart Now does anything.
   public var canRestartNow: Bool {
     switch phase {
-    case .starting, .waitingForCommand, .waitingForJobs, .failed, .unchecked: true
+    case .waitingForJobs(let jobs): !jobs.isEmpty
+    case .starting, .waitingForCommand, .failed, .unchecked: true
     // A restart that never came is offered again, as its summary says.
     case .restarting: isOverdue
     case .refused: false
     }
-  }
-
-  private static func name(_ jobs: [String]) -> String {
-    jobs.isEmpty ? "it does not say which" : jobs.joined(separator: ", ")
   }
 
   /// What it is doing, as a person reads it.
@@ -76,10 +73,11 @@ public struct UpdateStatus: Equatable, Sendable {
     case .starting: "Atelier restarts as \(installed) shortly."
     case .waitingForCommand:
       "Atelier restarts as \(installed) once the command in progress is done."
+    case .waitingForJobs(let jobs) where jobs.isEmpty: ServerJobs.recovery
     case .waitingForJobs(let jobs) where isOverdue:
-      "Atelier \(installed) is installed and still waits for the Atelier server's jobs: \(Self.name(jobs)). Restart Now leaves them running, and the new Atelier reloads the server once they are done."
+      "Atelier \(installed) is installed and still waits for the Atelier server's jobs: \(jobs.joined(separator: ", ")). Restart Now leaves them running, and the new Atelier reloads the server once they are done."
     case .waitingForJobs(let jobs):
-      "Atelier restarts as \(installed) once the Atelier server's jobs are done: \(Self.name(jobs))."
+      "Atelier restarts as \(installed) once the Atelier server's jobs are done: \(jobs.joined(separator: ", "))."
     case .restarting where isOverdue:
       "Atelier has been restarting as \(installed) for too long. Choose Restart Now, or run atelier mac restart."
     case .restarting: "Atelier is restarting as \(installed)."
@@ -103,9 +101,9 @@ public struct UpdateStatus: Equatable, Sendable {
 /// running that app's own: once no command runs, and once the Atelier server
 /// runs no job. Past `JobWait.limit` it leaves a notice and keeps waiting
 /// rather than cut one short: jobs known to run are waited for until they
-/// end or Restart Now. A server that gives no answer is waited for as for
-/// jobs, until it has given none for `JobWait.limit` in a row. The new app
-/// reloads the server, which waits for jobs too; see `ServerAgent`.
+/// end or Restart Now. An unreadable job list keeps the update waiting
+/// even after Restart Now. The new app waits for jobs again before it
+/// reloads the server. See `ServerAgent`.
 ///
 /// Only a release, signed by `Build.team` and carrying the server, does
 /// this, and only what that team signed with Developer ID is run, checked
@@ -218,10 +216,8 @@ public final class Updates: Sendable {
     /// A look is under way, and another was asked for meanwhile.
     var checking = false
     var again = false
-    /// Restart Now, for the build it was chosen for: the server's jobs are
-    /// not waited for, nor the next try. Never for another build, so it is
-    /// taken back when another is seen; and taken back by a refusal, as it
-    /// is for the app as it was when chosen.
+    /// Restart Now can leave known jobs running on this build. A different
+    /// build, a refusal or an unreadable job list clears the request.
     var forced: BundleBuild?
     /// Restarts started, so that one's end is never taken for another's,
     /// whichever wait it was for.
@@ -302,8 +298,8 @@ public final class Updates: Sendable {
   }
 
   /// From the menu: restart as the installed build once no command runs,
-  /// without waiting for the server's jobs, which the new app waits for
-  /// before it reloads the server.
+  /// allowing known server jobs to continue until the new app can reload
+  /// the server safely.
   public func restartNow() async {
     // The build the menu showed; before any look, the one on disk.
     let disk = mac.buildOnDisk
@@ -421,26 +417,24 @@ public final class Updates: Sendable {
       set(disk, .waitingForCommand, .command, at: at)
       return
     }
-    if state.withLock({ $0.forced != disk }) {
-      let answer = await jobs.ask()
-      if answer != .unknown { heard(disk) }
-      switch answer {
-      case .running(let running) where !running.isEmpty:
-        // Waited for until they end, however long: past the limit only a
-        // notice, and Restart Now.
-        set(disk, .waitingForJobs(running), .jobs, at: at)
-        return
-      case .unknown:
-        // The server is there and cannot say: waited for as for jobs, until
-        // it has said nothing for their limit in a row. The new app's
-        // reload waits on regardless.
-        guard set(disk, .waitingForJobs([]), .unanswered, at: at, quiet: true) == true else {
-          return
-        }
-      case .running, .notConnected:
-        // None, or no server to have any: restarting the app cuts none short.
-        break
+    let answer = await jobs.ask()
+    if case .running = answer { heard(disk) }
+    switch answer {
+    case .notConnected where state.withLock({ $0.wait?.clocks[.unanswered] != nil }):
+      // Losing the link cannot resolve a previously unreadable job list.
+      fallthrough
+    case .unknown:
+      // A missing or unreadable job list never authorizes a restart.
+      state.withLock { state in
+        if state.forced == disk { state.forced = nil }
       }
+      set(disk, .waitingForJobs([]), .unanswered, at: at)
+      return
+    case .running(let running) where !running.isEmpty && state.withLock({ $0.forced != disk }):
+      set(disk, .waitingForJobs(running), .jobs, at: at)
+      return
+    case .running, .notConnected:
+      break
     }
     // The one check that counts: the app as it is now, just before it runs.
     guard await vet(disk, at: at) else { return }
@@ -518,12 +512,12 @@ public final class Updates: Sendable {
 
   /// Moves the wait for `build` on to `phase`, if it is still the wait and
   /// `when` holds of it, as it may change it; and leaves a notice, once,
-  /// when its stage becomes overdue, unless `quiet`. Whether the stage is
+  /// when its stage becomes overdue. Whether the stage is
   /// overdue; nil when nothing was changed.
   @discardableResult
   private func set(
     _ build: BundleBuild, _ phase: UpdateStatus.Phase, _ stage: Stage?, at: Date,
-    failed: Bool = false, quiet: Bool = false, when: (inout Wait) -> Bool = { _ in true }
+    failed: Bool = false, when: (inout Wait) -> Bool = { _ in true }
   ) -> Bool? {
     let changed = state.withLock { state -> (overdue: Bool, notice: String?)? in
       guard var wait = state.wait, wait.build == build, when(&wait) else { return nil }
@@ -532,7 +526,7 @@ public final class Updates: Sendable {
       state.wait = wait
       return result
     }
-    if let notice = changed?.notice, !quiet { notices.post(notice) }
+    if let notice = changed?.notice { notices.post(notice) }
     return changed?.overdue
   }
 }
