@@ -660,3 +660,62 @@ func TestRecoveryEventSnapshot(t *testing.T) {
 		}
 	}
 }
+
+// Shut down the relay while it is waiting for a peer that already accepted
+// the change. The relay can still reply to the CLI, including the peer ID.
+func TestRecoveryFleetShutdown(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	peer := startServer(t)
+	serveServices(t, peer, &fakeSystemd{})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	accepted := make(chan struct{})
+	var requests atomic.Int32
+	target := recoveryProxy(t, peer, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
+		if method != "service.restart" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		n := requests.Add(1)
+		next.ServeHTTP(httptest.NewRecorder(), r)
+		if n == 1 {
+			close(accepted)
+		}
+		select {
+		case <-r.Context().Done():
+		case <-ctx.Done():
+		}
+	})
+	relay := testserver.StartWith(t, testserver.Options{Hostname: "mini"})
+	fleet.Register(relay.Server, fleet.Config{Source: func(context.Context) ([]fleet.Peer, error) {
+		return []fleet.Peer{{Host: "ws1", Target: target.host}}, nil
+	}})
+	host := "unix://" + relay.Socket
+	testutil.WaitFor(t, 5*time.Second, func() bool {
+		r := peerPOST(t, host, "fleet.status", `{"host":"ws1"}`)
+		return strings.Contains(string(r.Result), `"status":"online"`)
+	})
+	var out, stderr strings.Builder
+	done := make(chan error, 1)
+	go func() {
+		args := []string{"-S", host, "--json", "fleet", "call", "ws1", "service.restart", `{"name":"rex"}`}
+		done <- run(ctx, args, strings.NewReader(""), &out, &stderr)
+	}()
+	select {
+	case <-accepted:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	relay.Stop(t)
+	err := <-done
+	jobs := peer.Jobs().List("")
+	if err != (exitError{7}) || out.Len() != 0 || requests.Load() != 1 || len(jobs) != 1 {
+		t.Fatalf("exit %v, %d dispatches, %d jobs, stdout %s stderr %s", err, requests.Load(), len(jobs), out.String(), stderr.String())
+	}
+	var reply struct{ Error rpc.Error }
+	oneLine(t, stderr.String(), &reply)
+	data := reply.Error.Data
+	if data.Code != rpc.CodeUnavailable || data.Acceptance != "unknown" || data.Target != "ws1" || data.HostID == "" || data.HostID != jobs[0].HostID || data.JobID != "" || data.StateCheck != "service list" || !strings.Contains(reply.Error.Message, "fleet call ws1 job.list") || !strings.Contains(reply.Error.Message, "fleet call ws1 service.list") {
+		t.Fatal(stderr.String())
+	}
+}

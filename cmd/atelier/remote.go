@@ -261,7 +261,7 @@ func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method
 		return nil, &client.ConnectionError{Err: rpc.Errorf(rpc.CodeTimeout, "%s didn't answer in time", c.Target().Endpoint)}
 	}
 	var lost *client.LostReply
-	uncertain := errors.As(err, &lost) || connected.Load() && errors.Is(err, context.Canceled)
+	uncertain := errors.As(err, &lost)
 	if method == "fleet.call" {
 		var call fleet.CallParams
 		if json.Unmarshal(raw, &call) == nil && job.StartsChange(call.Method) {

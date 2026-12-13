@@ -247,12 +247,12 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "encoding the request: %v", err)
 	}
-	// A deadline can return from Do before the writer reports completion.
+	// Cancellation or a deadline can return from Do before the writer reports completion.
 	// Once we have a connection, the POST may have reached the server.
 	var connected atomic.Bool
 	replied := false
 	defer func() {
-		if callErr != nil && !replied && connected.Load() && callErr != context.Canceled {
+		if callErr != nil && !replied && connected.Load() {
 			callErr = &LostReply{callErr}
 		}
 	}()

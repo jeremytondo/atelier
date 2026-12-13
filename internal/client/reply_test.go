@@ -338,6 +338,17 @@ func TestConcurrentCallsRejectSwappedIDs(t *testing.T) {
 	}
 }
 
+func TestCancelBeforeMutation(t *testing.T) {
+	c := replyClient(t, func(http.ResponseWriter, *http.Request) { t.Error("canceled mutation was sent") })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := c.Call(ctx, "fake.mutate", nil)
+	var lost *LostReply
+	if !errors.Is(err, context.Canceled) || errors.As(err, &lost) {
+		t.Fatalf("before connection: got %T %v, want cancellation without a lost reply", err, err)
+	}
+}
+
 func TestLostMutationReply(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -374,8 +385,12 @@ func TestLostMutationReply(t *testing.T) {
 			if calls.Load() != 1 {
 				t.Errorf("got %d mutations, want one", calls.Load())
 			}
+			var lost *LostReply
+			if !errors.As(err, &lost) {
+				t.Fatalf("after send: got %T %v, want LostReply", err, err)
+			}
 			if tc.want == "" {
-				if err != context.Canceled {
+				if !errors.Is(err, context.Canceled) || lost.Err != context.Canceled {
 					t.Errorf("canceled call = %v", err)
 				}
 				return
