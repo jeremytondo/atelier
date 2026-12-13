@@ -72,6 +72,8 @@ To check the image locally before releasing, run `mise run os:build`. It builds 
 
 To check a qcow2, run `mise run os:boot-test <qcow2>`. It boots a throwaway copy in qemu the way Proxmox would, then checks over SSH that it tracks `:stable`, that cloud-init finished cleanly, that the root grew to fill the disk, and the image's settings. It also checks that SSH commands and scp never start first-login setup, while a login with a terminal does. It needs qemu with KVM, xorriso and jq.
 
+The default test works offline. In a temporary home in the VM, it runs `atelier-setup --token-stdin` with stand-ins for mise and the core. It checks that setup clears `ATELIER_HOST` and `ATELIER_SERVER` and passes the arguments and test token through unchanged.
+
 To run first-login setup for real as well, name the dotfiles repository (setup's default, here spelled out):
 
 ```sh
