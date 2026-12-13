@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 )
 
 func TestVerifyReplacementHelperAgainstOriginalTeam(t *testing.T) {
@@ -37,4 +38,38 @@ func TestVerifyReplacementHelperAgainstOriginalTeam(t *testing.T) {
 			t.Fatalf("accepted %q", output)
 		}
 	}
+}
+
+func TestConcurrentVersionReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		calls := 0
+		read := sharedVersions(t.Context(), func(ctx context.Context) (Report, error) {
+			calls++
+			<-release
+			return Report{Versions: Versions{State: "running"}}, ctx.Err()
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		abandoned := make(chan error, 1)
+		go func() { _, err := read(ctx); abandoned <- err }()
+		synctest.Wait()
+		results := make(chan Versions, 4)
+		for range cap(results) {
+			go func() { v, _ := read(t.Context()); results <- v }()
+		}
+		synctest.Wait()
+		cancel()
+		if err := <-abandoned; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		close(release)
+		for range cap(results) {
+			if v := <-results; v.State != "running" {
+				t.Fatalf("version state %q", v.State)
+			}
+		}
+		if _, err := read(t.Context()); err != nil || calls != 2 {
+			t.Fatalf("wanted one shared and one fresh check, got %d (%v)", calls, err)
+		}
+	})
 }

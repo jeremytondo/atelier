@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -177,6 +178,7 @@ const Capability = "mac_version"
 // A fixed read-only method keeps private doctor evidence and control off RPC.
 func (h Helper) Register(srv *server.Server) {
 	srv.AddCapability(Capability, func(context.Context) bool { return h.Path != "" })
+	versions := sharedVersions(srv.Context(), h.Report)
 	rpc.Register(srv.Registry(), rpc.Spec{
 		Capability: Capability,
 		Name:       "host.mac_version",
@@ -184,7 +186,42 @@ func (h Helper) Register(srv *server.Server) {
 		Examples:   []rpc.Example{{Title: "Check Mac builds", Params: struct{}{}}},
 		Safety:     rpc.ReadOnly,
 	}, func(ctx context.Context, _ struct{}) (Versions, error) {
-		report, err := h.Report(ctx)
-		return report.Versions, err
+		return versions(ctx)
 	})
+}
+
+// Share the signature check and helper process only while a read is in
+// flight. A caller can leave without canceling another caller's read.
+// The next read after a restart must see the replacement immediately.
+func sharedVersions(life context.Context, report func(context.Context) (Report, error)) func(context.Context) (Versions, error) {
+	type read struct {
+		done     chan struct{}
+		versions Versions
+		err      error
+	}
+	var mu sync.Mutex
+	var active *read
+	return func(ctx context.Context) (Versions, error) {
+		mu.Lock()
+		r := active
+		if r == nil {
+			r = &read{done: make(chan struct{})}
+			active = r
+			go func() {
+				result, err := report(life)
+				r.versions, r.err = result.Versions, err
+				mu.Lock()
+				active = nil
+				close(r.done)
+				mu.Unlock()
+			}()
+		}
+		mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return Versions{}, ctx.Err()
+		case <-r.done:
+			return r.versions, r.err
+		}
+	}
 }
