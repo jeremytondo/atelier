@@ -69,13 +69,11 @@ For unattended setup, --token-stdin reads a GitHub token from standard input.
 Setup reports progress as plain text and rejects --json.
 
 See docs/setup.md for prerequisites, verification and troubleshooting.`,
-		Args: cobra.NoArgs,
+		Args: g.usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runSetup(cmd, flags)
 		},
 	}
-	// Setup isn't attached to globalFlags, so it reports its own errors as
-	// plain text; this one goes through fail, as -S's does.
 	g.plainText(cmd, "shows its progress as plain text")
 	cmd.Flags().StringVar(&flags.role, "role", "", "the machine's `role`: desktop (a Mac) or workstation (Linux)")
 	cmd.Flags().StringVar(&flags.dotfiles, "dotfiles", setup.DefaultDotfiles, "the GitHub `OWNER/REPO` to adopt the dotfiles from, for testing")

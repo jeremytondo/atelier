@@ -58,8 +58,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return root.ExecuteContext(ctx)
 }
 
-// newRootCmd builds the command tree for args, which root-level flag errors
-// are reported for.
+// newRootCmd keeps args so flag errors can honor --json anywhere on the line.
 func newRootCmd(args []string) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "atelier",
@@ -84,9 +83,9 @@ Use fleet to inspect several machines through the selected server.`,
 		}
 		return nil
 	}
-	g.register(root)
+	g.register(root, args)
 	root.AddCommand(newSetupCmd(g))
-	g.attach(root, args, newOSCmd(g), newVersionCmd(g), newServerCmd(g), newStatusCmd(g), newWhoamiCmd(g), newAPICmd(g), newEventsCmd(g), newOpCmd(g), newFleetCmd(g), newServiceCmd(g), newDoctorCmd(g), newSkillCmd(g))
+	g.attach(root, newOSCmd(g), newVersionCmd(g), newServerCmd(g), newStatusCmd(g), newWhoamiCmd(g), newAPICmd(g), newEventsCmd(g), newOpCmd(g), newFleetCmd(g), newServiceCmd(g), newDoctorCmd(g), newSkillCmd(g))
 	g.attachBuiltins(root)
 	return root
 }

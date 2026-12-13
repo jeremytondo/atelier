@@ -11,12 +11,14 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/op"
@@ -34,12 +36,59 @@ type globalFlags struct {
 // defaultTimeout is the default value of --timeout.
 const defaultTimeout = 10 * time.Second
 
-func (g *globalFlags) register(root *cobra.Command) {
+func (g *globalFlags) register(root *cobra.Command, args []string) {
 	root.PersistentPreRunE = g.selectServer
 	flags := root.PersistentFlags()
 	flags.StringVarP(&g.server, "server", "S", "", "select one server by name, IP, HTTP(S) URL, unix:///path or local (default $"+client.ServerEnv+", else local)")
 	flags.DurationVar(&g.timeout, "timeout", defaultTimeout, "how long connecting and each call may take; 0 waits forever")
 	flags.BoolVar(&g.json, "json", false, "print JSON, and errors as a JSON object on standard error")
+	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		g.json = jsonOnFlagError(cmd, args)
+		return g.fail(cmd, usage(err))
+	})
+}
+
+// Cobra can mistake a subcommand for an unknown flag's value and select
+// top-level setup for --nope skill setup. If the command path recovered
+// from the root differs, use its flags for the whole line, including flags
+// that precede the subcommand.
+func jsonOnFlagError(cmd *cobra.Command, args []string) bool {
+	enabled, found := scanJSONFlags(cmd, args)
+	if found != cmd {
+		enabled, _ = scanJSONFlags(found, args)
+	}
+	return enabled
+}
+
+// scanJSONFlags finds the last valid --json setting and follows positional
+// arguments from the root. ParseAll uses the command's flag definitions
+// without setting their values. Feed it one token at a time so a malformed
+// flag doesn't hide later flags, and skip any required value, even "--".
+func scanJSONFlags(cmd *cobra.Command, args []string) (bool, *cobra.Command) {
+	flags := pflag.NewFlagSet(cmd.Name(), pflag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.AddFlagSet(cmd.LocalFlags())
+	flags.AddFlagSet(cmd.InheritedFlags())
+	var enabled bool
+	visit := func(flag *pflag.Flag, value string) error {
+		if flag.Name == "json" {
+			if v, err := strconv.ParseBool(value); err == nil {
+				enabled = v
+			}
+		}
+		return nil
+	}
+	found := cmd.Root()
+	for i := 0; i < len(args) && args[i] != "--"; i++ {
+		err := flags.ParseAll(args[i:i+1], visit)
+		if _, needsValue := err.(*pflag.ValueRequiredError); needsValue {
+			i++
+		}
+		if flags.NArg() > 0 && found.HasSubCommands() {
+			found, _, _ = found.Find(flags.Args())
+		}
+	}
+	return enabled, found
 }
 
 // localOnly names the commands that always act on this machine, including
@@ -331,40 +380,23 @@ func (g *globalFlags) fail(cmd *cobra.Command, err error) error {
 // apiErrors marks commands added by attach, whose errors fail reports.
 const apiErrors = "atelier.api_errors"
 
-// attach adds cmds to root, so that each one's errors, and its subcommands',
-// are reported once by fail: argument and flag errors as bad_request, and
-// any other error with the exit code its error.data.code maps to. Other
-// commands return Cobra's errors unchanged. args are the command line's,
-// used to attribute a flag error on root to its subcommand.
-func (g *globalFlags) attach(root *cobra.Command, args []string, cmds ...*cobra.Command) {
-	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
-		if cmd == root {
-			// Cobra takes an unknown flag before the subcommand, as in
-			// atelier --nope status, to be root's and the subcommand its
-			// value; report it for the subcommand.
-			cmd = subcommandIn(root, args)
-		}
-		if cmd.Annotations[apiErrors] == "" {
-			return err
-		}
-		return g.fail(cmd, usage(err))
-	})
+// attach adds cmds to root and reports their errors through fail.
+func (g *globalFlags) attach(root *cobra.Command, cmds ...*cobra.Command) {
 	for _, cmd := range cmds {
 		g.wrap(cmd)
 		root.AddCommand(cmd)
 	}
 }
 
-// subcommandIn is the first of root's subcommands args name, or root.
-func subcommandIn(root *cobra.Command, args []string) *cobra.Command {
-	for _, arg := range args {
-		for _, sub := range root.Commands() {
-			if arg == sub.Name() || sub.HasAlias(arg) {
-				return sub
-			}
+// usageArgs reports positional argument errors even for setup, which handles
+// its own runtime errors.
+func (g *globalFlags) usageArgs(validate cobra.PositionalArgs) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if err := validate(cmd, args); err != nil {
+			return g.fail(cmd, usage(err))
 		}
+		return nil
 	}
-	return root
 }
 
 // wrap makes cmd's and its subcommands' errors go through fail.
@@ -373,13 +405,8 @@ func (g *globalFlags) wrap(cmd *cobra.Command) {
 		cmd.Annotations = map[string]string{}
 	}
 	cmd.Annotations[apiErrors] = "true"
-	if validate := cmd.Args; validate != nil {
-		cmd.Args = func(cmd *cobra.Command, args []string) error {
-			if err := validate(cmd, args); err != nil {
-				return g.fail(cmd, usage(err))
-			}
-			return nil
-		}
+	if cmd.Args != nil {
+		cmd.Args = g.usageArgs(cmd.Args)
 	}
 	if run := cmd.RunE; run != nil {
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
