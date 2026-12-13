@@ -714,6 +714,7 @@ func TestVerifyReboot(t *testing.T) {
 		{"missing full digest", "os.update", "new", status("stable", short), job.Unknown},
 		{"same image new channel", "os.switch", "new", status("dev", image), job.Succeeded},
 		{"same image wrong channel", "os.switch", "new", status("stable", image), job.Failed},
+		{"staged channel differs from booted", "os.switch", "new", strings.Replace(status("stable", image), ":stable", ":dev", 1), job.Failed},
 		{"rollback", "os.rollback", "new", status("stable", image), job.Succeeded},
 		{"previously staged", "os.reboot", "new", status("stable", other), job.Failed},
 	} {

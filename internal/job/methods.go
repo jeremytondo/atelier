@@ -101,6 +101,9 @@ func Register(reg *rpc.Registry, e *Engine) {
 		Safety:     rpc.ReadOnly,
 		Capability: Capability,
 	}, func(_ context.Context, p ListParams) (List, error) {
+		if e.history != nil && e.history.records == nil {
+			return List{}, rpc.NewError(rpc.CodeUnavailable, "cannot read private job history")
+		}
 		return List{Jobs: e.List(p.State)}, nil
 	})
 

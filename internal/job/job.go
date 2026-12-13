@@ -532,6 +532,9 @@ func (e *Engine) find(id string) (*Job, error) {
 	defer e.mu.Unlock()
 	e.prune()
 	o, ok := e.jobs[id]
+	if !ok && e.history != nil && e.history.records == nil {
+		return nil, rpc.NewError(rpc.CodeUnavailable, "cannot read private job history")
+	}
 	if !ok {
 		return nil, rpc.Errorf(rpc.CodeNotFound, "no job %q here; finished jobs are kept for %s, at most %d of them", id, e.keepFor, e.keepFinished).WithField("job_id")
 	}

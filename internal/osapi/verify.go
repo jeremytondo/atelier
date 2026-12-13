@@ -29,9 +29,16 @@ func digest(e *bootc.Entry) string {
 	return ""
 }
 
+func deploymentChannel(entry *bootc.Entry) string {
+	if entry == nil || entry.Image == nil {
+		return ""
+	}
+	return strings.TrimPrefix(entry.Image.Image.Image, linux.Image+":")
+}
+
 func expectBoot(id string, entry *bootc.Entry, channel string, deployment bool) job.Verification {
-	if channel == "" && entry != nil && entry.Image != nil {
-		channel = strings.TrimPrefix(entry.Image.Image.Image, linux.Image+":")
+	if channel == "" {
+		channel = deploymentChannel(entry)
 	}
 	return job.Verification{PreviousBoot: id, Deployment: deployment, ExpectedDigest: digest(entry), ExpectedChannel: channel}
 }
@@ -61,7 +68,7 @@ func (s *service) verifyBoot(ctx context.Context, v *job.Verification) (job.Stat
 	}
 	result := Result{Status: StatusOf(observed)}
 	v.ObservedDigest = digest(observed.BootedEntry)
-	v.ObservedChannel = observed.Channel
+	v.ObservedChannel = deploymentChannel(observed.BootedEntry)
 	if !v.Deployment {
 		return job.Succeeded, result, ""
 	}
@@ -72,11 +79,14 @@ func (s *service) verifyBoot(ctx context.Context, v *job.Verification) (job.Stat
 		return job.Failed, result, "booted image digest differs from the expected deployment"
 	}
 	if v.ExpectedChannel != "" {
-		if v.ObservedChannel == "" || v.ObservedChannel == "none" {
+		if v.ObservedChannel == "" || observed.Channel == "" || observed.Channel == "none" {
 			return job.Unknown, result, "booted channel unavailable"
 		}
 		if v.ExpectedChannel != v.ObservedChannel {
 			return job.Failed, result, "booted channel differs from the expected channel"
+		}
+		if v.ExpectedChannel != observed.Channel {
+			return job.Failed, result, "configured channel differs from the expected channel"
 		}
 	}
 	return job.Succeeded, result, ""

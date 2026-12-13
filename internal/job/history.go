@@ -30,7 +30,7 @@ type history struct {
 }
 
 // Restore runs after acquiring the private socket and before serving calls.
-// Failure leaves reads available but prevents overwriting unreadable history.
+// Failure prevents overwriting unreadable history or claiming it is empty.
 func (e *Engine) Restore(path, hostID string, warn func(error)) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

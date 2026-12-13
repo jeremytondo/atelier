@@ -1003,3 +1003,22 @@ func TestHistoryAdmissionFailsClosed(t *testing.T) {
 		t.Fatalf("admission %v", err)
 	}
 }
+
+func TestHistoryUnreadable(t *testing.T) {
+	e, _ := newTestEngine(t)
+	path := filepath.Join(t.TempDir(), "jobs.json")
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	e.Restore(path, "host", func(error) {})
+	reg := rpc.New(func(context.Context, string) bool { return true })
+	Register(reg, e)
+	for name, params := range map[string]string{"job.list": "{}", "job.wait": `{"job_id":"job_test"}`} {
+		if _, err := reg.Call(t.Context(), name, json.RawMessage(params)); code(err) != rpc.CodeUnavailable {
+			t.Fatalf("%s on unreadable history: %v", name, err)
+		}
+	}
+	if _, err := e.Start("os.reboot", func(context.Context, *Job) (any, error) { t.Error("dispatched on unreadable history"); return nil, nil }); code(err) != rpc.CodeUnavailable {
+		t.Fatalf("admission %v", err)
+	}
+}
