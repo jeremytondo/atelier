@@ -96,6 +96,7 @@ type Func func(ctx context.Context, o *Op) (result any, err error)
 type Error struct {
 	Code    rpc.ErrorCode `json:"code" doc:"A string code, as in API errors: internal, timeout, unavailable and so on."`
 	Message string        `json:"message"`
+	Field   string        `json:"field,omitempty" doc:"The parameter responsible for the error, when known."`
 }
 
 // Progress is an op's latest progress report.
@@ -385,7 +386,7 @@ func (o *Op) finish(raw json.RawMessage, err error, canceled bool) {
 		o.snap.State = Canceled
 	default:
 		e := rpc.AsError(err)
-		o.snap.State, o.snap.Result, o.snap.Error = Failed, raw, &Error{Code: e.Data.Code, Message: e.Message}
+		o.snap.State, o.snap.Result, o.snap.Error = Failed, raw, &Error{Code: e.Data.Code, Message: e.Message, Field: e.Data.Field}
 	}
 	o.e.publish(Event{OpID: o.snap.OpID, OpKind: o.snap.Kind, Kind: EventDone, State: o.snap.State, Result: o.snap.Result, Error: o.snap.Error})
 	close(o.done)
