@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,5 +115,70 @@ func TestMacAppProvider(t *testing.T) {
 	_, r = ts.serve.call(t, "server.status", struct{}{}, nil)
 	if caps := result[Status](t, r).Capabilities; slices.Contains(caps, "mac") {
 		t.Errorf("capabilities = %v after the app quit, want no mac", caps)
+	}
+}
+
+func TestMacProviderLiveResults(t *testing.T) {
+	ts := newTestServer(t, nil)
+	p := dialProvider(t, ts.socket, nil)
+	result[Registered](t, p.register(string(macFile(t, "Sources", "AtelierKit", "Provider", "provider-register.json"))))
+
+	for listener, c := range map[string]*client{"local": ts.socket, "peer": ts.serve} {
+		t.Run(listener, func(t *testing.T) {
+			for name, reply := range map[string]string{
+				"missing":         `{"on_desktop":true,"windows":[{"title":"private"}]}`,
+				"type":            `{"on_desktop":"private","windows":[]}`,
+				"top-level extra": `{"on_desktop":true,"windows":[],"private":1}`,
+				"nested extra":    `{"on_desktop":true,"windows":[{"slot":1,"id":2,"app":"App","title":"private","focused":true,"visible":true,"private":1}]}`,
+				"duplicate":       `{"on_desktop":"private","on_desktop":true,"windows":[]}`,
+				"null":            `null`,
+			} {
+				call := asyncCall(c, "mac.window.list", `{}`, nil)
+				p.answer(p.next(), "result", reply)
+				r := wait(t, call)
+				wantCode(t, name, r, rpc.CodeInternal)
+				if r.Error != nil && (len(r.Result) != 0 || r.Error.Data.Field != "" ||
+					strings.Contains(r.Error.Message, "private") || !strings.Contains(r.Error.Message, "mac.window.list")) {
+					t.Errorf("%s: unsafe or unclear error: %+v", name, r)
+				}
+			}
+
+			// desktop_number is optional on a full-screen Space. Keep the original integer.
+			const spaces = `{"display":"first","spaces":[{"position":1,"id":9007199254740993,"name":"App","current":true}]}`
+			call := asyncCall(c, "mac.space.list", `{}`, nil)
+			p.answer(p.next(), "result", spaces)
+			if r := wait(t, call); r.Error != nil || string(r.Result) != spaces {
+				t.Errorf("mac.space.list = %s, %v", r.Result, r.Error)
+			}
+
+			// A provider's own error, even internal, must pass through unchanged.
+			call = asyncCall(c, "mac.window.focus", `{"slot":1}`, nil)
+			p.answer(p.next(), "error", `{"code":-32603,"message":"focus failed","data":{"code":"internal","field":"slot"}}`)
+			want := rpc.NewError(rpc.CodeInternal, "focus failed").WithField("slot")
+			if r := wait(t, call); r.Error == nil || *r.Error != *want {
+				t.Errorf("provider error = %v, want %v", r.Error, want)
+			}
+
+			call = asyncCall(c, "mac.window.focus", `{"slot":2}`, nil)
+			mutations := 0
+			for {
+				select {
+				case req := <-p.reqs:
+					mutations++
+					if req.Method != "mac.window.focus" || mutations > 1 {
+						t.Fatalf("unexpected request %s after %d focus calls", req.Method, mutations)
+					}
+					p.answer(req, "result", `{"focused":"private"}`)
+				case r := <-call:
+					if mutations != 1 || r.Error == nil || r.Error.Data.Code != rpc.CodeInternal ||
+						!strings.Contains(r.Error.Message, "may have") || strings.Contains(r.Error.Message, "private") {
+						t.Errorf("focus called %d times, got %s, %v", mutations, r.Result, r.Error)
+					}
+					return
+				case <-time.After(5 * time.Second):
+					t.Fatal("timed out waiting for focus")
+				}
+			}
+		})
 	}
 }

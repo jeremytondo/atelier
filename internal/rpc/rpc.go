@@ -72,6 +72,9 @@ type Method struct {
 	// result. Params must be an object schema.
 	Params *Schema
 	Result *Schema
+	// Provided methods check examples like live provider replies, including
+	// explicit nulls. Native Go examples keep their existing null conventions.
+	Provided bool
 	// Handler runs the method. Its params have already been validated
 	// against the Params schema; whatever it returns is marshaled as the
 	// result.
@@ -155,16 +158,38 @@ var methodName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`)
 // lacks a summary, safety tag, schema or handler, or an example doesn't match
 // the schemas.
 func (r *Registry) Add(m Method) error {
-	if err := m.prepare(); err != nil {
-		return fmt.Errorf("rpc: method %q: %w", m.Name, err)
+	_, err := r.AddBatch([]Method{m})
+	return err
+}
+
+// AddBatch adds all methods together or none. On failure it returns the
+// index of the offending method and the error. On success it returns -1, nil.
+func (r *Registry) AddBatch(methods []Method) (int, error) {
+	// Prepare private copies before locking. Examples can run custom marshalers.
+	methods = slices.Clone(methods)
+	seen := make(map[string]bool, len(methods))
+	for i := range methods {
+		m := &methods[i]
+		if seen[m.Name] {
+			return i, fmt.Errorf("rpc: method %q is listed twice", m.Name)
+		}
+		seen[m.Name] = true
+		if err := m.prepare(); err != nil {
+			return i, fmt.Errorf("rpc: method %q: %w", m.Name, err)
+		}
 	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, taken := r.methods[m.Name]; taken {
-		return fmt.Errorf("rpc: method %q is already registered", m.Name)
+	for i, m := range methods {
+		if _, taken := r.methods[m.Name]; taken {
+			return i, fmt.Errorf("rpc: method %q is already registered", m.Name)
+		}
 	}
-	r.methods[m.Name] = &m
-	return nil
+	for i := range methods {
+		r.methods[methods[i].Name] = &methods[i]
+	}
+	return -1, nil
 }
 
 // Remove removes a method, reporting whether it was registered.
@@ -205,6 +230,10 @@ func (m *Method) prepare() error {
 	}
 	m.Notes = slices.Clone(m.Notes)
 	m.examples = nil
+	validateResult := m.Result.validateResultExample
+	if m.Provided {
+		validateResult = m.Result.validate
+	}
 	for i, ex := range m.Examples {
 		doc := ExampleDoc{Title: ex.Title}
 		var err error
@@ -212,7 +241,11 @@ func (m *Method) prepare() error {
 			return fmt.Errorf("example %d params: %w", i, err)
 		}
 		if ex.Result != nil {
-			if doc.Result, err = marshalExample(ex.Result, m.Result.validateResultExample); err != nil {
+			if doc.Result, err = marshalExample(ex.Result, validateResult); err != nil {
+				if m.Provided {
+					// The validator's field path can contain private result keys.
+					return fmt.Errorf("example %d result does not match result_schema", i)
+				}
 				return fmt.Errorf("example %d result: %w", i, err)
 			}
 		}

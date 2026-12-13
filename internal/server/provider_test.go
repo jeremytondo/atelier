@@ -137,7 +137,7 @@ const macParams = `{"namespace":"mac","methods":[{
 	"params_schema":{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"opts":{"type":"object","properties":{"sound":{"type":"boolean"}}}},"required":["title"]},
 	"result_schema":{"type":"object","properties":{"delivered":{"type":"boolean"}},"required":["delivered"]},
 	"examples":[{"title":"Notify","params":{"title":"hi"},"result":{"delivered":true}}]
-},{"name":"mac.space.focus","safety":"read_only"}]}`
+},{"name":"mac.space.focus","safety":"read_only","result_schema":{"type":"object"}}]}`
 
 func registerMac(t *testing.T, ts *testServer) *fakeProvider {
 	t.Helper()
@@ -232,7 +232,7 @@ func TestProviderParams(t *testing.T) {
 	ts := newTestServer(t, nil)
 	p := dialProvider(t, ts.socket, nil)
 	if r := p.register(`{"namespace":"pad","methods":[{
-		"name":"pad.save","safety":"mutating","params_schema":{
+		"name":"pad.save","safety":"mutating","result_schema":{"type":"boolean"},"params_schema":{
 			"type":"object","properties":{"name":{"type":"string","nullable":true},"count":{"type":"integer"}},
 			"required":["name"]
 		},
@@ -373,6 +373,77 @@ func TestProviderForwarding(t *testing.T) {
 	}
 }
 
+func TestProviderAmbiguousID(t *testing.T) {
+	ts := newTestServer(t, nil)
+	p := registerMac(t, ts)
+	first := asyncCall(ts.socket, "mac.notify", `{"title":"first"}`, nil)
+	a := p.next()
+	second := asyncCall(ts.serve, "mac.notify", `{"title":"second"}`, nil)
+	b := p.next()
+
+	p.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"\u0069d":%s,"result":{"delivered":true,"private":1}}`, a.ID, b.ID))
+	// An earlier duplicate must not hide a repeated ID.
+	p.write(fmt.Sprintf(`{"jsonrpc":"2.0","result":null,"result":{},"id":%s,"id":%s}`, b.ID, a.ID))
+
+	// A request in the other direction can even use a pending ID.
+	p.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"method":"server.ping"}`, a.ID))
+	if r := wait(t, p.resps); !bytes.Equal(r.ID, a.ID) || !result[Pong](t, r).Pong {
+		t.Fatal("provider ping lost while calls were pending")
+	}
+
+	p.answer(b, "result", `{"delivered":false}`)
+	p.answer(a, "result", `{"delivered":true}`)
+	if r := wait(t, first); r.Error != nil || string(r.Result) != `{"delivered":true}` {
+		t.Error("first mutation did not receive its own answer")
+	}
+	if r := wait(t, second); r.Error != nil || string(r.Result) != `{"delivered":false}` {
+		t.Error("second mutation did not receive its own answer")
+	}
+}
+
+func TestProviderMalformedReply(t *testing.T) {
+	ts := newTestServer(t, nil)
+	p := registerMac(t, ts)
+	const failure = `"error":{"code":-32001,"message":"private","data":{"code":"refused","field":"private"}}`
+	for name, fields := range map[string]string{
+		"version":           `"jsonr\u0070c":"2.0","result":{"delivered":true}`,
+		"result":            `"result":"private","res\u0075lt":{"delivered":true}`,
+		"error":             `"err\u006fr":null,` + failure,
+		"missing code":      `"error":{"message":"private","data":{"code":"refused"}}`,
+		"missing message":   `"error":{"code":-32001,"data":{"code":"refused","field":"private"}}`,
+		"null code":         `"error":{"code":null,"message":"private","data":{"code":"refused"}}`,
+		"null message":      `"error":{"code":-32001,"message":null,"data":{"code":"refused"}}`,
+		"miscased code":     `"error":{"CODE":-32001,"message":"private","data":{"code":"refused"}}`,
+		"miscased message":  `"error":{"code":-32001,"Message":"private","data":{"code":"refused"}}`,
+		"miscased hint":     `"error":{"code":-32001,"message":"private","data":{"Code":"refused"}}`,
+		"duplicate code":    `"error":{"code":null,"c\u006fde":-32001,"message":"private","data":{"code":"refused"}}`,
+		"duplicate message": `"error":{"code":-32001,"message":"a","message":"private","data":{"code":"refused"}}`,
+		"duplicate data":    `"error":{"code":-32001,"message":"private","data":null,"data":{"code":"refused"}}`,
+		"duplicate hint":    `"error":{"code":-32001,"message":"private","data":{"code":"internal","code":"refused"}}`,
+		"duplicate field":   `"error":{"code":-32001,"message":"private","data":{"code":"refused","field":"a","fi\u0065ld":"private"}}`,
+		"null field":        `"error":{"code":-32001,"message":"private","data":{"code":"refused","field":null}}`,
+		"invalid field":     `"error":{"code":-32001,"message":"private","data":{"code":"refused","field":42}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			call := asyncCall(ts.socket, "mac.notify", `{"title":"x"}`, nil)
+			req := p.next()
+			p.write(fmt.Sprintf(`{"jsonrpc":"2.0",%s,"id":%s}`, fields, req.ID))
+			// Dropping the identifiable bad answer would let this one succeed.
+			p.answer(req, "result", `{"delivered":true}`)
+			r := wait(t, call)
+			if len(r.Result) != 0 || r.Error == nil || r.Error.Data.Code != rpc.CodeInternal ||
+				r.Error.Data.Field != "" || strings.Contains(r.Error.Message, "private") || !strings.Contains(r.Error.Message, "may have") {
+				t.Error("expected a redacted internal error warning that the change may have taken effect")
+			}
+		})
+	}
+	select {
+	case <-p.reqs:
+		t.Fatal("replayed a mutation")
+	default:
+	}
+}
+
 func TestProviderTimeout(t *testing.T) {
 	ts := newTestServer(t, func(_ *Config, s *Server) {
 		if s != nil {
@@ -405,15 +476,20 @@ func TestProviderTimeout(t *testing.T) {
 	}
 
 	// A caller's earlier deadline isn't reported as the server's bound.
-	ts.provMu.Lock()
-	prov := ts.providers["mac"]
-	ts.provMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	_, err := ts.forward(ctx, prov, "mac.space.focus", json.RawMessage(`{}`))
+	_, err := ts.reg.Call(ctx, "mac.space.focus", json.RawMessage(`{}`))
 	p.next()
 	if e := rpc.AsError(err); e.Data.Code != rpc.CodeTimeout || strings.Contains(e.Message, "at most") {
 		t.Errorf("forward past the caller's deadline = %+v", e)
+	}
+
+	call = asyncCall(ts.socket, "mac.notify", `{"title":"x"}`, nil)
+	req = p.next()
+	p.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":"other","id":%s,"result":{"delivered":true}}`, req.ID))
+	r = wait(t, call)
+	if r.Error == nil || r.Error.Data.Code != rpc.CodeTimeout || !strings.Contains(r.Error.Message, "may have") {
+		t.Error("an unanswered mutation should time out with an uncertain outcome")
 	}
 }
 
@@ -459,12 +535,17 @@ func TestProviderDisconnect(t *testing.T) {
 
 	inFlight := asyncCall(ts.serve, "mac.notify", `{"title":"x"}`, nil)
 	p.next()
-	queued := asyncCall(ts.serve, "mac.space.focus", `{}`, nil)
+	queued := asyncCall(ts.serve, "mac.notify", `{"title":"queued"}`, nil)
 	testutil.WaitFor(t, 5*time.Second, func() bool { return ts.waiting("mac") == 2 })
 	p.close()
 
-	wantCode(t, "in-flight call", wait(t, inFlight), rpc.CodeUnavailable)
-	wantCode(t, "queued call", wait(t, queued), rpc.CodeUnavailable)
+	for call, sent := range map[<-chan rpc.Response]bool{inFlight: true, queued: false} {
+		r := wait(t, call)
+		wantCode(t, "disconnected provider", r, rpc.CodeUnavailable)
+		if r.Error != nil && strings.Contains(r.Error.Message, "may have") != sent {
+			t.Errorf("wrong uncertainty for sent=%t: %v", sent, r.Error)
+		}
+	}
 	if e := events.nextEvent(); e.Topic != "provider.unregistered" || !strings.Contains(string(e.Data), `"reason":"disconnected"`) {
 		t.Errorf("event = %s %s", e.Topic, e.Data)
 	}
@@ -535,35 +616,37 @@ func TestProviderRegisterValidation(t *testing.T) {
 	registerMac(t, ts)
 	p := dialProvider(t, ts.socket, nil)
 
+	offer := func(ns, name string) string {
+		return fmt.Sprintf(`{"namespace":%q,"methods":[{"name":%q,"safety":"read_only","result_schema":{"type":"object"}}]}`, ns, name)
+	}
 	method := func(fields string) string {
-		return `{"namespace":"pad","methods":[{"name":"pad.do","safety":"read_only"` + fields + `}]}`
+		return `{"namespace":"pad","methods":[{"name":"pad.do","safety":"read_only","result_schema":{"type":"object"}` + fields + `}]}`
 	}
 	for name, tt := range map[string]struct {
 		params string
 		code   rpc.ErrorCode
 		field  string
 	}{
-		"bad namespace":             {`{"namespace":"Pad","methods":[{"name":"Pad.do","safety":"read_only"}]}`, rpc.CodeBadRequest, "namespace"},
-		"dotted namespace":          {`{"namespace":"pad.x","methods":[{"name":"pad.x.do","safety":"read_only"}]}`, rpc.CodeBadRequest, "namespace"},
+		"bad namespace":             {offer("Pad", "Pad.do"), rpc.CodeBadRequest, "namespace"},
+		"dotted namespace":          {offer("pad.x", "pad.x.do"), rpc.CodeBadRequest, "namespace"},
 		"no methods":                {`{"namespace":"pad","methods":[]}`, rpc.CodeBadRequest, "methods"},
 		"unknown field":             {`{"namespace":"pad","methods":[],"x":1}`, rpc.CodeBadRequest, "x"},
 		"short form":                {`{"namespace":"pad","methods":["pad.do"]}`, rpc.CodeBadRequest, "methods[0]"},
-		"built in":                  {`{"namespace":"fleet","methods":[{"name":"fleet.do","safety":"read_only"}]}`, rpc.CodeRefused, "namespace"},
-		"provider":                  {`{"namespace":"provider","methods":[{"name":"provider.register2","safety":"read_only"}]}`, rpc.CodeRefused, "namespace"},
-		"capability":                {`{"namespace":"gpu","methods":[{"name":"gpu.do","safety":"read_only"}]}`, rpc.CodeRefused, "namespace"},
-		"another provider's":        {`{"namespace":"mac","methods":[{"name":"mac.beep","safety":"read_only"}]}`, rpc.CodeRefused, "namespace"},
-		"outside the namespace":     {`{"namespace":"pad","methods":[{"name":"server.stop","safety":"read_only"}]}`, rpc.CodeBadRequest, "methods[0].name"},
-		"bad method name":           {`{"namespace":"pad","methods":[{"name":"pad.Do","safety":"read_only"}]}`, rpc.CodeBadRequest, "methods[0]"},
-		"listed twice":              {`{"namespace":"pad","methods":[{"name":"pad.do","safety":"read_only"},{"name":"pad.do","safety":"read_only"}]}`, rpc.CodeBadRequest, "methods[1].name"},
-		"no safety":                 {`{"namespace":"pad","methods":[{"name":"pad.do"}]}`, rpc.CodeBadRequest, "methods[0].safety"},
-		"bad safety":                {`{"namespace":"pad","methods":[{"name":"pad.do","safety":"maybe"}]}`, rpc.CodeBadRequest, "methods[0].safety"},
+		"built in":                  {offer("fleet", "fleet.do"), rpc.CodeRefused, "namespace"},
+		"provider":                  {offer("provider", "provider.register2"), rpc.CodeRefused, "namespace"},
+		"capability":                {offer("gpu", "gpu.do"), rpc.CodeRefused, "namespace"},
+		"another provider's":        {offer("mac", "mac.beep"), rpc.CodeRefused, "namespace"},
+		"outside the namespace":     {offer("pad", "server.stop"), rpc.CodeBadRequest, "methods[0].name"},
+		"bad method name":           {offer("pad", "pad.Do"), rpc.CodeBadRequest, "methods[0]"},
+		"listed twice":              {`{"namespace":"pad","methods":[{"name":"pad.do","safety":"read_only","result_schema":{"type":"object"}},{"name":"pad.do","safety":"read_only","result_schema":{"type":"object"}}]}`, rpc.CodeBadRequest, "methods[1].name"},
+		"no safety":                 {`{"namespace":"pad","methods":[{"name":"pad.do","result_schema":{"type":"object"}}]}`, rpc.CodeBadRequest, "methods[0].safety"},
+		"bad safety":                {`{"namespace":"pad","methods":[{"name":"pad.do","safety":"maybe","result_schema":{"type":"object"}}]}`, rpc.CodeBadRequest, "methods[0].safety"},
 		"params not an object":      {method(`,"params_schema":{"type":"string"}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"open params":               {method(`,"params_schema":{"type":"object","additionalProperties":{"type":"string"}}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"additionalProperties true": {method(`,"params_schema":{"type":"object","additionalProperties":true}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"unsupported keyword":       {method(`,"params_schema":{"type":"object","properties":{"n":{"type":"integer","minimum":1}}}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"camelCase property":        {method(`,"params_schema":{"type":"object","properties":{"fooBar":{"type":"string"}}}`), rpc.CodeBadRequest, "methods[0].params_schema"},
 		"required not a property":   {method(`,"params_schema":{"type":"object","required":["x"]}`), rpc.CodeBadRequest, "methods[0].params_schema"},
-		"bad result schema":         {method(`,"result_schema":{"type":"thing"}`), rpc.CodeBadRequest, "methods[0].result_schema"},
 		"example with typed null":   {method(`,"params_schema":{"type":"object","properties":{"count":{"type":"integer"}}},"examples":[{"params":{"count":null}}]`), rpc.CodeBadRequest, "methods[0]"},
 		"example off schema":        {method(`,"examples":[{"params":{"x":1}}]`), rpc.CodeBadRequest, "methods[0]"},
 	} {
@@ -603,7 +686,7 @@ func TestProviderRegisterValidation(t *testing.T) {
 	}
 
 	// A connection provides one namespace at a time.
-	wantCode(t, "a second namespace", p.register(`{"namespace":"pen","methods":[{"name":"pen.do","safety":"read_only"}]}`), rpc.CodeRefused)
+	wantCode(t, "a second namespace", p.register(offer("pen", "pen.do")), rpc.CodeRefused)
 }
 
 // TestProviderConcurrentCalls checks many callers share a provider safely,
@@ -621,7 +704,7 @@ func TestProviderConcurrentCalls(t *testing.T) {
 					Title string `json:"title"`
 				}
 				json.Unmarshal(req.Params, &params)
-				msg := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"title":%q}}`, req.ID, params.Title)
+				msg := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"delivered":true,"title":%q}}`, req.ID, params.Title)
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				p.conn.Write(ctx, websocket.MessageText, []byte(msg))
 				cancel()
@@ -650,7 +733,7 @@ func TestProviderConcurrentCalls(t *testing.T) {
 				t.Errorf("call %d timed out", i)
 				return
 			}
-			if r.Error != nil || string(r.Result) != `{"title":"`+title+`"}` {
+			if r.Error != nil || string(r.Result) != `{"delivered":true,"title":"`+title+`"}` {
 				t.Errorf("call %d = %s %+v", i, r.Result, r.Error)
 			}
 		})
@@ -727,5 +810,91 @@ func TestProviderDisconnectDuringRegister(t *testing.T) {
 	_, r := ts.serve.call(t, "server.status", struct{}{}, nil)
 	if caps := result[Status](t, r).Capabilities; slices.Contains(caps, "mac") {
 		t.Errorf("capabilities = %v after the provider disconnected", caps)
+	}
+}
+
+func TestProviderRequiresResultSchema(t *testing.T) {
+	ts := newTestServer(t, nil)
+	p := dialProvider(t, ts.socket, nil)
+	for _, tt := range []struct{ fields, wantField string }{
+		{"", "methods[1].result_schema"},
+		{`,"result_schema":null`, "methods[1].result_schema"},
+		{`,"result_schema":{}`, "methods[1].result_schema"},
+		{`,"result_schema":{"type":"thing"}`, "methods[1].result_schema"},
+		// A bad example in the second method must also reject the first.
+		{`,"result_schema":{"type":"boolean"},"examples":[{"result":null}]`, "methods[1]"},
+	} {
+		params := `{"namespace":"pad","methods":[
+			{"name":"pad.list","safety":"read_only","result_schema":{"type":"array"}},
+			{"name":"pad.save","safety":"mutating"` + tt.fields + `}]}`
+		r := p.register(params)
+		if r.Error == nil || r.Error.Data.Code != rpc.CodeBadRequest || r.Error.Data.Field != tt.wantField {
+			t.Fatalf("register with %q = %s, %v", tt.fields, r.Result, r.Error)
+		}
+		if names := catalogNames(t, ts); slices.Contains(names, "pad.list") || slices.Contains(names, "pad.save") {
+			t.Fatalf("partial registration: %v", names)
+		}
+	}
+	result[Registered](t, p.register(`{"namespace":"pad","methods":[{"name":"pad.save","safety":"mutating","result_schema":{"type":"boolean"}}]}`))
+}
+
+// A result shown by help.method must pass exactly the same checks on the wire.
+func TestProviderResultExamples(t *testing.T) {
+	const optional = `{"type":"object","properties":{"n":{"type":"integer"}},"additionalProperties":false}`
+	const requiredNullable = `{"type":"object","properties":{"n":{"type":"integer","nullable":true}},"required":["n"]}`
+	for _, tt := range []struct {
+		name, schema, reply string
+		valid               bool
+	}{
+		{"optional omitted", optional, `{}`, true},
+		{"optional integer", optional, `{"n":3}`, true},
+		{"optional null", optional, `{"n":null}`, false},
+		{"required nullable omitted", requiredNullable, `{}`, false},
+		{"required nullable null", requiredNullable, `{"n":null}`, true},
+		{"nullable result", `{"type":"integer","nullable":true}`, `null`, true},
+		{"non-nullable result", `{"type":"integer"}`, `null`, false},
+		{"extra key", optional, `{"private_key":"private_value"}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := newTestServer(t, nil)
+			p := dialProvider(t, ts.socket, nil)
+			register := func(example string) rpc.Response {
+				return p.register(`{"namespace":"pad","methods":[{"name":"pad.read","safety":"read_only",
+					"result_schema":` + tt.schema + `,"examples":[{` + example + `}]}]}`)
+			}
+			r := register(`"result":` + tt.reply)
+			if tt.valid {
+				result[Registered](t, r)
+				_, doc := ts.socket.call(t, "help.method", map[string]string{"method": "pad.read"}, nil)
+				examples := result[rpc.MethodDoc](t, doc).Examples
+				if len(examples) != 1 || string(examples[0].Result) != tt.reply {
+					t.Errorf("catalog examples = %+v, want result %s", examples, tt.reply)
+				}
+			} else {
+				if r.Error == nil || r.Error.Data.Code != rpc.CodeBadRequest ||
+					!strings.Contains(r.Error.Message, "result") || strings.Contains(r.Error.Message+r.Error.Data.Field, "private") {
+					t.Fatalf("invalid result example: got %s, %v", r.Result, r.Error)
+				}
+				// Omit the example result so we can send the rejected value live.
+				result[Registered](t, register(""))
+			}
+			for listener, c := range map[string]*client{"local": ts.socket, "peer": ts.serve} {
+				t.Run(listener, func(t *testing.T) {
+					call := asyncCall(c, "pad.read", `{}`, nil)
+					p.answer(p.next(), "result", tt.reply)
+					r := wait(t, call)
+					if tt.valid {
+						if r.Error != nil || string(r.Result) != tt.reply {
+							t.Errorf("live result = %s, %v, want %s", r.Result, r.Error, tt.reply)
+						}
+					} else {
+						want := rpc.NewError(rpc.CodeInternal, "pad.read: the provider result does not match result_schema")
+						if len(r.Result) != 0 || r.Error == nil || *r.Error != *want {
+							t.Errorf("invalid live result = %s, %v, want only %v", r.Result, r.Error, want)
+						}
+					}
+				})
+			}
+		})
 	}
 }

@@ -24,8 +24,8 @@ import (
 // server.status lists the capability while the provider is connected. A call
 // to one, from either listener and subject to its usual admission, is sent to
 // the provider as a JSON-RPC request with an id such as "fwd_42", and the
-// provider's response, result or error, is the call's. The caller's context,
-// and so its admission, stays with the call; the provider only answers it.
+// provider's result is checked against its schema before it reaches the caller.
+// The caller's context and admission stay with the call.
 //
 // A provider's connection forwards at most providerInFlight calls at once,
 // with up to providerQueue more waiting; past that, calls fail with
@@ -94,10 +94,7 @@ func (p *provider) closed() bool {
 }
 
 // providerReply is a provider's answer to a forwarded call.
-type providerReply struct {
-	result json.RawMessage
-	err    *rpc.Error
-}
+type providerReply map[string]json.RawMessage
 
 // ProvidedMethod describes a method a provider offers.
 type ProvidedMethod struct {
@@ -106,7 +103,7 @@ type ProvidedMethod struct {
 	Description  string            `json:"description,omitempty"`
 	Safety       rpc.Safety        `json:"safety" doc:"read_only or mutating."`
 	ParamsSchema json.RawMessage   `json:"params_schema,omitempty" doc:"JSON Schema of the params: an object schema. It's closed: additionalProperties must be false or absent, which means false, and nested objects with properties are closed too unless they say otherwise. Absent means the method takes no params."`
-	ResultSchema json.RawMessage   `json:"result_schema,omitempty" doc:"JSON Schema of the result. Absent means any JSON value."`
+	ResultSchema json.RawMessage   `json:"result_schema" doc:"JSON Schema of the result. A top-level type is required. Use additionalProperties: false to reject extra fields."`
 	Notes        []string          `json:"notes,omitempty"`
 	Examples     []ProvidedExample `json:"examples,omitempty" doc:"Sample calls, checked against the schemas."`
 }
@@ -163,6 +160,7 @@ func (s *Server) registerProviders() {
 			"Params schemas are closed objects: unknown params are rejected before a call is forwarded. Schemas may use only type, format (date-time), description, properties, required, additionalProperties, items and nullable.",
 			fmt.Sprintf("The provider's own calls over its connection are limited to %d in flight; past that they fail with unavailable rather than wait, so its answers keep being read.", wsMaxCalls),
 			fmt.Sprintf("A provider answers at most %d forwarded calls at once, with %d more queued; past that, calls fail with unavailable. A call not answered within %s, or its caller's deadline, fails with timeout.", providerInFlight, providerQueue, providerTimeout),
+			"Every successful reply is checked against result_schema. A mismatch fails with internal. A mutation may already have taken effect, so check before retrying.",
 			"An error response's data.code must be one of the catalog's error codes, and is passed to the caller; any other fails the call with internal.",
 			"When the connection ends, its methods and capability go, and the calls it hadn't answered fail with unavailable. provider.registered and provider.unregistered events announce the changes.",
 		},
@@ -294,16 +292,12 @@ func (s *Server) providerRegister(ctx context.Context, p RegisterParams) (Regist
 	}
 	for i := range methods {
 		m := &methods[i]
-		name := m.Name
 		m.Handler = func(ctx context.Context, params json.RawMessage) (any, error) {
-			return s.forward(ctx, prov, name, params)
+			return s.forward(ctx, prov, m, params)
 		}
-		if err := s.reg.Add(*m); err != nil {
-			for _, added := range methods[:i] {
-				s.reg.Remove(added.Name)
-			}
-			return Registered{}, rpc.Errorf(rpc.CodeBadRequest, "%v", strings.TrimPrefix(err.Error(), "rpc: ")).WithField(fmt.Sprintf("methods[%d]", i))
-		}
+	}
+	if i, err := s.reg.AddBatch(methods); err != nil {
+		return Registered{}, rpc.Errorf(rpc.CodeBadRequest, "%v", strings.TrimPrefix(err.Error(), "rpc: ")).WithField(fmt.Sprintf("methods[%d]", i))
 	}
 	// Only now is the connection a provider, so a failed registration
 	// leaves it an ordinary client.
@@ -366,17 +360,20 @@ func providedMethod(pm ProvidedMethod, field string) (rpc.Method, error) {
 		params.AdditionalProperties = false
 		closeObjects(params)
 	}
-	result := &rpc.Schema{}
-	if !isAbsent(pm.ResultSchema) {
-		var e *rpc.Error
-		if result, e = rpc.ParseSchema(pm.ResultSchema); e != nil {
-			return rpc.Method{}, rpc.NewError(rpc.CodeBadRequest, "result_schema: "+e.Message).WithField(field + ".result_schema")
-		}
+	if isAbsent(pm.ResultSchema) {
+		return rpc.Method{}, rpc.NewError(rpc.CodeBadRequest, "result_schema is required").WithField(field + ".result_schema")
+	}
+	result, e := rpc.ParseSchema(pm.ResultSchema)
+	if e != nil {
+		return rpc.Method{}, rpc.NewError(rpc.CodeBadRequest, "result_schema: "+e.Message).WithField(field + ".result_schema")
+	}
+	if result.Type == "" {
+		return rpc.Method{}, rpc.NewError(rpc.CodeBadRequest, "result_schema must declare a type").WithField(field + ".result_schema")
 	}
 	examples := make([]rpc.Example, 0, len(pm.Examples))
 	for _, ex := range pm.Examples {
 		var res any
-		if !isAbsent(ex.Result) {
+		if len(ex.Result) != 0 { // An explicit null is a result too.
 			res = ex.Result
 		}
 		var par any // absent params are checked as {}
@@ -394,8 +391,9 @@ func providedMethod(pm ProvidedMethod, field string) (rpc.Method, error) {
 			Examples:    examples,
 			Safety:      pm.Safety,
 		},
-		Params: params,
-		Result: result,
+		Params:   params,
+		Result:   result,
+		Provided: true,
 	}, nil
 }
 
@@ -458,15 +456,16 @@ func (s *Server) removeCapability(name string) {
 
 // forward sends a call to a provided method to its provider and waits for
 // the answer.
-func (s *Server) forward(ctx context.Context, p *provider, method string, params json.RawMessage) (json.RawMessage, error) {
+func (s *Server) forward(ctx context.Context, p *provider, m *rpc.Method, params json.RawMessage) (json.RawMessage, error) {
+	method := m.Name
 	timeout := s.provLimits.timeout
 	caller := ctx
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	gone := func() error {
+	gone := func() *rpc.Error {
 		return rpc.Errorf(rpc.CodeUnavailable, "%s's provider disconnected or unregistered before answering", method)
 	}
-	expired := func() error {
+	expired := func() *rpc.Error {
 		switch {
 		case ctx.Err() != context.DeadlineExceeded:
 			return rpc.AsError(ctx.Err())
@@ -520,34 +519,40 @@ func (s *Server) forward(ctx context.Context, p *provider, method string, params
 	}
 	select {
 	case r := <-reply:
-		if r.err != nil {
-			return nil, r.err
-		}
-		return r.result, nil
+		return parseReply(m, r)
 	case <-p.done:
-		return nil, gone()
+		return nil, uncertain(m, gone())
 	case <-ctx.Done():
-		return nil, expired()
+		return nil, uncertain(m, expired())
 	}
+}
+
+// Once queued for writing, a mutation can run even if its answer is lost
+// or invalid. A genuine provider error passes through without this warning.
+func uncertain(m *rpc.Method, e *rpc.Error) *rpc.Error {
+	if m.Safety == rpc.Mutating {
+		e.Message += ". The change may have taken effect. Check before retrying."
+	}
+	return e
 }
 
 // deliver hands a message from a provider's connection to the forwarded call
 // it answers, if it's a response: a JSON object without a method. It
 // reports false for anything else, which is handled as a request. A
 // response to no waiting call, such as one that timed out or one that came
-// after unregistering, is dropped, and so is one without a string id, as it
-// can't say which call it answers.
+// after unregistering, is dropped, and so is one without a unique string id.
 func (s *Server) deliver(p *provider, data []byte) bool {
-	var resp map[string]json.RawMessage
-	if json.Unmarshal(data, &resp) != nil || resp == nil {
+	resp, _ := rpc.DecodeObject(data)
+	if resp == nil {
 		return false
 	}
 	if _, isRequest := resp["method"]; isRequest {
 		return false
 	}
 	var id string
-	if json.Unmarshal(resp["id"], &id) != nil {
-		s.log.Warn("dropped a provider response without a string id", "len", len(data))
+	// A repeated id has no value. Other duplicates fail only the named call.
+	if json.Unmarshal(resp["id"], &id) != nil || id == "" {
+		s.log.Warn("dropped a provider response without a unique string id", "len", len(data))
 		return true
 	}
 	p.mu.Lock()
@@ -555,39 +560,49 @@ func (s *Server) deliver(p *provider, data []byte) bool {
 	delete(p.pending, id)
 	p.mu.Unlock()
 	if !ok {
-		s.log.Debug("dropped a provider response to no waiting call", "id", id)
+		s.log.Debug("dropped a provider response to no waiting call", "len", len(data))
 		return true
 	}
-	reply <- parseReply(resp)
+	reply <- resp
 	return true
 }
 
-// parseReply checks a provider's response, turning one that breaks the
-// protocol into an internal error.
-func parseReply(resp map[string]json.RawMessage) providerReply {
-	malformed := func(why string) providerReply {
-		return providerReply{err: rpc.NewError(rpc.CodeInternal, "the provider sent a malformed response: "+why)}
+// Check the reply on the waiting call, keeping the connection free to read
+// other replies. Never include provider result values or keys in diagnostics.
+func parseReply(m *rpc.Method, resp providerReply) (json.RawMessage, error) {
+	invalid := func(why string) (json.RawMessage, error) {
+		return nil, uncertain(m, rpc.Errorf(rpc.CodeInternal, "%s: %s", m.Name, why))
 	}
-	for k := range resp {
+	for k, v := range resp {
+		if v == nil {
+			return invalid("the provider response has a repeated field")
+		}
 		if k != "jsonrpc" && k != "id" && k != "result" && k != "error" {
-			return malformed(fmt.Sprintf("unknown field %q", k))
+			return invalid("the provider response has an unknown field")
 		}
 	}
 	result, errData := resp["result"], resp["error"]
+	var version string
 	switch {
-	case string(resp["jsonrpc"]) != `"2.0"`:
-		return malformed(`"jsonrpc" must be "2.0"`)
+	case json.Unmarshal(resp["jsonrpc"], &version) != nil || version != "2.0":
+		return invalid(`the provider response must have "jsonrpc": "2.0"`)
 	case (result == nil) == (errData == nil):
-		return malformed("it must have exactly one of result and error")
+		return invalid("the provider response must have exactly one of result and error")
 	case result != nil:
-		return providerReply{result: result}
+		if !m.Result.Matches(result) {
+			return invalid("the provider result does not match result_schema")
+		}
+		return result, nil
 	}
-	var e rpc.Error
-	if json.Unmarshal(errData, &e) != nil {
-		return malformed("its error isn't a JSON-RPC error object")
+	e, data := rpc.DecodeErrorFields(errData)
+	if e == nil {
+		return invalid("the provider error isn't a JSON-RPC error object")
 	}
-	if !e.Data.Code.Known() {
-		return providerReply{err: rpc.Errorf(rpc.CodeInternal, "the provider failed with an unknown error code %q: %s", e.Data.Code, e.Message)}
+	if json.Unmarshal(data["code"], &e.Data.Code) != nil || !e.Data.Code.Known() {
+		return invalid("the provider returned an unknown error code")
 	}
-	return providerReply{err: rpc.NewError(e.Data.Code, e.Message).WithField(e.Data.Field)}
+	if field := data["field"]; field != nil && (field[0] != '"' || json.Unmarshal(field, &e.Data.Field) != nil) {
+		return invalid("the provider error field must be a string")
+	}
+	return nil, rpc.NewError(e.Data.Code, e.Message).WithField(e.Data.Field)
 }

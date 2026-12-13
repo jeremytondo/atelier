@@ -117,6 +117,8 @@ When the machine runs T3 Code (the `t3` capability), `atelier api call t3.status
 
 On a Mac running `Atelier.app`, the app provides `mac.*` methods (the `mac` capability, present only while the app is connected): `atelier -S mac api list` shows them, and they're called like any other method, from the Mac or from a peer. They fail with `not_found` (3) when the app isn't running, `timeout` (6) if it doesn't answer in time, and `unavailable` (7) if it's busy or quits mid-call. Only local clients register methods (`provider.register`); agents call them, never register them.
 
+If a provider returns a result that violates its advertised schema, the server reports `internal`. A mutating call may already have taken effect. Check the current state before retrying. For example, use `mac.window.list` to check which window has focus after a bad `mac.window.focus` reply.
+
 ## Errors and exit codes
 
 A failed command exits non-zero and prints the error on standard error. With `--json`, the error is one line of JSON, the same shape as the API's errors:
