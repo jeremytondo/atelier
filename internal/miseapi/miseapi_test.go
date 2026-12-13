@@ -638,6 +638,23 @@ func TestStatusShared(t *testing.T) {
 	}
 }
 
+func TestStatusPanicReleasesRead(t *testing.T) {
+	fake := &fakeMise{outdated: []string{"{}"}}
+	var first sync.Once
+	c := start(t, miseapi.Config{Find: found, Runner: func(o *op.Op) command.Runner {
+		first.Do(func() { panic("runner initialization failed") })
+		return fake.runner(o)
+	}})
+	const params = `{"tools":["node"]}`
+	if _, e := testclient.Call(t, c, "mise.status", params); e == nil || e.Data.Code != rpc.CodeInternal {
+		t.Fatalf("panicking read = %v, want internal", e)
+	}
+	// The same key must start a fresh read after the failed one.
+	if res, e := testclient.Call(t, c, "mise.status", params); e != nil || !strings.Contains(string(res), `"name":"node"`) {
+		t.Fatalf("next read = %s %v", res, e)
+	}
+}
+
 func TestVerificationGaps(t *testing.T) {
 	for _, tc := range []struct {
 		name, after, outdated string
