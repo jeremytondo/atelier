@@ -106,11 +106,11 @@ public struct RPCError: Error, Equatable, Sendable {
       return nil
     }
     let protocolError = number == -32700 || number == -32600
-    guard !nullID || protocolError else { return nil }
     var code: Code = protocolError ? .badRequest : .internal
-    if case .string(let name)? = error["data"]?["code"], let known = Code(rawValue: name) {
-      code = known
+    if case .string(let name)? = error["data"]?["code"], !name.isEmpty {
+      code = Code(rawValue: name) ?? .internal
     }
+    guard !nullID || (protocolError && code == .badRequest) else { return nil }
     var field: String?
     if case .string(let name)? = error["data"]?["field"] { field = name }
     self.init(code, message, field: field)

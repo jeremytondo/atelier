@@ -50,6 +50,8 @@ import Testing
   }
 
   @Test(arguments: [
+    #"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"bad","data":{"code":"not_found"}}}"#,
+    #"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"bad","data":{"code":"unknown"}}}"#,
     #"{"jsonrpc":"2.0","id":null,"error":{"code":-32602,"message":"bad","data":{"code":"bad_request"}}}"#,
     #"{"jsonrpc":"2.0","id":2,"id":1,"result":true}"#,
     #"{"jsonrpc":"2.0","id":1,"\u0069d":2,"result":true}"#,
