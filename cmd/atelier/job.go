@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -218,7 +219,7 @@ stream is stdout, stderr or info.
 				return rpc.NewError(rpc.CodeBadRequest, "expected job_id=STRING")
 			}
 			if err := g.checkRevision(cmd, "job.get"); err != nil {
-				return g.waitError(job.Snapshot{JobID: id}, err)
+				return g.logError(id, err)
 			}
 			if follow {
 				_, err := g.followLogs(cmd, id, viewJob)
@@ -233,7 +234,7 @@ stream is stdout, stderr or info.
 				}
 			}
 			if err != nil {
-				return g.waitError(job.Snapshot{JobID: id}, err)
+				return g.logError(id, err)
 			}
 			return printLogs(cmd.OutOrStdout(), g.json, s.Logs)
 		},
@@ -259,7 +260,7 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string, mode logMode) (e
 			if err == nil {
 				err = context.Canceled
 			}
-			err = g.waitError(job.Snapshot{JobID: id}, err)
+			err = g.logError(id, err)
 		}
 		return false, err
 	}
@@ -267,6 +268,22 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string, mode logMode) (e
 		err = g.jobEnded(cmd, *final, "")
 	}
 	return true, err
+}
+
+// A missing log says nothing about the job's outcome. Keep its identity
+// and the original failure code so a caller can still inspect the result.
+func (g *globalFlags) logError(id string, err error) *rpc.Error {
+	if errors.Is(err, context.Canceled) {
+		return g.waitError(job.Snapshot{JobID: id}, err)
+	}
+	if errors.Is(err, io.EOF) {
+		err = rpc.NewError(rpc.CodeUnavailable, "the server closed the stream")
+	}
+	cause := rpc.AsError(err)
+	target := g.targetName()
+	report := rpc.Errorf(cause.Data.Code, "cannot read logs for job %s on %s (%s). Check atelier -S %s job get job_id=%s", id, target, cause.Message, target, id)
+	report.Data.JobID, report.Data.Target, report.Data.HostID = id, target, g.hostID
+	return report
 }
 
 // streamLogs prints job id's log to out and then streams new lines until the
@@ -356,16 +373,21 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer, m
 			if json.Unmarshal(ev.Data, &e) != nil || e.JobID != id {
 				return false, nil
 			}
-			// A snapshot alone cannot prove that a flapping subscription
-			// is healthy. Start a fresh budget once live events resume.
-			retry = reconnect{}
+			if e.JobKind != snapshot.Kind {
+				return false, rpc.NewError(rpc.CodeUnavailable, "the event belongs to a different kind of job")
+			}
 			switch e.Kind {
 			case job.EventLog:
 				if e.LineNo <= last {
 					return false, nil
 				}
 
+				// Duplicate lines after a resubscribe do not renew the budget.
+				retry = reconnect{}
 				return false, show([]job.LogLine{{LineNo: e.LineNo, Time: ev.Time, Stream: e.Stream, Line: e.Line}})
+			case job.EventProgress:
+				retry = reconnect{}
+				snapshot.Progress = &job.Progress{Message: e.Message, Percent: e.Percent}
 			case job.EventDone:
 				snapshot.State, snapshot.Verification, snapshot.Result, snapshot.Error = e.State, e.Verification, e.Result, e.Error
 				snapshot.EndedAt, snapshot.LogLines = &ev.Time, last

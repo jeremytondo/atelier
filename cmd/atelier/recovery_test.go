@@ -631,3 +631,32 @@ func TestRecoveryFleetFirstReply(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoveryEventSnapshot(t *testing.T) {
+	ts := startServer(t)
+	fake := updatableOS()
+	release := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
+	fake.steps[applyStaged] = osStep{release: release, err: fmt.Errorf("fake apply failed")}
+	osapi.Register(ts.Server, osapi.Config{Available: func() bool { return true }, Runner: fake.runner})
+	// Release only after job.get has read the running snapshot. The partial
+	// result must therefore arrive in the completion event.
+	proxy := recoveryProxy(t, ts, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
+		next.ServeHTTP(w, r)
+		if method == "job.get" {
+			finish()
+		}
+	})
+	out, stderr, code := cli(t, "", "-S", proxy.host, "os", "update")
+	list := ts.Jobs().List(job.Failed)
+	if code != 8 || len(list) != 1 || list[0].LogLines == 0 {
+		t.Fatalf("%d %s %s", code, out, stderr)
+	}
+	rendered := strings.Join(strings.Fields(out), " ")
+	for _, field := range []string{"Started " + list[0].StartedAt.Local().Format(time.RFC3339), "Ended ", fmt.Sprintf("Log lines %d", list[0].LogLines), "v0.9.3"} {
+		if !strings.Contains(rendered, field) {
+			t.Fatalf("missing %q in %s", field, out)
+		}
+	}
+}
