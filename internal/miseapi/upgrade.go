@@ -25,6 +25,7 @@ type Upgraded struct {
 // Result is available even when mise exits unsuccessfully. A nil Outdated
 // means the check failed, distinct from a successful empty list.
 type Result struct {
+	Attempted         bool           `json:"attempted" doc:"Whether mise was asked to upgrade anything. False for a no-op."`
 	Upgraded          []Upgraded     `json:"upgraded"`
 	Unchanged         []mise.Version `json:"unchanged"`
 	Unverified        []mise.Version `json:"unverified" doc:"Before versions whose new installation could not be verified."`
@@ -47,11 +48,13 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 	st := Status{Tools: []mise.Version{}, Outdated: []Tool{}}
 	var names []string
 	seen := map[string]mise.Version{}
-	for _, v := range all {
+	for i, v := range all {
 		if len(p.Tools) > 0 && !slices.Contains(p.Tools, v.Name) && !slices.Contains(p.Tools, v.Name+"@"+v.Requested) {
 			continue
 		}
-		if _, ok := seen[v.Name]; ok {
+		// A name-only upgrade could also touch the other request. The
+		// inventory is sorted and mise outdated reports one row per name.
+		if i > 0 && all[i-1].Name == v.Name || i+1 < len(all) && all[i+1].Name == v.Name {
 			return Status{}, rpc.Errorf(rpc.CodeUnavailable, "multiple global versions of %s, cannot verify a unique request", v.Name)
 		}
 		seen[v.Name] = v
@@ -67,7 +70,7 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 	if err != nil {
 		return st, s.runErr(err)
 	}
-	if strings.TrimSpace(raw) == "" || strings.TrimSpace(raw) == "null" {
+	if raw = strings.TrimSpace(raw); raw == "" || raw == "null" {
 		return st, rpc.NewError(rpc.CodeUnavailable, "missing JSON from mise outdated")
 	}
 	parsed, err := mise.ParseOutdated([]byte(raw))
@@ -136,7 +139,7 @@ func (s *service) run(ctx context.Context, o *op.Op, path string, p Params) (any
 }
 
 func compare(before, after Status, checkErr error) Result {
-	res := Result{Upgraded: []Upgraded{}, Unchanged: []mise.Version{}, Unverified: []mise.Version{}}
+	res := Result{Attempted: len(before.Outdated) > 0, Upgraded: []Upgraded{}, Unchanged: []mise.Version{}, Unverified: []mise.Version{}}
 	if checkErr != nil {
 		res.VerificationError = checkErr.Error()
 	} else {

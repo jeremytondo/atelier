@@ -79,7 +79,7 @@ type Status struct {
 
 // Params are mise.status's and mise.upgrade's params.
 type Params struct {
-	Tools []string `json:"tools,omitempty" doc:"Global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20."`
+	Tools []string `json:"tools,omitempty" doc:"One or more global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20."`
 	Bump  bool     `json:"bump,omitempty" doc:"Look past the configured range to the newest release overall. mise.upgrade then updates the config to match."`
 }
 
@@ -215,7 +215,8 @@ func (s *service) register(reg *rpc.Registry) {
 			"Without bump, a tool stays within its configured range; with bump, it moves to the newest release and the config is updated to match.",
 		Notes: []string{
 			"Returns a running op. Use op.wait or atelier op wait <op_id> --for 15m. Follow op.log for output and op.event for completion.",
-			"Read result even on failure. upgraded and unchanged reflect installed versions and requests, unverified lists tools whose new state is unknown. Missing outdated means verification failed. An empty array means mise reported none.",
+			"Read result even on failure. Check upgraded and unchanged for installed versions and requests, and unverified for tools whose new state is unknown. Missing outdated means verification failed. An empty array means mise reported none.",
+			"An unsuccessful mise exit, failed verification or remaining updates fail the op. Inspect op.get with include_logs=true before another change.",
 			"One upgrade runs at a time: another while one runs fails with unavailable, naming the running op.",
 			"Only outdated tools are upgraded: when none of the tools asked about is, the op succeeds at once with nothing upgraded, and mise isn't asked to install anything.",
 			"op.cancel stops mise, which may leave a tool half-installed until the next upgrade.",
@@ -236,6 +237,9 @@ func started() op.Snapshot {
 // Validate refuses a tool that isn't a tool's name, so nothing a caller
 // sends can reach mise as an option.
 func (p Params) Validate() error {
+	if p.Tools != nil && len(p.Tools) == 0 {
+		return rpc.NewError(rpc.CodeBadRequest, "tools cannot be empty. To select all global tools, omit tools").WithField("tools")
+	}
 	for _, tool := range p.Tools {
 		if !mise.ValidTool(tool) {
 			return rpc.Errorf(rpc.CodeBadRequest, "%q isn't a tool, such as node, node@20 or npm:prettier", tool).WithField("tools")

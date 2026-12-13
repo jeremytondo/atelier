@@ -33,8 +33,11 @@ func ParseGlobal(data []byte) ([]Version, error) {
 	}
 	versions := []Version{}
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		if name == "" || len(byName[name]) == 0 {
+			return nil, fmt.Errorf("missing global request for %q from mise ls", name)
+		}
 		for _, row := range byName[name] {
-			if name == "" || row.Requested == "" || row.Installed == nil || (*row.Installed && (!row.Active || row.Version == "")) {
+			if row.Requested == "" || row.Installed == nil || (*row.Installed && (!row.Active || row.Version == "")) {
 				return nil, fmt.Errorf("incomplete global version for %q from mise ls", name)
 			}
 			v := Version{Name: name, Requested: row.Requested}

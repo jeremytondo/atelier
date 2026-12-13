@@ -281,6 +281,9 @@ func TestBadToolNames(t *testing.T) {
 				t.Errorf("%s %s = %v, want bad_request on tools", method, params, e)
 			}
 		}
+		if _, e := testclient.Call(t, c, method, `{"tools":[]}`); e == nil || e.Data.Code != rpc.CodeBadRequest {
+			t.Errorf("%s with empty tools = %v, want bad_request", method, e)
+		}
 		if _, e := testclient.Call(t, c, method, `{"tools":"node"}`); e == nil || e.Data.Code != rpc.CodeBadRequest {
 			t.Errorf("%s with tools a string = %v, want bad_request", method, e)
 		}
@@ -474,7 +477,7 @@ esac
 	}
 	id := startUpgrade(t, c, `{"tools":["node"]}`)
 	snap := testclient.Wait(t, c, id)
-	if snap.State != op.Succeeded || string(snap.Result) != `{"upgraded":[{"name":"node","from":"26.13.1","to":"26.14.0","requested_before":"latest","requested_after":"latest"}],"unchanged":[],"unverified":[],"outdated":[]}` {
+	if snap.State != op.Succeeded || string(snap.Result) != `{"attempted":true,"upgraded":[{"name":"node","from":"26.13.1","to":"26.14.0","requested_before":"latest","requested_after":"latest"}],"unchanged":[],"unverified":[],"outdated":[]}` {
 		t.Fatalf("op = %s %s %+v", snap.State, snap.Result, snap.Error)
 	}
 	res, e = testclient.Call(t, c, "op.get", `{"op_id":"`+id+`","include_logs":true}`)
@@ -518,7 +521,7 @@ func TestNothingToUpgrade(t *testing.T) {
 	fake := &fakeMise{outdated: []string{"{}"}}
 	c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
 	snap := testclient.Wait(t, c, startUpgrade(t, c, `{"tools":["uv"]}`))
-	if snap.State != op.Succeeded || string(snap.Result) != `{"upgraded":[],"unchanged":[],"unverified":[],"outdated":[]}` {
+	if snap.State != op.Succeeded || string(snap.Result) != `{"attempted":false,"upgraded":[],"unchanged":[],"unverified":[],"outdated":[]}` {
 		t.Errorf("op = %s %s %+v, want succeeded with nothing upgraded", snap.State, snap.Result, snap.Error)
 	}
 	if got, want := fake.Calls(), []string{misePath + " --cd /home/me ls --global --json"}; !slices.Equal(got, want) {
@@ -644,5 +647,22 @@ func TestUpgradeOnlyGlobalRequests(t *testing.T) {
 	}
 	if !slices.Equal(changes, []string{misePath + " --cd /home/me --yes upgrade --global -- node"}) {
 		t.Fatalf("upgrades %v", changes)
+	}
+}
+
+// A qualified selector must not broaden to another request for the same
+// tool. A malformed inventory is never a successful empty selection.
+func TestUpgradeRejectsAmbiguousInventory(t *testing.T) {
+	for _, before := range []string{
+		`{"node":[]}`,
+		`{"node":[{"requested_version":"20","version":"20.1","installed":true,"active":false}]}`,
+		`{"node":[{"requested_version":"20","version":"20.1","installed":true,"active":true},{"requested_version":"22","version":"22.1","installed":true,"active":true}]}`,
+	} {
+		fake := &fakeMise{before: before}
+		c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
+		snap := testclient.Wait(t, c, startUpgrade(t, c, `{"tools":["node@20"]}`))
+		if snap.State != op.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeUnavailable || len(fake.Calls()) != 1 {
+			t.Fatalf("inventory %s: op %+v, calls %v", before, snap, fake.Calls())
+		}
 	}
 }
