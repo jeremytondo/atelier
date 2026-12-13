@@ -36,6 +36,7 @@ func newServerCmd(g *globalFlags) *cobra.Command {
 		newServerUninstallCmd(g),
 		newServerStartCmd(g),
 		newServerStopCmd(g),
+		newServerRestartCmd(g),
 		newServerStatusCmd(g),
 		newServerLogsCmd(g),
 	)

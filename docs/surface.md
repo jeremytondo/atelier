@@ -46,6 +46,7 @@ atelier                                                                       Th
     uninstall [--no-serve] [--json]                                           Stop the service and remove it
     start [--json]                                                            Start the installed service, or the server Atelier.app runs
     stop [--json]                                                             Stop the installed service, or the server Atelier.app runs, until start or the next login
+    restart [--json]                                                          Restart the local server through systemd or launchd, even if it cannot answer
     status [--json]                                                           Show the service's state, whether server.sock answers, and where it listens on the tailnet
     logs [-n LINES] [-f]                                                      Show the service's log
   status [-S SERVER] [--json]                                                 Describe the server: versions, identity, capabilities and listeners

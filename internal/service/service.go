@@ -516,12 +516,24 @@ func tailscaleDown(err error) bool {
 // Start starts the installed service, or the server Atelier.app's agent runs.
 func (m *Manager) Start(ctx context.Context) error {
 	if m.AppRunsServer() {
-		return m.startBesideApp(ctx)
+		return m.startBesideApp(ctx, false)
 	}
 	if _, err := m.requireFile(false); err != nil {
 		return err
 	}
 	return m.Controller().Start(ctx)
+}
+
+// Restart uses the service manager even when the server can't answer.
+// Only the app can bootstrap its bundled agent.
+func (m *Manager) Restart(ctx context.Context) error {
+	if m.AppRunsServer() {
+		return m.startBesideApp(ctx, true)
+	}
+	if _, err := m.requireFile(false); err != nil {
+		return err
+	}
+	return m.Controller().Restart(ctx)
 }
 
 // Stop stops the installed service, or the server Atelier.app's agent runs.
