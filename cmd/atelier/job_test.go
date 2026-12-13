@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
 
@@ -298,6 +300,43 @@ func TestJobGetListLogs(t *testing.T) {
 	var l job.LogLine
 	if err := json.Unmarshal([]byte(lines[2]), &l); err != nil || l.LineNo != 3 || l.Stream != job.Stdout || l.Line != "step 3" || l.Time.IsZero() {
 		t.Errorf("job logs --json line = %s", lines[2])
+	}
+}
+
+func TestJobLogsInterrupt(t *testing.T) {
+	ts, _ := jobServer(t)
+	build := buildCLI(t, ts.Socket)
+	t.Setenv("HOME", t.TempDir())
+	host := "unix://" + ts.Socket
+	id := startJob(t, ts, stepsParams{Block: true, DelayMS: 20})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := build(ctx, "-S", host, "job", "logs", "job_id="+id, "-f", "--json")
+	var out, stderr lockedBuffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			cancel()
+			cmd.Wait()
+		}
+	}()
+	testutil.WaitFor(t, 5*time.Second, func() bool { return strings.Contains(out.String(), "tick ") })
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != 7 {
+		t.Fatalf("interrupted log view: %v, stderr %q", err, stderr.String())
+	}
+	var reply struct{ Error rpc.Error }
+	oneLine(t, stderr.String(), &reply)
+	if reply.Error.Data.JobID != id || reply.Error.Data.Target != host || reply.Error.Data.HostID == "" {
+		t.Fatalf("missing recovery information: %s", stderr.String())
+	}
+	if jobs := ts.Jobs().List(job.Running); len(jobs) != 1 || jobs[0].JobID != id || jobs[0].CancelRequested {
+		t.Fatalf("log viewer disturbed job: %+v", jobs)
 	}
 }
 

@@ -204,6 +204,8 @@ the job ends, and exits as job wait would:
 
 ` + jobExitTable(false) + `
 
+Interrupting the viewer exits 7 and leaves the job running.
+
 --json prints one JSON object per line (NDJSON), each flushed as it's written:
 {"line_no", "time", "stream", "line"}. line_no counts the job's lines from 1;
 stream is stdout, stderr or info.
@@ -219,7 +221,12 @@ stream is stdout, stderr or info.
 				return err
 			}
 			if follow {
-				_, err := g.followLogs(cmd, id)
+				ended, err := g.followLogs(cmd, id)
+				// A user interrupt closes the stream cleanly. Only a terminal
+				// snapshot or event can establish that the job succeeded.
+				if !ended && err == nil {
+					return g.waitError(job.Snapshot{JobID: id}, context.Canceled)
+				}
 				return err
 			}
 			_, s, err := g.callSnapshot(cmd, 0, "job.get", job.GetParams{JobID: id, IncludeLogs: true})

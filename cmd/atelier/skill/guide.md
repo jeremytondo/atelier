@@ -194,7 +194,7 @@ Check `kind`, `state`, `result`, `verification` and `error` together. Even faile
 
 These exits apply to waits and completed log follows. Other failures use the earlier error table. `job list state=running` filters the newest-first list. Each server keeps up to 200 finished changes for 24 hours at most. Service log streams, progress and output are memory only. After restart `logs_unavailable=true` distinguishes missing logs from empty output.
 
-Follow `job.event` for progress and completion, and `job.log` for output. Match `data.job_id` and `data.job_kind`. A reconnected `job logs -f` resumes by `line_no` and warns on stderr about dropped lines (`gap_from`, `gap_to` with `--json`). Leaving this view leaves the job alone. Interrupting `service logs -f` stops the stream it started.
+Follow `job.event` for progress and completion, and `job.log` for output. Match `data.job_id` and `data.job_kind`. A reconnected `job logs -f` resumes by `line_no` and warns on stderr about dropped lines (`gap_from`, `gap_to` with `--json`). Interrupting this view exits 7 and leaves the job alone. Interrupting `service logs -f` stops the stream it started.
 
 ## Keep this skill current
 
