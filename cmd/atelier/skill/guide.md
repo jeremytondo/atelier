@@ -170,7 +170,7 @@ atelier events --topic 'fleet.*' --topic job.event --json
 
 Start with `atelier -S ws1 status --json`. Save the target and its stable `host_id`. Check that `api_min_revision <= 8 <= api_revision` and inspect the method on that server before changing anything. Independent clients starting changes must send `Atelier-API-Revision: 8` on each POST or the WebSocket handshake, including when calling through `fleet.call`. The CLI supplies this header automatically. RPC and `api call` return a running job on acceptance. The service, OS and tools commands wait by default. Use `--no-wait --json` to save the accepted `job_id` immediately. Acceptance says nothing about completion.
 
-The CLI waits up to 2m for a service restart, 3m for repair, 15m for tools or a plain reboot and 24h for other OS changes. A separate `job wait` defaults to 10m. Its `timeout` can range from 0s (check once) to 24h. The RPC default is 30s. Allow time for the reply beyond that duration. During a wait, the CLI retries reads for up to two minutes after losing contact, within the original wait. A timeout or interruption leaves the work alone.
+The CLI waits up to 2m for a service restart, 3m for repair, 15m for tools or a plain reboot and 24h for other OS changes. A separate `job wait` defaults to 10m. Its `timeout` can range from 0s (check once) to 24h. The RPC default is 30s. Allow time for the reply beyond that duration. After a disconnect, the CLI retries reads on the same host for up to 2m per outage, or 15m during an OS command requesting a reboot. The original wait deadline still applies. An immediate dropped read after a status probe uses the same budget. A timeout or interruption leaves the work alone.
 
 **Known ID.** Recheck `host_id` on the original target. Stop if it differs. Use the saved ID even after the server's `instance_id` changes. For example, with the actual ID in `$id`:
 
@@ -182,9 +182,9 @@ atelier -S ws1 job logs job_id="$id" -f --json
 
 Check `kind`, `state`, `result`, `verification` and `error` together. Even failed or canceled jobs can have partial effects. A wait returns `done=false` on expiry. A connection failure or interruption during a wait puts `job_id` and `target` in `error.data` on stderr. If the job is missing, check the target and current state. Missing history cannot prove the change never ran.
 
-**Lost first reply.** With `error.data.acceptance="unknown"`, there is no confirmed job ID. Run `atelier -S ws1 job list --json` and the relevant read on that same host (`service list`, `os status` or `tools status`). Report what is known and what is uncertain. Similar entries cannot identify the request. Never guess an ID, retry the change automatically or fall back to local.
+**Lost first reply.** With `error.data.acceptance="unknown"`, there is no confirmed job ID. Run `atelier -S ws1 job list --json` and the relevant read on that same host (`service list`, `os status` or `tools status`). For a relayed change, keep the same relay and destination, for example `atelier -S local fleet call ws1 job.list` and `atelier -S local fleet call ws1 os.status`. A missing peer ID stays unknown even if you know the relay ID. Report what is known and what is uncertain. Similar entries cannot identify the request. Never guess an ID, retry the change automatically or fall back to local.
 
-**Verification.** A plain reboot needs a new Linux boot ID. For a staged deployment, compare the full expected and observed image digests and the requested channel. Matching version labels are insufficient. A managed Atelier restart needs a new instance on the same host and confirmation from its service manager. If evidence is missing, report `unknown`. Check the current state independently before deciding what to do next.
+**Verification.** A plain reboot needs a new Linux boot ID. The replacement checks evidence by `verification.verify_by`, 15m after the reboot checkpoint or 2m after a managed server restart checkpoint. A later unrelated boot cannot establish success. For a staged deployment, compare the full expected and observed image digests and the requested channel. Matching version labels are insufficient. A managed Atelier restart needs a new instance on the same host and confirmation from its service manager. If evidence is missing, report `unknown`. Check the current state independently before deciding what to do next.
 
 **Cancellation.** Only ask to cancel when requested. Use `atelier -S ws1 job cancel job_id="$id" --json`. A running job with `cancel_requested=true` may still finish successfully. A refusal leaves it alone. Only `state=canceled` confirms it stopped due to cancellation.
 
@@ -194,7 +194,7 @@ Check `kind`, `state`, `result`, `verification` and `error` together. Even faile
 
 These exits apply to waits and completed log follows. Other failures use the earlier error table. `job list state=running` filters the newest-first list. Each server keeps up to 200 finished changes for 24 hours at most. Service log streams, progress and output are memory only. After restart `logs_unavailable=true` distinguishes missing logs from empty output.
 
-Follow `job.event` for progress and completion, and `job.log` for output. Match `data.job_id` and `data.job_kind`. A reconnected `job logs -f` resumes by `line_no` and warns on stderr about dropped lines (`gap_from`, `gap_to` with `--json`). Interrupting this view exits 7 and leaves the job alone. Interrupting `service logs -f` stops the stream it started.
+Follow `job.event` for progress and completion, and `job.log` for output. Match `data.job_id` and `data.job_kind`. Log followers have no overall time limit. Reconnects allow up to 2m per outage. A reconnected `job logs -f` resumes by `line_no` and warns on stderr about dropped lines (`gap_from`, `gap_to` with `--json`). Interrupting this view exits 7 and leaves the job alone. Interrupting `service logs -f` stops the stream it started.
 
 ## Keep this skill current
 

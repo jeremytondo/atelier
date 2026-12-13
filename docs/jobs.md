@@ -5,8 +5,8 @@
 Run from the repository root with the checkout's Go toolchain.
 
 ```sh
-mise exec -- go test -race -count=1 -v ./cmd/atelier ./internal/osapi ./internal/serviceapi ./internal/job \
-  -run 'Test(Recovery|VerifyReboot|RestartSelf|History|Retention|Cancel|ServiceFollow|ToolsPreflightAndLostReplies|InterruptedJobSurvivesRestart)'
+mise exec -- go test -race -count=1 -v ./cmd/atelier ./internal/osapi ./internal/serviceapi ./internal/job ./internal/server ./internal/client \
+  -run 'Test(Recovery|VerifyReboot|VerificationWrite|RestartSelf|RestartEvidence|PendingVerification|RetryableConnection|RepairFailedReadback|History|Retention|Cancel|ServiceFollow|ToolsPreflightAndLostReplies|InterruptedJobSurvivesRestart)'
 ```
 
 The CLI tests build a fresh binary and use disposable homes and private Unix sockets. The JSON-RPC reader sends its own POST envelopes. Fake service managers, boot IDs and bootc responses isolate the effects. Test cleanup closes listeners, stops only test-owned servers, waits for the CLI processes and removes temporary directories.
@@ -19,9 +19,13 @@ The CLI and server were built from the same API revision 8 checkout with Go 1.26
 | --- | --- | --- |
 | Planned update, correct deployment | CLI exit 0 and RPC succeeded with matching boot evidence | One update, one apply |
 | Same version label, wrong digest | Exit 8 and failed with both digests | One update, one apply |
+| Default waiter across slow shutdown and restart | Text and JSON confirm the replacement. A wrong digest exits 8 even after the old process passed its grace period. | One update, one apply per case |
 | Missing digest | Exit 11 and unknown with a reason | One update, one apply |
 | Interrupt after acceptance | CLI retains the job ID and target. A fresh wait, RPC and the completion event agree. | One update, one apply, no cancellation |
 | Lost first reply with similar entries | Both text and JSON report uncertain acceptance | One request per run, zero effects before acceptance or one afterward |
+| Lost peer or relay reply | Both fleet and generic CLI calls identify the destination. Only a verified peer ID is reported. | One change per call |
+| Independent outages or repeated read drops | A stable long poll can recover again. Repeated immediate drops exhaust the reconnect budget. | One restart per case |
+| Two sockets sharing history | The second server refuses startup until the first releases the lock. | One writer |
 | Expired record or another host | CLI exit 3 and no matching record | Reads only |
 | Lost tool wait or log connection | Second read completes the upgrade wait. The log resumes after a reported gap. | One upgrade, no replay |
 | Host identity changes during reconnect | Exit 5 with the original job ID. No job read reaches the replacement. | One restart request, one wait |

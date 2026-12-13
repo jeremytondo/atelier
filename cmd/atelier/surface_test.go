@@ -101,6 +101,7 @@ func TestSurfaceAccess(t *testing.T) {
 
 func TestSurfaceInvariants(t *testing.T) {
 	catalog := fullCatalog(t)
+	root := newRootCmd(nil)
 	seenNS := map[string]bool{}
 	for _, m := range catalog.Methods {
 		ns, _, ok := strings.Cut(m.Name, ".")
@@ -120,6 +121,18 @@ func TestSurfaceInvariants(t *testing.T) {
 		if m.Result == nil {
 			t.Errorf("method %s: result schema is nil", m.Name)
 		}
+		// A new job starter must opt in to all three parts of revision 8.
+		starts := m.Safety == rpc.Mutating && m.Result != nil && m.Result.Properties["job_id"] != nil && m.Name != "job.cancel" && m.Name != "service.logs"
+		if starts != job.StartsChange(m.Name) || starts != slices.Contains(m.Notes, rpc.RevisionNote) {
+			t.Errorf("%s: job acceptance, registration and revision checks disagree", m.Name)
+		}
+		if starts {
+			path := strings.Split(strings.Replace(m.Name, "mise.", "tools.", 1), ".")
+			cmd, rest, err := root.Find(path)
+			if err != nil || len(rest) != 0 || cmd.Flags().Lookup("no-wait") == nil {
+				t.Errorf("%s: missing --no-wait command", m.Name)
+			}
+		}
 		if len(m.Examples) == 0 {
 			t.Errorf("method %s: must define at least one example", m.Name)
 		}
@@ -136,7 +149,6 @@ func TestSurfaceInvariants(t *testing.T) {
 	// CLI tree invariants: every command is documented, leaf commands declare
 	// Args, parent commands reject unknown subcommands, and flags are kebab-case.
 	flagNameRe := regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
-	root := newRootCmd(nil)
 	var checkCmd func(cmd *cobra.Command, isRoot bool)
 	checkCmd = func(cmd *cobra.Command, isRoot bool) {
 		if cmd.Hidden {
@@ -317,6 +329,7 @@ func renderSurface(t *testing.T) string {
 		}
 	}
 	fmt.Fprintf(&b, "Independent clients must check `server.status` and send `%s: %d` on each `POST /rpc` or the `GET /ws` handshake for %s, including through `fleet.call`. The CLI supplies this header. Missing or incompatible declarations return `not_supported` before dispatch. Reads and discovery remain available. Discovery marks affected methods with `unavailable_reason=incompatible_revision`.\n\n", rpc.RevisionHeader, rpc.APIRevision, formatCodeList(changes))
+	b.WriteString("The CLI retries only job reads on the same host, for up to 2m per outage or 15m for OS commands requesting a reboot, within the original wait. Log followers allow 2m per outage. A lost change reply can leave acceptance unknown, including through `fleet.call`. Check the destination's history and current state before any further change. See [job recovery](jobs.md) and [revision 7 migration](setup.md#upgrade-a-revision-7-server).\n\n")
 	b.WriteString("This reference lists requirements. `admitted` includes local callers and admitted peers. `local_only` requires `server.sock`. Safety describes effects and grants no access. ")
 	b.WriteString("Check live availability with `atelier api list` or `GET /api/help` for `post` (POST /rpc), or call `help.all` on a `websocket` (GET /ws) for that session. ")
 	b.WriteString("Dispatch checks access, transport and live capability again. Runtime checks such as Mac Accessibility permission can still fail.\n")

@@ -126,6 +126,7 @@ func (f *manager) register(r *rpc.Registry) {
 			"The member checks its own capabilities, so a method it lacks fails there with not_supported.",
 			"Only the caller's own timeout bounds the call, so a forwarded job.wait can wait as long as it asks to. events.subscribe doesn't forward: use atelier -S <peer> events, or this server's fleet.peer.updated events.",
 			"When forwarding a job change to this server or a peer, the original caller must declare its revision. " + rpc.RevisionNote,
+			"A lost change reply can leave acceptance unknown. Keep the destination host and any verified host_id. Use the same relay for job.list and state reads. Never replay the change automatically.",
 			"It's tagged mutating because it may forward a mutating method.",
 		},
 		Examples: []rpc.Example{
