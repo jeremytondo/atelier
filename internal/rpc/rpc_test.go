@@ -639,6 +639,51 @@ func TestInvalidMethodsAreRefused(t *testing.T) {
 	}
 }
 
+type registryExample struct {
+	reg   *Registry
+	names []string
+}
+
+func (e *registryExample) MarshalJSON() ([]byte, error) {
+	e.names = e.reg.Names()
+	return json.Marshal(e.names)
+}
+
+func TestAddBatchIsAtomic(t *testing.T) {
+	r := New(nil)
+	before := r.Names()
+	first := Method{
+		Spec:    Spec{Name: "pad.list", Summary: "List.", Safety: ReadOnly},
+		Params:  &Schema{Type: "object"},
+		Result:  &Schema{Type: "object"},
+		Handler: func(context.Context, json.RawMessage) (any, error) { return struct{}{}, nil },
+	}
+	reject := func(second Method) {
+		t.Helper()
+		if i, err := r.AddBatch([]Method{first, second}); err == nil || i != 1 {
+			t.Fatalf("adding %q second: got (%d, %v), want error at index 1", second.Name, i, err)
+		}
+		if got := r.Names(); !slices.Equal(got, before) {
+			t.Fatalf("after rejecting %q: got %v, want %v", second.Name, got, before)
+		}
+	}
+
+	// Observe discovery during preparation. The array fails the object schema.
+	ex := &registryExample{reg: r}
+	bad := first
+	bad.Name = "pad.read"
+	bad.Examples = []Example{{Result: ex}}
+	reject(bad)
+	if !slices.Equal(ex.names, before) {
+		t.Fatalf("during preparation: got %v, want %v", ex.names, before)
+	}
+
+	reject(first) // Duplicate within the batch.
+	taken := first
+	taken.Name = "help.all"
+	reject(taken)
+}
+
 func TestConcurrentCallsAndRegistration(t *testing.T) {
 	r, caps := newTestRegistry(t)
 	var wg sync.WaitGroup

@@ -310,12 +310,9 @@ func (s *Server) providerRegister(ctx context.Context, p RegisterParams) (Regist
 		m.Handler = func(ctx context.Context, params json.RawMessage) (any, error) {
 			return s.forward(ctx, prov, m, params)
 		}
-		if err := s.reg.Add(*m); err != nil {
-			for _, added := range methods[:i] {
-				s.reg.Remove(added.Name)
-			}
-			return Registered{}, rpc.Errorf(rpc.CodeBadRequest, "%v", strings.TrimPrefix(err.Error(), "rpc: ")).WithField(fmt.Sprintf("methods[%d]", i))
-		}
+	}
+	if i, err := s.reg.AddBatch(methods); err != nil {
+		return Registered{}, rpc.Errorf(rpc.CodeBadRequest, "%v", strings.TrimPrefix(err.Error(), "rpc: ")).WithField(fmt.Sprintf("methods[%d]", i))
 	}
 	// Only now is the connection a provider, so a failed registration
 	// leaves it an ordinary client.

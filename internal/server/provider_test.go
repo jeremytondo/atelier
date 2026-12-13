@@ -821,7 +821,7 @@ func TestProviderRequiresResultSchema(t *testing.T) {
 		{`,"result_schema":null`, "methods[1].result_schema"},
 		{`,"result_schema":{}`, "methods[1].result_schema"},
 		{`,"result_schema":{"type":"thing"}`, "methods[1].result_schema"},
-		// Example validation runs after pad.list has been added, exercising rollback.
+		// A bad example in the second method must also reject the first.
 		{`,"result_schema":{"type":"boolean"},"examples":[{"result":null}]`, "methods[1]"},
 	} {
 		params := `{"namespace":"pad","methods":[
