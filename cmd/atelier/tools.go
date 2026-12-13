@@ -32,7 +32,7 @@ func newToolsCmd(g *globalFlags) *cobra.Command {
 	}
 	cmd.AddCommand(
 		methodCommand{
-			Method: methods["mise.status"],
+			Method: methods["mise.status"], MinRevision: 6,
 			Detail: `Shows installed versions and available updates within each request.
 Use bump=true to preview the newest releases and proposed request changes.
 This command never upgrades tools.`,
@@ -41,11 +41,11 @@ This command never upgrades tools.`,
 			Result:   g.toolsStatus,
 		}.command(g),
 		methodCommand{
-			Method: methods["mise.upgrade"],
+			Method: methods["mise.upgrade"], MinRevision: 6,
 			Detail: `Upgrades only outdated global tools. With bump=true, mise can rewrite
 the configured requests. Preview with tools status bump=true first.
 Waits up to 15m for verification. --json prints the op.wait reply even on
-failure. Check its result for partial changes. If contact is lost, inspect
+failure or cancellation. Check its result for partial changes. If contact is lost, inspect
 op list and tools status on the same server before attempting another change.`,
 			Example:  "  atelier -S mini tools upgrade tools=node tools=go",
 			Validate: validate,
