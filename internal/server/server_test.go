@@ -991,6 +991,63 @@ func wsCall(t *testing.T, conn *websocket.Conn, req string) rpc.Response {
 	return r
 }
 
+func TestRequestParams(t *testing.T) {
+	ts := newTestServer(t, nil)
+	conn, _, err := wsDial(t, ts.socket, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+
+	type params struct {
+		Rows []map[string]*int `json:"rows"`
+		Raw  json.RawMessage   `json:"raw"`
+	}
+	var calls atomic.Int32
+	rpc.Register(ts.Registry(), rpc.Spec{Name: "test.save", Summary: "Save rows.", Safety: rpc.Mutating},
+		func(_ context.Context, p params) (params, error) {
+			calls.Add(1)
+			return p, nil
+		})
+
+	for _, transport := range []string{"http", "ws"} {
+		t.Run(transport, func(t *testing.T) {
+			call := func(method, params string) rpc.Response {
+				t.Helper()
+				if transport == "http" {
+					return wait(t, asyncCall(ts.socket, method, params, nil))
+				}
+				return wsCall(t, conn, `{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":`+params+`}`)
+			}
+			before := calls.Load()
+			for _, tc := range []struct{ method, params, field string }{
+				{"op.list", `{"state":null}`, "state"},
+				{"op.list", `{"state":"failed","state":"running"}`, "state"},
+				{"op.list", `{"State":"running"}`, "State"},
+				{"test.save", `{"rows":[{},{"x":null,"\u0078":1}],"raw":{}}`, "rows[1].x"},
+				{"test.save", `{"rows":[],"raw":{"data":[{"x":1,"x":2}]}}`, "raw.data[0].x"},
+			} {
+				r := call(tc.method, tc.params)
+				if string(r.ID) != "1" || r.Error == nil || r.Error.Code != -32602 || r.Error.Data.Code != rpc.CodeBadRequest || r.Error.Data.Field != tc.field {
+					t.Errorf("%s %s = id %s, %s, %v, want bad_request at %s", tc.method, tc.params, r.ID, r.Result, r.Error, tc.field)
+				}
+			}
+			if calls.Load() != before {
+				t.Error("invalid params reached the handler")
+			}
+			for _, body := range []string{`{}`, `{"state":"running"}`} {
+				if r := call("op.list", body); r.Error != nil {
+					t.Errorf("op.list %s: %v", body, r.Error)
+				}
+			}
+			const valid = `{"rows":[{"x":null},{"x":1}],"raw":null}`
+			if r := call("test.save", valid); r.Error != nil || string(r.Result) != valid {
+				t.Errorf("test.save = %s, %v", r.Result, r.Error)
+			}
+		})
+	}
+}
+
 func TestWebSocket(t *testing.T) {
 	ts := newTestServer(t, nil)
 	for name, tt := range map[string]struct {

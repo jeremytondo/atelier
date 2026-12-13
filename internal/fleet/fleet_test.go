@@ -584,6 +584,34 @@ func TestReady(t *testing.T) {
 	}
 }
 
+func TestCallRejectsAmbiguousParamsBeforeForwarding(t *testing.T) {
+	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
+	var calls atomic.Int32
+	rpc.Register(ws1.Registry(), rpc.Spec{Name: "test.save", Summary: "Save.", Safety: rpc.Mutating},
+		func(_ context.Context, p struct {
+			Value string `json:"value,omitempty"`
+		}) (bool, error) {
+			calls.Add(1)
+			return true, nil
+		})
+	h := newHarness(t, peerOf("ws1", ws1))
+	h.waitPeer("ws1", online)
+
+	_, err := h.call("fleet.call", json.RawMessage(`{"host":"ws1","method":"test.save","params":{"value":"x","v\u0061lue":"y"}}`))
+	var e *rpc.Error
+	if !errors.As(err, &e) || e.Data.Code != rpc.CodeBadRequest || e.Data.Field != "params.value" {
+		t.Errorf("fleet.call = %v, want bad_request at params.value on the forwarding server", err)
+	}
+	// The peer owns the method's schema, so it checks typed nulls.
+	_, err = h.call("fleet.call", json.RawMessage(`{"host":"ws1","method":"test.save","params":{"value":null}}`))
+	if !errors.As(err, &e) || e.Data.Code != rpc.CodeBadRequest || e.Data.Field != "value" || !strings.Contains(e.Message, "not null") {
+		t.Errorf("fleet.call = %v, want bad_request at value from the peer", err)
+	}
+	if calls.Load() != 0 {
+		t.Error("ambiguous params reached the peer's handler")
+	}
+}
+
 func TestCall(t *testing.T) {
 	ws1 := testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
 	h := newHarness(t, peerOf("ws1", ws1))
