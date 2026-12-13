@@ -1,4 +1,3 @@
-import Client
 import Foundation
 import Security
 import Synchronization
@@ -34,10 +33,10 @@ package struct BundleBuild: Equatable, Sendable {
 /// The app on disk at this app's own path, which an update replaces under the
 /// running app: what it is, whether it may be run, and running its
 /// `atelier-mac restart`.
-enum InstalledBuild {
+package enum InstalledBuild {
   /// Read afresh each time, never from `Bundle.main`, which keeps what it
   /// read at launch. Nil while it cannot be read, as halfway through a copy.
-  static func read(_ app: URL) -> BundleBuild? {
+  package static func read(_ app: URL) -> BundleBuild? {
     guard let data = try? Data(contentsOf: app.appending(path: "Contents/Info.plist")),
       let plist = try? PropertyListSerialization.propertyList(from: data, format: nil)
         as? [String: Any],
@@ -69,7 +68,7 @@ enum InstalledBuild {
   /// What the app's `atelier-mac` must meet: as `requirement`, named
   /// `identifier.cli`. Checked on disk with the app, and again in the
   /// process `restart` starts, before it runs.
-  static func helperRequirement(
+  package static func helperRequirement(
     team: String, identifier: String = "com.elevenideas.Atelier", developerID: Bool = true
   ) -> String {
     requirement(identifier: "\(identifier).cli", team: team, developerID: developerID)
@@ -91,7 +90,7 @@ enum InstalledBuild {
   /// of memory, a read that failed, or a trust evaluation that did not come
   /// to an answer, is made afresh next time. It reads the whole app, so not
   /// on the cooperative pool.
-  static func signingProblem(
+  package static func signingProblem(
     _ app: URL, team: String, identifier: String = "com.elevenideas.Atelier",
     developerID: Bool = true
   ) -> SigningProblem? {
@@ -185,7 +184,7 @@ enum InstalledBuild {
   /// code it runs, as the kernel has it, must meet `requirement` before it
   /// is let run; otherwise it is killed before its first instruction, and
   /// `ended` is never told.
-  static func restart(
+  package static func restart(
     _ app: URL, requirement: String, ended: @escaping @Sendable (Int32) -> Void
   ) -> String? {
     let program = app.appending(path: helper).path

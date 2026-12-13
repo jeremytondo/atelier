@@ -13,10 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremytondo/atelier/internal/client"
-	"github.com/jeremytondo/atelier/internal/host"
 	"github.com/jeremytondo/atelier/internal/rpc"
-	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/system"
 	"github.com/jeremytondo/atelier/internal/version"
 )
@@ -85,7 +82,11 @@ Use fleet to inspect several machines through the selected server.`,
 	}
 	g.register(root, args)
 	root.AddCommand(newSetupCmd(g))
-	g.attach(root, newOSCmd(g), newVersionCmd(g), newServerCmd(g), newStatusCmd(g), newWhoamiCmd(g), newAPICmd(g), newEventsCmd(g), newOpCmd(g), newFleetCmd(g), newServiceCmd(g), newToolsCmd(g), newDoctorCmd(g), newSkillCmd(g))
+	g.attach(root,
+		newOSCmd(g), newVersionCmd(g), newServerCmd(g), newStatusCmd(g), newWhoamiCmd(g),
+		newAPICmd(g), newEventsCmd(g), newOpCmd(g), newFleetCmd(g), newServiceCmd(g),
+		newToolsCmd(g), macCmd(g), newDoctorCmd(g), newSkillCmd(g),
+	)
 	g.attachBuiltins(root)
 	return root
 }
@@ -134,72 +135,6 @@ var (
 	atelierLinux = system.AtelierLinux
 	buildInfo    = version.Current
 )
-
-// versions are the versions of the parts of Atelier on one machine, as
-// atelier version --json prints them. Their fields are server.status's and
-// host.status's.
-type versions struct {
-	AtelierVersion string `json:"atelier_version"`
-	Commit         string `json:"commit,omitempty"`
-	Dirty          bool   `json:"dirty"`
-	OSImageVersion string `json:"os_image_version,omitempty"`
-}
-
-func newVersionCmd(g *globalFlags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "version [-S SERVER] [--json]",
-		Short: "Show the local CLI build or the selected server build",
-		Long: `For local, print the Atelier CLI build without contacting a server.
-For any other selection, query the Atelier server for its build.
-Include the commit and Atelier OS image version when available.
-Use atelier -S local status to check the running local server.`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			v, err := g.versions(cmd)
-			if err != nil {
-				return err
-			}
-			if g.json {
-				return printValue(cmd.OutOrStdout(), v)
-			}
-			label := "Atelier CLI"
-			if !client.IsLocal(g.server) {
-				label = "Atelier server"
-			}
-			rows := [][2]string{{label, v.AtelierVersion}}
-			if v.Commit != "" {
-				rows = append(rows, [2]string{"Commit", formatCommit(v.Commit, v.Dirty)})
-			}
-			if v.OSImageVersion != "" {
-				rows = append(rows, [2]string{"Atelier OS", v.OSImageVersion})
-			}
-			_, err = fmt.Fprint(cmd.OutOrStdout(), columns(rows))
-			return err
-		},
-	}
-}
-
-// versions reads the target's versions: this machine's from this binary
-// and its image, without a server, or another machine's from its server.
-func (g *globalFlags) versions(cmd *cobra.Command) (versions, error) {
-	if client.IsLocal(g.server) {
-		info := buildInfo()
-		v := versions{AtelierVersion: info.Version, Commit: info.Commit, Dirty: info.Dirty}
-		if image, ok := atelierLinux(); ok {
-			v.OSImageVersion = image
-		}
-		return v, nil
-	}
-	var s server.Status
-	if err := g.callInto(cmd, "server.status", &s); err != nil {
-		return versions{}, err
-	}
-	var h host.Status
-	if err := g.callInto(cmd, "host.status", &h); err != nil {
-		return versions{}, err
-	}
-	return versions{AtelierVersion: s.AtelierVersion, Commit: s.Commit, Dirty: s.Dirty, OSImageVersion: h.OSImageVersion}, nil
-}
 
 // callInto calls method, without params, and decodes its result into v.
 func (g *globalFlags) callInto(cmd *cobra.Command, method string, v any) error {

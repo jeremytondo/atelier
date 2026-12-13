@@ -15,7 +15,7 @@ struct AtelierCommand: ParsableCommand {
     version: Build.description,
     subcommands: [
       Windows.self, Spaces.self, Desktops.self, QuickApps.self, Config.self, Doctor.self, Quit.self,
-      Restart.self,
+      Restart.self, Support.self,
     ])
 }
 
@@ -328,5 +328,6 @@ enum Direction: String, ExpressibleByArgument, CaseIterable {
 
 struct Failure: Error, CustomStringConvertible {
   var message: String
+  var code = "unavailable"
   var description: String { message }
 }

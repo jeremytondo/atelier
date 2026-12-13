@@ -72,6 +72,15 @@ final class RestartMarker: RestartMark {
     close(descriptor)
   }
 
+  /// Older builds may close the socket before they release the instance
+  /// lock. Probe without creating a new lock or keeping one across launch.
+  static func instanceReleased(at path: String = Socket.defaultPath + ".lock") -> Bool {
+    let descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+    guard descriptor >= 0 else { return errno == ENOENT }
+    defer { close(descriptor) }
+    return isOwnFile(descriptor) && flock(descriptor, LOCK_SH | LOCK_NB) == 0
+  }
+
   /// Marks a restart to `app` as under way, quitting the running app, until
   /// the marker is let go. A doctor looking at that moment holds the lock
   /// only for an instant, so it is asked for a few times.

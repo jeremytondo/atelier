@@ -516,12 +516,27 @@ func tailscaleDown(err error) bool {
 // Start starts the installed service, or the server Atelier.app's agent runs.
 func (m *Manager) Start(ctx context.Context) error {
 	if m.AppRunsServer() {
-		return m.startBesideApp(ctx)
+		return m.startBesideApp(ctx, false)
 	}
 	if _, err := m.requireFile(false); err != nil {
 		return err
 	}
 	return m.Controller().Start(ctx)
+}
+
+// Restart uses the service manager even when the server can't answer.
+// Only the app can bootstrap its bundled agent.
+func (m *Manager) Restart(ctx context.Context) error {
+	if m.AppRunsServer() {
+		if _, err := m.requireFile(true); err != nil {
+			return err
+		}
+		return m.startBesideApp(ctx, true)
+	}
+	if _, err := m.requireFile(false); err != nil {
+		return err
+	}
+	return m.Controller().Restart(ctx)
 }
 
 // Stop stops the installed service, or the server Atelier.app's agent runs.
@@ -627,13 +642,20 @@ type Status struct {
 // where the server listens on the tailnet, as it says. Each part that
 // can't be read says why.
 func (m *Manager) Status(ctx context.Context) (Status, error) {
+	s, _, err := m.Inspect(ctx, m.onTailnet(ctx))
+	return s, err
+}
+
+// Inspect lets doctor share the tailnet probe and server.status reply
+// across checks. A nil reply means no server answered.
+func (m *Manager) Inspect(ctx context.Context, joined bool) (Status, *server.Status, error) {
 	s := Status{Platform: m.Platform, Manager: m.ServiceManager(), Unit: m.Unit(), UnitPath: m.UnitPath()}
 	if err := needPaths(map[string]string{"server.sock": m.Socket}); err != nil {
-		return s, err
+		return s, nil, err
 	}
 	file, err := m.unitFile()
 	if err != nil {
-		return s, err
+		return s, nil, err
 	}
 	s.Installed = file == fileManaged
 	if m.AppRunsServer() {
@@ -651,14 +673,14 @@ func (m *Manager) Status(ctx context.Context) (Status, error) {
 	}
 
 	s.ServerSocket = SocketStatus{Path: m.Socket}
-	s.Tailnet = TailnetStatus{Endpoint: "tailnet://:" + ServePort, OnTailnet: m.onTailnet(ctx)}
+	s.Tailnet = TailnetStatus{Endpoint: "tailnet://:" + ServePort, OnTailnet: joined}
 	pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
 	st, err := m.ServerStatus(pingCtx, m.Socket)
 	if err != nil {
 		s.ServerSocket.Error = err.Error()
 		s.Tailnet.Problem = "the server doesn't answer on server.sock, so it can't say"
-		return s, nil
+		return s, nil, nil
 	}
 	s.ServerSocket.Answering = true
 	// An older server listens through Tailscale Serve's serve.sock, also
@@ -670,7 +692,7 @@ func (m *Manager) Status(ctx context.Context) (Status, error) {
 			s.Tailnet.Listening = len(l.Addresses) > 0 && l.Problem == ""
 		}
 	}
-	return s, nil
+	return s, &st, nil
 }
 
 // onTailnet reports whether Tailscale is running and logged in here.

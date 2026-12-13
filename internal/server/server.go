@@ -47,8 +47,9 @@ import (
 // on; APIMinRevision grows only when something is taken away or changed.
 // Revision 5 changes the meaning of available and requires typed provider
 // results, so clients cannot rely on the revision 4 contract.
+// Revision 6 adds the read-only host.mac_version probe.
 const (
-	APIRevision    = 5
+	APIRevision    = 6
 	APIMinRevision = 5
 )
 

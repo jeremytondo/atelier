@@ -200,7 +200,7 @@ set up, if it's still there; --no-serve skips that.`,
 	return cmd
 }
 
-// serviceAction is start's and stop's result.
+// serviceAction reports a local service manager action.
 type serviceAction struct {
 	Unit   string `json:"unit"`
 	Action string `json:"action"`
@@ -220,6 +220,26 @@ func newServerStartCmd(g *globalFlags) *cobra.Command {
 				return err
 			}
 			return g.reportAction(cmd, serviceAction{m.Unit(), "started"})
+		},
+	}
+}
+
+func newServerRestartCmd(g *globalFlags) *cobra.Command {
+	return &cobra.Command{
+		Use:   "restart [--json]",
+		Short: "Restart the local server through systemd or launchd, even if it cannot answer",
+		Long: `Restart the local server through its service manager. This can interrupt
+running operations. To restart the Mac app instead, use atelier mac restart.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			m, err := manager(false)
+			if err != nil {
+				return err
+			}
+			if err := m.Restart(cmd.Context()); err != nil {
+				return err
+			}
+			return g.reportAction(cmd, serviceAction{m.Unit(), "restarted"})
 		},
 	}
 }

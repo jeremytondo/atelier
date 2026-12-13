@@ -23,7 +23,9 @@ A host is a machine. The same `atelier` binary runs as the Atelier CLI and the A
 
 `setup`, `server`, `doctor` and `skill` work on this machine only. They reject any selection other than `local` with `bad_request` (2). Use `-S local` to override a configured peer.
 
-`atelier version --json` gives the target machine's versions: `atelier_version`, `commit` and `dirty`, and `os_image_version` on Atelier OS. For `local` this is the CLI build and needs no running server. For any other selection it is the queried server build. Use `atelier -S local status --json` to check the running local server.
+`atelier version --json` reports the invoking CLI in `atelier_version`, `commit` and `dirty`. Check `target`, `host_id` and the selected machine's `server`, `os_image_version` and `mac`. Compare API compatibility and the core bundled with the installed app. Mac and core releases have independent numbers. Local reports keep available facts when the server or app is down. Remote version requires a server response.
+
+`atelier -S local doctor --json` returns checks on stdout even when problems cause exit 1. On Mac it includes app permissions, configuration, provider registration and updates. For local recovery, `atelier mac quit` and `atelier mac restart` work offline. Restart leaves a closed or already quitting app closed. Use `atelier server stop`, `atelier server start` or `atelier server restart` for the service. Wait for active operations to finish before restarting the server. These commands reject remote targets.
 
 ## Orient first
 
