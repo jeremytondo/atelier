@@ -83,13 +83,15 @@ If the local server is down or lacks permission, inspect this machine with `atel
 
 ## Tools (mise)
 
-When the machine has mise (the `mise` capability), `atelier api call mise.status` lists the outdated tools (`{"tools":["node"]}` narrows it; `"bump":true` looks past the configured range). `mise.upgrade` (mutating) upgrades them as an op, only those that are outdated, one upgrade at a time:
+Use `atelier tools` on a server with the `mise` capability. Omit the filter for all global tools or repeat `tools` for a selection. Upgrades stay within the configured requests by default.
 
 ```sh
-atelier api call mise.status --json
-atelier api call mise.upgrade '{"tools":["node"]}' --json   # returns the op at once
-atelier op wait <op_id> --for 15m --json                    # result: upgraded and still outdated
+atelier tools status --json                              # mise.status
+atelier -S mini tools status tools=node bump=true        # preview a possible request change
+atelier -S mini tools upgrade tools=node tools=go --json # mise.upgrade and op.wait
 ```
+
+Only use `bump=true` on an upgrade when you intend to rewrite requests. One upgrade runs at a time. The CLI waits up to 15 minutes and uses the exit codes of `op wait`. Even on failure, inspect `result` for verified `upgraded` and `unchanged` versions, `unverified` tools and `verification_error`. A missing `outdated` means unknown, while `[]` means no remaining updates were reported. After losing contact, use `op list`, `op wait` and `tools status` on the same server before another change.
 
 ## Services
 
