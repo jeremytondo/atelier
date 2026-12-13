@@ -7,7 +7,7 @@ This guide comes from the `atelier` binary ({{version}}), so it always matches t
 - Never guess a method's params. Run `atelier api describe <method>` first; unknown fields are rejected.
 - Add `--json` to every command whose output you parse. Results go to standard output; errors go to standard error. Commands whose output is only plain text, such as `atelier skill show`, refuse `--json` with `bad_request` (exit 2).
 - Branch on the exit code or `error.data.code`, never on message text.
-- Commands never prompt for input, so they can't hang waiting for you. `--timeout` (default `{{default_timeout}}`) bounds connecting and each call.
+- With `--json`, commands never prompt for input. `--timeout` (default `{{default_timeout}}`) bounds connecting and each call.
 - Check a method's `safety` before calling it. `read_only` methods change nothing; `mutating` ones change the machine, so call them only when the user asked for that change.
 
 ## Choose one server
@@ -67,28 +67,31 @@ Each snapshot's `services` is what that machine's `service.list` says of its ser
 
 ## Atelier OS
 
-For another machine running Atelier OS (the `os` capability), `atelier -S <host> os` shows and changes its system through its server's `os.*` methods; `$ATELIER_SERVER` works too. With `local` selected, `atelier os` runs `sudo bootc` on this machine itself, which may ask for a password. The tailnet listener refuses calls from the machine itself. For this machine’s own server use `atelier -S local api call os.*` and `atelier -S local op wait`.
+Use the same commands for a local or remote machine with the `os` capability. Both use the selected server's `os.*` methods. The server runs `sudo -n` and returns `refused` if it lacks privileges.
 
 ```sh
-atelier -S ws1 os --json                  # os.status: channel, booted, downloaded, staged, rollback, reboot_required
-atelier -S ws1 os channel                 # the channel it follows: stable, dev or a release such as v0.2.1
-atelier -S ws1 os update --json           # os.update: waits for the op, prints it as op wait does
-atelier -S ws1 os channel dev --json      # os.switch to another channel
-atelier -S ws1 os rollback --json         # os.rollback: queue the previous version
-atelier -S ws1 os reboot --json           # os.reboot: prints the op as op wait does, or fails with 8
+atelier os status --json                         # channel, booted, downloaded, staged, rollback, reboot_required
+atelier -S ws1 os update --json                  # stage for the next boot
+atelier -S ws1 os switch channel=dev --json      # stable, dev or a release such as v0.2.1
+atelier -S ws1 os rollback reboot=false --json   # queue the previous version
+atelier -S ws1 os reboot --json                  # request an immediate reboot
 ```
 
-`update`, `channel <channel>` and `rollback` are `mutating`: they stage the change for the next boot, and reboot into it only with `--reboot`. With `--json` they exit as `op wait` does (below); without it they print the op's log as it runs, then the machine's status. With `--reboot`, once the op's log says `Rebooting into …`, a server that goes away went down with the machine: they exit 0, and `--json` prints the op as last seen, often `"done": false` and `running`. So does an op that then ends `failed` or `canceled` when its server no longer answers; one whose server still answers exits as `op wait` does. Losing the server before that fails with `unavailable` (7), naming the op, which may still be running: wait for it with `atelier -S ws1 op wait <op_id>`. `os reboot` exits 0 unless the reboot fails (8): `"done": false` means the server went down with the machine. Once the machine is back, `atelier -S ws1 os --json` shows what it booted.
+Only `status` is read-only. `update`, `switch` and `rollback` reboot only with `reboot=true`. Changes wait for the op and `--json` prints its `op.wait` reply with the same exit codes. A running op (10), a lost connection or a reboot log leaves the outcome uncertain. Never repeat a change on that evidence. Use `atelier -S ws1 op wait <op_id>` on the same server when possible. Even a successful reboot request needs a later `atelier -S ws1 os status --json` to verify `booted`.
+
+If the local server is down or lacks permission, inspect this machine with `atelier -S local os status --direct --json`. Only an explicit `--direct` uses local bootc without a server. It rejects other targets, including peers selected by `ATELIER_SERVER`. Direct changes return the result without an op. Only interactive direct use without `--json` can prompt for sudo.
 
 ## Tools (mise)
 
-When the machine has mise (the `mise` capability), `atelier api call mise.status` lists the outdated tools (`{"tools":["node"]}` narrows it; `"bump":true` looks past the configured range). `mise.upgrade` (mutating) upgrades them as an op, only those that are outdated, one upgrade at a time:
+Use `atelier tools` on a server with the `mise` capability. Omit the filter for all global tools or repeat `tools` for a selection. Every selector must match a global request. For example, `tools=node@20` requires a request of exactly `20`. A mismatch fails the entire selection with `not_found` before any changes. Upgrades stay within the configured requests by default.
 
 ```sh
-atelier api call mise.status --json
-atelier api call mise.upgrade '{"tools":["node"]}' --json   # returns the op at once
-atelier op wait <op_id> --for 15m --json                    # result: upgraded and still outdated
+atelier tools status --json                              # mise.status
+atelier -S mini tools status tools=node bump=true        # preview a possible request change
+atelier -S mini tools upgrade tools=node tools=go --json # mise.upgrade and op.wait
 ```
+
+Only use `bump=true` on an upgrade when you intend to rewrite requests. One upgrade runs at a time. The CLI waits up to 15 minutes and uses the exit codes of `op wait`. Even on failure, inspect `result` for verified `upgraded` and `unchanged` versions, `unverified` tools and `verification_error`. A missing `outdated` means unknown, while `[]` means no remaining updates were reported. After losing contact, use `op list`, `op wait` and `tools status` on the same server before another change.
 
 ## Services
 
@@ -96,14 +99,17 @@ The server manages three user services, `atelier`, `rex` and `t3` (systemd units
 
 ```sh
 atelier service list --json                  # each one's state, active, pid and since, and its versions
-atelier service restart rex --json           # restarts it, and waits for the op, as op wait does
-atelier service repair t3 --json             # repairs T3's service, as t3 service status says to, and waits
-atelier service logs t3 -n 100               # its latest lines; -f follows until interrupted
+atelier service restart name=rex --json      # restarts it, and waits for the op, as op wait does
+atelier service repair name=t3 --json        # repairs T3's service, as t3 service status says to, and waits
+atelier service logs name=t3 lines=100       # its latest lines
+atelier -S ws1 service logs name=rex lines=20 -f --json  # follow as NDJSON
 ```
 
-Only those names work; any other fails with `not_found` (3). `service restart atelier` restarts the server you're talking to: it returns at once, and the server goes away a second later, so reconnect and check that `atelier status --json` shows a new `instance_id`. It's refused (5) when that server doesn't run as the atelier service, and fails with `unavailable` (7), naming them, while other ops run; wait for those, or pass `force` (`atelier api call service.restart '{"name":"atelier","force":true}'`) to cut them short.
+Use `key=value` for service parameters. The CLI splits at the first `=`, preserves quoted text, and expects `true` or `false` for booleans. Only arrays accept repeated keys. Use `-f` to follow logs. Interrupting the stream asks the server to stop it. Use `atelier service logs --help` offline or `atelier api describe service.logs` on your target to inspect the API. Before dispatch the CLI checks the selected server's API revision, availability and schema.
 
-Each service's `versions` sit beside its state: `running` (what runs now), `installed` (what a restart would start), `needs_restart` (they differ), `behind` (a newer version is out, from `mise outdated`, Linux only), `latest`, `checked_at` and `channel` (`stable`, `dev`, `preview`, `snapshot`, `nightly`, or `unknown`). A field that can't be known is left out rather than guessed, so a missing `needs_restart` or `behind` means unknown, not false. `rex` on macOS is `unsupported` as a service but still has versions. `t3` also has `verdict`, T3's own: `installed`, `not_installed`, `needs_repair` or `unknown`. `needs_repair` is fixed by `service repair t3`, which restarts T3's server and interrupts its running threads, so ask before running it; any other name is refused (5). The server publishes the versions as a `service.versions` event whenever they change.
+Invalid CLI arguments fail with `bad_request` (2). `service restart name=atelier` restarts the server you're talking to: it returns at once, and the server goes away a second later, so reconnect and check that `atelier status --json` shows a new `instance_id`. It's refused (5) when that server doesn't run as the atelier service, and fails with `unavailable` (7), naming them, while other ops run; wait for those, or pass `force=true` (`atelier service restart name=atelier force=true`) to cut them short.
+
+Each service's `versions` sit beside its state: `running` (what runs now), `installed` (what a restart would start), `needs_restart` (they differ), `behind` (a newer version is out, from `mise outdated`, Linux only), `latest`, `checked_at` and `channel` (`stable`, `dev`, `preview`, `snapshot`, `nightly`, or `unknown`). A field that can't be known is left out rather than guessed, so a missing `needs_restart` or `behind` means unknown, not false. `rex` on macOS is `unsupported` as a service but still has versions. `t3` also has `verdict`, T3's own: `installed`, `not_installed`, `needs_repair` or `unknown`. `needs_repair` is fixed by `service repair name=t3`, which restarts T3's server and interrupts its running threads, so ask before running it. The server publishes the versions as a `service.versions` event whenever they change.
 
 ## Rex terminals
 
@@ -156,7 +162,7 @@ atelier op list --state running --json       # what's running
 atelier op cancel op_01J...                  # ask it to stop
 ```
 
-`op wait` prints the op as one JSON object: `op_id`, `kind`, `state` (`running`, `succeeded`, `failed` or `canceled`), `result` or `error` (`{"code", "message"}`), and `done`. `--for` may be up to `24h`; `--timeout` only bounds what comes on top of it. Its exit code says how the op ended:
+`op wait` prints one JSON object with `op_id`, `kind`, `state` (`running`, `succeeded`, `failed` or `canceled`) and `done`. Check `result` even on failure for partial effects. A failed op includes `error` with `code`, `message` and an optional `field` naming the parameter responsible. `--for` may be up to `24h`. `--timeout` bounds connection time and the time allowed beyond `--for`. The exit code tells you how the op ended.
 
 | Exit | `state` | What to do |
 | --- | --- | --- |

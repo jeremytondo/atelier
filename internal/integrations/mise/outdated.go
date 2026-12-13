@@ -41,7 +41,19 @@ func ValidTool(tool string) bool {
 // every tool in the config in dir if tools is empty. With bump, it compares
 // against the newest release overall, not only the configured range.
 func OutdatedArgs(dir string, bump bool, tools []string) []string {
+	return outdatedArgs(dir, bump, tools, false)
+}
+
+// GlobalOutdatedArgs ignores project and environment overrides.
+func GlobalOutdatedArgs(dir string, bump bool, tools []string) []string {
+	return outdatedArgs(dir, bump, tools, true)
+}
+
+func outdatedArgs(dir string, bump bool, tools []string, global bool) []string {
 	args := append(inDir(dir), "outdated", "--json")
+	if global {
+		args = append(args, "--global")
+	}
 	if bump {
 		args = append(args, "--bump")
 	}
@@ -49,10 +61,10 @@ func OutdatedArgs(dir string, bump bool, tools []string) []string {
 }
 
 // UpgradeArgs are mise's arguments to upgrade tools, every tool in the
-// config in dir if tools is empty, never asking for confirmation. With
+// config globally if tools is empty, never asking for confirmation. With
 // bump, it upgrades past the configured range and updates the config.
 func UpgradeArgs(dir string, bump bool, tools []string) []string {
-	args := append(inDir(dir), "--yes", "upgrade")
+	args := append(inDir(dir), "--yes", "upgrade", "--global")
 	if bump {
 		args = append(args, "--bump")
 	}

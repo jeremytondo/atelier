@@ -131,10 +131,27 @@ on standard output.`,
 	return cmd
 }
 
+// checkedWait only accepts a consistent outcome for the requested operation.
+// A standalone op wait has no starting snapshot to supply the kind.
+func (g *globalFlags) checkedWait(cmd *cobra.Command, start op.Snapshot, wait time.Duration) (json.RawMessage, op.Snapshot, error) {
+	raw, s, err := g.callSnapshot(cmd, wait, "op.wait", op.WaitParams{OpID: start.OpID, Timeout: wait.String()})
+	if err != nil {
+		return nil, op.Snapshot{}, err
+	}
+	var reply struct{ Done *bool }
+	if json.Unmarshal(raw, &reply) != nil || reply.Done == nil || *reply.Done != s.Done() {
+		return nil, op.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, "op.wait returned an inconsistent outcome")
+	}
+	if s.OpID != start.OpID || s.Kind == "" || (start.Kind != "" && s.Kind != start.Kind) {
+		return nil, op.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, "the server returned a different op")
+	}
+	return raw, s, nil
+}
+
 // waitOp waits up to wait for op id to end, through op.wait, then prints the
 // op as JSON and exits with the status for how it ended.
 func (g *globalFlags) waitOp(cmd *cobra.Command, id string, wait time.Duration) error {
-	result, s, err := g.callSnapshot(cmd, wait, "op.wait", op.WaitParams{OpID: id, Timeout: wait.String()})
+	result, s, err := g.checkedWait(cmd, op.Snapshot{OpID: id}, wait)
 	if err != nil {
 		return err
 	}
@@ -220,7 +237,7 @@ stream is stdout, stderr or info.
 // followLogs prints op id's log and then streams new lines until the op ends,
 // then exits as op wait would, reporting whether it ended in ended.
 func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (ended bool, err error) {
-	final, err := g.streamLogs(cmd, id, cmd.OutOrStdout(), nil)
+	final, err := g.streamLogs(cmd, id, cmd.OutOrStdout())
 	if final == nil {
 		return false, err
 	}
@@ -232,16 +249,10 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (ended bool, err
 
 // streamLogs prints op id's log to out and then streams new lines until the
 // op ends, returning how it ended in final, which is nil if it didn't. It
-// hands each line it prints to seen, if not nil. It subscribes before
-// fetching the log, so no line falls between the two, and prints each line
-// once, by its line_no.
-func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer, seen func(op.LogLine)) (final *op.Snapshot, err error) {
+// subscribes before fetching the log, so no line falls between the two,
+// and prints each line once, by its line_no.
+func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer) (final *op.Snapshot, err error) {
 	show := func(lines []op.LogLine) error {
-		if seen != nil {
-			for _, l := range lines {
-				seen(l)
-			}
-		}
 		return printLogs(out, g.json, lines)
 	}
 	var endpoint string

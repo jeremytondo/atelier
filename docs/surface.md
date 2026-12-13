@@ -3,7 +3,7 @@
 > Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.
 > Do not edit by hand — run `mise run core:surface` to update.
 
-API revision: `5` (min supported: `5`) · Namespaces: `13` · Methods: `40`
+API revision: `6` (min supported: `6`) · Namespaces: `13` · Methods: `40`
 
 ## Namespace overview
 
@@ -14,9 +14,9 @@ API revision: `5` (min supported: `5`) · Namespaces: `13` · Methods: `40`
 | [`help.*`](#help) | 2 | none | `atelier api list`, `atelier api describe` |
 | [`host.*`](#host) | 1 | none | `atelier api call` |
 | [`mac.*`](#mac) | 6 | `mac` | `atelier api call` (separate `atelier-mac` CLI on Mac) |
-| [`mise.*`](#mise) | 2 | `mise` | `atelier api call` |
+| [`mise.*`](#mise) | 2 | `mise` | `atelier tools` |
 | [`op.*`](#op) | 4 | `op` | `atelier op` |
-| [`os.*`](#os) | 5 | `os` | `atelier os` (`local` through bootc, other servers through `os.*`) |
+| [`os.*`](#os) | 5 | `os` | `atelier os` (selected server through `os.*`, `--direct` for local bootc recovery) |
 | [`provider.*`](#provider) | 2 | none | local `/ws` only (providers like `Atelier.app`) |
 | [`rex.*`](#rex) | 3 | `rex` | `atelier api call` |
 | [`server.*`](#server) | 3 | none | `atelier status`, `atelier whoami` |
@@ -34,11 +34,12 @@ Plain-text commands, which refuse `--json` with `bad_request`: `setup`, `server 
 ```text
 atelier                                                                       The Atelier CLI and server
   setup [--role desktop|workstation] [--token-stdin] [--dotfiles OWNER/REPO]  Set up this machine for its owner, and wire the whole stack
-  os [-S SERVER] [--json]                                                     Show and manage a machine's Atelier OS system
-    update [--reboot] [--json]                                                Apply the downloaded update, downloading one first if none is waiting
-    channel [stable|dev|vX.Y.Z] [--reboot] [--json]                           Show the channel the machine follows, or switch it
-    rollback [--reboot] [--json]                                              Boot the previous version
-    reboot [--json]                                                           Reboot now, into whatever is staged for the next boot
+  os                                                                          Show and manage a machine's Atelier OS system
+    status [--json] [--direct]                                                Show the version this machine runs, any update waiting, the rollback version and the channel it follows.
+    update [reboot=true|false] [--json] [--direct]                            Apply the downloaded update, downloading one first if none is waiting, as an op.
+    switch channel=STRING [reboot=true|false] [--json] [--direct]             Switch the channel this machine follows, as an op.
+    rollback [reboot=true|false] [--json] [--direct]                          Queue the previous version for the next boot, as an op.
+    reboot [--json] [--direct]                                                Reboot the machine now, as an op, into whatever is staged for the next boot.
   version [-S SERVER] [--json]                                                Show the local CLI build or the selected server build
   server                                                                      Run the Atelier server, which serves the API on this machine, or manage its service
     run [--socket PATH] [--fleet=false] [--log] [--json]                      Run the server in the foreground until interrupted
@@ -66,10 +67,13 @@ atelier                                                                       Th
     status [HOST] [--json]                                                    Show the fleet's cached snapshots, this machine's and every peer's, or one member's
     call HOST METHOD [JSON | @FILE | -] [--json]                              Call any method on a member of the fleet, through the server
   service                                                                     Show, restart, repair and read the logs of the user services Atelier manages
-    list [--json]                                                             List the managed services, their state and versions
-    restart NAME [--json]                                                     Restart atelier, rex or t3, and wait for it
-    repair NAME [--json]                                                      Repair t3's service, as T3's own status says to, and wait for it
-    logs NAME [-n LINES] [-f] [--json]                                        Print the latest lines of atelier's, rex's or t3's log, or follow it
+    list [--json]                                                             List the user services Atelier manages (atelier, rex, t3), their state in systemd or launchd, and their versions.
+    restart name=atelier|rex|t3 [force=true|false] [--json]                   Restart one of the user services Atelier manages (atelier, rex or t3), as an op.
+    repair name=t3 [--json]                                                   Repair t3's service, as T3's own status says to, as an op.
+    logs name=atelier|rex|t3 [lines=INTEGER] [-f] [--json]                    Stream one managed service's log (atelier, rex or t3) as an op's log lines.
+  tools                                                                       Inspect and upgrade global mise tools on the selected server
+    status [bump=true|false] [tools=STRING...] [--json]                       Show global mise tools and available upgrades.
+    upgrade [bump=true|false] [tools=STRING...] [--json]                      Upgrade global mise tools and verify the installed versions.
   doctor [--json]                                                             Check how this machine's parts of Atelier fit together
   skill                                                                       Show the agent guide, and install it as a skill for coding agents
     show                                                                      Print the agent guide, as Markdown
@@ -150,12 +154,12 @@ Capability: `mac` · CLI: `atelier api call` (separate `atelier-mac` CLI on Mac)
 
 ### `mise.*`
 
-Capability: `mise` · CLI: `atelier api call`
+Capability: `mise` · CLI: `atelier tools`
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
-| `mise.status` | `read_only` | `{bump?: bool, tools?: str[]}` → `{outdated[]}` | List the mise tools whose installed version is older than the newest their config allows. |
-| `mise.upgrade` | `mutating` | `{bump?: bool, tools?: str[]}` → `op` | Upgrade outdated mise tools, as an op. |
+| `mise.status` | `read_only` | `{bump?: bool, tools?: str[]}` → `{outdated[], tools[]}` | Show global mise tools and available upgrades. |
+| `mise.upgrade` | `mutating` | `{bump?: bool, tools?: str[]}` → `op` | Upgrade global mise tools and verify the installed versions. |
 
 ### `op.*`
 
@@ -170,7 +174,7 @@ Capability: `op` · CLI: `atelier op`
 
 ### `os.*`
 
-Capability: `os` · CLI: `atelier os` (`local` through bootc, other servers through `os.*`)
+Capability: `os` · CLI: `atelier os` (selected server through `os.*`, `--direct` for local bootc recovery)
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
@@ -249,4 +253,4 @@ Capability: `t3` · CLI: `atelier api call`
 | `succeeded` | `0` | The op succeeded; `result` holds what it did. |
 | `failed` | `8` | The op failed; `error.code` and `error.message` say why, and `atelier op logs <op_id>` shows its output. |
 | `canceled` | `9` | The op was canceled, by `atelier op cancel` or the server shutting down. |
-| `running` | `10` | Still running after `--for` (`op wait` only). Wait again with the same `op_id`; nothing was lost. |
+| `running` | `10` | Still running when the wait ended. Use `op wait` with the same `op_id` on the same server. |

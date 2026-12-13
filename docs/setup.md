@@ -67,7 +67,7 @@ To verify the Mac provider, keep Atelier open and run `atelier -S mac api call m
 
 ### OS updates over the API
 
-`atelier -S local os` can prompt for sudo. The Atelier OS server uses `sudo -n` for `os.*`, including status, and returns `refused` if a password is required. **This grant lets every admitted caller change the OS and reboot this machine**, including callers on your other machines.
+Both local and remote OS commands use the selected Atelier server. It uses `sudo -n` for `os.*`, including status, and returns `refused` if a password is required. **This grant lets every admitted caller change the OS and reboot this machine**, including callers on your other machines.
 
 With sudo 1.9.10 or later (needed for the channel regular expression), run `sudo visudo -f /etc/sudoers.d/atelier-os`. Replace `<user>` with the server's user and keep the rule on one line.
 
@@ -75,7 +75,9 @@ With sudo 1.9.10 or later (needed for the channel regular expression), run `sudo
 <user> ALL=(root) NOPASSWD: /usr/bin/bootc status --json, /usr/bin/bootc upgrade --download-only, /usr/bin/bootc upgrade --from-downloaded, /usr/bin/bootc upgrade --from-downloaded --apply, /usr/bin/bootc rollback, /usr/bin/bootc rollback --apply, /usr/bin/systemctl reboot, /usr/bin/bootc ^switch --download-only ghcr\.io/jeremytondo/atelier-os:(stable|dev|v[0-9]+\.[0-9]+\.[0-9]+)$
 ```
 
-Verify without changing the OS with `atelier -S local api call os.status`. Once bootc starts a change, the operation cannot be canceled. See [updating](../os/README.md#updating-a-machine) and [rolling back](../os/README.md#rolling-back).
+Verify without changing the OS with `atelier -S local os status`. If the server is down or lacks permission, use `atelier -S local os status --direct` for local recovery. Direct mode bypasses the server and can prompt for sudo on a terminal. With `--json` or noninteractive input it uses `sudo -n`. Check what happened before repeating a change, especially after losing contact during a reboot.
+
+Once bootc starts a change, the operation cannot be canceled. See [updating](../os/README.md#updating-a-machine) and [rolling back](../os/README.md#rolling-back).
 
 ### T3 Code projects and threads
 
@@ -132,6 +134,6 @@ Check `atelier -S local server logs -n 50` and try `atelier -S local server star
 
 ### Stale or missing services
 
-Check `atelier -S local service list` and `atelier -S local service logs NAME -n 50`. After `mise upgrade` on Linux, use `atelier -S local service restart atelier` or `atelier -S local service restart rex` if the running version is stale. Wait for active work first. On Mac, open Rex.app to run Rex. On Linux, rerun setup after joining the tailnet to configure Rex's Serve mapping on `7297`.
+Check `atelier -S local service list` and `atelier -S local service logs name=rex lines=50`. After `mise upgrade` on Linux, use `atelier -S local service restart name=atelier` or `atelier -S local service restart name=rex` if the running version is stale. Wait for active work first. On Mac, open Rex.app to run Rex. On Linux, rerun setup after joining the tailnet to configure Rex's Serve mapping on `7297`.
 
-If T3 reports `needs_repair`, wait until its threads are idle. **`atelier -S local service repair t3` restarts T3 and interrupts running threads.** If repair was interrupted, repeat it. For a missing installation, restore T3 first.
+If T3 reports `needs_repair`, wait until its threads are idle. **`atelier -S local service repair name=t3` restarts T3 and interrupts running threads.** If repair was interrupted, repeat it. For a missing installation, restore T3 first.

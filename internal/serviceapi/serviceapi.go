@@ -295,6 +295,32 @@ func Register(srv *server.Server, cfg Config) {
 	s.register(srv.Registry())
 }
 
+// CommandMethods builds offline help without a server, probes or watchers.
+// Narrow names and line counts to the requests the service accepts. On the
+// wire these checks stay in the handlers so lookup and policy errors retain
+// their existing codes (not_found, refused and not_supported).
+func CommandMethods() map[string]rpc.MethodDefinition {
+	reg := rpc.New(nil)
+	new(svc).register(reg)
+	methods := map[string]rpc.MethodDefinition{}
+	for _, m := range reg.StaticCatalog().Methods {
+		if !strings.HasPrefix(m.Name, "service.") {
+			continue
+		}
+		switch m.Name {
+		case "service.repair":
+			m.Params.Properties["name"].Enum = []string{string(T3)}
+		case "service.logs", "service.restart":
+			m.Params.Properties["name"].Enum = []string{string(Atelier), string(Rex), string(T3)}
+		}
+		if lines := m.Params.Properties["lines"]; lines != nil {
+			lines.Minimum, lines.Maximum = new(int64(0)), new(int64(MaxLines))
+		}
+		methods[m.Name] = m
+	}
+	return methods
+}
+
 func (s *svc) register(reg *rpc.Registry) {
 	started := func(kind string) op.Snapshot {
 		return op.Snapshot{OpID: "op_01JE2Y5Q3M8V7K4N6R9T0W1X2Z", Kind: kind, State: op.Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)}
@@ -349,11 +375,11 @@ func (s *svc) register(reg *rpc.Registry) {
 		Notes: []string{
 			"Only t3 has a repair: any other managed service is refused, and a name outside the table is not_found.",
 			"The t3 that's run is the one the Next line names only when it's an executable t3 directly in $T3CODE_HOME/runtime/versions/<version>/ (~/.t3 by default); anything else it names is never run, and ~/.local/bin/t3, T3's launcher, runs instead, as the hook falls back to it. The op's log says when that happens.",
-			"Returns the op at once, running. op.wait for it (or atelier service repair t3). " +
+			"Returns the op at once, running. op.wait for it (or atelier service repair name=t3). " +
 				`It ends with {"name":"t3","repaired":true,"command":"…/t3 service install","verdict":{"status":"installed",…}}; when T3 says the service is installed already, nothing runs and repaired is false. ` +
 				"A service that isn't installed fails with not_found, and isn't installed; one T3 still says needs repair afterwards fails.",
 			"It doesn't run alongside a restart of t3: either fails with unavailable while the other runs. Once t3 service install runs, op.cancel can't stop it.",
-			"From another machine, run it with fleet.call, or atelier -S <peer> service repair t3.",
+			"From another machine, run it with fleet.call, or atelier -S <peer> service repair name=t3.",
 		},
 		Examples: []rpc.Example{
 			{Title: "Repair t3", Params: RepairParams{Name: T3}, Result: started("service.repair")},
@@ -454,13 +480,21 @@ func (m managed) installed(state string) bool {
 	return true
 }
 
+// Validate checks the combination independently of live service state.
+func (p RestartParams) Validate() error {
+	if p.Force && p.Name != Atelier {
+		return rpc.NewError(rpc.CodeBadRequest, "force is only for restarting atelier").WithField("force")
+	}
+	return nil
+}
+
 func (s *svc) restart(ctx context.Context, p RestartParams) (op.Snapshot, error) {
 	m, err := s.lookup(p.Name)
 	if err != nil {
 		return op.Snapshot{}, err
 	}
-	if p.Force && m.name != Atelier {
-		return op.Snapshot{}, rpc.NewError(rpc.CodeBadRequest, "force is only for restarting atelier").WithField("force")
+	if err := p.Validate(); err != nil {
+		return op.Snapshot{}, err
 	}
 	// One restart of a service runs at a time, and it checks first, while
 	// that's held.

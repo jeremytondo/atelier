@@ -228,6 +228,12 @@ func (s *Schema) Matches(data []byte) bool {
 	return s.validate(data) == nil
 }
 
+// ValidateParams checks user-supplied parameters with the same field errors
+// as dispatch. Use Matches for private results whose keys must not leak.
+func (s *Schema) ValidateParams(data []byte) *Error {
+	return s.validate(data)
+}
+
 // validate reads the original JSON, including opaque subtrees. Decoding
 // directly to a map would silently keep only the last value for each key.
 func (s *Schema) validate(data []byte) *Error {

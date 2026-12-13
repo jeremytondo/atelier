@@ -24,7 +24,6 @@ import (
 	"github.com/jeremytondo/atelier/internal/integrations/bootc"
 	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/osapi"
-	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
@@ -58,7 +57,7 @@ type osStep struct {
 
 // fakeOS is a scripted bootc, behind the server's os.* or atelier os run
 // here. It never runs a program. Its steps are keyed by the commands the
-// server runs, with sudo -n; atelier os run here runs them without -n.
+// server runs, with sudo -n. Interactive direct recovery omits -n.
 type fakeOS struct {
 	mu        sync.Mutex
 	status    string
@@ -202,6 +201,7 @@ func (r fakeOSRunner) Output(ctx context.Context, name string, args ...string) (
 func osServer(t *testing.T, available bool, fake *fakeOS) (*testserver.Server, string) {
 	t.Helper()
 	notAtelierOS(t)
+	t.Setenv("HOME", t.TempDir())
 	ts := startServer(t)
 	osapi.Register(ts.Server, osapi.Config{Available: func() bool { return available }, Runner: fake.runner})
 	return ts, "unix://" + ts.Socket
@@ -237,7 +237,7 @@ func notAtelierOS(t *testing.T) {
 	atelierLinux = func() (string, bool) { return "", false }
 }
 
-const updatableTable = "Channel     stable\nBooted      v0.9.2\nDownloaded  v0.9.3\nRollback    v0.9.1\n"
+const updatableTable = "Channel          stable\nBooted           v0.9.2\nDownloaded       v0.9.3\nRollback         v0.9.1\nReboot required  false\n"
 
 func TestOSRemoteStatus(t *testing.T) {
 	fake := updatableOS()
@@ -250,13 +250,11 @@ func TestOSRemoteStatus(t *testing.T) {
 		args []string
 		want string
 	}{
-		"os":              {args: []string{"-S", host, "os"}, want: updatableTable},
-		"-S after":        {args: []string{"os", "-S", host}, want: updatableTable},
-		"os --json":       {args: []string{"-S", host, "os", "--json"}, want: statusJSON},
-		"channel":         {args: []string{"-S", host, "os", "channel"}, want: "stable\n"},
-		"channel --json":  {args: []string{"-S", host, "os", "channel", "--json"}, want: statusJSON},
-		"$ATELIER_SERVER": {env: host, args: []string{"os", "--json"}, want: statusJSON},
-		"--timeout":       {args: []string{"-S", host, "--timeout", "5s", "os"}, want: updatableTable},
+		"status":          {args: []string{"-S", host, "os", "status"}, want: updatableTable},
+		"-S after":        {args: []string{"os", "status", "-S", host}, want: updatableTable},
+		"status --json":   {args: []string{"-S", host, "os", "status", "--json"}, want: statusJSON},
+		"$ATELIER_SERVER": {env: host, args: []string{"os", "status", "--json"}, want: statusJSON},
+		"--timeout":       {args: []string{"-S", host, "--timeout", "5s", "os", "status"}, want: updatableTable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(client.ServerEnv, tt.env)
@@ -271,117 +269,6 @@ func TestOSRemoteStatus(t *testing.T) {
 	}
 }
 
-// TestOSLocal: -S local, or no -S with $ATELIER_SERVER unset, empty or local,
-// runs bootc on this machine, never through a server, even when
-// $ATELIER_SERVER names one.
-func TestOSLocal(t *testing.T) {
-	fake := updatableOS()
-	_, host := osServer(t, true, fake)
-	for name, tt := range map[string]struct {
-		env  string
-		args []string
-	}{
-		"-S local":                {env: host, args: []string{"-S", "local", "os"}},
-		"--server=local after":    {env: host, args: []string{"os", "channel", "--server=local"}},
-		"-S local update":         {env: host, args: []string{"-S", "local", "os", "update", "--reboot"}},
-		"-S local reboot":         {env: host, args: []string{"-S", "local", "os", "reboot"}},
-		"$ATELIER_SERVER local":   {env: "local", args: []string{"os", "rollback"}},
-		"$ATELIER_SERVER empty":   {args: []string{"os", "channel", "dev"}},
-		"-S local --json":         {env: host, args: []string{"-S", "local", "os", "--json"}},
-		"-S local channel --json": {env: host, args: []string{"-S", "local", "os", "channel", "--json"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv(client.ServerEnv, tt.env)
-			stdout, stderr, code := cli(t, "", tt.args...)
-			want := "this machine doesn't run Atelier OS, so atelier os has nothing to manage"
-			if code != 4 || stdout != "" || !strings.Contains(stderr, want) {
-				t.Errorf("atelier %s: exit %d, stdout %q, stderr %q; want not_supported, from this machine", strings.Join(tt.args, " "), code, stdout, stderr)
-			}
-		})
-	}
-	// Recovery commands must keep the local override when copied.
-	t.Setenv(client.ServerEnv, host)
-	for method, args := range map[string][]string{
-		"os.update":   {"os", "update"},
-		"os.switch":   {"os", "channel", "dev"},
-		"os.rollback": {"os", "rollback", "--reboot"},
-		"os.reboot":   {"os", "reboot"},
-	} {
-		args = append([]string{"-S", "local", "--json"}, args...)
-		stdout, stderr, code := cli(t, "", args...)
-		var got jsonError
-		oneLine(t, stderr, &got)
-		if code != 2 || stdout != "" || got.Error.Data.Code != "bad_request" ||
-			!strings.Contains(got.Error.Message, "atelier -S local api call "+method) ||
-			!strings.Contains(got.Error.Message, "atelier -S local op wait") {
-			t.Errorf("atelier %s here: exit %d, stdout %q, stderr %q", strings.Join(args, " "), code, stdout, stderr)
-		}
-	}
-	if calls := fake.Calls(); len(calls) != 0 {
-		t.Errorf("the server ran %q", calls)
-	}
-}
-
-// TestOSLocalRuns: on this machine, atelier os runs bootc itself.
-func TestOSLocalRuns(t *testing.T) {
-	const statusJSON = `{"channel":"stable","booted":"v0.9.2","downloaded":"v0.9.3","rollback":"v0.9.1","reboot_required":false}` + "\n"
-	fake := updatableOS()
-	fake.status = bootcJSON("stable", "v0.9.2", "v0.9.3", true, "v0.9.1")
-	localOS(t, fake)
-	for _, tt := range []struct {
-		args []string
-		want string
-	}{
-		{[]string{"os"}, updatableTable},
-		{[]string{"os", "--json"}, statusJSON},
-		{[]string{"os", "channel"}, "stable\n"},
-		{[]string{"os", "channel", "--json"}, statusJSON},
-	} {
-		stdout, stderr, code := cli(t, "", tt.args...)
-		if code != 0 || stdout != tt.want || stderr != "" {
-			t.Errorf("atelier %s: exit %d, stdout %q, stderr %q; want %q", strings.Join(tt.args, " "), code, stdout, stderr, tt.want)
-		}
-	}
-	for _, c := range fake.Calls() {
-		if c != "sudo bootc status --json" {
-			t.Errorf("reading the status ran %q", c)
-		}
-	}
-
-	// os reboot reboots into what's staged, or what's booted, without
-	// asking, even with an answer waiting.
-	for name, tt := range map[string]struct {
-		status, want string
-	}{
-		"staged":   {bootcJSON("stable", "v0.9.2", "v0.9.3", false, "v0.9.1"), "Rebooting into v0.9.3.\n"},
-		"unstaged": {bootcJSON("stable", "v0.9.2", "", false, "v0.9.1"), "Rebooting into v0.9.2.\n"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			fake := updatableOS()
-			fake.status = tt.status
-			localOS(t, fake)
-			stdout, stderr, code := cli(t, "n\n", "os", "reboot")
-			if code != 0 || stdout != tt.want || stderr != "" {
-				t.Errorf("os reboot: exit %d, stdout %q, stderr %q; want %q", code, stdout, stderr, tt.want)
-			}
-			if got, want := fake.Calls(), []string{"sudo bootc status --json", "sudo systemctl reboot"}; !slices.Equal(got, want) {
-				t.Errorf("os reboot ran %q, want %q", got, want)
-			}
-		})
-	}
-
-	// Without a terminal, os update never reboots.
-	fake = updatableOS()
-	localOS(t, fake)
-	stdout, stderr, code := cli(t, "y\n", "os", "update")
-	if code != 0 || stderr != "" || stdout != "v0.9.3 starts at the next reboot.\n" {
-		t.Errorf("os update: exit %d, stdout %q, stderr %q", code, stdout, stderr)
-	}
-	if got, want := fake.changes(), []string{"sudo bootc upgrade --download-only", "sudo bootc upgrade --from-downloaded"}; !slices.Equal(got, want) {
-		t.Errorf("os update ran %q, want %q", got, want)
-	}
-}
-
 func TestOSRemoteUpdate(t *testing.T) {
 	fake := updatableOS()
 	_, host := osServer(t, true, fake)
@@ -392,14 +279,14 @@ func TestOSRemoteUpdate(t *testing.T) {
 	for _, want := range []string{
 		"Started os.update as op op_", " on " + host + ".\n",
 		"Pulling manifest...\nFetched layers: 3/3\nv0.9.3 starts at the next reboot.\n",
-		"\nChannel    stable\nBooted     v0.9.2\nNext boot  v0.9.3\nRollback   v0.9.1\n",
+		"\nChannel          stable\nBooted           v0.9.2\nStaged           v0.9.3\nRollback         v0.9.1\nReboot required  true\n",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("os update doesn't say %q:\n%s", want, stdout)
 		}
 	}
 	if got, want := fake.changes(), []string{downloadOnly, applyStaged}; !slices.Equal(got, want) {
-		t.Errorf("os update ran %q, want %q: no reboot without --reboot", got, want)
+		t.Errorf("os update ran %q, want %q: no reboot without reboot=true", got, want)
 	}
 
 	// --json waits for the op and prints it, as op wait does.
@@ -416,20 +303,12 @@ func TestOSRemoteUpdate(t *testing.T) {
 		t.Errorf("os update --json = %s", stdout)
 	}
 
-	// --reboot reboots into it, and the server goes down with the machine.
-	fake = updatableOS()
-	stdout, stderr, _, err := rebootThrough(t, fake, "os", "update", "--reboot", "--json")
-	checkRebooted(t, "os update --reboot --json", "os.update", stdout, stderr, err)
-	if got, want := fake.changes(), []string{downloadOnly, applyStaged + " --apply"}; !slices.Equal(got, want) {
-		t.Errorf("os update --reboot ran %q, want %q", got, want)
-	}
-
 	// Up to date: nothing staged, and nothing more to show than the log.
 	fake = updatableOS()
 	fake.steps[downloadOnly] = osStep{}
 	_, host = osServer(t, true, fake)
 	stdout, _, code = cli(t, "", "-S", host, "os", "update")
-	if code != 0 || !strings.Contains(stdout, "v0.9.2 is up to date.\n") || !strings.HasSuffix(stdout, "\nChannel   stable\nBooted    v0.9.2\nRollback  v0.9.1\n") {
+	if code != 0 || !strings.Contains(stdout, "v0.9.2 is up to date.\n") || !strings.HasSuffix(stdout, "\nChannel          stable\nBooted           v0.9.2\nRollback         v0.9.1\nReboot required  false\n") {
 		t.Errorf("os update when up to date: exit %d:\n%s", code, stdout)
 	}
 }
@@ -442,7 +321,7 @@ func TestOSRemoteChannelAndRollback(t *testing.T) {
 		result  string
 	}{
 		"channel dev": {
-			args:    []string{"os", "channel", "dev"},
+			args:    []string{"os", "switch", "channel=dev"},
 			changes: []string{"sudo -n bootc switch --download-only ghcr.io/jeremytondo/atelier-os:dev", applyStaged},
 			kind:    "os.switch",
 		},
@@ -468,35 +347,18 @@ func TestOSRemoteChannelAndRollback(t *testing.T) {
 		})
 	}
 
-	// With --reboot, the server goes down with the machine.
-	for _, tt := range []struct {
-		args    []string
-		kind    string
-		changes []string
-	}{
-		{[]string{"os", "channel", "dev", "--reboot"}, "os.switch", []string{"sudo -n bootc switch --download-only ghcr.io/jeremytondo/atelier-os:dev", applyStaged + " --apply"}},
-		{[]string{"os", "rollback", "--reboot"}, "os.rollback", []string{"sudo -n bootc rollback --apply"}},
-	} {
-		fake := updatableOS()
-		stdout, stderr, _, err := rebootThrough(t, fake, append([]string{"--json"}, tt.args...)...)
-		checkRebooted(t, strings.Join(tt.args, " "), tt.kind, stdout, stderr, err)
-		if got := fake.changes(); !slices.Equal(got, tt.changes) {
-			t.Errorf("%s ran %q, want %q", strings.Join(tt.args, " "), got, tt.changes)
-		}
-	}
-
 	// Without --json, it follows the log, then shows the status.
 	fake := updatableOS()
 	_, host := osServer(t, true, fake)
 	stdout, stderr, code := cli(t, "", "-S", host, "os", "rollback")
-	if code != 0 || stderr != "" || !strings.Contains(stdout, "v0.9.1 starts at the next reboot.\n") || !strings.HasSuffix(stdout, "\nChannel    stable\nBooted     v0.9.2\nNext boot  v0.9.1 (rollback)\nRollback   v0.9.1\n") {
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "v0.9.1 starts at the next reboot.\n") || !strings.HasSuffix(stdout, "\nChannel          stable\nBooted           v0.9.2\nStaged           v0.9.1 (rollback)\nRollback         v0.9.1\nReboot required  true\n") {
 		t.Errorf("os rollback: exit %d, stderr %q:\n%s", code, stderr, stdout)
 	}
 
 	// An unknown channel never reaches the server.
-	stdout, stderr, code = cli(t, "", "-S", host, "os", "channel", "stabel")
+	stdout, stderr, code = cli(t, "", "-S", host, "os", "switch", "channel=stabel")
 	if code != 2 || stdout != "" || !strings.Contains(stderr, "bad_request: unknown channel") {
-		t.Errorf("os channel stabel: exit %d, %q %q", code, stdout, stderr)
+		t.Errorf("os switch channel=stabel: exit %d, %q %q", code, stdout, stderr)
 	}
 	if got := fake.changes(); !slices.Equal(got, []string{"sudo -n bootc rollback"}) {
 		t.Errorf("ran %q", got)
@@ -508,7 +370,7 @@ func TestOSRemoteReboot(t *testing.T) {
 	fake.status = bootcJSON("stable", "v0.9.2", "v0.9.3", false, "v0.9.1")
 	_, host := osServer(t, true, fake)
 	stdout, stderr, code := cli(t, "", "-S", host, "os", "reboot")
-	if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "Rebooting "+host+" (op op_") || !strings.Contains(stdout, "atelier -S "+host+" os shows what it booted") {
+	if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "Reboot requested on "+host+" (op op_") || !strings.Contains(stdout, "atelier -S "+host+" os status") {
 		t.Errorf("os reboot: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	stdout, stderr, code = cli(t, "", "-S", host, "os", "reboot", "--json")
@@ -542,8 +404,27 @@ func TestOSRemoteReboot(t *testing.T) {
 	}
 }
 
-// TestOSRemoteRebootGoesDown: a server that goes down with the machine, or
-// stops answering, before os reboot learns how the op went is a reboot.
+func TestOSRebootStillRunning(t *testing.T) {
+	saved := rebootWait
+	t.Cleanup(func() { rebootWait = saved })
+	rebootWait = 250 * time.Millisecond
+	fake := updatableOS()
+	release := make(chan struct{})
+	fake.steps[rebootNow] = osStep{release: release}
+	ts, host := osServer(t, true, fake)
+	defer close(release)
+	out, stderr, code := cli(t, "", "-S", host, "os", "reboot", "--json")
+	var w op.Waited
+	oneLine(t, out, &w)
+	if code != 10 || stderr != "" || w.Done || w.State != op.Running || w.Kind != "os.reboot" || w.OpID == "" {
+		t.Fatalf("unfinished reboot: exit %d, stdout %s, stderr %s", code, out, stderr)
+	}
+	if _, err := ts.Ops().Get(w.OpID, false); err != nil || !slices.Equal(fake.changes(), []string{rebootNow}) {
+		t.Fatalf("op %s: %v, ran %q", w.OpID, err, fake.Calls())
+	}
+}
+
+// A disconnection during op.wait cannot confirm the reboot.
 func TestOSRemoteRebootGoesDown(t *testing.T) {
 	fake := updatableOS()
 	release := make(chan struct{})
@@ -553,7 +434,7 @@ func TestOSRemoteRebootGoesDown(t *testing.T) {
 	// A graceful shutdown can still return a valid error. Cut the
 	// connection while op.wait is pending instead.
 	waiting := make(chan struct{})
-	proxy := newOSProxy(t, ts, nil, func(_ http.ResponseWriter, r *http.Request) {
+	proxy := newOSProxy(t, ts, func(_ http.ResponseWriter, r *http.Request) {
 		close(waiting)
 		<-r.Context().Done()
 	})
@@ -572,7 +453,8 @@ func TestOSRemoteRebootGoesDown(t *testing.T) {
 	ts.Stop(t)
 	select {
 	case err := <-done:
-		if err != nil || stderr.String() != "" || !strings.HasPrefix(stdout.String(), "Rebooting "+host+" (op op_") {
+		var exit exitError
+		if !errors.As(err, &exit) || exit.code != 7 || stdout.String() != "" || !strings.Contains(stderr.String(), "atelier -S "+host+" os status") {
 			t.Errorf("os reboot as the server goes down = %v, stdout %q, stderr %q", err, stdout.String(), stderr.String())
 		}
 	case <-time.After(10 * time.Second):
@@ -584,10 +466,16 @@ func TestOSRemoteRebootGoesDown(t *testing.T) {
 	saved := rebootWait
 	t.Cleanup(func() { rebootWait = saved })
 	rebootWait = 300 * time.Millisecond
-	checkRebootWait(t, "", 0, "")
+	checkRebootWait(t, "", 6, "outcome is unknown")
 }
 
 func TestOSRemoteRebootWaitReply(t *testing.T) {
+	t.Run("wrong operation", func(t *testing.T) {
+		checkRebootWait(t, `{"jsonrpc":"2.0","id":1,"result":{"op_id":"op_other","kind":"os.reboot","state":"succeeded","done":true}}`, 7, "different op")
+	})
+	t.Run("incomplete outcome", func(t *testing.T) {
+		checkRebootWait(t, `{"jsonrpc":"2.0","id":1,"result":{"state":"succeeded","done":false}}`, 7, "inconsistent outcome")
+	})
 	t.Run("mismatched ID", func(t *testing.T) {
 		checkRebootWait(t, `{"jsonrpc":"2.0","id":99,"result":{"state":"succeeded"}}`, 7, "invalid or mismatched")
 	})
@@ -607,31 +495,22 @@ func checkRebootWait(t *testing.T, reply string, wantExit int, wantMessage strin
 	t.Helper()
 	fake := updatableOS()
 	ts, _ := osServer(t, true, fake)
-	proxy := newOSProxy(t, ts, nil, func(w http.ResponseWriter, r *http.Request) {
+	proxy := newOSProxy(t, ts, func(w http.ResponseWriter, r *http.Request) {
 		if reply == "" {
 			<-r.Context().Done()
 			return
 		}
 		io.WriteString(w, reply)
 	})
-	start := time.Now()
 	out, errOut, code := cli(t, "", "-S", proxy.host, "--timeout", "0", "os", "reboot", "--json")
-	var w op.Waited
 	testutil.WaitFor(t, 5*time.Second, func() bool { return len(fake.changes()) > 0 })
 	if got := fake.changes(); !slices.Equal(got, []string{rebootNow}) {
 		t.Errorf("os reboot ran %q", got)
 	}
-	if wantExit != 0 {
-		var report jsonError
-		oneLine(t, errOut, &report)
-		if code != wantExit || out != "" || !strings.Contains(report.Error.Message, wantMessage) {
-			t.Errorf("os reboot: exit %d, stdout %q, stderr %q; want exit %d and %q", code, out, errOut, wantExit, wantMessage)
-		}
-		return
-	}
-	oneLine(t, out, &w)
-	if code != 0 || errOut != "" || w.Done || w.State != op.Running || w.Kind != "os.reboot" || time.Since(start) > 5*time.Second {
-		t.Errorf("os reboot --timeout 0 with op.wait stalled: exit %d after %v, stdout %s, stderr %q", code, time.Since(start), out, errOut)
+	var report jsonError
+	oneLine(t, errOut, &report)
+	if code != wantExit || out != "" || !strings.Contains(report.Error.Message, wantMessage) || !strings.Contains(report.Error.Message, "op wait op_") {
+		t.Errorf("os reboot: exit %d, stdout %q, stderr %q; want exit %d and %q", code, out, errOut, wantExit, wantMessage)
 	}
 }
 
@@ -696,20 +575,15 @@ func TestOSRemoteOpCanceled(t *testing.T) {
 	}
 }
 
-// osProxy forwards to a test server, recording the methods it has answered
-// over /rpc. It can hold the event stream back until gate is closed, and
-// substitute a handler for op.wait.
+// osProxy substitutes an op.wait handler after dispatch through a private socket.
 type osProxy struct {
-	host   string
-	close  func()
-	gate   chan struct{}
-	mu     sync.Mutex
-	served []string
+	host  string
+	close func()
 }
 
-func newOSProxy(t *testing.T, ts *testserver.Server, gate chan struct{}, wait http.HandlerFunc) *osProxy {
+func newOSProxy(t *testing.T, ts *testserver.Server, wait http.HandlerFunc) *osProxy {
 	t.Helper()
-	p := &osProxy{gate: gate}
+	p := &osProxy{}
 	socket := filepath.Join(testutil.SocketDir(t), "proxy.sock")
 	ln, err := net.Listen("unix", socket)
 	if err != nil {
@@ -723,13 +597,6 @@ func newOSProxy(t *testing.T, ts *testserver.Server, gate chan struct{}, wait ht
 		ErrorLog: log.New(io.Discard, "", 0),
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/ws" && p.gate != nil {
-			select {
-			case <-p.gate:
-			case <-r.Context().Done():
-				return
-			}
-		}
 		var call struct{ Method string }
 		if r.URL.Path == "/rpc" {
 			body, _ := io.ReadAll(r.Body)
@@ -741,72 +608,12 @@ func newOSProxy(t *testing.T, ts *testserver.Server, gate chan struct{}, wait ht
 			}
 		}
 		rp.ServeHTTP(w, r)
-		if call.Method != "" {
-			p.mu.Lock()
-			p.served = append(p.served, call.Method)
-			p.mu.Unlock()
-		}
 	})}
 	go srv.Serve(ln)
 	p.close = func() { srv.Close() }
 	t.Cleanup(p.close)
 	p.host = "unix://" + socket
 	return p
-}
-
-// answered reports whether the proxy has answered a call to method.
-func (p *osProxy) answered(method string) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return slices.Contains(p.served, method)
-}
-
-// rebootThrough runs atelier args, a change with --reboot, against a server
-// on fake, as a reboot goes: once the change runs its reboot, and the
-// command has read the op's log, which says so, the server goes down. It
-// returns the -S it used.
-func rebootThrough(t *testing.T, fake *fakeOS, args ...string) (stdout, stderr, host string, err error) {
-	t.Helper()
-	ts, _ := osServer(t, true, fake)
-	gate := make(chan struct{})
-	proxy := newOSProxy(t, ts, gate, nil)
-	var out, errOut lockedBuffer
-	done := make(chan error, 1)
-	go func() {
-		done <- run(context.Background(), append([]string{"-S", proxy.host}, args...), strings.NewReader(""), &out, &errOut)
-	}()
-	testutil.WaitFor(t, 5*time.Second, func() bool {
-		return slices.ContainsFunc(fake.changes(), func(c string) bool { return strings.HasSuffix(c, " --apply") })
-	})
-	// The log says it's rebooting before the command follows it, so the
-	// command reads that in the log it fetches.
-	close(gate)
-	testutil.WaitFor(t, 5*time.Second, func() bool { return proxy.answered("op.get") })
-	// The listener goes down too. Otherwise the proxy could answer
-	// server.status or op.wait with HTTP 502 after the backend stops.
-	proxy.close()
-	ts.Stop(t)
-	select {
-	case err = <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("atelier %s hung when the server went down", strings.Join(args, " "))
-	}
-	return out.String(), errOut.String(), proxy.host, err
-}
-
-// checkRebooted checks that a change with --reboot --json succeeded, as the
-// server went down, printing its op of kind as last seen: running, or
-// canceled as the server shut down.
-func checkRebooted(t *testing.T, name, kind, stdout, stderr string, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatalf("%s = %v, stdout %q, stderr %q", name, err, stdout, stderr)
-	}
-	var w op.Waited
-	oneLine(t, stdout, &w)
-	if stderr != "" || w.Kind != kind || w.OpID == "" || (w.State != op.Running && w.State != op.Canceled) || w.Done != (w.State != op.Running) {
-		t.Errorf("%s = %v, stdout %s, stderr %q; want it to succeed, printing the op", name, err, stdout, stderr)
-	}
 }
 
 // TestOSRemoteCanceledBeforeReboot: an op canceled before it reboots, as a
@@ -819,7 +626,7 @@ func TestOSRemoteCanceledBeforeReboot(t *testing.T) {
 	var stdout, stderr lockedBuffer
 	done := make(chan error, 1)
 	go func() {
-		done <- run(context.Background(), []string{"-S", host, "os", "rollback", "--reboot", "--json"}, strings.NewReader(""), &stdout, &stderr)
+		done <- run(context.Background(), []string{"-S", host, "os", "rollback", "reboot=true", "--json"}, strings.NewReader(""), &stdout, &stderr)
 	}()
 	var id string
 	testutil.WaitFor(t, 5*time.Second, func() bool {
@@ -835,13 +642,13 @@ func TestOSRemoteCanceledBeforeReboot(t *testing.T) {
 	select {
 	case err = <-done:
 	case <-time.After(10 * time.Second):
-		t.Fatal("os rollback --reboot hung")
+		t.Fatal("os rollback reboot=true hung")
 	}
 	var exit exitError
 	var w op.Waited
 	oneLine(t, stdout.String(), &w)
 	if !errors.As(err, &exit) || exit.code != 9 || w.State != op.Canceled || w.OpID != id {
-		t.Errorf("os rollback --reboot --json = %v, stdout %q, stderr %q; want exit 9", err, stdout.String(), stderr.String())
+		t.Errorf("os rollback reboot=true --json = %v, stdout %q, stderr %q; want exit 9", err, stdout.String(), stderr.String())
 	}
 	if changes := fake.changes(); len(changes) != 0 {
 		t.Errorf("a canceled rollback ran %q", changes)
@@ -854,38 +661,6 @@ func TestOSRemoteCanceledBeforeReboot(t *testing.T) {
 	}
 }
 
-// TestOSRemoteRebootDisconnects: once a --reboot change's log says it's
-// rebooting, a server that goes down, whether its op ends canceled or
-// never ends, is the reboot, and the change succeeds.
-func TestOSRemoteRebootDisconnects(t *testing.T) {
-	for _, asJSON := range []bool{false, true} {
-		for name, step := range map[string]osStep{
-			"canceled":      {lines: []string{"Rebooting..."}, untilCanceled: true},
-			"still running": {lines: []string{"Rebooting..."}, release: make(chan struct{})},
-		} {
-			t.Run(fmt.Sprintf("json=%v/%s", asJSON, name), func(t *testing.T) {
-				if step.release != nil {
-					t.Cleanup(func() { close(step.release) })
-				}
-				fake := updatableOS()
-				fake.steps[applyStaged+" --apply"] = step
-				args := []string{"os", "update", "--reboot"}
-				if asJSON {
-					args = append(args, "--json")
-				}
-				stdout, stderr, host, err := rebootThrough(t, fake, args...)
-				if asJSON {
-					checkRebooted(t, "os update --reboot --json", "os.update", stdout, stderr, err)
-					return
-				}
-				if err != nil || stderr != "" || !strings.Contains(stdout, "Rebooting into v0.9.3.\nRebooting...\n"+host+" went away as it rebooted into the change (op op_") {
-					t.Errorf("os update --reboot = %v, stdout %q, stderr %q; want it to say the server went away", err, stdout, stderr)
-				}
-			})
-		}
-	}
-}
-
 // TestOSRemoteRebootFails: a reboot that fails while the server stays up is
 // a failure, though the log said it was rebooting.
 func TestOSRemoteRebootFails(t *testing.T) {
@@ -893,7 +668,7 @@ func TestOSRemoteRebootFails(t *testing.T) {
 		fake := updatableOS()
 		fake.steps[applyStaged+" --apply"] = osStep{err: errors.New("sudo -n bootc upgrade --from-downloaded --apply: exit status 1: error: failed to reboot")}
 		_, host := osServer(t, true, fake)
-		args := []string{"-S", host, "os", "update", "--reboot"}
+		args := []string{"-S", host, "os", "update", "reboot=true"}
 		if asJSON {
 			args = append(args, "--json")
 		}
@@ -902,12 +677,12 @@ func TestOSRemoteRebootFails(t *testing.T) {
 			var w op.Waited
 			oneLine(t, stdout, &w)
 			if code != 8 || stderr != "" || w.State != op.Failed || !w.Done || w.Error == nil || !strings.Contains(w.Error.Message, "failed to reboot") {
-				t.Errorf("os update --reboot --json: exit %d, stdout %s, stderr %q; want 8", code, stdout, stderr)
+				t.Errorf("os update reboot=true --json: exit %d, stdout %s, stderr %q; want 8", code, stdout, stderr)
 			}
 			continue
 		}
-		if code != 8 || !strings.Contains(stdout, "Rebooting into v0.9.3.\n") || strings.Contains(stdout, "went away") || !strings.Contains(stderr, " failed: internal: ") {
-			t.Errorf("os update --reboot: exit %d, stdout %q, stderr %q; want 8", code, stdout, stderr)
+		if code != 8 || !strings.Contains(stdout, "Requesting reboot into v0.9.3.\n") || strings.Contains(stdout, "went away") || !strings.Contains(stderr, " failed: internal: ") {
+			t.Errorf("os update reboot=true: exit %d, stdout %q, stderr %q; want 8", code, stdout, stderr)
 		}
 	}
 }
@@ -927,7 +702,7 @@ func TestOSRemoteLostBeforeReboot(t *testing.T) {
 				ts, host := osServer(t, true, fake)
 				args := []string{"-S", host, "os", "update"}
 				if reboot {
-					args = append(args, "--reboot")
+					args = append(args, "reboot=true")
 				}
 				if asJSON {
 					args = append(args, "--json")
@@ -959,36 +734,13 @@ func TestOSRemoteLostBeforeReboot(t *testing.T) {
 					oneLine(t, msg, &e)
 					msg = "atelier: unavailable: " + e.Error.Message
 				}
-				hint := ", or, if it rebooted, atelier -S " + host + " os once it's back"
-				if !errors.As(err, &exit) || exit.code != 7 || strings.Contains(stdout.String(), "went away") || strings.Contains(stdout.String(), "{") ||
+				if !errors.As(err, &exit) || exit.code != 7 || strings.Contains(stdout.String(), "{") ||
 					!strings.HasPrefix(msg, "atelier: unavailable: lost op op_") || !strings.Contains(msg, " on "+host+" (") ||
-					!strings.Contains(msg, "); it may still be running: atelier -S "+host+" op wait op_") || strings.Contains(msg, hint) != reboot {
+					!strings.Contains(msg, "outcome is unknown") || !strings.Contains(msg, "atelier -S "+host+" op wait op_") || !strings.Contains(msg, "atelier -S "+host+" os status") {
 					t.Errorf("= %v, stdout %q, stderr %q; want exit 7, naming the op", err, stdout.String(), stderr.String())
 				}
 			})
 		}
-	}
-}
-
-func TestDisconnected(t *testing.T) {
-	for err, want := range map[error]bool{
-		&client.ConnectionError{Err: rpc.NewError(rpc.CodeUnavailable, "")}: true,
-		&client.ConnectionError{Err: rpc.NewError(rpc.CodeTimeout, "")}:     true,
-		rpc.NewError(rpc.CodeUnavailable, "lost the event stream"):          false,
-		rpc.NewError(rpc.CodeTimeout, "ws1 didn't answer in time"):          false,
-		context.DeadlineExceeded:                false,
-		context.Canceled:                        false,
-		rpc.NewError(rpc.CodeRefused, "no"):     false,
-		rpc.NewError(rpc.CodeNotFound, "no op"): false,
-		errors.New("decoding"):                  false,
-		exitError{7}:                            false,
-	} {
-		if got := disconnected(err); got != want {
-			t.Errorf("disconnected(%v) = %v, want %v", err, got, want)
-		}
-	}
-	if disconnected(nil) {
-		t.Error("disconnected(nil) = true")
 	}
 }
 
@@ -1012,7 +764,7 @@ func TestOSRemoteTimeout(t *testing.T) {
 func TestOSRemoteErrors(t *testing.T) {
 	// Without Atelier OS, as on macOS, os.* isn't live.
 	_, host := osServer(t, false, updatableOS())
-	for _, args := range [][]string{{"os"}, {"os", "channel"}, {"os", "update"}, {"os", "channel", "dev", "--reboot"}, {"os", "rollback"}, {"os", "reboot"}} {
+	for _, args := range [][]string{{"os", "status"}, {"os", "update"}, {"os", "switch", "channel=dev", "reboot=true"}, {"os", "rollback"}, {"os", "reboot"}} {
 		stdout, stderr, code := cli(t, "", append([]string{"-S", host}, args...)...)
 		if code != 4 || stdout != "" || !strings.HasPrefix(stderr, "atelier: not_supported: ") {
 			t.Errorf("atelier %s without os.*: exit %d, stdout %q, stderr %q; want 4", strings.Join(args, " "), code, stdout, stderr)
@@ -1027,7 +779,7 @@ func TestOSRemoteErrors(t *testing.T) {
 	fake := updatableOS()
 	fake.statusErr = errors.New("sudo: a password is required")
 	_, host = osServer(t, true, fake)
-	for _, args := range [][]string{{"os"}, {"os", "update", "--reboot"}, {"os", "reboot", "--json"}} {
+	for _, args := range [][]string{{"os", "status"}, {"os", "update", "reboot=true"}, {"os", "reboot", "--json"}} {
 		stdout, stderr, code := cli(t, "", append([]string{"-S", host}, args...)...)
 		if code != 5 || stdout != "" || !strings.Contains(stderr, "refused") || !strings.Contains(stderr, "sudoers") {
 			t.Errorf("atelier %s without sudoers: exit %d, stdout %q, stderr %q; want 5", strings.Join(args, " "), code, stdout, stderr)
@@ -1038,7 +790,7 @@ func TestOSRemoteErrors(t *testing.T) {
 	}
 
 	// Nothing answers.
-	stdout, stderr, code = cli(t, "", "-S", "unix://"+t.TempDir()+"/server.sock", "os")
+	stdout, stderr, code = cli(t, "", "-S", "unix://"+t.TempDir()+"/server.sock", "os", "status")
 	if code != 7 || stdout != "" || !strings.Contains(stderr, "unavailable") {
 		t.Errorf("os with no server: exit %d, stdout %q, stderr %q; want 7", code, stdout, stderr)
 	}

@@ -28,15 +28,21 @@ import (
 // globalFlags are the root's persistent flags, which work before or after
 // any subcommand.
 type globalFlags struct {
-	server  string
-	timeout time.Duration
-	json    bool
+	server          string
+	target          *client.Target // resolve once for discovery, dispatch and any follow-up
+	timeout         time.Duration
+	json            bool
+	completingShort bool
 }
 
 // defaultTimeout is the default value of --timeout.
 const defaultTimeout = 10 * time.Second
 
 func (g *globalFlags) register(root *cobra.Command, args []string) {
+	if len(args) > 1 && (args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd) {
+		prefix := args[len(args)-1]
+		g.completingShort = strings.HasPrefix(prefix, "-") && !strings.HasPrefix(prefix, "--")
+	}
 	root.PersistentPreRunE = g.selectServer
 	flags := root.PersistentFlags()
 	flags.StringVarP(&g.server, "server", "S", "", "select one server by name, IP, HTTP(S) URL, unix:///path or local (default $"+client.ServerEnv+", else local)")
@@ -134,10 +140,14 @@ func (g *globalFlags) connect(ctx context.Context) (*client.Client, error) {
 	if g.timeout < 0 {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "--timeout %s is negative; use 0 to wait forever", g.timeout)
 	}
+	if g.target != nil {
+		return client.New(*g.target), nil
+	}
 	target, err := client.Resolve(ctx, g.server)
 	if err != nil {
 		return nil, err
 	}
+	g.target = &target
 	return client.New(target), nil
 }
 
@@ -326,7 +336,7 @@ var opExits = []struct {
 	{op.Succeeded, 0, "The op succeeded; `result` holds what it did."},
 	{op.Failed, 8, "The op failed; `error.code` and `error.message` say why, and `atelier op logs <op_id>` shows its output."},
 	{op.Canceled, 9, "The op was canceled, by `atelier op cancel` or the server shutting down."},
-	{op.Running, 10, "Still running after `--for` (`op wait` only). Wait again with the same `op_id`; nothing was lost."},
+	{op.Running, 10, "Still running when the wait ended. Use `op wait` with the same `op_id` on the same server."},
 }
 
 // opExit is the exit status for an op that's in state.

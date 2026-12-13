@@ -10,11 +10,9 @@ package miseapi
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -75,26 +73,24 @@ func toolOf(t mise.Outdated) Tool {
 
 // Status is mise.status's result.
 type Status struct {
-	Outdated []Tool `json:"outdated" doc:"The outdated tools, by name; empty when every tool is up to date."`
+	Tools    []mise.Version `json:"tools" doc:"The selected global requests and their installed versions."`
+	Outdated []Tool         `json:"outdated" doc:"The selected tools mise reports as outdated."`
 }
 
 // Params are mise.status's and mise.upgrade's params.
 type Params struct {
-	Tools []string `json:"tools,omitempty" doc:"The tools, such as node or node@20; every tool in the config when absent."`
+	Tools []string `json:"tools,omitempty" doc:"One or more global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20. Any unmatched selector fails the whole selection with not_found before any upgrade."`
 	Bump  bool     `json:"bump,omitempty" doc:"Look past the configured range to the newest release overall. mise.upgrade then updates the config to match."`
 }
 
-// Upgraded is a tool an upgrade changed.
-type Upgraded struct {
-	Name string `json:"name"`
-	From string `json:"from" doc:"The version installed before."`
-	To   string `json:"to"`
-}
+// upgradeOp advertises the terminal result in discovery. The initial
+// snapshot still returns immediately, before that result exists.
+type upgradeOp op.Snapshot
 
-// Result is mise.upgrade's op result.
-type Result struct {
-	Upgraded []Upgraded `json:"upgraded" doc:"The tools the upgrade changed."`
-	Outdated []Tool     `json:"outdated" doc:"The tools still outdated afterwards, as mise.status lists them."`
+func (upgradeOp) JSONSchema() *rpc.Schema {
+	s := rpc.SchemaFor[op.Snapshot]()
+	s.Properties["result"] = rpc.SchemaFor[Result]()
+	return s
 }
 
 // service serves mise.*.
@@ -118,9 +114,22 @@ type service struct {
 
 // read is a mise.status read in flight.
 type read struct {
-	done  chan struct{} // closed once tools and err are set
-	tools []Tool
-	err   error
+	done   chan struct{} // closed once status and err are set
+	status Status
+	err    error
+}
+
+// CommandMethods derives offline CLI help and preflight checks from the registry.
+func CommandMethods() map[string]rpc.MethodDefinition {
+	reg := rpc.New(nil)
+	new(service).register(reg)
+	methods := map[string]rpc.MethodDefinition{}
+	for _, m := range reg.StaticCatalog().Methods {
+		if strings.HasPrefix(m.Name, "mise.") {
+			methods[m.Name] = m
+		}
+	}
+	return methods
 }
 
 // Register adds mise.*, all needing its capability, mise, to srv, with mise
@@ -183,34 +192,31 @@ func (s *service) register(reg *rpc.Registry) {
 
 	rpc.Register(reg, rpc.Spec{
 		Name:        "mise.status",
-		Summary:     "List the mise tools whose installed version is older than the newest their config allows.",
-		Description: "Reads `mise outdated --json` in the server's user's home directory, so it sees the global config. Finding the newest versions may take mise a few seconds.",
+		Summary:     "Show global mise tools and available upgrades.",
+		Description: "Reads the selected server user's global mise requests, installed versions and available updates. With bump, preview request changes without writing them.",
 		Examples: []rpc.Example{
-			{Title: "Every tool", Params: Params{}, Result: Status{Outdated: []Tool{node}}},
-			{Title: "One tool, past its configured range", Params: Params{Tools: []string{"go"}, Bump: true}, Result: Status{Outdated: []Tool{goTool}}},
-			{Title: "Up to date", Params: Params{}, Result: Status{Outdated: []Tool{}}},
+			{Title: "Every tool", Params: Params{}, Result: Status{Tools: []mise.Version{{Name: node.Name, Requested: node.Requested, Current: node.Current}}, Outdated: []Tool{node}}},
+			{Title: "One tool, past its configured range", Params: Params{Tools: []string{"go"}, Bump: true}, Result: Status{Tools: []mise.Version{{Name: goTool.Name, Requested: goTool.Requested, Current: goTool.Current}}, Outdated: []Tool{goTool}}},
+			{Title: "Up to date", Params: Params{}, Result: Status{Tools: []mise.Version{{Name: "node", Requested: "lts", Current: "26.14.0"}}, Outdated: []Tool{}}},
 		},
 		Safety:     rpc.ReadOnly,
 		Capability: capability,
 	}, func(ctx context.Context, p Params) (Status, error) {
-		if err := validate(p); err != nil {
+		if err := p.Validate(); err != nil {
 			return Status{}, err
 		}
-		tools, err := s.status(ctx, p)
-		if err != nil {
-			return Status{}, err
-		}
-		return Status{Outdated: tools}, nil
+		return s.status(ctx, p)
 	})
 
 	rpc.Register(reg, rpc.Spec{
 		Name:    "mise.upgrade",
-		Summary: "Upgrade outdated mise tools, as an op.",
-		Description: "Runs `mise upgrade --yes` in the server's user's home directory, for the tools named or every tool in the config. " +
+		Summary: "Upgrade global mise tools and verify the installed versions.",
+		Description: "Runs `mise upgrade --global --yes` for selected outdated tools as the server user. " +
 			"Without bump, a tool stays within its configured range; with bump, it moves to the newest release and the config is updated to match.",
 		Notes: []string{
-			"Returns the op at once, running. op.wait for it (or atelier op wait <op_id> --for 15m), or follow mise's output live as op.log events and the op's end as op.event. " +
-				`It ends with what changed and what's still outdated as its result, such as {"upgraded":[{"name":"node","from":"26.13.1","to":"26.14.0"}],"outdated":[]}.`,
+			"Returns a running op. Use op.wait or atelier op wait <op_id> --for 15m. Follow op.log for output and op.event for completion.",
+			"Read result even on failure. Check upgraded and unchanged for installed versions and requests, and unverified for tools whose new state is unknown. Missing outdated means verification failed. An empty array means mise reported none.",
+			"An unsuccessful mise exit, failed verification or remaining updates fail the op. Inspect op.get with include_logs=true before another change.",
 			"One upgrade runs at a time: another while one runs fails with unavailable, naming the running op.",
 			"Only outdated tools are upgraded: when none of the tools asked about is, the op succeeds at once with nothing upgraded, and mise isn't asked to install anything.",
 			"op.cancel stops mise, which may leave a tool half-installed until the next upgrade.",
@@ -228,9 +234,12 @@ func started() op.Snapshot {
 	return op.Snapshot{OpID: "op_01JE2Y5Q3M8V7K4N6R9T0W1X2Z", Kind: "mise.upgrade", State: op.Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)}
 }
 
-// validate refuses a tool that isn't a tool's name, so nothing a caller
+// Validate refuses a tool that isn't a tool's name, so nothing a caller
 // sends can reach mise as an option.
-func validate(p Params) error {
+func (p Params) Validate() error {
+	if p.Tools != nil && len(p.Tools) == 0 {
+		return rpc.NewError(rpc.CodeBadRequest, "tools cannot be empty. To select all global tools, omit tools").WithField("tools")
+	}
 	for _, tool := range p.Tools {
 		if !mise.ValidTool(tool) {
 			return rpc.Errorf(rpc.CodeBadRequest, "%q isn't a tool, such as node, node@20 or npm:prettier", tool).WithField("tools")
@@ -242,12 +251,12 @@ func validate(p Params) error {
 // status lists the outdated tools p asks about, within statusTimeout or
 // ctx's deadline. Identical calls meanwhile share one read, which the first
 // call's going away doesn't cut short.
-func (s *service) status(ctx context.Context, p Params) ([]Tool, error) {
+func (s *service) status(ctx context.Context, p Params) (Status, error) {
 	path, err := s.mise()
 	if err != nil {
-		return nil, err
+		return Status{}, err
 	}
-	args := mise.OutdatedArgs(s.dir, p.Bump, p.Tools)
+	args := mise.GlobalOutdatedArgs(s.dir, p.Bump, p.Tools)
 	key := strings.Join(append([]string{path}, args...), "\x00")
 	s.mu.Lock()
 	r := s.reads[key]
@@ -255,105 +264,43 @@ func (s *service) status(ctx context.Context, p Params) ([]Tool, error) {
 		r = &read{done: make(chan struct{})}
 		s.reads[key] = r
 		go func() {
+			// The RPC handler's recovery doesn't cover this goroutine.
+			// Release every waiter and allow the next call to read afresh.
+			defer func() {
+				if recover() != nil {
+					r.err = rpc.NewError(rpc.CodeInternal, "mise.status panicked while reading global tools")
+				}
+				s.mu.Lock()
+				delete(s.reads, key)
+				s.mu.Unlock()
+				close(r.done)
+			}()
 			rctx, cancel := context.WithTimeout(s.life, statusTimeout)
 			defer cancel()
-			r.tools, r.err = s.outdated(rctx, s.runner(nil), path, p)
-			s.mu.Lock()
-			delete(s.reads, key)
-			s.mu.Unlock()
-			close(r.done)
+			r.status, r.err = s.inspect(rctx, s.runner(nil), path, p)
 		}()
 	}
 	s.mu.Unlock()
 	select {
 	case <-r.done:
-		return slices.Clone(r.tools), r.err
+		return r.status, r.err
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return Status{}, ctx.Err()
 	}
-}
-
-// outdated lists the outdated tools p asks about.
-func (s *service) outdated(ctx context.Context, r command.Runner, path string, p Params) ([]Tool, error) {
-	out, err := r.Output(ctx, path, mise.OutdatedArgs(s.dir, p.Bump, p.Tools)...)
-	if err != nil {
-		return nil, s.runErr(err)
-	}
-	parsed, err := mise.ParseOutdated([]byte(out))
-	if err != nil {
-		return nil, err
-	}
-	tools := make([]Tool, len(parsed))
-	for i, t := range parsed {
-		tools[i] = toolOf(t)
-	}
-	return tools, nil
 }
 
 // upgrade starts an upgrade, unless another is running: one runs at a
 // time, since they'd change the same tools.
-func (s *service) upgrade(_ context.Context, p Params) (op.Snapshot, error) {
-	if err := validate(p); err != nil {
-		return op.Snapshot{}, err
+func (s *service) upgrade(_ context.Context, p Params) (upgradeOp, error) {
+	if err := p.Validate(); err != nil {
+		return upgradeOp{}, err
 	}
 	path, err := s.mise()
 	if err != nil {
-		return op.Snapshot{}, err
+		return upgradeOp{}, err
 	}
-	return s.ops.StartExclusive("mise.upgrade", "mise", nil, func(ctx context.Context, o *op.Op) (any, error) {
+	snap, err := s.ops.StartExclusive("mise.upgrade", "mise", nil, func(ctx context.Context, o *op.Op) (any, error) {
 		return s.run(ctx, o, path, p)
 	})
-}
-
-// run is an upgrade's job. It upgrades only what's outdated, so mise is
-// never asked to install a tool no config requests.
-func (s *service) run(ctx context.Context, o *op.Op, path string, p Params) (any, error) {
-	r := s.runner(o)
-	before, err := s.outdated(ctx, r, path, p)
-	if err != nil {
-		return nil, fmt.Errorf("listing the outdated tools: %w", err)
-	}
-	asked := len(p.Tools) > 0
-	p.Tools = slices.DeleteFunc(slices.Clone(p.Tools), func(tool string) bool {
-		return !slices.ContainsFunc(before, func(t Tool) bool { return tool == t.Name || strings.HasPrefix(tool, t.Name+"@") })
-	})
-	if len(before) == 0 || (asked && len(p.Tools) == 0) {
-		o.Logf("Nothing to upgrade: no tool asked about is outdated.")
-		return resultOf(nil, before), nil
-	}
-	if err := r.Run(ctx, path, mise.UpgradeArgs(s.dir, p.Bump, p.Tools)...); err != nil {
-		return nil, s.runErr(err)
-	}
-	// The upgrade is done, so the op succeeds even if it was asked to stop
-	// meanwhile; read what it left unless the server shuts down.
-	rctx, cancel := context.WithTimeout(s.life, rereadTimeout)
-	defer cancel()
-	after, err := s.outdated(rctx, r, path, p)
-	if err != nil {
-		o.Logf("The upgrade is done, but listing the outdated tools afterwards failed: %v", err)
-		return nil, nil
-	}
-	return resultOf(before, after), nil
-}
-
-// resultOf is what an upgrade changed, from the outdated tools before and
-// after it: those no longer outdated reached the latest version, and those
-// still outdated may have moved within it. Only a tool installed both
-// before and after, at different versions, counts as upgraded.
-func resultOf(before, after []Tool) Result {
-	left := map[string]Tool{}
-	for _, t := range after {
-		left[t.Name] = t
-	}
-	res := Result{Upgraded: []Upgraded{}, Outdated: after}
-	for _, b := range before {
-		to := b.Latest
-		if a, ok := left[b.Name]; ok {
-			to = a.Current
-		}
-		if b.Current != "" && to != "" && to != b.Current {
-			res.Upgraded = append(res.Upgraded, Upgraded{Name: b.Name, From: b.Current, To: to})
-		}
-	}
-	return res
+	return upgradeOp(snap), err
 }

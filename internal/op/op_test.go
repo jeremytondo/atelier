@@ -199,6 +199,20 @@ func code(err error) rpc.ErrorCode {
 	return ""
 }
 
+func TestFailedOpWithPartialResult(t *testing.T) {
+	e, rec := newTestEngine(t)
+	started := start(t, e, "test.partial", func(context.Context, *Op) (any, error) {
+		return []string{"installed"}, rpc.NewError(rpc.CodeUnavailable, "second tool failed")
+	})
+	s := await(t, e, started.OpID)
+	events := rec.of(s.OpID)
+	done := events[len(events)-1]
+	if s.State != Failed || s.Error == nil || string(s.Result) != `["installed"]` ||
+		done.State != Failed || done.Error == nil || string(done.Result) != string(s.Result) {
+		t.Fatalf("snapshot %+v, event %+v", s, done)
+	}
+}
+
 func TestOpFailures(t *testing.T) {
 	e, rec := newTestEngine(t)
 	for name, tt := range map[string]struct {
