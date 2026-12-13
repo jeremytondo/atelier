@@ -3,25 +3,29 @@ package miseapi
 import (
 	"slices"
 	"testing"
+
+	"github.com/jeremytondo/atelier/internal/integrations/mise"
 )
 
-func TestResultOf(t *testing.T) {
-	before := []Tool{
-		{Name: "go", Current: "1.26.7", Latest: "1.27.4"},
-		{Name: "node", Current: "26.13.1", Latest: "26.14.0"},
-		{Name: "rex", Current: "0.1.0", Latest: "1.0.0"},
-		{Name: "uv", Latest: "0.9.0"},               // not installed before
-		{Name: "zig", Current: "0.14.0"},            // no latest known
-		{Name: "jq", Current: "1.7", Latest: "1.8"}, // uninstalled meanwhile
+func TestCompareInstalledVersions(t *testing.T) {
+	before := Status{Tools: []mise.Version{
+		{Name: "node", Current: "20.0", Requested: "20"},
+		{Name: "go", Current: "1.26", Requested: "latest"},
+		{Name: "uv", Requested: "latest"},
+		{Name: "jq", Current: "1.7", Requested: "latest"},
+	}, Outdated: []Tool{{Name: "node", Latest: "24.1"}}}
+	after := Status{Tools: []mise.Version{
+		{Name: "node", Current: "24.0", Requested: "24"},
+		before.Tools[1],
+		{Name: "uv", Current: "0.9", Requested: "latest"},
+	}}
+	got := compare(before, after, nil)
+	want := []Upgraded{
+		{Name: "node", From: "20.0", To: "24.0", RequestedBefore: "20", RequestedAfter: "24"},
+		{Name: "uv", To: "0.9", RequestedBefore: "latest", RequestedAfter: "latest"},
 	}
-	after := []Tool{
-		{Name: "go", Current: "1.26.7", Latest: "1.27.4"},
-		{Name: "jq", Latest: "1.8"},
-		{Name: "rex", Current: "0.2.0", Latest: "1.0.0"},
-	}
-	got := resultOf(before, after).Upgraded
-	want := []Upgraded{{Name: "node", From: "26.13.1", To: "26.14.0"}, {Name: "rex", From: "0.1.0", To: "0.2.0"}}
-	if !slices.Equal(got, want) {
-		t.Errorf("upgraded %+v, want %+v", got, want)
+	if !slices.Equal(got.Upgraded, want) || !slices.Equal(got.Unchanged, before.Tools[1:2]) ||
+		!slices.Equal(got.Unverified, before.Tools[3:]) || got.VerificationError == "" || got.Outdated != nil {
+		t.Fatalf("comparison %+v", got)
 	}
 }
