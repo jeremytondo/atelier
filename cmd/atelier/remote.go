@@ -48,13 +48,27 @@ func (g *globalFlags) register(root *cobra.Command, args []string) {
 	})
 }
 
-// Cobra stops parsing at the first flag error. Recover the last valid --json
-// setting, even after that error. ParseAll uses the command's flag definitions
+// Cobra can mistake a subcommand for an unknown flag's value and select
+// top-level setup for --nope skill setup. If the command path recovered
+// from the root differs, use its flags for the whole line, including flags
+// that precede the subcommand.
+func jsonOnFlagError(cmd *cobra.Command, args []string) bool {
+	enabled, found := scanJSONFlags(cmd, args)
+	if found != cmd {
+		enabled, _ = scanJSONFlags(found, args)
+	}
+	return enabled
+}
+
+// scanJSONFlags finds the last valid --json setting and follows positional
+// arguments from the root. ParseAll uses the command's flag definitions
 // without setting their values. Feed it one token at a time so a malformed
 // flag doesn't hide later flags, and skip any required value, even "--".
-func jsonOnFlagError(cmd *cobra.Command, args []string) bool {
+func scanJSONFlags(cmd *cobra.Command, args []string) (bool, *cobra.Command) {
 	flags := pflag.NewFlagSet(cmd.Name(), pflag.ContinueOnError)
-	flags.AddFlagSet(cmd.Flags())
+	flags.SetOutput(io.Discard)
+	flags.AddFlagSet(cmd.LocalFlags())
+	flags.AddFlagSet(cmd.InheritedFlags())
 	var enabled bool
 	visit := func(flag *pflag.Flag, value string) error {
 		if flag.Name == "json" {
@@ -64,19 +78,17 @@ func jsonOnFlagError(cmd *cobra.Command, args []string) bool {
 		}
 		return nil
 	}
+	found := cmd.Root()
 	for i := 0; i < len(args) && args[i] != "--"; i++ {
 		err := flags.ParseAll(args[i:i+1], visit)
 		if _, needsValue := err.(*pflag.ValueRequiredError); needsValue {
 			i++
 		}
-		// Cobra can mistake a subcommand for an unknown flag's value.
-		// Recover its local flags too, as in --nope setup --role --json.
-		if flags.NArg() > 0 && cmd.HasSubCommands() {
-			cmd, _, _ = cmd.Find(flags.Args())
-			flags.AddFlagSet(cmd.Flags())
+		if flags.NArg() > 0 && found.HasSubCommands() {
+			found, _, _ = found.Find(flags.Args())
 		}
 	}
-	return enabled
+	return enabled, found
 }
 
 // localOnly names the commands that always act on this machine, including
