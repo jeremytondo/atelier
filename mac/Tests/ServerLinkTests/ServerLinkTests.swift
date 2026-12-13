@@ -86,6 +86,138 @@ import Testing
     await #expect(throws: RPCError.self) { try await link.call("server.ping") }
   }
 
+  @Test(.timeLimit(.minutes(1)), arguments: [
+    #""jsonrpc":"1.0","result":true"#,
+    #""jsonrpc":"2.0""#,
+    #""jsonrpc":"2.0","result":true,"error":null"#,
+    #""jsonrpc":"2.0","result":null,"error":{"code":-1,"message":"no"}"#,
+    #""jsonrpc":"2.0","error":{}"#,
+    #""jsonrpc":"2.0","error":{"code":-1}"#,
+    #""jsonrpc":"2.0","error":{"code":null,"message":"no"}"#,
+    #""jsonrpc":"2.0","error":{"code":-32001.0,"message":"no","data":{"code":"refused"}}"#,
+    #""jsonrpc":"2.0","err\u006fr":{"c\u006fde":-32001e0,"message":"no"}"#,
+    #""jsonrpc":"2.0","error":{"code":-32001.000000000000001,"message":"no"}"#,
+    #""jsonrpc":"2.0","method":"reverse","result":true"#,
+    #""jsonrpc":"2.0","result":true,"result":false"#,
+    #""jsonrpc":"2.0","result":true,"res\u0075lt":false"#,
+    #""jsonrpc":"2.0","error":null,"error":{"code":-1,"message":"no"}"#,
+    #""jsonrpc":"2.0","jsonrpc":"2.0","result":true"#,
+    #""jsonrpc":"2.0","error":{"code":null,"code":-1,"message":"no"}"#,
+    #""jsonrpc":"2.0","err\u006fr":{"code":-1,"c\u006fde":-32600,"message":"no"}"#,
+    #""jsonrpc":"2.0","error":{"code":-1,"message":"no","data":{"code":"refused","code":"timeout"}}"#,
+    #""jsonrpc":"2.0","error":{"code":-1,"message":"no","d\u0061ta":{"field":"a","fi\u0065ld":"b"}}"#,
+  ])
+  func malformedReplyLeavesAMutationUncertain(_ fields: String) async throws {
+    let server = try FakeServer()
+    defer { server.close() }
+    let link = ServerLink(path: server.path)
+    let (ready, signal) = AsyncStream.makeStream(of: Void.self)
+    link.start(
+      answer: { _, _ in
+        Issue.record("A reply was dispatched as a reverse call")
+        return .success(.null)
+      },
+      onConnect: { _ in signal.yield(()) })
+    defer { link.stop() }
+    async let requests = onThread { () throws -> [JSONValue] in
+      let peer = try server.accept()
+      defer { peer.close() }
+      let pending = try [peer.receive(), peer.receive()]
+      let change = try #require(pending.first { $0["method"] == "fake.mutate" })
+      let other = try #require(pending.first { $0["method"] == "read" })
+      guard case .int(let id)? = change["id"] else { throw FakeError("missing integer ID") }
+      try peer.sendText(Data(#"{"id":\#(id),\#(fields)}"#.utf8))
+      // A second answer cannot turn the rejected reply into success.
+      try peer.answer(change, with: true)
+      try peer.answer(other, with: "read result")
+      let next = try peer.receive()
+      try peer.answer(next, with: .null)
+      return [change, other, next]
+    }
+    var connected = ready.makeAsyncIterator()
+    _ = await connected.next()
+    async let read = link.call("read")
+    do throws(RPCError) {
+      _ = try await link.call("fake.mutate")
+      Issue.record("Accepted a malformed response")
+    } catch {
+      #expect(error.code == .unavailable)
+      #expect(error.message.contains("may have"))
+    }
+    let value = try await read
+    #expect(value == "read result")
+    #expect(try await link.call("check") == .null)
+    let seen = try await requests
+    #expect(seen.map { $0["method"] } == ["fake.mutate", "read", "check"])
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func concurrentRepliesOnlyReachTheirCallers() async throws {
+    let server = try FakeServer()
+    defer { server.close() }
+    let link = ServerLink(path: server.path)
+    let (events, signal) = AsyncStream.makeStream(of: String.self)
+    link.start(
+      answer: { method, _ in .success(.string(method)) },
+      onConnect: { _ in signal.yield("ready") },
+      onNotification: { method, _ in signal.yield(method) })
+    defer { link.stop() }
+    async let reverse = onThread { () throws -> JSONValue in
+      let peer = try server.accept()
+      defer { peer.close() }
+      let first = try peer.receive()
+      let second = try peer.receive()
+      // Both integer IDs are pending. Neither a stray success nor a bad
+      // reply with a number that rounds to one of them may finish a call.
+      for token in [
+        "1.0000000000000001", "0.99999999999999999", "1.0", "1e0", "1e99999",
+        "9223372036854775808", "2.0", "2e0", #""2""#,
+      ] {
+        try peer.sendText(Data(#"{"jsonrpc":"2.0","\u0069d":\#(token),"result":"stray"}"#.utf8))
+        try peer.sendText(Data(#"{"jsonrpc":"2.0","id":\#(token)}"#.utf8))
+      }
+      try peer.sendText(Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8))
+      try peer.sendText(Data(#"{"jsonrpc":"2.0","id":2,"id":1,"result":"stray"}"#.utf8))
+      try peer.sendText(Data(#"{"jsonrpc":"2.0","id":1,"\u0069d":2,"result":"stray"}"#.utf8))
+      try peer.sendText(Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-1,"code":-32600,"message":"no"},"id":2}"#.utf8))
+      try peer.sendText(Data(#"{"jsonrpc":"2.0","id":1,"method":"a","method":"b"}"#.utf8))
+      try peer.send(["jsonrpc": "2.0", "id": true, "method": "invalid"])
+      try peer.send(["jsonrpc": "2.0", "id": true, "result": "stray"])
+      try peer.send(["jsonrpc": "2.0", "id": 99, "result": "stray"])
+      try peer.send(["jsonrpc": "2.0", "id": "1", "result": "stray"])
+      try peer.send(["jsonrpc": "2.0", "result": "stray"])
+      try peer.send(["jsonrpc": "2.0", "id": .null, "result": "stray"])
+      try peer.send(["jsonrpc": "2.0", "id": .null, "error": ["code": -32600, "message": "bad"]])
+      try peer.send(["jsonrpc": "2.0", "id": .null, "error": ["code": -32001, "message": "no"]])
+      try peer.send(["jsonrpc": "2.0", "method": ""])
+      try peer.send(["jsonrpc": "2.0", "id": 1, "method": ""])
+      try peer.send(["jsonrpc": "2.0", "method": "event"])
+      try peer.send(["jsonrpc": "2.0", "id": "fwd_1", "method": "reverse"])
+      let answer = try peer.receive()
+      try peer.answer(second, with: try #require(second["method"]))
+      try peer.answer(second, with: "duplicate")
+      try peer.answer(first, with: try #require(first["method"]))
+      let denied = try peer.receive()
+      let id = try #require(denied["id"])
+      try peer.send([
+        "jsonrpc": "2.0", "id": id,
+        "error": ["code": -32001, "message": "no", "data": ["code": "refused"]],
+      ])
+      return answer
+    }
+    var received = events.makeAsyncIterator()
+    #expect(await received.next() == "ready")
+    async let a = link.call("a")
+    async let b = link.call("b")
+    let answers = try await [a, b]
+    #expect(answers == ["a", "b"])
+    #expect(await received.next() == "event")
+    await #expect(throws: RPCError(.refused, "no")) { try await link.call("denied") }
+    let answer = try await reverse
+    #expect(answer["id"] == "fwd_1")
+    #expect(answer["result"] == "reverse")
+  }
+
   /// The server hangs up right after the handshake, while `onConnect` still
   /// runs: the link cancels it before `onDisconnect`, and a call it makes
   /// once the next connection is up fails rather than reach that one.
@@ -260,9 +392,13 @@ final class Peer {
     try send(["jsonrpc": "2.0", "id": id, "result": result])
   }
 
-  /// One unmasked text frame, as a server sends.
   func send(_ message: JSONValue) throws {
-    let payload = [UInt8](message.encoded)
+    try sendText(message.encoded)
+  }
+
+  /// One unmasked text frame, as a server sends.
+  func sendText(_ data: Data) throws {
+    let payload = [UInt8](data)
     var frame: [UInt8] = [0x81]
     if payload.count < 126 {
       frame.append(UInt8(payload.count))

@@ -284,14 +284,16 @@ public final class ServerLink: Sendable {
             state.withLock { $0.answering -= 1 }
             connection.send(.text, RPCMessage.encodeResponse(id: id, outcome))
           }
-        case .response(.int(let id), let result, let error)?:
-          let outcome: Result<JSONValue, RPCError> =
-            if let error { .failure(RPCError(response: error)) } else { .success(result ?? .null) }
+        case .response(.int(let id), let outcome)?:
           resolve(id, outcome)
+        case .invalidResponse(let id)?:
+          resolve(id, .failure(RPCError(
+            .unavailable, "Invalid JSON-RPC response. The request may have taken effect.")))
         case .notification(let method, let params)?:
           handlers.onNotification(method, params)
         case .response?, nil:
-          // An answer to nothing the link asked.
+          // A stray reply or a protocol error with a null ID cannot
+          // identify any one of the calls still waiting.
           break
         }
       }
@@ -315,8 +317,10 @@ public final class ServerLink: Sendable {
   }
 
   private static func fail(_ pending: [Int: Waiting]) {
+    let lost = RPCError(
+      .unavailable, "The connection ended before an answer arrived. The request may have taken effect.")
     for continuation in pending.values {
-      continuation.resume(returning: .failure(notConnected))
+      continuation.resume(returning: .failure(lost))
     }
   }
 }

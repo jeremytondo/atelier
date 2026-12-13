@@ -1,10 +1,9 @@
 // Package client talks to an Atelier server: the one on this machine over
 // server.sock, or a tailnet peer's over its tailnet listener.
 //
-// Every error a Client returns for a call that didn't succeed is an
-// *rpc.Error, whether the server sent it or the client couldn't reach the
-// server, so callers can branch on error.data.code alone. The exception is a
-// call whose context was canceled, which returns the context's error.
+// Call errors are or wrap an *rpc.Error, except when the caller canceled
+// the context. A *ConnectionError distinguishes a lost connection or
+// transport timeout from a reply with the same RPC error code.
 package client
 
 import (
@@ -16,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"os"
@@ -234,10 +234,17 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	if len(bytes.TrimSpace(params)) == 0 {
 		params = json.RawMessage("{}")
 	}
-	body, err := json.Marshal(rpc.Request{JSONRPC: "2.0", ID: c.id(), Method: method, Params: params})
+	id := c.id()
+	body, err := json.Marshal(rpc.Request{JSONRPC: "2.0", ID: id, Method: method, Params: params})
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "encoding the request: %v", err)
 	}
+	// A deadline can return from Do before the writer reports completion.
+	// Once we have a connection, the POST may have reached the server.
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.target.base+"/rpc", bytes.NewReader(body))
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
@@ -245,19 +252,19 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, c.unreachable(ctx, err)
+		return nil, c.transportError(ctx, err, connected.Load())
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, c.limit+1))
 	if err != nil {
-		return nil, c.unreachable(ctx, err)
+		return nil, c.transportError(ctx, err, true)
 	}
 	if int64(len(data)) > c.limit {
-		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s answered %s with more than %d bytes", c.target.Endpoint, method, c.limit)
+		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s answered %s with more than %d bytes; the request may have taken effect", c.target.Endpoint, method, c.limit)
 	}
-	r, ok := decodeResponse(data)
-	if !ok {
-		return nil, c.notRPC(resp.StatusCode, data)
+	r, ok := decodeEnvelope(data).response(id, resp.StatusCode)
+	if !ok || (r.Error == nil && resp.StatusCode/100 != 2) {
+		return nil, c.invalidReply(fmt.Sprintf("HTTP %d", resp.StatusCode))
 	}
 	if r.Error != nil {
 		return nil, r.Error
@@ -269,47 +276,138 @@ func (c *Client) id() json.RawMessage {
 	return json.RawMessage(fmt.Sprint(c.nextID.Add(1)))
 }
 
-// decodeResponse decodes a JSON-RPC response, reporting false if data isn't
-// one. It's lenient about fields it doesn't know, so newer servers work.
-func decodeResponse(data []byte) (rpc.Response, bool) {
-	var r rpc.Response
-	if err := json.Unmarshal(data, &r); err != nil || r.JSONRPC != "2.0" || (r.Error == nil && r.Result == nil) {
+// Match keys exactly and distinguish an absent field from an explicit null.
+type envelope map[string]json.RawMessage
+
+func decodeEnvelope(data []byte) envelope {
+	fields, ok := rpc.DecodeObject(data)
+	var version string
+	if !ok || json.Unmarshal(fields["jsonrpc"], &version) != nil || version != "2.0" {
+		return nil
+	}
+	return fields
+}
+
+// Check the response separately from the method's result. New fields from
+// a newer server are fine, but a request cannot be a reply.
+func (fields envelope) response(id json.RawMessage, status int) (rpc.Response, bool) {
+	if fields["method"] != nil || fields["id"] == nil || (fields["result"] == nil) == (fields["error"] == nil) {
 		return rpc.Response{}, false
 	}
-	return r, true
+	r := rpc.Response{JSONRPC: "2.0", ID: fields["id"], Result: fields["result"]}
+	if raw := fields["error"]; raw != nil {
+		r.Error = decodeError(raw)
+		if r.Error == nil {
+			return rpc.Response{}, false
+		}
+		if string(r.ID) == "null" {
+			return r, preDispatchError(status, r.Error)
+		}
+	}
+	return r, bytes.Equal(r.ID, id)
 }
 
-// notRPC is the error for an answer that isn't a JSON-RPC response, such as
-// one from something other than an Atelier server on the port.
-func (c *Client) notRPC(status int, data []byte) error {
-	snippet := strings.Join(strings.Fields(string(data)), " ")
-	if len(snippet) > 200 {
-		snippet = snippet[:200] + "…"
+// Only protocol errors and the server's specific pre-dispatch failures
+// (including a refused WebSocket upgrade) can be trusted without a call ID.
+func preDispatchError(status int, e *rpc.Error) bool {
+	if protocolError(e.Code) {
+		return e.Data.Code == rpc.CodeBadRequest
 	}
-	if snippet == "" {
-		snippet = "an empty body"
+	var want rpc.ErrorCode
+	switch status {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
+		want = rpc.CodeBadRequest
+	case http.StatusForbidden, http.StatusMisdirectedRequest:
+		want = rpc.CodeRefused
+	case http.StatusServiceUnavailable:
+		want = rpc.CodeUnavailable
+	default:
+		return false
 	}
-	return rpc.Errorf(rpc.CodeUnavailable, "%s answered HTTP %d with something other than a JSON-RPC response (is an Atelier server running there?): %s", c.target.Endpoint, status, snippet)
+	return e.Data.Code == want && e.Code == rpc.NewError(want, "").Code
 }
 
-// unreachable turns a failure to reach the server into an *rpc.Error:
-// timeout if ctx's deadline passed, unavailable otherwise. A canceled ctx
-// returns its error as is.
-func (c *Client) unreachable(ctx context.Context, err error) error {
+func protocolError(code int) bool {
+	return code == -32700 || code == -32600
+}
+
+// A server may omit Atelier hints or use an error code we don't know yet.
+func decodeError(raw json.RawMessage) *rpc.Error {
+	e, data := rpc.DecodeErrorFields(raw)
+	if e == nil {
+		return nil
+	}
+	e.Data.Code = rpc.CodeInternal
+	if protocolError(e.Code) {
+		e.Data.Code = rpc.CodeBadRequest
+	}
+	if data == nil {
+		return e
+	}
+	var name rpc.ErrorCode
+	if json.Unmarshal(data["code"], &name) == nil && name != "" {
+		if !name.Known() {
+			name = rpc.CodeInternal
+		}
+		e.Data.Code = name
+	}
+	_ = json.Unmarshal(data["field"], &e.Data.Field)
+	return e
+}
+
+func (c *Client) invalidReply(transport string) error {
+	return rpc.Errorf(rpc.CodeUnavailable, "%s returned an invalid or mismatched JSON-RPC response over %s; the request may have taken effect", c.target.Endpoint, transport)
+}
+
+// ConnectionError marks a connection failure observed by the client.
+// A peer's own unavailable or timeout error says nothing about the link.
+type ConnectionError struct {
+	Err *rpc.Error
+}
+
+func (e *ConnectionError) Error() string { return e.Err.Error() }
+func (e *ConnectionError) Unwrap() error { return e.Err }
+
+// A transport can also fail while parsing a response or enforcing a size
+// limit. Only mark errors that indicate a lost or unreachable connection.
+func connectionFailure(cause error, report *rpc.Error) error {
+	for _, err := range []error{
+		io.EOF, io.ErrUnexpectedEOF, net.ErrClosed, os.ErrNotExist,
+		syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.ECONNABORTED,
+		syscall.EPIPE, syscall.ENETUNREACH, syscall.EHOSTUNREACH,
+	} {
+		if errors.Is(cause, err) {
+			return &ConnectionError{Err: report}
+		}
+	}
+	return report
+}
+
+// transportError reports timeouts and other connection failures, warning
+// when the request could have reached the server. A canceled ctx returns
+// its error as is.
+func (c *Client) transportError(ctx context.Context, err error, sent bool) error {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return ctx.Err()
 	}
+	var warning string
+	if sent {
+		warning = "; the request may have taken effect"
+	}
 	var netErr net.Error
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout() {
-		return rpc.Errorf(rpc.CodeTimeout, "%s didn't answer in time", c.target.Endpoint)
+		return &ConnectionError{Err: rpc.Errorf(rpc.CodeTimeout, "%s didn't answer in time%s", c.target.Endpoint, warning)}
 	}
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		err = urlErr.Err
 	}
+	if sent {
+		return connectionFailure(err, rpc.Errorf(rpc.CodeUnavailable, "reading the reply from %s: %v%s", c.target.Endpoint, err, warning))
+	}
 	msg := fmt.Sprintf("can't reach the Atelier server at %s: %v", c.target.Endpoint, err)
 	if c.target.Socket != "" && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
 		msg += "; is it running? Check with `atelier server status`, and start it with `atelier server install` (as a service) or `atelier server run`"
 	}
-	return rpc.NewError(rpc.CodeUnavailable, msg)
+	return connectionFailure(err, rpc.NewError(rpc.CodeUnavailable, msg))
 }

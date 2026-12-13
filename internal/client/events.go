@@ -29,12 +29,12 @@ func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error
 		if resp != nil {
 			// The server refused the upgrade, and says why in the body.
 			data, _ := io.ReadAll(resp.Body)
-			if r, ok := decodeResponse(data); ok && r.Error != nil {
+			if r, ok := decodeEnvelope(data).response(nil, resp.StatusCode); ok && r.Error != nil {
 				return nil, r.Error
 			}
-			return nil, c.notRPC(resp.StatusCode, data)
+			return nil, rpc.Errorf(rpc.CodeUnavailable, "%s refused the WebSocket upgrade with HTTP %d", c.target.Endpoint, resp.StatusCode)
 		}
-		return nil, c.unreachable(ctx, err)
+		return nil, c.transportError(ctx, err, false)
 	}
 	conn.SetReadLimit(c.limit)
 	s := &Stream{conn: conn, endpoint: c.target.Endpoint}
@@ -45,44 +45,55 @@ func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error
 	req, _ := json.Marshal(rpc.Request{JSONRPC: "2.0", ID: id, Method: "events.subscribe", Params: params})
 	if err := conn.Write(ctx, websocket.MessageText, req); err != nil {
 		conn.CloseNow()
-		return nil, c.unreachable(ctx, err)
+		return nil, c.transportError(ctx, err, false)
 	}
-	// The response comes before any event.
+	// Only events after the response belong to this subscription.
 	for {
-		_, data, err := conn.Read(ctx)
+		typ, data, err := conn.Read(ctx)
 		if err != nil {
 			conn.CloseNow()
 			if ctx.Err() != nil {
-				return nil, c.unreachable(ctx, err)
+				return nil, c.transportError(ctx, err, true)
 			}
 			if err := s.ended(err); !errors.Is(err, io.EOF) {
 				return nil, err
 			}
 			return nil, rpc.Errorf(rpc.CodeUnavailable, "%s closed the connection before answering events.subscribe", c.target.Endpoint)
 		}
-		r, ok := decodeResponse(data)
-		if !ok || string(r.ID) != string(id) {
+		fields := decodeEnvelope(data)
+		if typ == websocket.MessageText && fields.isNotification() {
 			continue
 		}
+		r, ok := fields.response(id, 0)
+		if typ != websocket.MessageText || !ok {
+			conn.CloseNow()
+			return nil, c.invalidReply("WebSocket")
+		}
 		if r.Error != nil {
-			s.Close()
+			conn.CloseNow()
 			return nil, r.Error
 		}
 		var sub struct {
 			SubscriptionID string `json:"subscription_id"`
 		}
 		if err := json.Unmarshal(r.Result, &sub); err != nil {
-			s.Close()
-			return nil, rpc.Errorf(rpc.CodeUnavailable, "%s answered events.subscribe with %s", c.target.Endpoint, r.Result)
+			conn.CloseNow()
+			return nil, rpc.Errorf(rpc.CodeUnavailable, "couldn't decode %s's events.subscribe result", c.target.Endpoint)
 		}
 		s.SubscriptionID = sub.SubscriptionID
 		return s, nil
 	}
 }
 
+func (fields envelope) isNotification() bool {
+	var method string
+	return fields["id"] == nil && fields["result"] == nil && fields["error"] == nil &&
+		json.Unmarshal(fields["method"], &method) == nil && method != ""
+}
+
 // Next waits for the next event. It returns io.EOF when the server closes
 // the stream normally, ctx's error when ctx is done, which also ends the
-// stream, and an *rpc.Error with code unavailable for any other end, such as
+// stream, and an error carrying code unavailable for any other end, such as
 // the server shutting down or dropping a client that fell behind.
 func (s *Stream) Next(ctx context.Context) (rpc.Event, error) {
 	for {
@@ -114,9 +125,13 @@ func (s *Stream) ended(err error) error {
 		if reason == "" {
 			reason = fmt.Sprintf("close code %d", ce.Code)
 		}
-		return rpc.Errorf(rpc.CodeUnavailable, "%s closed the event stream: %s", s.endpoint, reason)
+		report := rpc.Errorf(rpc.CodeUnavailable, "%s closed the event stream: %s", s.endpoint, reason)
+		if ce.Code == websocket.StatusGoingAway {
+			return &ConnectionError{Err: report}
+		}
+		return report
 	default:
-		return rpc.Errorf(rpc.CodeUnavailable, "lost the event stream from %s: %v", s.endpoint, err)
+		return connectionFailure(err, rpc.Errorf(rpc.CodeUnavailable, "lost the event stream from %s: %v", s.endpoint, err))
 	}
 }
 

@@ -99,15 +99,18 @@ public struct RPCError: Error, Equatable, Sendable {
     self.field = field
   }
 
-  /// The error object of an answer to one of the link's own calls. A code
-  /// in `data.code` the link does not know is `internal`.
-  init(response error: JSONValue) {
-    var code = Code.internal
-    if case .string(let name)? = error["data"]?["code"], let known = Code(rawValue: name) {
-      code = known
+  /// Parse and invalid-request errors can precede identification of the
+  /// request. They need neither a request ID nor Atelier's readable code.
+  init?(response error: JSONValue, nullID: Bool = false) {
+    guard case .int(let number)? = error["code"], case .string(let message)? = error["message"] else {
+      return nil
     }
-    var message = "The Atelier server answered with an error."
-    if case .string(let text)? = error["message"] { message = text }
+    let protocolError = number == -32700 || number == -32600
+    var code: Code = protocolError ? .badRequest : .internal
+    if case .string(let name)? = error["data"]?["code"], !name.isEmpty {
+      code = Code(rawValue: name) ?? .internal
+    }
+    guard !nullID || (protocolError && code == .badRequest) else { return nil }
     var field: String?
     if case .string(let name)? = error["data"]?["field"] { field = name }
     self.init(code, message, field: field)
@@ -129,24 +132,121 @@ enum RPCMessage: Equatable {
   /// A request without an id, which wants no answer, such as an event.
   case notification(method: String, params: JSONValue?)
   /// The answer to a call the link made: a result, or an error object.
-  case response(id: JSONValue, result: JSONValue?, error: JSONValue?)
+  case response(id: JSONValue, outcome: Result<JSONValue, RPCError>)
+  /// Only this ID can be failed on a shared connection.
+  case invalidResponse(id: Int)
 
-  /// Nil for anything that is not a JSON-RPC 2.0 object.
   init?(_ data: Data) {
-    guard case .object(let object)? = try? JSONValue(parsing: data),
-      object["jsonrpc"] == "2.0"
+    // WebSocket text is UTF-8. Avoid Foundation auto-detecting UTF-16 or
+    // UTF-32 while the envelope check below reads the original bytes.
+    guard !data.prefix(4).contains(0),
+      case .object(let object)? = try? JSONValue(parsing: data)
     else { return nil }
-    if case .string(let method)? = object["method"] {
-      guard let id = object["id"], id != .null else {
+    let check = Self.checkEnvelope(object, in: data)
+    guard check != .invalidID else { return nil }
+    let result = object["result"]
+    let error = object["error"]
+    if object["method"] != nil, result == nil, error == nil {
+      // A reverse call shares no ID space with our own calls. Even a
+      // malformed one cannot be an answer to a pending request.
+      guard check == .valid, object["jsonrpc"] == "2.0", case .string(let method)? = object["method"],
+        !method.isEmpty
+      else { return nil }
+      guard let id = object["id"] else {
         self = .notification(method: method, params: object["params"])
         return
       }
-      self = .request(id: id, method: method, params: object["params"])
-    } else if let id = object["id"] {
-      self = .response(id: id, result: object["result"], error: object["error"])
-    } else {
-      return nil
+      switch id {
+      case .int, .string: self = .request(id: id, method: method, params: object["params"])
+      default: return nil
+      }
+      return
     }
+    guard let id = object["id"] else { return nil }
+    switch id {
+    case .int, .string, .null: break
+    default: return nil
+    }
+    if check == .valid, object["jsonrpc"] == "2.0", object["method"] == nil {
+      if let result, error == nil, id != .null {
+        self = .response(id: id, outcome: .success(result))
+        return
+      }
+      if result == nil, let error, let failure = RPCError(response: error, nullID: id == .null) {
+        self = .response(id: id, outcome: .failure(failure))
+        return
+      }
+    }
+    guard case .int(let number) = id else { return nil }
+    self = .invalidResponse(id: number)
+  }
+
+  private enum EnvelopeCheck { case valid, malformed, invalidID }
+
+  /// Foundation can collapse repeated keys and round fractions to integers.
+  /// Check the original tokens in the envelope, error and error.data only.
+  /// A second or inexact ID makes even a malformed reply unassignable.
+  private static func checkEnvelope(_ object: [String: JSONValue], in data: Data) -> EnvelopeCheck {
+    func matchesInteger(_ number: Int, at start: Int) -> Bool {
+      // JSON syntax is already validated. Whitespace, a comma or the end
+      // of the object terminates a number in a member value.
+      let value = data[start...].drop(while: { $0 <= 0x20 })
+      let token = value.prefix { $0 > 0x20 && $0 != UInt8(ascii: ",") && $0 != UInt8(ascii: "}") }
+      return token.elementsEqual(String(number).utf8)
+    }
+
+    var result = EnvelopeCheck.valid
+    // Each checked object has a set. At greater depth, skip opaque values.
+    var names = [Set<String>()]
+    var inspectChild = false
+    var depth = 0
+    var index = data.startIndex
+    var quoted = index..<index
+    let decoder = JSONDecoder()
+    while index < data.endIndex {
+      let byte = data[index]
+      index += 1
+      switch byte {
+      case UInt8(ascii: "\""):
+        let start = index - 1
+        while index < data.endIndex {
+          let character = data[index]
+          index += 1
+          if character == UInt8(ascii: "\"") { break }
+          if character == UInt8(ascii: "\\") { index += 1 }
+        }
+        quoted = start..<index
+      case UInt8(ascii: ":") where depth > 0 && depth == names.count:
+        // Decode the key so escaped spellings count as the same name.
+        guard let key = try? decoder.decode(String.self, from: data[quoted]) else { return .invalidID }
+        if !names[depth - 1].insert(key).inserted {
+          if depth == 1 && key == "id" { return .invalidID }
+          result = .malformed
+        }
+        if depth == 1, key == "id", case .int(let id)? = object["id"],
+          !matchesInteger(id, at: index)
+        {
+          return .invalidID
+        }
+        if depth == 2, key == "code", case .int(let code)? = object["error"]?["code"],
+          !matchesInteger(code, at: index)
+        {
+          result = .malformed
+        }
+        inspectChild = (depth == 1 && key == "error") || (depth == 2 && key == "data")
+      case UInt8(ascii: "{"), UInt8(ascii: "["):
+        if depth == names.count && inspectChild && byte == UInt8(ascii: "{") {
+          names.append([])
+        }
+        depth += 1
+      case UInt8(ascii: "}"), UInt8(ascii: "]"):
+        depth -= 1
+        if depth == 0 { return result }
+        if depth < names.count { names.removeLast() }
+      default: break
+      }
+    }
+    return result
   }
 
   /// A call from the link to the server.

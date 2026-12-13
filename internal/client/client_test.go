@@ -238,6 +238,8 @@ func TestCallUnreachable(t *testing.T) {
 			var rpcErr *rpc.Error
 			if !errors.As(err, &rpcErr) || rpcErr.Data.Code != tt.code {
 				t.Errorf("Call = %v, want %s", err, tt.code)
+			} else if name == "missing socket" && strings.Contains(rpcErr.Message, "may have") {
+				t.Errorf("nothing was sent: %v", err)
 			}
 			if elapsed := time.Since(start); elapsed > 2*time.Second {
 				t.Errorf("took %v", elapsed)
