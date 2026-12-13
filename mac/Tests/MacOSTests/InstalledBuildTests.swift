@@ -10,10 +10,26 @@ import Testing
 /// scripts take the app's place, so nothing real is quit, opened or
 /// installed. The signing tests use an Apple Development identity from the
 /// keychain when there is one, never a Developer ID one.
-@Suite struct InstalledBuildTests {
+@Suite final class InstalledBuildTests {
+  // Swift Testing creates a fresh suite instance for each test.
+  private var roots: [URL] = []
+
+  deinit {
+    for root in roots {
+      do {
+        try FileManager.default.removeItem(at: root)
+      } catch {
+        Issue.record(error)
+      }
+    }
+  }
+
   private func bundle() throws -> URL {
-    let app = FileManager.default.temporaryDirectory.appending(
-      path: "atelier-installed-\(UUID().uuidString.prefix(8))/Atelier.app")
+    let root = FileManager.default.temporaryDirectory.appending(
+      path: "atelier-installed-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    roots.append(root)
+    let app = root.appending(path: "Atelier.app")
     try FileManager.default.createDirectory(
       at: app.appending(path: "Contents/Helpers"), withIntermediateDirectories: true)
     try FileManager.default.createDirectory(
