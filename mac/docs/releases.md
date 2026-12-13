@@ -69,7 +69,7 @@ mise run mac:release:dev                        # the development build of main
 mise run mac:release:minor                      # the next stable minor version; also patch, major
 ```
 
-**Release core before stable Mac when the provider needs new schema keywords.** The app registers all of `mac.*` at once, so one unsupported keyword disables every Mac method. Publish a core that supports `oneOf`, `minimum` and `maximum` before the next stable Mac release. Stable planning and local packaging use `jq` to compare the app's registration with `internal/rpc/schema-keywords.json` in the newest core tag. Both stop if the file or a required keyword is missing. Dev builds use the core from the same checkout.
+**Release core before stable Mac when the Mac command contract changes.** The app registers all of `mac.*` at once. The bundled CLI derives its commands from the registration embedded in the core tag. Stable planning and local packaging require the newest final core tag to support the app’s schema keywords and access rules, including API revision 7. The method names, access, safety and parameter and result schemas must agree. Dev builds use the core from the same checkout.
 
 The workflow releases `main` as it is on GitHub; nothing local is pushed, and unmerged branches are tested with local builds rather than release credentials. `.github/workflows/mac-release.yml` and the scripts in `mac/scripts` it runs, each with its own header, are the reference for how. What they promise:
 

@@ -122,6 +122,14 @@ git -C "$core_repo" tag mac/v0.3.0
 [[ $("$core_repo/mac/scripts/core-version.sh" stable) == 'v0.4.1' ]] ||
   fail 'stable core did not select core/v0.4.1'
 
+# The tagged core embeds its own command definitions, even when it supports
+# every keyword and access level the newer app uses.
+jq 'del(.methods[0])' "$root/$registration" >"$core_repo/mac/$registration"
+expect_failure "$core_repo/mac/scripts/core-version.sh" stable
+grep -Fq 'different mac.* command contract' "$temporary/expected-failure.out" ||
+  fail 'accepted a command missing from the app registration'
+cp "$root/$registration" "$core_repo/mac/$registration"
+
 # Unmerged side-branch tag must not confuse dev core version on main.
 git -C "$core_repo" checkout -q -b side
 jq '. - ["oneOf", "minimum", "maximum"]' "$root/../$contract" >"$core_repo/$contract"

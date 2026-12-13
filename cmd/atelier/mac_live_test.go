@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil"
 )
 
@@ -142,6 +143,47 @@ func TestMacCommands(t *testing.T) {
 	out, stderr, exit := run(t, "-S", peer, "mac", "window", "focus", "slot=2", "--json")
 	if exit != 7 || out != "" || !strings.Contains(stderr, "may have taken effect") {
 		t.Fatalf("disconnect: %d %q %q", exit, out, stderr)
+	}
+}
+
+func TestNullableWindowFocus(t *testing.T) {
+	run := compiledCLI(t, filepath.Join(testutil.SocketDir(t), "unused.sock"))
+	data, err := json.Marshal(macMethods()["mac.window.focus"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc rpc.MethodDoc
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc.Available = true
+	doc.Result.Properties["changed"].Nullable = true
+	var actions atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string
+			ID     json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "server.status":
+			result = map[string]int{"api_revision": 7, "api_min_revision": 7}
+		case "help.method":
+			result = doc
+		default:
+			actions.Add(1)
+			result = map[string]any{"focused": true, "changed": nil}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer ts.Close()
+	out, stderr, exit := run(t, "-S", ts.URL, "mac", "window", "focus", "slot=2")
+	if exit != 4 || out != "" || !strings.Contains(stderr, "changed result") || actions.Load() != 0 {
+		t.Fatalf("nullable focus: %d %q %q, %d calls", exit, out, stderr, actions.Load())
 	}
 }
 
