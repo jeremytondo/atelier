@@ -26,10 +26,13 @@ const switchDev = "sudo -n bootc switch --download-only ghcr.io/jeremytondo/atel
 // recovery on a third fake. Only the chosen machine can run a command.
 func TestCompiledOS(t *testing.T) {
 	localFake, remoteFake := updatableOS(), updatableOS()
-	local, _ := osServer(t, true, localFake)
+	local := startServer(t)
 	remote := tailnetServer(t, 1, "me@example.com")
 	there := "http://" + remote.Tailnet
 	run := compiledCLI(t, local.Socket)
+	t.Setenv("HOME", t.TempDir())
+	notAtelierOS(t)
+	osapi.Register(local.Server, osapi.Config{Available: func() bool { return true }, Runner: localFake.runner})
 	osapi.Register(remote.Server, osapi.Config{Available: func() bool { return true }, Runner: remoteFake.runner})
 	for _, tc := range []struct {
 		args, params string
