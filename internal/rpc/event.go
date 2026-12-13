@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// SlowConsumerReason identifies a recoverable overflow among policy closes.
+const SlowConsumerReason = "events overflowed: the client isn't reading them fast enough"
+
 // Event is the params of the "event" notification a server sends a /ws
 // subscriber for each event that matches one of its subscriptions.
 type Event struct {

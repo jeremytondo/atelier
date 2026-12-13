@@ -228,7 +228,7 @@ func (g *globalFlags) streamResult(cmd *cobra.Command, method string, raw json.R
 	if err != nil {
 		return err
 	}
-	ended, err := g.followLogs(cmd, s.JobID)
+	ended, err := g.followLogs(cmd, s.JobID, serviceLogs)
 	if follow && !ended {
 		// Interrupted, or failed: stop following on the server too.
 		g.cancelJob(cmd, s.JobID)

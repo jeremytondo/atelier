@@ -387,7 +387,12 @@ func (e *ConnectionError) Unwrap() error { return e.Err }
 // A transport can also fail while parsing a response or enforcing a size
 // limit. Only mark errors that indicate a lost or unreachable connection.
 func connectionFailure(cause error, report *rpc.Error) error {
+	var dns *net.DNSError
+	if errors.As(cause, &dns) && (dns.IsTemporary || dns.IsTimeout) {
+		return &ConnectionError{Err: report}
+	}
 	for _, err := range []error{
+		syscall.EHOSTDOWN, syscall.ENETDOWN, syscall.ENETRESET,
 		io.EOF, io.ErrUnexpectedEOF, net.ErrClosed, os.ErrNotExist,
 		syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.ECONNABORTED,
 		syscall.EPIPE, syscall.ENETUNREACH, syscall.EHOSTUNREACH,

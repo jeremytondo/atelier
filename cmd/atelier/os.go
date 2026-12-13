@@ -18,6 +18,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
+var osWait = job.MaxWait
 var rebootWait = 15 * time.Minute
 
 func newOSCmd(g *globalFlags) *cobra.Command {
@@ -71,7 +72,9 @@ Check status before repeating any change.`,
 				if noWait(cmd) {
 					return g.accepted(cmd, raw)
 				}
-				return g.waitOS(cmd, name, raw)
+				waiter := *g
+				waiter.expectReboot = name == "os.reboot" || params["reboot"] == true
+				return waiter.waitOS(cmd, name, raw)
 			},
 		}
 		if name == "os.switch" {
@@ -122,7 +125,7 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 	out := cmd.OutOrStdout()
 	var result json.RawMessage
 	var final job.Snapshot
-	wait := job.MaxWait
+	wait := osWait
 	if g.json || method == "os.reboot" {
 		if method == "os.reboot" {
 			wait = rebootWait
@@ -133,20 +136,27 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 		}
 	} else {
 		fmt.Fprintf(out, "Started %s as job %s on %s.\n", method, s.JobID, target)
-		ctx, cancel := context.WithTimeout(cmd.Context(), job.MaxWait)
-		defer cancel()
+		original := cmd.Context()
+		ctx, cancel := context.WithTimeout(original, wait)
 		cmd.SetContext(ctx)
-		ended, err := g.streamLogs(cmd, s.JobID, out)
-		if ended == nil && ctx.Err() == context.Canceled {
-			return g.waitError(s, ctx.Err())
+		ended, streamErr := g.streamLogs(cmd, s.JobID, out, waitForOS)
+		cmd.SetContext(original)
+		expired := ctx.Err() == context.DeadlineExceeded
+		cancel()
+		switch {
+		case ended != nil:
+			final = *ended
+		case expired:
+			// Only the server can say whether the job is still running.
+			_, final, err = g.checkedWait(cmd, s, 0)
+			if err != nil {
+				return err
+			}
+		case streamErr != nil:
+			return g.waitError(s, streamErr)
+		default:
+			return g.waitError(s, context.Canceled)
 		}
-		if err != nil {
-			return g.waitError(s, err)
-		}
-		if ended == nil {
-			return g.waitError(s, rpc.NewError(rpc.CodeUnavailable, "stopped following the job"))
-		}
-		final = *ended
 	}
 	if final.JobID != s.JobID || final.Kind != method {
 		return g.waitError(s, rpc.NewError(rpc.CodeUnavailable, "the server returned a different job"))

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -440,5 +441,25 @@ func TestSubscribeClosedBeforeReply(t *testing.T) {
 	var rpcErr *rpc.Error
 	if !errors.As(err, &rpcErr) || rpcErr.Data.Code != rpc.CodeUnavailable {
 		t.Errorf("Subscribe = %v, want unavailable", err)
+	}
+}
+
+func TestRetryableConnectionErrors(t *testing.T) {
+	var link *ConnectionError
+	for cause, want := range map[error]bool{
+		syscall.EHOSTDOWN: true, syscall.ENETDOWN: true, syscall.ENETRESET: true,
+		&net.DNSError{IsTemporary: true}: true, &net.DNSError{IsTimeout: true}: true,
+		&net.DNSError{IsNotFound: true}: false, syscall.EPERM: false,
+	} {
+		err := connectionFailure(&net.OpError{Op: "dial", Err: cause}, rpc.NewError(rpc.CodeUnavailable, "down"))
+		if errors.As(err, &link) != want {
+			t.Errorf("%v: %T", cause, err)
+		}
+	}
+	s := new(Stream)
+	for reason, want := range map[string]bool{rpc.SlowConsumerReason: true, "policy denied": false} {
+		if err := s.ended(websocket.CloseError{Code: websocket.StatusPolicyViolation, Reason: reason}); errors.As(err, &link) != want {
+			t.Errorf("%s: %T", reason, err)
+		}
 	}
 }

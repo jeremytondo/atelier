@@ -409,9 +409,7 @@ func TestOSLostMutationReply(t *testing.T) {
 }
 
 func TestOSLostAfterRebootLog(t *testing.T) {
-	original := reconnectLimit
-	t.Cleanup(func() { reconnectLimit = original })
-	reconnectLimit = 300 * time.Millisecond
+	shortReconnect(t, 300*time.Millisecond, 300*time.Millisecond)
 	for _, asJSON := range []bool{true, false} {
 		fake := updatableOS()
 		release := make(chan struct{})

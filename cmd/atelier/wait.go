@@ -16,14 +16,24 @@ import (
 
 // Bound each loss of contact independently of the overall wait. Once a
 // change has been accepted the only retried calls are reads.
-var reconnectLimit = 2 * time.Minute
+var (
+	reconnectLimit       = 2 * time.Minute
+	rebootReconnectLimit = 15 * time.Minute
+)
+
+func (g *globalFlags) reconnectLimit() time.Duration {
+	if g.expectReboot {
+		return rebootReconnectLimit
+	}
+	return reconnectLimit
+}
 
 type reconnect struct {
 	until time.Time
 	delay time.Duration
 }
 
-func (r *reconnect) retry(ctx context.Context, err error) bool {
+func (r *reconnect) retry(ctx context.Context, err error, limit time.Duration) bool {
 	if err == nil || ctx.Err() != nil {
 		return false
 	}
@@ -33,7 +43,7 @@ func (r *reconnect) retry(ctx context.Context, err error) bool {
 		return false
 	}
 	if r.until.IsZero() {
-		r.until = time.Now().Add(reconnectLimit)
+		r.until = time.Now().Add(limit)
 		r.delay = 100 * time.Millisecond
 	}
 	if deadline, ok := ctx.Deadline(); ok && deadline.Before(r.until) {
@@ -49,6 +59,31 @@ func (r *reconnect) retry(ctx context.Context, err error) bool {
 		r.delay = min(2*r.delay, 2*time.Second)
 		return true
 	}
+}
+
+// resume checks the original target before retrying a read. A successful
+// status probe alone cannot renew the budget for a flapping read. A stable
+// long poll or subscription can precede a separate outage on the same job.
+func (r *reconnect) resume(cmd *cobra.Command, g *globalFlags, ctx context.Context, method string, since time.Time, err error) error {
+	limit := g.reconnectLimit()
+	if !since.IsZero() && time.Since(since) >= min(5*time.Second, limit/2) {
+		*r = reconnect{}
+	}
+	original := cmd.Context()
+	for r.retry(ctx, err, limit) {
+		probe, stop := context.WithDeadline(ctx, r.until)
+		cmd.SetContext(probe)
+		err = g.checkRevision(cmd, method)
+		cmd.SetContext(original)
+		stop()
+		if err == nil {
+			return nil
+		}
+	}
+	if original.Err() != nil {
+		return original.Err()
+	}
+	return err
 }
 
 func (g *globalFlags) checkedWait(cmd *cobra.Command, start job.Snapshot, wait time.Duration) (json.RawMessage, job.Snapshot, error) {
@@ -68,30 +103,36 @@ func (g *globalFlags) checkedWait(cmd *cobra.Command, start job.Snapshot, wait t
 	defer stopReconnect()
 	var r reconnect
 	for {
-		raw, s, err := g.readWait(cmd, start, max(0, time.Until(end)))
+		reader := *g
+		if !r.until.IsZero() {
+			remaining := time.Until(r.until)
+			if remaining <= 0 {
+				return nil, job.Snapshot{}, g.waitError(start, rpc.NewError(rpc.CodeTimeout, "reconnecting to the job timed out"))
+			}
+			if reader.timeout == 0 || reader.timeout > remaining {
+				reader.timeout = remaining
+			}
+		}
+		since := time.Now()
+		raw, s, err := reader.readWait(cmd, start, max(0, time.Until(end)))
 		if err == nil {
 			return raw, s, nil
 		}
-		for {
-			if !r.retry(reconnectCtx, err) {
-				if ctx.Err() == context.Canceled {
-					err = ctx.Err()
-				}
-				return nil, job.Snapshot{}, g.waitError(start, err)
-			}
-			probe, stop := context.WithDeadline(reconnectCtx, r.until)
-			cmd.SetContext(probe)
-			err = g.checkRevision(cmd, "job.wait")
-			stop()
-			cmd.SetContext(ctx)
-			if err == nil {
-				break
-			}
+		// A slow failed dial is still the same outage.
+		var lost *client.LostReply
+		if !errors.As(err, &lost) && rpc.AsError(err).Message != "the server is shutting down" {
+			since = time.Time{}
+		}
+		if err = r.resume(cmd, g, reconnectCtx, "job.wait", since, err); err != nil {
+			return nil, job.Snapshot{}, g.waitError(start, err)
 		}
 	}
 }
 
 func (g *globalFlags) waitError(start job.Snapshot, err error) *rpc.Error {
+	if errors.Is(err, io.EOF) {
+		err = rpc.NewError(rpc.CodeUnavailable, "the server closed the stream")
+	}
 	target, check := g.targetName(), stateCheck(start.Kind)
 	var report *rpc.Error
 	if errors.Is(err, context.Canceled) {

@@ -218,26 +218,22 @@ stream is stdout, stderr or info.
 				return rpc.NewError(rpc.CodeBadRequest, "expected job_id=STRING")
 			}
 			if err := g.checkRevision(cmd, "job.get"); err != nil {
-				return err
+				return g.waitError(job.Snapshot{JobID: id}, err)
 			}
 			if follow {
-				ended, err := g.followLogs(cmd, id)
-				// A user interrupt closes the stream cleanly. Only a terminal
-				// snapshot or event can establish that the job succeeded.
-				if !ended && err == nil {
-					return g.waitError(job.Snapshot{JobID: id}, context.Canceled)
-				}
+				_, err := g.followLogs(cmd, id, viewJob)
 				return err
 			}
 			_, s, err := g.callSnapshot(cmd, 0, "job.get", job.GetParams{JobID: id, IncludeLogs: true})
+			if err == nil {
+				if s.JobID != id || s.HostID != g.hostID {
+					err = rpc.NewError(rpc.CodeRefused, "different job or host")
+				} else if s.LogsUnavailable {
+					err = missingLogs(id)
+				}
+			}
 			if err != nil {
-				return err
-			}
-			if s.JobID != id || s.HostID != g.hostID {
-				return rpc.NewError(rpc.CodeRefused, "different job or host")
-			}
-			if s.LogsUnavailable {
-				return missingLogs(id)
+				return g.waitError(job.Snapshot{JobID: id}, err)
 			}
 			return printLogs(cmd.OutOrStdout(), g.json, s.Logs)
 		},
@@ -246,11 +242,25 @@ stream is stdout, stderr or info.
 	return cmd
 }
 
+type logMode int
+
+const (
+	viewJob logMode = iota
+	serviceLogs
+	waitForOS
+)
+
 // followLogs prints job id's log and then streams new lines until the job ends,
 // then exits as job wait would, reporting whether it ended in ended.
-func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (ended bool, err error) {
-	final, err := g.streamLogs(cmd, id, cmd.OutOrStdout())
+func (g *globalFlags) followLogs(cmd *cobra.Command, id string, mode logMode) (ended bool, err error) {
+	final, err := g.streamLogs(cmd, id, cmd.OutOrStdout(), mode)
 	if final == nil {
+		if mode == viewJob {
+			if err == nil {
+				err = context.Canceled
+			}
+			err = g.waitError(job.Snapshot{JobID: id}, err)
+		}
 		return false, err
 	}
 	if err == nil {
@@ -263,15 +273,15 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string) (ended bool, err
 // job ends, returning how it ended in final, which is nil if it didn't. It
 // subscribes before fetching the log, so no line falls between the two,
 // and prints each line once, by its line_no.
-func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer) (final *job.Snapshot, err error) {
+func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer, mode logMode) (final *job.Snapshot, err error) {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	original := cmd.Context()
 	cmd.SetContext(ctx)
 	defer cmd.SetContext(original)
 	bounded := *g
-	if bounded.timeout == 0 || bounded.timeout > reconnectLimit {
-		bounded.timeout = reconnectLimit
+	if bounded.timeout == 0 || bounded.timeout > g.reconnectLimit() {
+		bounded.timeout = g.reconnectLimit()
 	}
 	last := 0
 	show := func(lines []job.LogLine) error {
@@ -306,6 +316,8 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer) (
 				bounded.timeout = min(remaining, setupLimit)
 			}
 		}
+		var since time.Time
+		var snapshot job.Snapshot
 		err = bounded.follow(cmd, []string{job.LogTopic, job.Topic}, func(ctx context.Context, c *client.Client) (bool, error) {
 			params, _ := json.Marshal(job.GetParams{JobID: id, IncludeLogs: true})
 			result, err := c.Call(ctx, "job.get", params)
@@ -320,7 +332,7 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer) (
 				return false, rpc.NewError(rpc.CodeRefused, "different job or host")
 			}
 			if s.LogsUnavailable {
-				if cmd.Parent().Name() == "os" && s.Done() {
+				if mode == waitForOS && s.Done() {
 					fmt.Fprintln(cmd.ErrOrStderr(), "Job logs unavailable after restart.")
 					final = &s
 					return true, nil
@@ -332,6 +344,9 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer) (
 			}
 
 			if !s.Done() {
+				snapshot = s
+				snapshot.Logs = nil
+				since = time.Now()
 				return false, nil
 			}
 			final = &s
@@ -352,27 +367,21 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer) (
 
 				return false, show([]job.LogLine{{LineNo: e.LineNo, Time: ev.Time, Stream: e.Stream, Line: e.Line}})
 			case job.EventDone:
-				final = &job.Snapshot{JobID: id, Kind: e.JobKind, Verification: e.Verification, State: e.State, Result: e.Result, Error: e.Error}
+				snapshot.State, snapshot.Verification, snapshot.Result, snapshot.Error = e.State, e.Verification, e.Result, e.Error
+				snapshot.EndedAt, snapshot.LogLines = &ev.Time, last
+				final = &snapshot
 				return true, nil
 			}
 			return false, nil
 		})
-		for {
-			if !retry.retry(cmd.Context(), err) {
-				if ctx.Err() != nil && cmd.Parent().Name() == "service" {
-					return nil, nil
-				}
-				return final, err
+		if final != nil || err == nil {
+			return final, err
+		}
+		if err = retry.resume(cmd, g, ctx, "job.get", since, err); err != nil {
+			if ctx.Err() == context.Canceled && mode == serviceLogs {
+				return nil, nil
 			}
-			probe, stop := context.WithDeadline(cmd.Context(), retry.until)
-			original := cmd.Context()
-			cmd.SetContext(probe)
-			err = g.checkRevision(cmd, "job.get")
-			cmd.SetContext(original)
-			stop()
-			if err == nil {
-				break
-			}
+			return nil, err
 		}
 	}
 }

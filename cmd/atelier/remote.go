@@ -31,6 +31,7 @@ import (
 type globalFlags struct {
 	server          string
 	hostID          string
+	expectReboot    bool
 	target          *client.Target // resolve once for discovery, dispatch and any follow-up
 	timeout         time.Duration
 	json            bool
@@ -305,8 +306,11 @@ func (g *globalFlags) follow(cmd *cobra.Command, topics []string, start func(con
 	defer stop()
 	// interrupted drops the error an interrupt causes.
 	interrupted := func(err error) error {
-		if ctx.Err() != nil {
+		if ctx.Err() == context.Canceled {
 			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		return err
 	}

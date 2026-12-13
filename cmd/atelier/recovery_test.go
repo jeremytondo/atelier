@@ -19,6 +19,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/osapi"
+	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
@@ -328,6 +329,7 @@ func TestRecoveryLogGap(t *testing.T) {
 			}
 			select {
 			case <-done:
+				conn.Close(websocket.StatusPolicyViolation, rpc.SlowConsumerReason)
 			case <-r.Context().Done():
 			}
 			return
@@ -407,4 +409,174 @@ func TestRecoveryPartial(t *testing.T) {
 	testutil.SameJSON(t, "partial effects", after.Result, string(before.Result))
 	reply := peerPOST(t, "unix://"+next.Socket, "job.wait", fmt.Sprintf(`{"job_id":%q}`, before.JobID))
 	testutil.SameJSON(t, "restored failure", reply.Result, out)
+}
+
+func shortReconnect(t *testing.T, normal, reboot time.Duration) {
+	previous, previousReboot := reconnectLimit, rebootReconnectLimit
+	t.Cleanup(func() { reconnectLimit, rebootReconnectLimit = previous, previousReboot })
+	reconnectLimit, rebootReconnectLimit = normal, reboot
+}
+
+// A reboot command can return before the service manager stops Atelier.
+// Keep the original CLI waiting through grace expiry and a slow restart.
+func TestRecoverySlowBoot(t *testing.T) {
+	shortReconnect(t, 200*time.Millisecond, 4*time.Second)
+	image := "sha256:" + strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name, digest string
+		exit         int
+		json         bool
+	}{
+		{"verified", image, 0, false},
+		{"mismatch", "sha256:" + strings.Repeat("b", 64), 8, false},
+		{"verified JSON", image, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			launch := func(dir, boot string, f *fakeOS) *testserver.Server {
+				return testserver.StartWith(t, testserver.Options{Dir: dir, Configure: func(s *server.Server) {
+					osapi.Register(s, osapi.Config{Available: func() bool { return true }, Runner: f.runner, BootID: func() string { return boot }, RebootGrace: 10 * time.Millisecond, RebootWindow: 8 * time.Second})
+				}})
+			}
+			fake := updatableOS()
+			fake.steps[downloadOnly] = osStep{then: strings.ReplaceAll(bootcJSON("stable", "v1", "v2", true, ""), "sha256:0123", image)}
+			fake.steps[applyStaged+" --apply"] = osStep{lines: []string{"Rebooting..."}}
+			first := launch("", "old", fake)
+			host := "unix://" + first.Socket
+			args := []string{"-S", host, "os", "update", "reboot=true"}
+			if tc.json {
+				args = append(args, "--json")
+			}
+			var out, stderr lockedBuffer
+			done := make(chan error, 1)
+			ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
+			defer cancel()
+			go func() { done <- run(ctx, args, strings.NewReader(""), &out, &stderr) }()
+			var id string
+			testutil.WaitFor(t, 2*time.Second, func() bool {
+				jobs := first.Jobs().List(job.Running)
+				if len(jobs) != 1 || jobs[0].Progress == nil || !tc.json && !strings.Contains(out.String(), "Rebooting...") {
+					return false
+				}
+				id = jobs[0].JobID
+				return true
+			})
+			first.Stop(t)
+			select {
+			case err := <-done:
+				t.Fatalf("premature verdict %v %s %s", err, out.String(), stderr.String())
+			case <-time.After(350 * time.Millisecond):
+			}
+			after := updatableOS()
+			after.status = strings.ReplaceAll(bootcJSON("stable", "v2", "", false, "v1"), "sha256:0123", tc.digest)
+			launch(first.Dir, "new", after)
+			err := <-done
+			if tc.exit == 0 && err != nil || tc.exit != 0 && err != (exitError{tc.exit}) {
+				t.Fatalf("exit %v %s %s", err, out.String(), stderr.String())
+			}
+			reply := peerPOST(t, host, "job.wait", fmt.Sprintf(`{"job_id":%q,"timeout":"0s"}`, id))
+			var got job.Waited
+			if json.Unmarshal(reply.Result, &got) != nil || !got.Done || got.Verification == nil || got.Verification.ObservedDigest != tc.digest || jobExit(got.State) != tc.exit {
+				t.Fatal(string(reply.Result))
+			}
+			if tc.json {
+				testutil.SameJSON(t, "same result", reply.Result, out.String())
+			} else if strings.Count(out.String(), "Rebooting...") != 1 || !strings.Contains(out.String(), id) {
+				t.Fatal(out.String())
+			}
+			if len(fake.changes()) != 2 || len(after.changes()) != 0 {
+				t.Fatal("unexpected replay")
+			}
+		})
+	}
+}
+
+func TestRecoveryWaitOutages(t *testing.T) {
+	shortReconnect(t, 280*time.Millisecond, time.Second)
+	for _, stable := range []bool{false, true} {
+		ts := startServer(t)
+		serveServices(t, ts, &fakeSystemd{})
+		var waits, changes atomic.Int32
+		proxy := recoveryProxy(t, ts, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
+			switch method {
+			case "service.restart":
+				changes.Add(1)
+			case "job.wait":
+				switch waits.Add(1) {
+				case 1:
+					panic(http.ErrAbortHandler)
+				case 2:
+					if stable {
+						time.Sleep(350 * time.Millisecond)
+					}
+					panic(http.ErrAbortHandler)
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+		out, stderr, code := cli(t, "", "-S", proxy.host, "service", "restart", "name=rex", "--json")
+		if changes.Load() != 1 || stable && (code != 0 || waits.Load() != 3) || !stable && (code != 7 || waits.Load() != 2) {
+			t.Fatalf("stable %v exit %d waits %d %s %s", stable, code, waits.Load(), out, stderr)
+		}
+	}
+}
+
+func TestRecoveryTextWaitDeadline(t *testing.T) {
+	saved := osWait
+	t.Cleanup(func() { osWait = saved })
+	osWait = 150 * time.Millisecond
+	ts := startServer(t)
+	fake := updatableOS()
+	step := fake.steps[downloadOnly]
+	step.untilCanceled = true
+	fake.steps[downloadOnly] = step
+	osapi.Register(ts.Server, osapi.Config{Available: func() bool { return true }, Runner: fake.runner})
+	out, stderr, code := cli(t, "", "-S", "unix://"+ts.Socket, "os", "update")
+	if code != 10 || !strings.Contains(stderr, "still running") || !strings.Contains(out, "Started") || len(ts.Jobs().List(job.Running)) != 1 {
+		t.Fatalf("exit %d %s %s", code, out, stderr)
+	}
+}
+
+func TestRecoveryLogIdentity(t *testing.T) {
+	ts := startServer(t)
+	s, err := ts.Jobs().Start("test.stream", func(ctx context.Context, o *job.Job) (any, error) { <-ctx.Done(); return nil, ctx.Err() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, interrupt := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		var reads atomic.Int32
+		proxy := recoveryProxy(t, ts, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
+			if method == "job.get" {
+				reads.Add(1)
+				panic(http.ErrAbortHandler)
+			}
+			if method == "server.status" && reads.Load() > 0 {
+				if interrupt {
+					cancel()
+					<-r.Context().Done()
+					return
+				}
+				rec := httptest.NewRecorder()
+				next.ServeHTTP(rec, r)
+				fmt.Fprint(w, strings.ReplaceAll(rec.Body.String(), s.HostID, "another-host"))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+		var out, stderr strings.Builder
+		err := run(ctx, []string{"-S", proxy.host, "job", "logs", "job_id=" + s.JobID, "-f", "--json"}, strings.NewReader(""), &out, &stderr)
+		cancel()
+		expected := 5
+		if interrupt {
+			expected = 7
+		}
+		if err != (exitError{expected}) || reads.Load() != 1 {
+			t.Fatalf("exit %v %s %s", err, out.String(), stderr.String())
+		}
+		for _, field := range []string{`"job_id":"` + s.JobID + `"`, `"host_id":"` + s.HostID + `"`, `"target":"` + proxy.host + `"`} {
+			if !strings.Contains(stderr.String(), field) {
+				t.Fatal(stderr.String())
+			}
+		}
+	}
 }

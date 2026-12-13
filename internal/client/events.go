@@ -130,7 +130,7 @@ func (s *Stream) ended(err error) error {
 			reason = fmt.Sprintf("close code %d", ce.Code)
 		}
 		report := rpc.Errorf(rpc.CodeUnavailable, "%s closed the event stream: %s", s.endpoint, reason)
-		if ce.Code == websocket.StatusGoingAway {
+		if ce.Code == websocket.StatusGoingAway || ce.Code == websocket.StatusPolicyViolation && ce.Reason == rpc.SlowConsumerReason {
 			return &ConnectionError{Err: report}
 		}
 		return report

@@ -38,8 +38,6 @@ const (
 	// one subscription's topic filters.
 	maxSubscriptions = 64
 	maxFilters       = 32
-	// slowConsumerReason is the close reason a dropped connection gets.
-	slowConsumerReason = "events overflowed: the client isn't reading them fast enough"
 )
 
 // Topics are dotted snake_case names, such as job.event or fleet.peer.updated.
