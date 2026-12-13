@@ -175,6 +175,7 @@ func TestServicePreflight(t *testing.T) {
 			m["result"].(map[string]any)["properties"].(map[string]any)["op_id"].(map[string]any)["nullable"] = true
 		}, 4, "not_supported", "result"},
 		{"older", nil, 4, "not_supported", "revision"},
+		{"wrong op", func(map[string]any) {}, 7, "unavailable", "different op"},
 		{"lost reply", func(map[string]any) {}, 7, "unavailable", "may have"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -209,7 +210,12 @@ func TestServicePreflight(t *testing.T) {
 					if string(req.Params) != `{"force":false,"name":"rex"}` {
 						t.Errorf("request params: %s", req.Params)
 					}
-					panic(http.ErrAbortHandler)
+					if tc.name == "lost reply" {
+						panic(http.ErrAbortHandler)
+					}
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"op_id":"op_test","kind":"service.restart","state":"running"}}`, req.ID)
+				case "op.wait":
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"op_id":"op_other","kind":"service.restart","state":"succeeded","done":true}}`, req.ID)
 				default:
 					t.Errorf("dispatched %s", req.Method)
 				}
@@ -217,7 +223,7 @@ func TestServicePreflight(t *testing.T) {
 			defer server.Close()
 			args := []string{"restart", "name=rex"}
 			var want int32
-			if tc.name == "lost reply" {
+			if tc.exit == 7 {
 				want = 1
 				args = append(args, "force=false")
 			}

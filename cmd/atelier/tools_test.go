@@ -213,7 +213,7 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 	target := "http://" + ts.Tailnet
 	def := peerPOST(t, target, "help.method", `{"method":"mise.upgrade"}`).Result
 	status := peerPOST(t, target, "server.status", "{}").Result
-	for _, tc := range []string{"bad input", "legacy", "missing", "lost start", "lost wait"} {
+	for _, tc := range []string{"bad input", "legacy", "missing", "lost start", "lost wait", "inconsistent wait", "wrong kind"} {
 		t.Run(tc, func(t *testing.T) {
 			var doc map[string]any
 			if err := json.Unmarshal(def, &doc); err != nil {
@@ -254,7 +254,14 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 					}
 					result = []byte(`{"kind":"mise.upgrade","state":"running","op_id":"op_test"}`)
 				case "op.wait":
-					panic(http.ErrAbortHandler)
+					switch tc {
+					case "inconsistent wait":
+						result = []byte(`{"op_id":"op_test","kind":"mise.upgrade","state":"running","done":true}`)
+					case "wrong kind":
+						result = []byte(`{"op_id":"op_test","kind":"service.restart","state":"running","done":false}`)
+					default:
+						panic(http.ErrAbortHandler)
+					}
 				default:
 					t.Errorf("unexpected %s", q.Method)
 				}
@@ -283,7 +290,7 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 			case "lost start":
 				want = 1
 				fail(7, "may have", args...)
-			case "lost wait":
+			case "lost wait", "inconsistent wait", "wrong kind":
 				want = 1
 				fail(7, "op_test", args...)
 			default:

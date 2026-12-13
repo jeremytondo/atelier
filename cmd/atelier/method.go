@@ -170,10 +170,18 @@ func acceptsType(want, got *rpc.Schema) bool {
 	return true
 }
 
+func startedOp(method string, raw json.RawMessage) (op.Snapshot, error) {
+	s, err := decodeSnapshot(method, raw)
+	if err != nil || s.OpID == "" || s.Kind != method {
+		return op.Snapshot{}, rpc.Errorf(rpc.CodeUnavailable, "invalid op from %s. Check op list on the same server before retrying", method)
+	}
+	return s, nil
+}
+
 // waitResult prints the complete op.wait reply for automation and hands
 // successful results to the human formatter. Preserve op wait's exit codes.
-func (g *globalFlags) waitResult(cmd *cobra.Command, id string, wait time.Duration, show func(json.RawMessage) error) error {
-	raw, s, err := g.callSnapshot(cmd, wait, "op.wait", op.WaitParams{OpID: id, Timeout: wait.String()})
+func (g *globalFlags) waitResult(cmd *cobra.Command, start op.Snapshot, wait time.Duration, show func(json.RawMessage) error) error {
+	raw, s, err := g.checkedWait(cmd, start, wait)
 	if err != nil {
 		return err
 	}
@@ -189,7 +197,7 @@ func (g *globalFlags) waitResult(cmd *cobra.Command, id string, wait time.Durati
 
 // streamResult follows a log op and stops a requested follow on interruption.
 func (g *globalFlags) streamResult(cmd *cobra.Command, method string, raw json.RawMessage, follow bool) error {
-	s, err := decodeSnapshot(method, raw)
+	s, err := startedOp(method, raw)
 	if err != nil {
 		return err
 	}
