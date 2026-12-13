@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -39,7 +40,11 @@ printf '%s\n' "$REPLY"
 	}
 	saved := macHelper
 	t.Cleanup(func() { macHelper = saved })
-	macHelper = func() macapp.Helper { return macapp.Helper{Path: path} }
+	macHelper = func() macapp.Helper {
+		return macapp.Helper{Path: path, Run: func(ctx context.Context, action string) ([]byte, error) {
+			return exec.CommandContext(ctx, path, "support", action).Output()
+		}}
+	}
 	return macHelper(), func() string {
 		data, err := os.ReadFile(filepath.Join(home, "actions"))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
