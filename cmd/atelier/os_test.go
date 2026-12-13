@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/client"
+	"github.com/jeremytondo/atelier/internal/command"
+	"github.com/jeremytondo/atelier/internal/integrations/bootc"
 	"github.com/jeremytondo/atelier/internal/op"
 	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/testutil"
@@ -169,6 +172,44 @@ func TestOSDirectSelection(t *testing.T) {
 	}
 	if len(server.Calls()) != 0 || len(direct.Calls()) != 0 {
 		t.Fatalf("server %q, direct %q", server.Calls(), direct.Calls())
+	}
+}
+
+// Exercise the actual subprocess streams without contacting real sudo.
+func TestOSDirectStatusStreams(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("ATELIER_SOCKET", filepath.Join(testutil.SocketDir(t), "missing.sock"))
+	t.Setenv("STATUS", bootcJSON("stable", "v0.9.2", "", false, "v0.9.1"))
+	const script = `#!/bin/sh
+case "$*" in
+  "bootc status --json")
+    printf 'fixture prompt' >&2
+    read -r answer && [ "$answer" = continue ] || exit 1 ;;
+  "-n bootc status --json")
+    if read -r answer; then exit 2; fi ;;
+  *) exit 3 ;;
+esac
+printf '%s' "$STATUS"
+`
+	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	savedBootc := localBootc
+	t.Cleanup(func() { localBootc = savedBootc })
+	localBootc = func(streams command.Streams) bootc.Bootc { return bootc.Bootc{Streams: streams} }
+	savedLinux, savedTTY := atelierLinux, osTerminal
+	t.Cleanup(func() { atelierLinux, osTerminal = savedLinux, savedTTY })
+	atelierLinux = func() (string, bool) { return "v0.9.2", true }
+	osTerminal = func(any) bool { return true }
+	out, stderr, code := cli(t, "continue\n", "os", "status", "--direct")
+	if code != 0 || stderr != "fixture prompt" || !strings.Contains(out, "v0.9.2") {
+		t.Fatalf("interactive: %d %q %q", code, out, stderr)
+	}
+	out, stderr, code = cli(t, "unread\n", "os", "status", "--direct", "--json")
+	if code != 0 || stderr != "" || !strings.Contains(out, `"booted":"v0.9.2"`) {
+		t.Fatalf("noninteractive: %d %q %q", code, out, stderr)
 	}
 }
 

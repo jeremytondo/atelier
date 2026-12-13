@@ -77,19 +77,24 @@ func Output(ctx context.Context, name string, args ...string) (string, error) {
 // OutputIn is Output, run in dir, or in this process's directory when dir
 // is empty.
 func OutputIn(ctx context.Context, dir, name string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
+	return Streams{Dir: dir}.Capture(ctx, name, args...)
+}
+
+// Capture returns trimmed stdout while leaving stdin and stderr available
+// for an interactive prompt. Include diagnostics in errors as Output does.
+func (s Streams) Capture(ctx context.Context, name string, args ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	cmd.WaitDelay = waitDelay
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return "", fmt.Errorf("%s: %w", describe(name, args), ctx.Err())
-		}
-		if detail := strings.TrimSpace(stderr.String()); detail != "" {
+	s.Stdout = &stdout
+	if s.Stderr != nil {
+		s.Stderr = io.MultiWriter(s.Stderr, &stderr)
+	} else {
+		s.Stderr = &stderr
+	}
+	if err := s.Run(ctx, name, args...); err != nil {
+		if detail := strings.TrimSpace(stderr.String()); detail != "" && ctx.Err() == nil {
 			return "", fmt.Errorf("%s: %s", describe(name, args), detail)
 		}
-		return "", fmt.Errorf("%s: %w", describe(name, args), err)
+		return "", err
 	}
 	return strings.TrimSpace(stdout.String()), nil
 }
