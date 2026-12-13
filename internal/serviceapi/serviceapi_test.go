@@ -434,20 +434,9 @@ func TestRestartSelf(t *testing.T) {
 				if logs := getLogs(t, e.c, id); len(logs) == 0 || !strings.Contains(logs[0], "instance_id") {
 					t.Errorf("logs = %q, want the reconnect note", logs)
 				}
-				// The service manager stops this server. Shutdown doesn't wait
-				// for the uncancelable job, and Await fails as shutting down
-				// for a job still running, so watch for its end instead.
 				e.ts.Stop(t)
-				var snap job.Snapshot
-				testutil.WaitFor(t, 5*time.Second, func() bool {
-					var err error
-					if snap, err = e.ts.Jobs().Get(id, false); err != nil {
-						t.Fatal(err)
-					}
-					return snap.Done()
-				})
-				if snap.State != job.Unknown {
-					t.Errorf("old process claimed an outcome: %+v", snap)
+				if snap, err := e.ts.Jobs().Get(id, false); err != nil || snap.Done() {
+					t.Fatalf("old process claimed an outcome: %+v %v", snap, err)
 				}
 				again := testserver.StartWith(t, testserver.Options{Dir: e.ts.Dir, Configure: func(srv *server.Server) {
 					serviceapi.Register(srv, serviceapi.Config{Platform: platform, Home: e.home, UID: new(uid), Runner: runner, Versions: offline(e.home, serviceapi.VersionProbes{})})
@@ -748,5 +737,46 @@ func TestRestartSelfChecks(t *testing.T) {
 	wantCode(t, err, rpc.CodeRefused)
 	if n := countCalls(runner, selfRestart[service.Linux]); n != 0 {
 		t.Errorf("restarted atelier %d times", n)
+	}
+}
+
+func TestRestartEvidenceMissingOrWrong(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pid  int
+		want job.State
+	}{
+		{"other managed PID", self + 1, job.Failed}, {"no managed PID", 0, job.Unknown}, {"manager unavailable", -1, job.Unknown}, {"same instance", self, job.Unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := machine(service.Linux)
+			f.reply(selfRestart[service.Linux], "", nil)
+			e := startWith(t, f, serviceapi.Config{Platform: service.Linux, SelfRestartDelay: time.Millisecond, SelfRestartWait: time.Hour})
+			id := testclient.StartJob(t, e.c, "service.restart", `{"name":"atelier"}`)
+			testutil.WaitFor(t, time.Second, func() bool { return countCalls(f, selfRestart[service.Linux]) == 1 })
+			e.ts.Stop(t)
+			if tc.pid < 0 {
+				f.reply(showCall("atelier.service"), "", errors.New("unavailable"))
+			} else {
+				f.reply(showCall("atelier.service"), fmt.Sprintf("LoadState=loaded\nActiveState=active\nMainPID=%d", tc.pid), nil)
+			}
+			next := testserver.StartWith(t, testserver.Options{Dir: e.ts.Dir, Configure: func(s *server.Server) {
+				if tc.name == "same instance" {
+					path := filepath.Join(e.ts.Dir, "jobs.json")
+					b, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte(strings.Replace(string(b), e.ts.InstanceID(), s.InstanceID(), 1)), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				serviceapi.Register(s, serviceapi.Config{Platform: service.Linux, Home: e.home, UID: new(uid), Runner: f, Versions: offline(e.home, serviceapi.VersionProbes{})})
+			}})
+			got := testclient.Wait(t, testclient.New(t, next), id)
+			if got.State != tc.want || got.Error == nil || countCalls(f, selfRestart[service.Linux]) != 1 || (tc.want == job.Failed && got.Verification.ManagedPID != tc.pid) {
+				t.Fatalf("got %+v evidence %+v", got, got.Verification)
+			}
+		})
 	}
 }

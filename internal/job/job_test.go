@@ -1022,3 +1022,46 @@ func TestHistoryUnreadable(t *testing.T) {
 		t.Fatalf("admission %v", err)
 	}
 }
+
+func TestPendingVerificationHasNoOldVerdict(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	rec := &recorder{}
+	e := NewEngine(ctx, rec.publish)
+	path := filepath.Join(t.TempDir(), "jobs.json")
+	if err := e.Restore(path, "host", func(err error) { t.Error(err) }); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	s := start(t, e, "os.reboot", func(ctx context.Context, o *Job) (any, error) {
+		err := o.Expect(Verification{PreviousBoot: "old", VerifyBy: time.Now().Add(time.Minute)})
+		close(ready)
+		if err != nil {
+			return nil, err
+		}
+		<-ctx.Done()
+		return nil, ErrUnverified
+	})
+	<-ready
+	stop()
+	e.Wait()
+	if events := rec.of(s.JobID); len(events) != 0 {
+		t.Fatalf("old server emitted %v", events)
+	}
+	if _, err := e.Await(t.Context(), s.JobID, time.Second); code(err) != rpc.CodeUnavailable {
+		t.Fatalf("old wait %v", err)
+	}
+	later, _ := newTestEngine(t)
+	later.now = func() time.Time { return time.Now().Add(time.Hour) }
+	later.RegisterVerifier(s.Kind, func(context.Context, *Verification) (State, HistoricalResult, string) {
+		t.Error("unrelated boot used as evidence")
+		return Succeeded, nil, ""
+	})
+	if err := later.Restore(path, "host", func(err error) { t.Error(err) }); err != nil {
+		t.Fatal(err)
+	}
+	got, err := later.Get(s.JobID, false)
+	if err != nil || got.State != Unknown || !strings.Contains(got.Error.Message, "expired") {
+		t.Fatalf("expired verification %+v %v", got, err)
+	}
+}

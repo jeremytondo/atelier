@@ -670,7 +670,7 @@ func (s *svc) restartSelf(ctx context.Context, o *job.Job, m managed) (any, erro
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartTimeout)
 	defer cancel()
-	if err := o.Expect(job.Verification{PreviousInstance: s.instanceID}); err != nil {
+	if err := o.Expect(job.Verification{PreviousInstance: s.instanceID, VerifyBy: time.Now().UTC().Add(2 * time.Minute)}); err != nil {
 		return nil, err
 	}
 	err := m.ctl.Restart(rctx)

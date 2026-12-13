@@ -12,16 +12,17 @@ import (
 // Verification records the identities needed to check an intended restart.
 // The host identity is already on the enclosing job.
 type Verification struct {
-	PreviousInstance string `json:"previous_instance_id,omitempty"`
-	Instance         string `json:"instance_id,omitempty"`
-	ManagedPID       int    `json:"managed_pid,omitempty"`
-	PreviousBoot     string `json:"previous_boot_id,omitempty"`
-	Boot             string `json:"boot_id,omitempty"`
-	Deployment       bool   `json:"deployment_required,omitempty" doc:"Success requires the expected full image digest, not just a new boot."`
-	ExpectedDigest   string `json:"expected_digest,omitempty"`
-	ObservedDigest   string `json:"observed_digest,omitempty"`
-	ExpectedChannel  string `json:"expected_channel,omitempty"`
-	ObservedChannel  string `json:"observed_channel,omitempty"`
+	VerifyBy         time.Time `json:"verify_by,omitzero" doc:"Deadline for observing the requested restart on this host."`
+	PreviousInstance string    `json:"previous_instance_id,omitempty"`
+	Instance         string    `json:"instance_id,omitempty"`
+	ManagedPID       int       `json:"managed_pid,omitempty"`
+	PreviousBoot     string    `json:"previous_boot_id,omitempty"`
+	Boot             string    `json:"boot_id,omitempty"`
+	Deployment       bool      `json:"deployment_required,omitempty" doc:"Success requires the expected full image digest, not just a new boot."`
+	ExpectedDigest   string    `json:"expected_digest,omitempty"`
+	ObservedDigest   string    `json:"observed_digest,omitempty"`
+	ExpectedChannel  string    `json:"expected_channel,omitempty"`
+	ObservedChannel  string    `json:"observed_channel,omitempty"`
 }
 
 // ErrUnverified means the old process cannot establish what happened.
@@ -72,6 +73,10 @@ func (e *Engine) recoverJob(ctx context.Context, s *Snapshot) {
 	}
 	if e.now().Sub(s.StartedAt) > e.keepFor {
 		s.EndedAt = &s.StartedAt
+		return
+	}
+	if !e.now().Before(s.Verification.VerifyBy) {
+		s.Error.Message = "restart verification window expired. A later boot or process cannot establish the outcome"
 		return
 	}
 	state, res, reason := verify(ctx, s.Verification)

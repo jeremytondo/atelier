@@ -203,7 +203,7 @@ func osServer(t *testing.T, available bool, fake *fakeOS) (*testserver.Server, s
 	notAtelierOS(t)
 	t.Setenv("HOME", t.TempDir())
 	ts := startServer(t)
-	osapi.Register(ts.Server, osapi.Config{RebootGrace: time.Millisecond, BootID: func() string { return "before" }, Available: func() bool { return available }, Runner: fake.runner})
+	osapi.Register(ts.Server, osapi.Config{RebootWindow: time.Millisecond, BootID: func() string { return "before" }, Available: func() bool { return available }, Runner: fake.runner})
 	return ts, "unix://" + ts.Socket
 }
 

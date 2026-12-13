@@ -141,7 +141,7 @@ func (f *fakeBootc) Calls() []string {
 func start(t *testing.T, available func() bool, fake *fakeBootc) (*client.Client, *testserver.Server) {
 	t.Helper()
 	ts := testserver.Start(t)
-	osapi.Register(ts.Server, osapi.Config{RebootGrace: time.Millisecond, BootID: func() string { return "before" }, Available: available, Runner: fake.runner})
+	osapi.Register(ts.Server, osapi.Config{RebootWindow: time.Millisecond, BootID: func() string { return "before" }, Available: available, Runner: fake.runner})
 	return testclient.New(t, ts), ts
 }
 

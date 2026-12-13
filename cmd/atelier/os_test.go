@@ -35,8 +35,8 @@ func TestCompiledOS(t *testing.T) {
 	run := compiledCLI(t, local.Socket)
 	t.Setenv("HOME", t.TempDir())
 	notAtelierOS(t)
-	osapi.Register(local.Server, osapi.Config{RebootGrace: time.Millisecond, BootID: func() string { return "before" }, Available: func() bool { return true }, Runner: localFake.runner})
-	osapi.Register(remote.Server, osapi.Config{RebootGrace: time.Millisecond, BootID: func() string { return "before" }, Available: func() bool { return true }, Runner: remoteFake.runner})
+	osapi.Register(local.Server, osapi.Config{RebootWindow: time.Millisecond, BootID: func() string { return "before" }, Available: func() bool { return true }, Runner: localFake.runner})
+	osapi.Register(remote.Server, osapi.Config{RebootWindow: time.Millisecond, BootID: func() string { return "before" }, Available: func() bool { return true }, Runner: remoteFake.runner})
 	for _, tc := range []struct {
 		args, params string
 		changes      []string

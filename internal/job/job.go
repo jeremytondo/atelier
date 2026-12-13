@@ -388,10 +388,18 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	o.mu.Lock()
+	// Shutdown interrupts the old worker, not the verification pending
+	// on disk. Keep its snapshot running and publish no terminal event.
+	// Await wakes on e.ctx and the replacement supplies the verdict.
+	if o.snap.Verification != nil && e.ctx.Err() != nil {
+		o.mu.Unlock()
+		o.cancel()
+		return
+	}
 	ended := o.e.now().UTC()
 	o.snap.EndedAt = &ended
 	switch {
-	case err == ErrUnverified || o.snap.Verification != nil && e.ctx.Err() != nil:
+	case err == ErrUnverified:
 		o.snap.unknown(ended, ErrUnverified.Error())
 		o.snap.Result = raw
 	case err == nil:

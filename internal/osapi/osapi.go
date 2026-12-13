@@ -42,10 +42,11 @@ const stateTimeout = time.Minute
 
 // Config configures os.*.
 type Config struct {
-	// BootID reads the Linux boot identity. RebootGrace bounds how long a
-	// successful reboot request can leave the old process answering.
-	BootID      func() string
-	RebootGrace time.Duration
+	// BootID reads the Linux boot identity. After RebootGrace the old
+	// process reports progress. RebootWindow bounds verification.
+	BootID       func() string
+	RebootGrace  time.Duration
+	RebootWindow time.Duration
 	// Available reports whether the machine can serve os.*. It's asked once,
 	// and defaults to checking for Atelier OS and bootc.
 	Available func() bool
@@ -112,10 +113,10 @@ type SwitchParams struct {
 
 // service serves os.*.
 type service struct {
-	bootID func() string
-	grace  time.Duration
-	jobs   *job.Engine
-	runner func(*job.Job) command.Runner
+	bootID        func() string
+	grace, window time.Duration
+	jobs          *job.Engine
+	runner        func(*job.Job) command.Runner
 }
 
 // Register adds os.*, all needing its capability, os, to srv, with os live
@@ -135,7 +136,10 @@ func Register(srv *server.Server, cfg Config) {
 	if cfg.RebootGrace <= 0 {
 		cfg.RebootGrace = 30 * time.Second
 	}
-	s := &service{jobs: srv.Jobs(), runner: cfg.Runner, bootID: cfg.BootID, grace: cfg.RebootGrace}
+	if cfg.RebootWindow <= 0 {
+		cfg.RebootWindow = 15 * time.Minute
+	}
+	s := &service{jobs: srv.Jobs(), runner: cfg.Runner, bootID: cfg.BootID, grace: cfg.RebootGrace, window: cfg.RebootWindow}
 	for _, kind := range []string{"os.reboot", "os.update", "os.switch", "os.rollback"} {
 		srv.Jobs().RegisterVerifier(kind, s.verifyBoot)
 	}
@@ -267,14 +271,15 @@ func (s *service) register(reg *rpc.Registry) {
 			} else if entry != nil && entry.DownloadOnly {
 				entry = nil
 			}
-			if err := o.Expect(expectBoot(s.bootID(), entry, "", entry != nil || before.NextIsRollback)); err != nil {
+			expected := s.expectBoot(entry, "", entry != nil || before.NextIsRollback)
+			if err := o.Expect(expected); err != nil {
 				return nil, err
 			}
 			o.Logf(RebootLogPrefix+"%s.", next(before))
 			if err := s.machine(o, nil).Bootc.Reboot(ctx); err != nil {
 				return nil, mapErr(err)
 			}
-			return Result{Status: StatusOf(before), Rebooting: true}, s.awaitShutdown(ctx)
+			return Result{Status: StatusOf(before), Rebooting: true}, s.awaitShutdown(ctx, o, expected.VerifyBy)
 		})
 	})
 }
@@ -312,7 +317,7 @@ func next(s linux.State) string {
 // reboot, and ending with the machine's status.
 func (s *service) start(ctx context.Context, kind string, reboot bool, channel string, change func(context.Context, linux.Machine) error) (job.Snapshot, error) {
 	return s.startJob(ctx, kind, func(ctx context.Context, o *job.Job, before linux.State) (any, error) {
-		ui := &jobUI{ctx: ctx, o: o, reboot: reboot, bootID: s.bootID, channel: channel}
+		ui := &jobUI{ctx: ctx, o: o, reboot: reboot, service: s, channel: channel}
 		m := s.machine(o, ui)
 		err := change(ctx, m)
 		if ui.stopped {
@@ -331,7 +336,7 @@ func (s *service) start(ctx context.Context, kind string, reboot bool, channel s
 			return nil, mapErr(err)
 		}
 		if ui.rebooting != "" {
-			return RebootResult(before, kind, ui.rebooting), s.awaitShutdown(ctx)
+			return RebootResult(before, kind, ui.rebooting), s.awaitShutdown(ctx, o, ui.verifyBy)
 		}
 		// The change is made, so the job succeeds even if it was asked to
 		// stop meanwhile; read what it left whatever happens to ctx.
@@ -400,11 +405,12 @@ func (c changing) Run(ctx context.Context, name string, args ...string) error {
 // jobUI is a change's UI: what it says is logged, and it reboots only when
 // its call said to.
 type jobUI struct {
-	bootID  func() string
-	channel string
-	ctx     context.Context
-	o       *job.Job
-	reboot  bool
+	service  *service
+	verifyBy time.Time
+	channel  string
+	ctx      context.Context
+	o        *job.Job
+	reboot   bool
 	// rebooting is the version the change is rebooting into.
 	rebooting string
 	// stopped is set when the job was asked to stop before it could reboot.
@@ -425,7 +431,9 @@ func (u *jobUI) Reboot(entry *bootc.Entry) (bool, error) {
 		<-u.ctx.Done()
 		return false, u.ctx.Err()
 	}
-	if err := u.o.Expect(expectBoot(u.bootID(), entry, u.channel, true)); err != nil {
+	expected := u.service.expectBoot(entry, u.channel, true)
+	u.verifyBy = expected.VerifyBy
+	if err := u.o.Expect(expected); err != nil {
 		return false, err
 	}
 	u.rebooting = entry.Version()

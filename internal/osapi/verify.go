@@ -36,17 +36,25 @@ func deploymentChannel(entry *bootc.Entry) string {
 	return strings.TrimPrefix(entry.Image.Image.Image, linux.Image+":")
 }
 
-func expectBoot(id string, entry *bootc.Entry, channel string, deployment bool) job.Verification {
+func (s *service) expectBoot(entry *bootc.Entry, channel string, deployment bool) job.Verification {
 	if channel == "" {
 		channel = deploymentChannel(entry)
 	}
-	return job.Verification{PreviousBoot: id, Deployment: deployment, ExpectedDigest: digest(entry), ExpectedChannel: channel}
+	return job.Verification{PreviousBoot: s.bootID(), VerifyBy: time.Now().UTC().Add(s.window), Deployment: deployment, ExpectedDigest: digest(entry), ExpectedChannel: channel}
 }
 
-func (s *service) awaitShutdown(ctx context.Context) error {
+func (s *service) awaitShutdown(ctx context.Context, o *job.Job, until time.Time) error {
+	expiry := time.NewTimer(time.Until(until))
+	defer expiry.Stop()
 	select {
 	case <-ctx.Done():
+	case <-expiry.C:
 	case <-time.After(s.grace):
+		o.Progress("Waiting for the requested reboot", nil)
+		select {
+		case <-ctx.Done():
+		case <-expiry.C:
+		}
 	}
 	return job.ErrUnverified
 }
