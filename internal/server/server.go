@@ -45,9 +45,11 @@ import (
 // The API revision this server speaks, and the oldest a client may assume.
 // APIRevision grows whenever the API gains something a client might depend
 // on; APIMinRevision grows only when something is taken away or changed.
+// Revision 5 changes the meaning of available and requires typed provider
+// results, so clients cannot rely on the revision 4 contract.
 const (
-	APIRevision    = 4
-	APIMinRevision = 1
+	APIRevision    = 5
+	APIMinRevision = 5
 )
 
 // maxRequest bounds a request body or WebSocket message.
@@ -196,7 +198,9 @@ func New(cfg Config) (*Server, error) {
 			s.log.Warn("publishing an op event", "op_id", ev.OpID, "err", err)
 		}
 	})
-	s.reg = rpc.New(s.hasCapability)
+	s.reg = rpc.NewWithConnection(s.hasCapability, func(ctx context.Context) rpc.Connection {
+		return rpc.Connection{Local: isLocal(ctx), WebSocket: wsCallFromContext(ctx) != nil}
+	})
 	s.register()
 	s.registerEvents()
 	s.registerProviders()

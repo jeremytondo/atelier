@@ -7,14 +7,19 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -37,6 +42,11 @@ func startServer(t *testing.T) *testserver.Server {
 // caller is another user's machine, so its tailnet listener refuses them.
 func strangerServer(t *testing.T) *testserver.Server {
 	t.Helper()
+	return tailnetServer(t, 2, "them@example.com")
+}
+
+func tailnetServer(t *testing.T, userID int64, login string) *testserver.Server {
+	t.Helper()
 	t.Setenv("ATELIER_SERVER", "")
 	t.Setenv("ATELIER_SOCKET", "")
 	return testserver.StartWith(t, testserver.Options{
@@ -49,8 +59,8 @@ func strangerServer(t *testing.T) *testserver.Server {
 		},
 		WhoIs: func(context.Context, netip.Addr) (tailscale.WhoIs, error) {
 			return tailscale.WhoIs{
-				Node:        &tailscale.WhoIsNode{StableID: "nTHEM", Name: "them.example.ts.net.", User: 2},
-				UserProfile: &tailscale.UserProfile{ID: 2, LoginName: "them@example.com"},
+				Node:        &tailscale.WhoIsNode{StableID: "nTHEM", Name: "them.example.ts.net.", User: userID},
+				UserProfile: &tailscale.UserProfile{ID: userID, LoginName: login},
 			}, nil
 		},
 	})
@@ -131,7 +141,7 @@ func TestStatusAndWhoamiForHumans(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("status: exit %d: %s", code, stderr)
 	}
-	for _, want := range []string{"Atelier server  v0.4.0\n", "API revision    4 (oldest supported 1)\n", "Capabilities    server, help, host, events, op\n", "unix://" + ts.Socket + " (peer_credentials, primary)", "admitted by peer_credentials"} {
+	for _, want := range []string{"Atelier server  v0.4.0\n", "API revision    5 (oldest supported 5)\n", "Capabilities    server, help, host, events, op\n", "unix://" + ts.Socket + " (peer_credentials, primary)", "admitted by peer_credentials"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("status doesn't say %q:\n%s", want, stdout)
 		}
@@ -170,8 +180,8 @@ func TestStatusAndWhoamiForHumans(t *testing.T) {
 			}
 			var st server.Status
 			oneLine(t, jsonOut, &st)
-			if st.APIRevision != 4 || st.APIMinRevision != 1 || st.Commit != tt.info.Commit || st.Dirty != tt.info.Dirty {
-				t.Errorf("status --json = %+v, want api=4/1 commit=%q dirty=%v", st, tt.info.Commit, tt.info.Dirty)
+			if st.APIRevision != 5 || st.APIMinRevision != 5 || st.Commit != tt.info.Commit || st.Dirty != tt.info.Dirty {
+				t.Errorf("status --json = %+v, want api=5/5 commit=%q dirty=%v", st, tt.info.Commit, tt.info.Dirty)
 			}
 		})
 	}
@@ -256,12 +266,12 @@ func TestAPIListAndDescribe(t *testing.T) {
 	if m := found["server.whoami"]; m.Safety != rpc.ReadOnly || !m.Available || m.Summary == "" {
 		t.Errorf("server.whoami listed as %+v", m)
 	}
-	if m := found["events.subscribe"]; m.Capability != "events" || !m.Available {
-		t.Errorf("events.subscribe listed as %+v; want available, needing events", m)
+	if m := found["events.subscribe"]; m.Capability != "events" || m.Available || m.UnavailableReason != "websocket_required" || !strings.Contains(m.Summary, "atelier events") {
+		t.Errorf("events.subscribe listed as %+v; want unavailable over POST", m)
 	}
 
 	stdout, _, code = cli(t, "", "-S", "unix://"+ts.Socket, "api", "list")
-	if code != 0 || !strings.HasPrefix(stdout, "METHOD") || !strings.Contains(stdout, "server.whoami") {
+	if code != 0 || !strings.HasPrefix(stdout, "METHOD") || !strings.Contains(stdout, "server.whoami") || !strings.Contains(stdout, "websocket_required") || !strings.Contains(stdout, "atelier events") {
 		t.Errorf("api list (exit %d):\n%s", code, stdout)
 	}
 
@@ -281,6 +291,59 @@ func TestAPIListAndDescribe(t *testing.T) {
 	oneLine(t, stdout, &doc)
 	if doc.Name != "server.ping" || doc.Params == nil {
 		t.Errorf("api describe --json = %+v", doc)
+	}
+}
+
+func TestAPIDiscoveryByCaller(t *testing.T) {
+	ts := tailnetServer(t, 1, "me@example.com")
+	for _, tt := range []struct{ host, reason string }{
+		{"unix://" + ts.Socket, "websocket_required"},
+		{ts.Tailnet, "local_only"},
+	} {
+		runAPI := func(args ...string) string {
+			t.Helper()
+			out, stderr, code := cli(t, "", append([]string{"-S", tt.host, "api"}, args...)...)
+			if code != 0 {
+				t.Fatalf("api %v: exit %d: %s", args, code, stderr)
+			}
+			return out
+		}
+		var methods []methodSummary
+		oneLine(t, runAPI("list", "--json"), &methods)
+		var doc methodSummary
+		oneLine(t, runAPI("describe", "provider.register", "--json"), &doc)
+		if doc.Name != "provider.register" || doc.Available || doc.UnavailableReason != tt.reason || doc.Access != "local_only" || strings.Join(doc.Transports, ",") != "websocket" || doc.Safety != rpc.Mutating {
+			t.Errorf("api describe via %s = %+v", tt.host, doc)
+		}
+		if !slices.ContainsFunc(methods, func(m methodSummary) bool { return cmp.Equal(m, doc) }) {
+			t.Errorf("api list via %s doesn't match api describe", tt.host)
+		}
+		if out := runAPI("describe", "provider.register"); !strings.Contains(out, "Available: false (`"+tt.reason+"`)") {
+			t.Errorf("api describe via %s lacks reason %s", tt.host, tt.reason)
+		}
+	}
+}
+
+func TestAPIDiscoveryBeforeRevision5(t *testing.T) {
+	// Older servers report a live capability even for a WebSocket-only method.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req rpc.Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		doc := `{"name":"events.subscribe","safety":"read_only","capability":"events","available":true}`
+		if req.Method == "help.all" {
+			doc = `{"methods":[` + doc + `]}`
+		}
+		json.NewEncoder(w).Encode(rpc.Response{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(doc)})
+	}))
+	defer ts.Close()
+	for _, args := range [][]string{{"list"}, {"describe", "events.subscribe"}} {
+		out, stderr, code := cli(t, "", append([]string{"--server", ts.URL, "api"}, args...)...)
+		if code != 0 || !strings.Contains(out, "unknown (older server") {
+			t.Errorf("api %v: exit %d: %s %s", args, code, out, stderr)
+		}
 	}
 }
 

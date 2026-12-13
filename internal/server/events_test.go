@@ -583,16 +583,15 @@ func TestEventsNeedWebSocket(t *testing.T) {
 		t.Errorf("events.subscribe in process = %v, want not_supported", err)
 	}
 
-	// events is a plain capability: help says they're available, over /ws
-	// and HTTP alike.
+	// The events capability is live on both connections, but only /ws can subscribe.
 	ec := dialEvents(t, ts.socket, nil)
 	doc := result[rpc.MethodDoc](t, ec.call("help.method", map[string]string{"method": "events.subscribe"}))
 	if !doc.Available || doc.Capability != "events" || doc.Safety != rpc.ReadOnly {
 		t.Errorf("help.method over /ws = available %v, capability %q, safety %s", doc.Available, doc.Capability, doc.Safety)
 	}
 	_, r := ts.socket.call(t, "help.method", map[string]string{"method": "events.unsubscribe"}, nil)
-	if doc := result[rpc.MethodDoc](t, r); !doc.Available {
-		t.Error("help.method over POST /rpc says events.unsubscribe isn't available")
+	if doc := result[rpc.MethodDoc](t, r); doc.Available {
+		t.Error("help.method over POST /rpc says events.unsubscribe is available")
 	}
 }
 

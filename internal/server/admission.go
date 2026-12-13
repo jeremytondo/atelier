@@ -84,14 +84,11 @@ func CallFromContext(ctx context.Context) (Call, bool) {
 	return c, ok
 }
 
-// RequireLocal fails with refused unless ctx carries a call a local process
-// made on server.sock. It fails closed: a context without a call, such as
-// an in-process one, is refused too.
-func RequireLocal(ctx context.Context) error {
-	if c, ok := CallFromContext(ctx); ok && c.Listener.Admission == PeerCredentials {
-		return nil
-	}
-	return rpc.NewError(rpc.CodeRefused, "only local callers on server.sock may call this")
+// isLocal requires a call admitted on server.sock. In-process calls
+// without a listener do not have local access.
+func isLocal(ctx context.Context) bool {
+	c, ok := CallFromContext(ctx)
+	return ok && c.Listener.Admission == PeerCredentials
 }
 
 type connCredKey struct{}

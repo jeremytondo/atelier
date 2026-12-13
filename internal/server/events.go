@@ -293,7 +293,7 @@ func (s *Server) registerEvents() {
 	const exampleID = "sub_9f2c41d07a3be8156c0d42aa"
 	rpc.Register(s.reg, rpc.Spec{
 		Name:    "events.subscribe",
-		Summary: "Subscribe to live events whose topics match the filters.",
+		Summary: "Subscribe to live events whose topics match the filters. From the CLI, run atelier events.",
 		Description: "Only over GET /ws. The server then sends a JSON-RPC notification for each matching event: " +
 			`{"jsonrpc":"2.0","method":"event","params":{"subscription_id":"sub_…","topic":"op.event","seq":1,"time":"2026-12-02T15:04:05Z","data":{…}}}.`,
 		Notes: []string{
@@ -307,13 +307,11 @@ func (s *Server) registerEvents() {
 			{Title: "Fleet and op events", Params: SubscribeParams{Topics: []string{"fleet.*", "op.*"}}, Result: Subscription{SubscriptionID: exampleID}},
 			{Title: "Everything", Params: SubscribeParams{Topics: []string{"*"}}, Result: Subscription{SubscriptionID: exampleID}},
 		},
-		Safety:     rpc.ReadOnly,
-		Capability: capEvents,
+		Safety:        rpc.ReadOnly,
+		Capability:    capEvents,
+		WebSocketOnly: true,
 	}, func(ctx context.Context, p SubscribeParams) (Subscription, error) {
-		wc, ok := wsCallFromContext(ctx)
-		if !ok {
-			return Subscription{}, rpc.NewError(rpc.CodeNotSupported, "events.subscribe only works over GET /ws")
-		}
+		wc := wsCallFromContext(ctx)
 		switch {
 		case len(p.Topics) == 0:
 			return Subscription{}, rpc.NewError(rpc.CodeBadRequest, "topics must name at least one topic filter").WithField("topics")
@@ -340,13 +338,11 @@ func (s *Server) registerEvents() {
 		Examples: []rpc.Example{
 			{Title: "Unsubscribe", Params: UnsubscribeParams{SubscriptionID: exampleID}, Result: Unsubscribed{Unsubscribed: true}},
 		},
-		Safety:     rpc.ReadOnly,
-		Capability: capEvents,
+		Safety:        rpc.ReadOnly,
+		Capability:    capEvents,
+		WebSocketOnly: true,
 	}, func(ctx context.Context, p UnsubscribeParams) (Unsubscribed, error) {
-		wc, ok := wsCallFromContext(ctx)
-		if !ok {
-			return Unsubscribed{}, rpc.NewError(rpc.CodeNotSupported, "events.unsubscribe only works over GET /ws")
-		}
+		wc := wsCallFromContext(ctx)
 		if !s.bus.unsubscribe(wc.conn, p.SubscriptionID) {
 			return Unsubscribed{}, rpc.Errorf(rpc.CodeNotFound, "this connection has no subscription %q", p.SubscriptionID).WithField("subscription_id")
 		}

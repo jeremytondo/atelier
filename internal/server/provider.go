@@ -158,7 +158,7 @@ func (s *Server) registerProviders() {
 		Description: "Only for local callers on server.sock, over GET /ws. The methods join the catalog, gated by a capability named after the namespace, " +
 			`and each call to one, from either listener, reaches this connection as a JSON-RPC request with an id such as "fwd_42", which it answers with a response carrying the same id.`,
 		Notes: []string{
-			"Over the tailnet listener it's refused; over POST /rpc it fails with not_supported.",
+			"A peer gets refused. A local POST fails with not_supported because the provider answers calls on the same WebSocket.",
 			"The namespace must be one snake_case segment that no built-in namespace (server, help, host, events, op, os, fleet, mise, service, rex, t3, provider, ...) or other provider uses; otherwise it's refused. A connection provides one namespace at a time.",
 			"Params schemas are closed objects: unknown params are rejected before a call is forwarded. Schemas may use only type, format (date-time), description, properties, required, additionalProperties, items and nullable.",
 			fmt.Sprintf("The provider's own calls over its connection are limited to %d in flight; past that they fail with unavailable rather than wait, so its answers keep being read.", wsMaxCalls),
@@ -177,7 +177,9 @@ func (s *Server) registerProviders() {
 			}}},
 			Result: Registered{Registered: true, Namespace: "mac", Methods: []string{"mac.notify"}},
 		}},
-		Safety: rpc.Mutating,
+		Safety:        rpc.Mutating,
+		LocalOnly:     true,
+		WebSocketOnly: true,
 	}, s.providerRegister)
 
 	rpc.Register(s.reg, rpc.Spec{
@@ -187,12 +189,11 @@ func (s *Server) registerProviders() {
 		Examples: []rpc.Example{
 			{Title: "Unregister mac", Params: UnregisterParams{Namespace: "mac"}, Result: Unregistered{Unregistered: true}},
 		},
-		Safety: rpc.Mutating,
+		Safety:        rpc.Mutating,
+		LocalOnly:     true,
+		WebSocketOnly: true,
 	}, func(ctx context.Context, p UnregisterParams) (Unregistered, error) {
-		wc, err := providerCall(ctx, "provider.unregister")
-		if err != nil {
-			return Unregistered{}, err
-		}
+		wc := wsCallFromContext(ctx)
 		s.provMu.Lock()
 		defer s.provMu.Unlock()
 		prov := wc.conn.provider.Load()
@@ -202,19 +203,6 @@ func (s *Server) registerProviders() {
 		s.unregisterLocked(prov, "unregistered")
 		return Unregistered{Unregistered: true}, nil
 	})
-}
-
-// providerCall checks that a provider.* call comes from a local caller over
-// /ws, and returns its connection.
-func providerCall(ctx context.Context, method string) (*wsCallState, error) {
-	if err := RequireLocal(ctx); err != nil {
-		return nil, rpc.Errorf(rpc.CodeRefused, "%s only takes local callers on server.sock", method)
-	}
-	wc, ok := wsCallFromContext(ctx)
-	if !ok {
-		return nil, rpc.Errorf(rpc.CodeNotSupported, "%s only works over GET /ws, as the provider answers calls over the same connection", method)
-	}
-	return wc, nil
 }
 
 // ParseProviderRegistration parses a provider.register params JSON payload
@@ -275,10 +263,7 @@ func buildProvidedMethods(p RegisterParams) ([]rpc.Method, []string, error) {
 }
 
 func (s *Server) providerRegister(ctx context.Context, p RegisterParams) (Registered, error) {
-	wc, err := providerCall(ctx, "provider.register")
-	if err != nil {
-		return Registered{}, err
-	}
+	wc := wsCallFromContext(ctx)
 	ns := p.Namespace
 	methods, names, buildErr := buildProvidedMethods(p)
 	if buildErr != nil {

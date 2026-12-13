@@ -39,7 +39,7 @@ atelier whoami --server ws1 --json   # the same peer
 ## Discover and call the API
 
 ```sh
-atelier api list --json                                   # every method: name, summary, safety, capability, available
+atelier api list --json                                   # requirements and availability over POST /rpc
 atelier api describe host.status                          # params and result schemas, notes, examples
 atelier api call host.status                              # no params sends {}
 atelier api call help.method '{"method": "host.status"}'  # inline JSON params
@@ -47,7 +47,7 @@ atelier api call help.method @params.json                 # params from a file
 echo '{"method": "host.status"}' | atelier api call help.method -   # params from standard input
 ```
 
-`api call` prints the method's `result` as JSON: indented on a terminal, on a single line when piped. Params are always a JSON object with `snake_case` fields. A method whose capability isn't `available` on that machine fails with `not_supported`.
+`api call` prints the method's `result` as JSON: indented on a terminal, on a single line when piped. Params are always a JSON object with `snake_case` fields. On API revision 5 and newer, `available` reports whether you can dispatch over POST /rpc. Check `unavailable_reason` for `local_only` (use the server's own socket), `websocket_required` (use GET /ws or `atelier events` for subscriptions) or `capability_unavailable`. Over a WebSocket, `help.all` and `help.method` evaluate that session. Safety describes effects. Runtime checks such as Mac Accessibility permission can still fail.
 
 ## The whole fleet
 

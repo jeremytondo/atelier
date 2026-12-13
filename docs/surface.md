@@ -3,7 +3,7 @@
 > Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.
 > Do not edit by hand — run `mise run core:surface` to update.
 
-API revision: `4` (min supported: `1`) · Namespaces: `13` · Methods: `40`
+API revision: `5` (min supported: `5`) · Namespaces: `13` · Methods: `40`
 
 ## Namespace overview
 
@@ -11,15 +11,15 @@ API revision: `4` (min supported: `1`) · Namespaces: `13` · Methods: `40`
 | --- | --- | --- | --- |
 | [`events.*`](#events) | 2 | `events` | `atelier events` (`/ws`) |
 | [`fleet.*`](#fleet) | 3 | `fleet` | `atelier fleet` |
-| [`help.*`](#help) | 2 | always | `atelier api list`, `atelier api describe` |
-| [`host.*`](#host) | 1 | always | `atelier api call` |
+| [`help.*`](#help) | 2 | none | `atelier api list`, `atelier api describe` |
+| [`host.*`](#host) | 1 | none | `atelier api call` |
 | [`mac.*`](#mac) | 6 | `mac` | `atelier api call` (separate `atelier-mac` CLI on Mac) |
 | [`mise.*`](#mise) | 2 | `mise` | `atelier api call` |
 | [`op.*`](#op) | 4 | `op` | `atelier op` |
 | [`os.*`](#os) | 5 | `os` | `atelier os` (`local` through bootc, other servers through `os.*`) |
-| [`provider.*`](#provider) | 2 | always | local `/ws` only (providers like `Atelier.app`) |
+| [`provider.*`](#provider) | 2 | none | local `/ws` only (providers like `Atelier.app`) |
 | [`rex.*`](#rex) | 3 | `rex` | `atelier api call` |
-| [`server.*`](#server) | 3 | always | `atelier status`, `atelier whoami` |
+| [`server.*`](#server) | 3 | none | `atelier status`, `atelier whoami` |
 | [`service.*`](#service) | 4 | `systemd` / `launchd` | `atelier service` |
 | [`t3.*`](#t3) | 3 | `t3` | `atelier api call` |
 
@@ -88,13 +88,24 @@ atelier                                                                       Th
 
 Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-S <host>`). All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. `op` denotes an async `op.Snapshot` (wait with `op.wait` or `atelier op wait`). Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.
 
+This reference lists requirements. `admitted` includes local callers and admitted peers. `local_only` requires `server.sock`. Safety describes effects and grants no access. Check live availability with `atelier api list` or `GET /api/help` for `post` (POST /rpc), or call `help.all` on a `websocket` (GET /ws) for that session. Dispatch checks access, transport and live capability again. Runtime checks such as Mac Accessibility permission can still fail.
+
+| Method | Access | Transports |
+| --- | --- | --- |
+| `events.subscribe` | `admitted` | `websocket` |
+| `events.unsubscribe` | `admitted` | `websocket` |
+| `fleet.call` | `local_only` | `post`, `websocket` |
+| `provider.register` | `local_only` | `websocket` |
+| `provider.unregister` | `local_only` | `websocket` |
+| All other methods | `admitted` | `post`, `websocket` |
+
 ### `events.*`
 
 Capability: `events` · CLI: `atelier events` (`/ws`)
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
-| `events.subscribe` | `read_only` | `{topics: str[]}` → `{subscription_id}` | Subscribe to live events whose topics match the filters. |
+| `events.subscribe` | `read_only` | `{topics: str[]}` → `{subscription_id}` | Subscribe to live events whose topics match the filters. From the CLI, run atelier events. |
 | `events.unsubscribe` | `read_only` | `{subscription_id: str}` → `{unsubscribed}` | End a subscription this connection made. |
 
 ### `fleet.*`
@@ -109,16 +120,16 @@ Capability: `fleet` · CLI: `atelier fleet`
 
 ### `help.*`
 
-Capability: always · CLI: `atelier api list`, `atelier api describe`
+Capability: none · CLI: `atelier api list`, `atelier api describe`
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
 | `help.all` | `read_only` | `{}` → `{error_codes[], methods[]}` | Describe every method this server offers. |
-| `help.method` | `read_only` | `{method: str}` → `{available, name, params{}, result{}, safety, summary, capability?, description?, examples[]?, notes[]?}` | Describe one method. |
+| `help.method` | `read_only` | `{method: str}` → `{access, available, name, params{}, result{}, safety, summary, transports[], capability?, description?, examples[]?, notes[]?, unavailable_reason?}` | Describe one method. |
 
 ### `host.*`
 
-Capability: always · CLI: `atelier api call`
+Capability: none · CLI: `atelier api call`
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
@@ -171,7 +182,7 @@ Capability: `os` · CLI: `atelier os` (`local` through bootc, other servers thro
 
 ### `provider.*`
 
-Capability: always · CLI: local `/ws` only (providers like `Atelier.app`)
+Capability: none · CLI: local `/ws` only (providers like `Atelier.app`)
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
@@ -190,7 +201,7 @@ Capability: `rex` · CLI: `atelier api call`
 
 ### `server.*`
 
-Capability: always · CLI: `atelier status`, `atelier whoami`
+Capability: none · CLI: `atelier status`, `atelier whoami`
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
@@ -225,7 +236,7 @@ Capability: `t3` · CLI: `atelier api call`
 | --- | --- | --- | --- |
 | `bad_request` | `-32602` | `2` | The request or its params are malformed, have an unknown field, miss a required one, or hold a value of the wrong type. Fix the call; data.field names the field. |
 | `not_found` | `-32004` | `3` | The method, or the thing it was asked about, doesn't exist. An unknown method uses JSON-RPC code -32601. |
-| `not_supported` | `-32005` | `4` | The method exists, but a capability it needs isn't live on this host or for this caller. |
+| `not_supported` | `-32005` | `4` | The method needs another transport or a capability that isn't live for this caller. |
 | `refused` | `-32001` | `5` | The call is supported but not allowed, for example from this listener. |
 | `timeout` | `-32002` | `6` | The call didn't finish in time. |
 | `unavailable` | `-32003` | `7` | Something the call depends on can't be reached right now; retrying later may work. |

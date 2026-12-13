@@ -112,7 +112,7 @@ func TestChattyOpOverWebSocket(t *testing.T) {
 	}
 }
 
-func TestRequireLocal(t *testing.T) {
+func TestIsLocal(t *testing.T) {
 	local := Listener{Path: "/s", Admission: PeerCredentials}
 	tailnet := Listener{Port: "8443", Admission: TailscaleOwner}
 	for name, tt := range map[string]struct {
@@ -123,9 +123,8 @@ func TestRequireLocal(t *testing.T) {
 		"server.sock": {withCall(context.Background(), Call{Listener: local}), true},
 		"tailnet":     {withCall(context.Background(), Call{Listener: tailnet}), false},
 	} {
-		err := RequireLocal(tt.ctx)
-		if tt.ok != (err == nil) || err != nil && rpc.AsError(err).Data.Code != rpc.CodeRefused {
-			t.Errorf("%s: RequireLocal = %v", name, err)
+		if got := isLocal(tt.ctx); got != tt.ok {
+			t.Errorf("%s: isLocal = %v, want %v", name, got, tt.ok)
 		}
 	}
 }

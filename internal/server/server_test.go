@@ -318,8 +318,8 @@ func TestServerStatus(t *testing.T) {
 	if st.InstanceID == "" || st.InstanceID == st.HostID {
 		t.Errorf("instance_id = %q", st.InstanceID)
 	}
-	if st.APIRevision != 4 || st.APIMinRevision != 1 {
-		t.Errorf("api_revision = %d, api_min_revision = %d; want 4, 1", st.APIRevision, st.APIMinRevision)
+	if st.APIRevision != 5 || st.APIMinRevision != 5 {
+		t.Errorf("api_revision = %d, api_min_revision = %d; want 5, 5", st.APIRevision, st.APIMinRevision)
 	}
 	if st.AtelierVersion != "v0.4.0" || st.Commit != testCommit || st.Dirty || st.PID != os.Getpid() || st.StartedAt.IsZero() {
 		t.Errorf("atelier_version = %q, commit = %q, dirty = %v, pid = %d, started_at = %v", st.AtelierVersion, st.Commit, st.Dirty, st.PID, st.StartedAt)
@@ -365,7 +365,7 @@ func TestServerStatus(t *testing.T) {
 		})
 		_, r := dts.socket.call(t, "server.status", nil, nil)
 		st := result[Status](t, r)
-		if st.Commit != testCommit || !st.Dirty || st.APIRevision != 4 || st.APIMinRevision != 1 {
+		if st.Commit != testCommit || !st.Dirty || st.APIRevision != 5 || st.APIMinRevision != 5 {
 			t.Errorf("dirty server.status = %+v", st)
 		}
 	})
@@ -793,6 +793,111 @@ func TestRPCRefusesCrossSite(t *testing.T) {
 	}
 }
 
+func TestDiscoveryAndDispatch(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		peer, ws         bool
+		events, provider string // expected unavailable_reason
+	}{
+		{"local POST", false, false, "websocket_required", "websocket_required"},
+		{"peer POST", true, false, "websocket_required", "local_only"},
+		{"local WebSocket", false, true, "", ""},
+		{"peer WebSocket", true, true, "", "local_only"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			ts := newTestServer(t, func(_ *Config, s *Server) {
+				if s != nil {
+					rpc.Register(s.Registry(), rpc.Spec{Name: "test.restricted", Summary: "Count calls.", Safety: rpc.Mutating, LocalOnly: true, WebSocketOnly: true},
+						func(context.Context, struct{}) (int32, error) { return calls.Add(1), nil })
+				}
+			})
+			c := ts.socket
+			if tt.peer {
+				c = ts.serve
+			}
+			call := func(method string, params any) rpc.Response {
+				_, r := c.call(t, method, params, nil)
+				return r
+			}
+			if tt.ws {
+				call = dialEvents(t, c, nil).call
+			}
+			all := call("help.all", nil)
+			catalog := result[rpc.Catalog](t, all)
+			var markdown string
+			if !tt.ws {
+				_, body := c.do(t, http.MethodGet, "/api/help", nil, nil)
+				if !bytes.Equal(bytes.TrimSpace(body), all.Result) {
+					t.Error("/api/help differs from POST help.all")
+				}
+				_, body = c.do(t, http.MethodGet, "/llms.txt", nil, nil)
+				markdown = string(body)
+				if markdown != rpc.RenderMarkdown(catalog) || !strings.Contains(markdown, "atelier events") {
+					t.Error("/llms.txt should render POST help.all and suggest atelier events")
+				}
+			}
+			for _, method := range []struct {
+				name, access, transports, reason string
+				params                           any
+			}{
+				{"server.ping", "admitted", "post, websocket", "", nil},
+				{"events.subscribe", "admitted", "websocket", tt.events, SubscribeParams{Topics: []string{"test.*"}}},
+				{"test.restricted", "local_only", "websocket", tt.provider, nil},
+				{"provider.register", "local_only", "websocket", tt.provider, json.RawMessage(macParams)},
+				{"provider.unregister", "local_only", "websocket", tt.provider, UnregisterParams{Namespace: "mac"}},
+			} {
+				doc := result[rpc.MethodDoc](t, call("help.method", rpc.HelpMethodParams{Method: method.name}))
+				i := slices.IndexFunc(catalog.Methods, func(m rpc.MethodDoc) bool { return m.Name == method.name })
+				if i < 0 || !cmp.Equal(catalog.Methods[i], doc) {
+					t.Errorf("help.all and help.method disagree for %s", method.name)
+				}
+				if doc.Access != method.access || strings.Join(doc.Transports, ", ") != method.transports || doc.UnavailableReason != method.reason || doc.Available != (method.reason == "") {
+					t.Errorf("discovery of %s = %+v", method.name, doc)
+				}
+				if !tt.ws {
+					_, rest, ok := strings.Cut(markdown, "\n### "+method.name+"\n")
+					if !ok {
+						t.Fatalf("/llms.txt lacks a section for %s", method.name)
+					}
+					section, _, _ := strings.Cut(rest, "\n### ")
+					available := "- Available: true"
+					if method.reason != "" {
+						available = "- Available: false (`" + method.reason + "`)"
+					}
+					for _, line := range []string{
+						"- Access: `" + method.access + "`",
+						"- Transports: " + method.transports,
+						available,
+					} {
+						if !strings.Contains(section, "\n"+line+"\n") {
+							t.Errorf("/llms.txt section for %s lacks %q", method.name, line)
+						}
+					}
+				}
+				r := call(method.name, method.params)
+				switch method.reason {
+				case "local_only":
+					wantCode(t, method.name, r, rpc.CodeRefused)
+				case "websocket_required":
+					wantCode(t, method.name, r, rpc.CodeNotSupported)
+				case "":
+					if r.Error != nil {
+						t.Errorf("%s failed: %v", method.name, r.Error)
+					}
+				}
+			}
+			var wantCalls int32
+			if !tt.peer && tt.ws {
+				wantCalls = 1
+			}
+			if n := calls.Load(); n != wantCalls {
+				t.Errorf("restricted handler ran %d times, want %d", n, wantCalls)
+			}
+		})
+	}
+}
+
 func TestCapabilityProbes(t *testing.T) {
 	var live atomic.Bool
 	ts := newTestServer(t, func(_ *Config, s *Server) {
@@ -821,8 +926,13 @@ func TestCapabilityProbes(t *testing.T) {
 			t.Errorf("server.whoami lists widgets = %v, want %v", got, want)
 		}
 		_, r = ts.socket.call(t, "help.method", map[string]string{"method": "widgets.count"}, nil)
-		if got := result[rpc.MethodDoc](t, r).Available; got != want {
-			t.Errorf("help.method says available = %v, want %v", got, want)
+		doc := result[rpc.MethodDoc](t, r)
+		reason := ""
+		if !want {
+			reason = "capability_unavailable"
+		}
+		if doc.Available != want || doc.UnavailableReason != reason {
+			t.Errorf("help.method says available = %v, reason = %q, want %v, %q", doc.Available, doc.UnavailableReason, want, reason)
 		}
 	}
 	check(false)

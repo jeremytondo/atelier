@@ -81,6 +81,22 @@ func TestSurface(t *testing.T) {
 	}
 }
 
+func TestSurfaceAccess(t *testing.T) {
+	surface := renderSurface(t)
+	for _, row := range []string{
+		"| All other methods | `admitted` | `post`, `websocket` |",
+		"| `events.subscribe` | `admitted` | `websocket` |",
+		"| `events.unsubscribe` | `admitted` | `websocket` |",
+		"| `fleet.call` | `local_only` | `post`, `websocket` |",
+		"| `provider.register` | `local_only` | `websocket` |",
+		"| `provider.unregister` | `local_only` | `websocket` |",
+	} {
+		if !strings.Contains(surface, "\n"+row+"\n") {
+			t.Errorf("missing access row %q", row)
+		}
+	}
+}
+
 func TestSurfaceInvariants(t *testing.T) {
 	catalog := fullCatalog(t)
 	seenNS := map[string]bool{}
@@ -209,7 +225,7 @@ func TestSurfaceInvariants(t *testing.T) {
 	}
 }
 
-func fullCatalog(t *testing.T) rpc.Catalog {
+func fullCatalog(t *testing.T) rpc.Reference {
 	t.Helper()
 	dir := t.TempDir()
 	srv, err := server.New(server.Config{
@@ -243,7 +259,7 @@ func renderSurface(t *testing.T) string {
 	catalog := fullCatalog(t)
 	root := newRootCmd(nil)
 
-	byNS := map[string][]rpc.MethodDoc{}
+	byNS := map[string][]rpc.MethodDefinition{}
 	for _, m := range catalog.Methods {
 		ns, _, _ := strings.Cut(m.Name, ".")
 		byNS[ns] = append(byNS[ns], m)
@@ -293,7 +309,21 @@ func renderSurface(t *testing.T) string {
 	b.WriteString("Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-S <host>`). ")
 	b.WriteString("All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. ")
 	b.WriteString("`op` denotes an async `op.Snapshot` (wait with `op.wait` or `atelier op wait`). ")
-	b.WriteString("Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.\n")
+	b.WriteString("Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.\n\n")
+	b.WriteString("This reference lists requirements. `admitted` includes local callers and admitted peers. `local_only` requires `server.sock`. Safety describes effects and grants no access. ")
+	b.WriteString("Check live availability with `atelier api list` or `GET /api/help` for `post` (POST /rpc), or call `help.all` on a `websocket` (GET /ws) for that session. ")
+	b.WriteString("Dispatch checks access, transport and live capability again. Runtime checks such as Mac Accessibility permission can still fail.\n")
+
+	b.WriteString("\n| Method | Access | Transports |\n")
+	b.WriteString("| --- | --- | --- |\n")
+	defaultTransports := []string{"post", "websocket"}
+	for _, m := range catalog.Methods {
+		if m.Access == "admitted" && slices.Equal(m.Transports, defaultTransports) {
+			continue
+		}
+		fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n", m.Name, m.Access, formatCodeList(m.Transports))
+	}
+	fmt.Fprintf(&b, "| All other methods | `admitted` | %s |\n", formatCodeList(defaultTransports))
 
 	for _, ns := range namespaces {
 		methods := byNS[ns]
@@ -427,7 +457,7 @@ func formatCodeList(items []string) string {
 	return strings.Join(out, ", ")
 }
 
-func namespaceCapability(methods []rpc.MethodDoc) string {
+func namespaceCapability(methods []rpc.MethodDefinition) string {
 	var caps []string
 	for _, m := range methods {
 		c := normalizeCapability(m.Capability)
@@ -441,7 +471,7 @@ func namespaceCapability(methods []rpc.MethodDoc) string {
 func normalizeCapability(cap string) string {
 	switch cap {
 	case "":
-		return "always"
+		return "none"
 	case "systemd", "launchd":
 		return "`systemd` / `launchd`"
 	default:
