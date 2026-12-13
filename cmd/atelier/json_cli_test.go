@@ -12,22 +12,21 @@ import (
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
-// Exercise main's exit status and both pipes, including errors before RunE.
-// Give the binary an empty home and PATH, and only the test server's socket.
-func TestCompiledJSON(t *testing.T) {
+// Give the binary an empty home and PATH, and only the test's socket.
+func compiledCLI(t *testing.T, socket string) func(*testing.T, ...string) (string, string, int) {
+	t.Helper()
 	binary := filepath.Join(t.TempDir(), "atelier")
 	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("building atelier: %v\n%s", err, out)
 	}
-	ts, _ := opServer(t)
 	home := t.TempDir()
-	runCLI := func(t *testing.T, args ...string) (string, string, int) {
+	return func(t *testing.T, args ...string) (string, string, int) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, binary, args...)
 		cmd.Dir = home
-		cmd.Env = []string{"HOME=" + home, "PATH=" + home, "ATELIER_SOCKET=" + ts.Socket}
+		cmd.Env = []string{"HOME=" + home, "PATH=" + home, "ATELIER_SOCKET=" + socket}
 		var stdout, stderr strings.Builder
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil && (cmd.ProcessState == nil || !cmd.ProcessState.Exited()) {
@@ -35,6 +34,12 @@ func TestCompiledJSON(t *testing.T) {
 		}
 		return stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()
 	}
+}
+
+// Exercise main's exit status and both pipes, including errors before RunE.
+func TestCompiledJSON(t *testing.T) {
+	ts, _ := opServer(t)
+	runCLI := compiledCLI(t, ts.Socket)
 
 	for _, tt := range []struct {
 		args string
