@@ -182,7 +182,7 @@ actor Workspace {
 
   private func save() {
     // The lists in memory stay right whether or not the file can be written.
-    try? file?.save(lists.byDesktop)
+    try? file?.save(lists.order)
   }
 
   func announce(_ change: Change) {

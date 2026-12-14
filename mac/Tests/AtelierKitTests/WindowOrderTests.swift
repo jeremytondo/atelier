@@ -24,6 +24,65 @@ import Testing
     #expect(try await atelier.slots() == [1, 3, 4])
   }
 
+  @Test func aGapInWindowServerDoesNotRenumberTheReturningWindow() async throws {
+    let atelier = Atelier(mac)
+    #expect(try await atelier.slots() == [1, 2, 3])
+    mac.change { $0.windows = [window(4), window(3), window(1)] }
+    #expect(try await atelier.slots() == [1, 3, 4])
+    mac.change { $0.windows.insert(window(2), at: 0) }
+    #expect(try await atelier.slots() == [1, 2, 3, 4])
+  }
+
+  @Test func aGapWhileSwitchingSpacesPreservesTheSavedOrder() async throws {
+    let folder = folder()
+    let atelier = Atelier(mac, stateFolder: folder)
+    #expect(try await atelier.slots() == [1, 2, 3])
+    mac.change {
+      $0.focusedWindow = 3
+      $0.windows[0] = window(1, onScreen: false).with(report: .missing)
+    }
+    #expect(try await atelier.slots() == [2, 3])
+    mac.change {
+      $0.focusedWindow = nil
+      $0.show(2)
+    }
+    #expect(try await atelier.slots() == [])
+    mac.change {
+      $0.show(1)
+      $0.windows = [window(3), window(2), window(1)]
+    }
+    #expect(try await Atelier(mac, stateFolder: folder).slots() == [1, 2, 3])
+  }
+
+  @Test func aMissingWindowCannotBeSelectedOrUndoAnExplicitMove() async throws {
+    let atelier = Atelier(mac)
+    _ = try await atelier.slots()
+    mac.change { $0.windows[1] = window(2, onScreen: false).with(report: .missing) }
+    #expect(try await atelier.windows.select(2) == .changed)
+    #expect(mac.focusedWindow == 3)
+    #expect(try await atelier.windows.move(.toSlot(1)) == .changed)
+    mac.change { $0.windows[1] = window(2) }
+    #expect(try await atelier.slots() == [3, 1, 2])
+  }
+
+  @Test func aMissingLaunchTimeDoesNotMoveALiveWindow() async throws {
+    let atelier = Atelier(mac)
+    _ = try await atelier.slots()
+    mac.change { $0.windows[1] = window(2).with(appLaunched: .some(nil)) }
+    #expect(try await atelier.slots() == [1, 2, 3])
+    mac.change { $0.windows[1] = window(2) }
+    #expect(try await atelier.slots() == [1, 2, 3])
+  }
+
+  @Test func aRecycledWindowNumberAfterAGapDoesNotInheritAPlace() async throws {
+    let atelier = Atelier(mac)
+    _ = try await atelier.slots()
+    mac.change { $0.windows.remove(at: 1) }
+    #expect(try await atelier.slots() == [1, 3])
+    mac.change { $0.windows.append(window(2).with(appLaunched: 2000)) }
+    #expect(try await atelier.slots() == [1, 3, 2])
+  }
+
   @Test func aWindowThatLeavesAndReturnsGoesToTheEnd() async throws {
     let atelier = Atelier(mac)
     _ = try await atelier.slots()
@@ -192,6 +251,16 @@ import Testing
       $0.windows = [window(4), window(3), window(1)]
     }
     #expect(try await Atelier(mac, stateFolder: folder).slots() == [3, 1, 4])
+  }
+
+  @Test func aPartialFirstCensusDoesNotEraseAManualOrder() async throws {
+    let folder = folder()
+    #expect(try await Atelier(mac, stateFolder: folder).windows.move(.toSlot(2)) == .changed)
+    mac.change { $0.windows = [window(1), window(3)] }
+    let relaunched = Atelier(mac, stateFolder: folder)
+    #expect(try await relaunched.slots() == [1, 3])
+    mac.change { $0.windows.append(window(2)) }
+    #expect(try await relaunched.slots() == [2, 1, 3])
   }
 
   @Test func restoringDropsAnInactiveTabWithoutSpaceMembership() async throws {
