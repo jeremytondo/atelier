@@ -35,6 +35,7 @@ directly, use atelier -S <peer> api call.`,
 	}
 	methods := fleet.CommandMethods()
 	cmd.AddCommand(methodCommand{Method: methods["fleet.activity"], Detail: "Check coverage for each source below the work. Open link in T3 or explicitly call rex.focus on the named host with session and block. This read never changes focus.", Example: "  atelier fleet activity hosts=ws1 hosts=mini", Result: g.fleetActivity}.command(g))
+	cmd.AddCommand(methodCommand{Method: methods["fleet.drift"], Detail: "Compare cached running versions and channels. Ties mark all known values. Missing and stale values never vote. Read global mise upgrades live within each machine's own requests.", Example: "  atelier fleet drift hosts=mini hosts=ws1 tools=node", Result: g.fleetDrift}.command(g))
 	cmd.AddCommand(g.fleetListCmd(methods["fleet.list"]), g.fleetStatusCmd(methods["fleet.status"]), newFleetCallCmd(g))
 	return cmd
 }
@@ -166,114 +167,19 @@ func seen(t *time.Time) string {
 	return t.Local().Format(time.RFC3339)
 }
 
-// The parts of a machine whose versions fleet status shows, in order.
-var versionParts = []string{"core", "os", "rex", "t3"}
-
-// part is one part's version on a machine, as it reports it.
-type part struct {
-	// version is the one shown: the running one, else the one installed.
-	version, channel string
-	// running is the one that's running, which drift compares: an
-	// installed version is in another form than a running one for Rex
-	// (1.0.2.3099+<commit> against 1.0.2-snapshot.3099), and isn't what the
-	// machine runs.
-	running string
-}
-
-// partsOf are a machine's parts, from its snapshot: the core's version and
-// the OS image's from server.status and host.status, and every service's
-// channel, and Rex's and T3's versions, from service.list. Nothing is
-// worked out but which version to show: the running one, else the one
-// installed.
-func partsOf(s fleet.Snapshot) map[string]part {
-	parts := map[string]part{"core": {version: s.AtelierVersion, running: s.AtelierVersion}}
-	if s.HostStatus != nil {
-		parts["os"] = part{version: s.HostStatus.OSImageVersion, running: s.HostStatus.OSImageVersion}
-	}
-	for _, sv := range s.Services {
-		v := sv.Versions
-		channel := v.Channel
-		if channel == serviceapi.ChannelUnknown {
-			channel = ""
-		}
-		switch sv.Name {
-		case serviceapi.Atelier:
-			parts["core"] = part{version: s.AtelierVersion, running: s.AtelierVersion, channel: channel}
-		case serviceapi.Rex, serviceapi.T3:
-			version := cmp.Or(v.Running, v.Installed)
-			if version == "" && sv.Verdict != nil {
-				version = sv.Verdict.Version
-			}
-			parts[string(sv.Name)] = part{version: version, running: v.Running, channel: channel}
-		}
-	}
-	return parts
-}
-
-// drift finds, for each part, the machines whose running version or
-// channel differs from the rest's: from the one most of them share, or from
-// each other when no one is shared by most. Only online machines count, and
-// only what runs: a stopped service's installed version, and unknowns, are
-// left out.
 func drift(machines []fleet.Snapshot) map[string]map[string]bool {
 	marked := map[string]map[string]bool{}
-	for _, name := range versionParts {
-		versions, channels := map[string]string{}, map[string]string{}
-		for _, s := range machines {
-			if s.Status != fleet.Online || s.Stale {
-				continue
-			}
-			p := partsOf(s)[name]
-			switch {
-			case p.running == "":
-			case name == "core":
-				// core/v0.5.0, v0.5.0 and 0.5.0 are one release.
-				versions[s.Host] = serviceapi.CoreVersion(p.running)
-			default:
-				versions[s.Host] = strings.TrimPrefix(p.running, "v")
-			}
-			if p.channel != "" {
-				channels[s.Host] = p.channel
-			}
-		}
-		for _, values := range []map[string]string{versions, channels} {
-			for host := range outliers(values) {
+	for host, cs := range fleet.Compare(machines) {
+		for _, c := range cs {
+			if c.Verdict == "differs" || c.Verdict == "tie" {
 				if marked[host] == nil {
 					marked[host] = map[string]bool{}
 				}
-				marked[host][name] = true
+				marked[host][c.Part] = true
 			}
 		}
 	}
 	return marked
-}
-
-// outliers are the keys whose value isn't the one most share; every key,
-// when no value is shared by more than any other and they differ.
-func outliers(values map[string]string) map[string]bool {
-	counts := map[string]int{}
-	for _, v := range values {
-		counts[v]++
-	}
-	if len(counts) < 2 {
-		return nil
-	}
-	mode, top, tied := "", 0, false
-	for v, n := range counts {
-		switch {
-		case n > top:
-			mode, top, tied = v, n, false
-		case n == top:
-			tied = true
-		}
-	}
-	out := map[string]bool{}
-	for k, v := range values {
-		if tied || v != mode {
-			out[k] = true
-		}
-	}
-	return out
 }
 
 // printVersions prints each machine's versions, channels and needs, and
@@ -287,13 +193,13 @@ func printVersions(w io.Writer, machines []fleet.Snapshot, remote bool) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "HOST\tSERVER\tOS\tREX\tT3\tNEEDS")
 	for _, s := range machines {
-		parts := partsOf(s)
+		parts := fleet.PartsOf(s)
 		cells := []string{memberName(s.ListEntry, remote)}
-		for _, part := range versionParts {
+		for _, part := range fleet.VersionParts {
 			p := parts[part]
-			cell := orDash(p.version)
-			if p.channel != "" {
-				cell += " (" + p.channel + ")"
+			cell := orDash(p.Version)
+			if p.Channel != "" {
+				cell += " (" + p.Channel + ")"
 			}
 			if marked[s.Host][part] {
 				cell += " ≠"
@@ -359,4 +265,33 @@ func (g *globalFlags) fleetActivity(cmd *cobra.Command, _ map[string]any, raw js
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", p.Host, memberState(p.ListEntry), p.Rex.State, p.T3.State)
 	}
 	return w.Flush()
+}
+
+func (g *globalFlags) fleetDrift(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
+	if g.json {
+		return printJSON(cmd.OutOrStdout(), raw)
+	}
+	var d fleet.Drift
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	for _, m := range d.Peers {
+		fmt.Fprintf(w, "%s  %s  mise=%s\n", m.Host, memberState(m.ListEntry), m.Mise.State)
+		for _, c := range m.Comparisons {
+			verdict := c.Verdict
+			if c.Common != "" {
+				verdict += " from " + c.Common
+			}
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", c.Part, c.Field, orDash(c.Value), verdict)
+		}
+		printFleetTools(w, m.Tools)
+	}
+	return w.Flush()
+}
+
+func printFleetTools(w io.Writer, tools []fleet.Tool) {
+	for _, t := range tools {
+		fmt.Fprintf(w, "  %s\trequest %s\tinstalled %s\tallowed update %s\n", t.Name, t.Requested, cmp.Or(t.Current, "missing"), orDash(t.Allowed))
+	}
 }

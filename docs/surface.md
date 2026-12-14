@@ -3,14 +3,14 @@
 > Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.
 > Do not edit by hand — run `mise run core:surface` to update.
 
-API revision: `9` (min supported: `9`) · Namespaces: `13` · Methods: `58`
+API revision: `9` (min supported: `9`) · Namespaces: `13` · Methods: `59`
 
 ## Namespace overview
 
 | Namespace | Methods | Capability | CLI surface |
 | --- | --- | --- | --- |
 | [`events.*`](#events) | 2 | `events` | `atelier events` (`/ws`) |
-| [`fleet.*`](#fleet) | 4 | `fleet` | `atelier fleet` |
+| [`fleet.*`](#fleet) | 5 | `fleet` | `atelier fleet` |
 | [`help.*`](#help) | 2 | none | `atelier api list`, `atelier api describe` |
 | [`host.*`](#host) | 2 | `mac_version`, none | `atelier version`, `atelier api call` |
 | [`job.*`](#job) | 4 | `job` | `atelier job` |
@@ -65,6 +65,7 @@ atelier                                                                        T
     logs job_id=STRING [-f] [--json]                                           Print a job's log, or follow it until the job ends
   fleet                                                                        See and call the fleet: this machine and the tailnet's other Atelier servers
     activity [hosts=STRING...] [--json]                                        Find waiting T3 threads and blocked or errored Rex agents before other active work.
+    drift [hosts=STRING...] [tools=STRING...] [--json]                         Explain version and channel differences and each host's allowed global mise updates.
     list [hosts=STRING...] [--json]                                            List the fleet's members, this machine and its peers, and whether this server is connected to each.
     status [hosts=STRING...] [--json]                                          Snapshot every member of the fleet, this machine and its peers, or selected members, from this server's warm cache.
     call HOST METHOD [JSON | @FILE | -] [--json]                               Call any method on a member of the fleet, through the server
@@ -137,6 +138,7 @@ This reference lists requirements. `admitted` includes local callers and admitte
 | `events.unsubscribe` | `admitted` | `websocket` |
 | `fleet.activity` | `local_only` | `post`, `websocket` |
 | `fleet.call` | `local_only` | `post`, `websocket` |
+| `fleet.drift` | `local_only` | `post`, `websocket` |
 | `mac.config.init` | `local_only` | `post`, `websocket` |
 | `mac.config.reload` | `local_only` | `post`, `websocket` |
 | `provider.register` | `local_only` | `websocket` |
@@ -160,6 +162,7 @@ Capability: `fleet` · CLI: `atelier fleet`
 | --- | --- | --- | --- |
 | `fleet.activity` | `read_only` | `{hosts?: str[]}` → `{peers[], work[]}` | Find waiting T3 threads and blocked or errored Rex agents before other active work. |
 | `fleet.call` | `mutating` | `{host: str, method: str, params?: any}` → `any` | Call any method on a member of the fleet: a peer, through this server's connection to it, or this machine. |
+| `fleet.drift` | `read_only` | `{hosts?: str[], tools?: str[]}` → `{peers[]}` | Explain version and channel differences and each host's allowed global mise updates. |
 | `fleet.list` | `read_only` | `{hosts?: str[]}` → `{peers[]}` | List the fleet's members, this machine and its peers, and whether this server is connected to each. |
 | `fleet.status` | `read_only` | `{hosts?: str[]}` → `{peers[]}` | Snapshot every member of the fleet, this machine and its peers, or selected members, from this server's warm cache. |
 

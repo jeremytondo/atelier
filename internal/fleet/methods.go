@@ -51,6 +51,7 @@ type CallParams struct {
 
 func (f *manager) register(r *rpc.Registry) {
 	rpc.Register(r, rpc.Spec{Name: "fleet.activity", Summary: "Find waiting T3 threads and blocked or errored Rex agents before other active work.", Description: "Local coordinator only. Check each source state for missing or truncated coverage. Open a T3 link or explicitly call rex.focus with session and block on the named host. Reading never focuses anything.", LocalOnly: true, Safety: rpc.ReadOnly, Capability: capability, Examples: []rpc.Example{{Title: "Two machines", Params: StatusParams{Hosts: []string{"mini", "ws1"}}}}}, f.activity)
+	rpc.Register(r, rpc.Spec{Name: "fleet.drift", Summary: "Explain version and channel differences and each host's allowed global mise updates.", Description: "Compares cached live members as fleet.status does. Ties mark all known values. Reads mise.status independently. A difference never sets a desired version.", LocalOnly: true, Safety: rpc.ReadOnly, Capability: capability, Examples: []rpc.Example{{Title: "Compare Node on selected hosts", Params: ToolsParams{StatusParams: StatusParams{Hosts: []string{"ws1", "mini"}}, Tools: []string{"node"}}}}}, f.drift)
 	exampleTime := time.Date(2026, 12, 2, 20, 0, 0, 0, time.UTC)
 	entry := ListEntry{
 		HostID: "4362a220-5d8e-4b6a-9f0e-0c1d2e3f4a5b", Host: "ws1", DNSName: "ws1.tailnet.ts.net", Endpoint: "http://ws1.tailnet.ts.net:8443", Status: Online,
