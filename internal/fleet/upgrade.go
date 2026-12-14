@@ -36,6 +36,13 @@ type Confirm struct {
 	Confirm string `json:"confirm" doc:"The exact preview_id returned by fleet.tools.preview on this coordinator. One use, within ten minutes."`
 }
 
+func (p Confirm) Validate() error {
+	if p.Confirm == "" {
+		return rpc.NewError(rpc.CodeBadRequest, "confirm requires the preview_id from fleet.tools.preview").WithField("confirm")
+	}
+	return nil
+}
+
 type Outcome struct {
 	Target
 	State  string          `json:"state" doc:"unsent, skipped, unchanged, acceptance_unknown, accepted, wait_interrupted, succeeded, failed, canceled or unknown."`
@@ -109,7 +116,7 @@ func (f *manager) registerUpgrades(r *rpc.Registry) {
 	job.RegisterStart[Upgrade](r, rpc.Spec{Name: upgradeMethod, Summary: "Confirm one fleet tool upgrade and return the local coordinator job.", LocalOnly: true, Capability: capability, Safety: rpc.Mutating,
 		Notes: []string{
 			"Only preview-eligible targets can receive a guarded mise.upgrade. All rechecks and sends share a 30-second dispatch window. Missed targets remain unsent or skipped. A lost reply can leave acceptance_unknown. No changes are queued for later.",
-			"Use job.wait or job.get here. On interruption use fleet.tools.recover for read-only checks. Never infer acceptance from similar jobs.",
+			"After an interruption, check job.wait or job.get on this coordinator. Use fleet.tools.recover only after the coordinator job ends. Never infer acceptance from similar jobs.",
 		},
 		Examples: []rpc.Example{{Title: "Confirm a preview", Params: Confirm{Confirm: "preview_ABC"}, Result: job.ExampleStart(upgradeMethod)}}}, f.confirm)
 	rpc.Register(r, rpc.Spec{Name: "fleet.tools.recover", Summary: "Recheck confirmed target jobs by their saved identities without dispatching changes.", LocalOnly: true, Safety: rpc.ReadOnly,
@@ -210,6 +217,9 @@ func (f *manager) canUpgrade(ctx context.Context, m ListEntry) string {
 }
 
 func (f *manager) confirm(_ context.Context, p Confirm) (job.Snapshot, error) {
+	if err := p.Validate(); err != nil {
+		return job.Snapshot{}, err
+	}
 	plan, ok := f.previews.consume(p.Confirm)
 	if !ok {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeNotFound, "preview missing, expired or already confirmed. Check job.list on this coordinator before considering a new preview").WithField("confirm")
@@ -412,7 +422,7 @@ func (f *manager) observe(ctx context.Context, t *Outcome, wait bool) {
 			return
 		}
 		var reply job.Waited
-		c = f.read(ctx, m, "job.wait", job.WaitParams{JobID: t.JobID, Timeout: remaining.String()}, &reply)
+		c = f.read(ctx, m, "job.wait", job.WaitParams{JobID: t.JobID, Timeout: new(remaining.String())}, &reply)
 		snap = reply.Snapshot
 		if c.State == "ok" && reply.Done != snap.Done() {
 			c.State = "invalid_reply"

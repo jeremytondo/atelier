@@ -26,8 +26,11 @@ func (g *globalFlags) fleetToolsCmd(defs map[string]rpc.MethodDefinition) *cobra
 			Result:  g.fleetPreview,
 		}.command(g),
 		methodCommand{
-			Method:  defs["fleet.tools.upgrade"],
-			Detail:  "Start with fleet tools preview. Confirm once on the same coordinator. Waits up to 16m. Exits 8 for failures or skips and 11 for uncertainty. Reopen with job wait on this coordinator. Use fleet tools recover on the finished job to recheck known target jobs without replaying changes.",
+			Method: defs["fleet.tools.upgrade"],
+			Validate: func(params map[string]any) error {
+				return (fleet.Confirm{Confirm: params["confirm"].(string)}).Validate()
+			},
+			Detail:  "Start with fleet tools preview. Confirm once on the same coordinator. Waits up to 16m. Exits 8 for failures or skips and 11 for uncertainty. Reopen with job wait job_id=ID timeout=16m on this coordinator. Use fleet tools recover on the finished job to recheck known target jobs without replaying changes.",
 			Example: "  atelier -S local fleet tools upgrade confirm=preview_ABC --no-wait --json",
 			Result:  g.fleetUpgrade,
 		}.command(g),

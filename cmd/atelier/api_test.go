@@ -660,6 +660,8 @@ func TestNotificationOnlyDiscovery(t *testing.T) {
 			t.Fatalf("unexpected notification grant: %s", raw)
 		}
 	}
+	checkPeerError(t, read(target, 3, "whoami"), -32601, "not_found", "")
+	checkPeerError(t, read(target, 4, "mac", "window", "list"), -32005, "not_supported", "")
 	notify(0)
 	if err := os.Remove(grant); err != nil {
 		t.Fatal(err)

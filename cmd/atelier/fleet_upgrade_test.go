@@ -725,8 +725,11 @@ func TestFleetUpgradeCommands(t *testing.T) {
 			t.Errorf("%s: exit %d stdout %q stderr %q", action, code, out, stderr)
 		}
 	}
-	for _, bad := range []string{"upgrade", "upgrade hosts=mini", "upgrade tools=node", "upgrade hosts=mini confirm=preview_ABC", "preview confirm=preview_ABC", "preview --no-wait", "recover job_01J"} {
+	for _, bad := range []string{"upgrade", "upgrade confirm=", "upgrade hosts=mini", "upgrade tools=node", "upgrade hosts=mini confirm=preview_ABC", "preview confirm=preview_ABC", "preview --no-wait", "recover job_id=", "recover job_01J"} {
 		out, detail, code := cli(t, "", append([]string{"--json", "fleet", "tools"}, strings.Fields(bad)...)...)
+		if bad == "upgrade hosts=mini" && !strings.Contains(detail, "fleet tools preview") {
+			t.Errorf("missing migration advice: %s", detail)
+		}
 		if code != 2 || out != "" || !strings.Contains(detail, `"code":"bad_request"`) {
 			t.Errorf("%s should fail before connecting: %d %s %s", bad, code, out, detail)
 		}
@@ -770,6 +773,9 @@ func TestFleetUpgradeQuotedCoordinator(t *testing.T) {
 	})
 	target := "unix://" + local.Socket
 	args := []string{"-S", target, "fleet", "tools"}
+	if r := peerPOST(t, target, "fleet.tools.upgrade", `{"confirm":""}`); r.Error == nil || r.Error.Data.Code != "bad_request" || r.Error.Data.Field != "confirm" || len(local.Jobs().List("")) != 0 {
+		t.Fatalf("empty confirmation: %s %v", r.Result, r.Error)
+	}
 	out, stderr, code := cli(t, "", append(args, "preview", "hosts=sleep")...)
 	hint := "atelier -S '" + target + "' "
 	_, id, found := strings.Cut(out, hint+"fleet tools upgrade confirm=")
@@ -777,7 +783,7 @@ func TestFleetUpgradeQuotedCoordinator(t *testing.T) {
 		t.Fatal(code, out, stderr)
 	}
 	out, stderr, code = cli(t, "", append(args, "upgrade", "confirm="+strings.TrimSpace(id), "--no-wait")...)
-	if code != 0 || !strings.Contains(out, hint+"job wait job_id=") {
+	if code != 0 || !strings.Contains(out, hint+"job wait job_id=") || !strings.Contains(out, " timeout=16m") {
 		t.Fatal(code, out, stderr)
 	}
 }
@@ -805,16 +811,27 @@ func TestFleetGuide(t *testing.T) {
 	if exit != 0 {
 		t.Fatal(detail)
 	}
+	_, section, found := strings.Cut(guide, "### One-time fleet tool upgrade")
+	_, block, opened := strings.Cut(section, "```sh\n")
+	block, _, closed := strings.Cut(block, "\n```")
+	if !found || !opened || !closed {
+		t.Fatal("missing fleet upgrade walkthrough")
+	}
+	var lines []string
+	for line := range strings.Lines(block) {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			lines = append(lines, line)
+		}
+	}
 	var preview fleet.Preview
 	var accepted job.Snapshot
 	example := func(command string, exit int) string {
 		t.Helper()
-		line := "atelier -S local " + command
-		_, remaining, found := strings.Cut(guide, "\n"+line+"\n")
-		if !found {
-			t.Fatalf("missing or out of order in guide: %s", line)
+		if len(lines) == 0 || lines[0] != "atelier -S local "+command {
+			t.Fatalf("expected %q next, remaining commands %q", command, lines)
 		}
-		guide = "\n" + remaining
+		line := lines[0]
+		lines = lines[1:]
 		line = strings.NewReplacer("preview_ABC", preview.PreviewID, "job_01J", accepted.JobID).Replace(line)
 		out, detail, code := run(t, strings.Fields(line)[1:]...)
 		if code != exit || detail != "" {
@@ -843,6 +860,9 @@ func TestFleetGuide(t *testing.T) {
 	}
 	var view fleet.Recovery
 	oneLine(t, example("fleet tools recover job_id=job_01J --json", 8), &view)
+	if len(lines) != 0 {
+		t.Fatalf("untested guide commands %q", lines)
+	}
 	if view.JobID != accepted.JobID || view.PreviewID != preview.PreviewID || len(view.Targets) != 2 || view.Targets[0].State != "succeeded" || view.Targets[1].State != "skipped" || len(dev.Jobs().List("")) != 1 {
 		t.Fatal(view)
 	}

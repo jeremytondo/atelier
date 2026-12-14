@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 )
@@ -142,7 +143,7 @@ func (f *manager) register(r *rpc.Registry) {
 		},
 		Examples: []rpc.Example{
 			{Title: "Ask ws1 its host.status", Params: CallParams{Host: "ws1", Method: "host.status"}},
-			{Title: "Update ws1's OS without rebooting", Params: CallParams{Host: "ws1", Method: "os.update", Params: json.RawMessage(`{"reboot":false}`)}},
+			{Title: "Update ws1's OS without rebooting", Params: CallParams{Host: "ws1", Method: "os.update", Params: json.RawMessage(`{"reboot":false}`)}, Result: job.ExampleStart("os.update")},
 		},
 		Safety:     rpc.Mutating,
 		LocalOnly:  true,

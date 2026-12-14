@@ -58,8 +58,8 @@ type GetParams struct {
 
 // WaitParams is job.wait's params.
 type WaitParams struct {
-	JobID   string `json:"job_id"`
-	Timeout string `json:"timeout,omitempty" doc:"How long to wait, as a Go duration such as 90s or 15m. The default is 30s, the most 24h. Use 0s to check once."`
+	JobID   string  `json:"job_id"`
+	Timeout *string `json:"timeout,omitempty" doc:"How long to wait, as a Go duration such as 90s or 15m. The default is 30s, the most 24h. Use 0s to check once."`
 }
 
 // Waited is job.wait's result.
@@ -146,8 +146,8 @@ func Register(reg *rpc.Registry, e *Engine) {
 			lifetime,
 		},
 		Examples: []rpc.Example{
-			{Title: "Wait up to 15 minutes", Params: WaitParams{JobID: exampleID, Timeout: "15m"}, Result: Waited{Snapshot: succeeded, Done: true}},
-			{Title: "Still running after 5 seconds", Params: WaitParams{JobID: exampleID, Timeout: "5s"}, Result: Waited{Snapshot: running}},
+			{Title: "Wait up to 15 minutes", Params: WaitParams{JobID: exampleID, Timeout: new("15m")}, Result: Waited{Snapshot: succeeded, Done: true}},
+			{Title: "Still running after 5 seconds", Params: WaitParams{JobID: exampleID, Timeout: new("5s")}, Result: Waited{Snapshot: running}},
 		},
 		Safety:     rpc.ReadOnly,
 		Capability: Capability,
@@ -182,13 +182,13 @@ func Register(reg *rpc.Registry, e *Engine) {
 
 // Duration applies the same default and limits to CLI and RPC waits.
 func (p WaitParams) Duration() (time.Duration, error) {
-	if p.Timeout == "" {
+	if p.Timeout == nil {
 		return defaultWait, nil
 	}
-	d, err := time.ParseDuration(p.Timeout)
+	d, err := time.ParseDuration(*p.Timeout)
 	switch {
 	case err != nil:
-		return 0, rpc.Errorf(rpc.CodeBadRequest, "timeout %q must be a duration such as 90s or 15m", p.Timeout).WithField("timeout")
+		return 0, rpc.Errorf(rpc.CodeBadRequest, "timeout %q must be a duration such as 90s or 15m", *p.Timeout).WithField("timeout")
 	case d < 0:
 		return 0, rpc.NewError(rpc.CodeBadRequest, "the timeout can't be negative").WithField("timeout")
 	case d > MaxWait:

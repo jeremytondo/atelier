@@ -129,17 +129,44 @@ func (g *globalFlags) checkedWait(cmd *cobra.Command, start job.Snapshot, wait t
 	}
 }
 
+// A standalone wait may have no known kind. Only suggest a longer
+// deadline when we know which change the server accepted.
+func (g *globalFlags) waitHint(s job.Snapshot) string {
+	target := g.targetName()
+	if terminalField(s.JobID) != s.JobID || terminalField(target) != target {
+		return "Check the original server and job ID with --json before waiting."
+	}
+	hint := "Check atelier -S " + shellArg(target) + " job wait job_id=" + shellArg(s.JobID)
+	switch s.Kind {
+	case "service.restart":
+		return hint + " timeout=2m"
+	case "service.repair":
+		return hint + " timeout=3m"
+	case "mise.upgrade", "os.reboot":
+		return hint + " timeout=15m"
+	case "fleet.tools.upgrade":
+		return hint + " timeout=16m"
+	case "os.update", "os.rollback", "os.switch":
+		return hint + " timeout=24h"
+	}
+	return hint
+}
+
 func (g *globalFlags) waitError(start job.Snapshot, err error) *rpc.Error {
 	if errors.Is(err, io.EOF) {
 		err = rpc.NewError(rpc.CodeUnavailable, "the server closed the stream")
 	}
 	target, check := g.targetName(), job.StateCheck(start.Kind)
+	hint := g.waitHint(start)
+	if terminalField(target) == target && terminalField(start.JobID) == start.JobID {
+		hint += " or atelier -S " + shellArg(target) + " " + check
+	}
 	var report *rpc.Error
 	if errors.Is(err, context.Canceled) {
-		report = rpc.Errorf(rpc.CodeUnavailable, "interrupted wait for job %s on %s. The CLI left the job alone. Check atelier -S %s job wait job_id=%s or atelier -S %s %s", start.JobID, target, shellArg(target), shellArg(start.JobID), shellArg(target), check)
+		report = rpc.Errorf(rpc.CodeUnavailable, "interrupted wait for job %s on %s. The CLI left the job alone. %s", terminalField(start.JobID), terminalField(target), hint)
 	} else {
 		e := rpc.AsError(err)
-		report = rpc.Errorf(e.Data.Code, "lost job %s on %s (%s). The outcome is unknown. Check atelier -S %s job wait job_id=%s or atelier -S %s %s after reconnecting", start.JobID, target, e.Message, shellArg(target), shellArg(start.JobID), shellArg(target), check)
+		report = rpc.Errorf(e.Data.Code, "lost job %s on %s (%s). The outcome is unknown. %s", terminalField(start.JobID), terminalField(target), terminalField(e.Message), hint)
 	}
 	report.Data.JobID, report.Data.Target, report.Data.HostID, report.Data.StateCheck = start.JobID, target, g.hostID, check
 	return report

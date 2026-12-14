@@ -590,3 +590,57 @@ func TestInterruptedJobSurvivesRestart(t *testing.T) {
 		t.Fatalf("logs %d %s", code, stderr)
 	}
 }
+
+func TestEmptyJobID(t *testing.T) {
+	ts, _ := jobServer(t)
+	for _, verb := range []string{"wait", "get", "cancel"} {
+		_, detail, code := cli(t, "", "-S", "unix:///missing.sock", "--json", "job", verb, "job_id=")
+		if code != 2 || !strings.Contains(detail, `"field":"job_id"`) {
+			t.Errorf("job %s: %d %s", verb, code, detail)
+		}
+		checkPeerError(t, peerPOST(t, "unix://"+ts.Socket, "job."+verb, `{"job_id":""}`), -32602, "bad_request", "job_id")
+	}
+}
+
+func TestJobWaitEmptyTimeout(t *testing.T) {
+	ts, _ := jobServer(t)
+	host := "unix://" + ts.Socket
+	for _, args := range [][]string{
+		{"job", "wait", "job_id=missing", "timeout="},
+		{"api", "call", "job.wait", `{"job_id":"missing","timeout":""}`},
+	} {
+		out, detail, code := cli(t, "", append([]string{"-S", host, "--json"}, args...)...)
+		if code != 2 || out != "" || !strings.Contains(detail, `"field":"timeout"`) {
+			t.Errorf("%v: %d %s %s", args, code, out, detail)
+		}
+	}
+}
+
+func TestJobTextEscapesControls(t *testing.T) {
+	var out strings.Builder
+	cmd := newJobCmd(&globalFlags{})
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	g := &globalFlags{}
+	s := job.ExampleStart("mise.upgrade")
+	s.JobID = "job_\x1b[2J"
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.accepted(cmd, raw); err != nil {
+		t.Fatal(err)
+	}
+	g.jobEnded(cmd, s, "still running")
+	s.State = job.Failed
+	s.Result = json.RawMessage("{\n\t\"test\":\"\u009b\"}")
+	s.Verification = &job.Verification{Instance: "instance\u009d"}
+	s.Error = &job.Error{Code: "bad\x1b[2J", Message: "failed\tmessage"}
+	if err := g.printJob(&out, s); err != nil {
+		t.Fatal(err)
+	}
+	g.jobEnded(cmd, s, "")
+	if strings.ContainsAny(out.String(), "\x1b\t\u009b\u009d") || strings.Contains(out.String(), "atelier -S") || !strings.Contains(out.String(), `bad\x1b[2J`) {
+		t.Fatalf("unsafe job output %q", out.String())
+	}
+}

@@ -4,7 +4,7 @@ This guide comes from the `atelier` binary ({{version}}), so it always matches t
 
 ## Rules
 
-- Check the method in `atelier api list --json` or run `atelier api describe <method>` on the selected server. Unknown fields are rejected.
+- Never guess a method’s parameters. Check the method in `atelier api list --json` or run `atelier api describe <method>` on the selected server. Unknown fields are rejected.
 - Add `--json` to every command whose output you parse. Results go to standard output; errors go to standard error. Commands whose output is only plain text, such as `atelier skill show`, refuse `--json` with `bad_request` (exit 2).
 - Branch on the exit code or `error.data.code`, never on message text.
 - With `--json`, commands never prompt for input. `--timeout` (default `{{default_timeout}}`) bounds connecting and each call.
@@ -113,7 +113,7 @@ atelier -S ws1 os rollback reboot=false --json   # queue the previous version
 atelier -S ws1 os reboot --json                  # request an immediate reboot
 ```
 
-Only `status` is read-only. `update`, `switch` and `rollback` reboot only with `reboot=true`. Changes wait for the job and `--json` prints its `job.wait` reply with the same exit codes. A running job (10), a lost connection or a reboot log leaves the outcome uncertain. Never repeat a change on that evidence. Use `atelier -S ws1 job wait job_id=<job_id>` on the same server when possible. Check the job’s `verification` evidence and compare with `atelier -S ws1 os status --json` after reboot.
+Only `status` is read-only. `update`, `switch` and `rollback` reboot only with `reboot=true`. Changes wait for the job and `--json` prints its `job.wait` reply with the same exit codes. A running job (10), a lost connection or a reboot log leaves the outcome uncertain. Never repeat a change on that evidence. Use `atelier -S ws1 job wait job_id="$id" timeout=24h` on the same server for deployments or `timeout=15m` for a plain reboot. Check the job’s `verification` evidence and compare with `atelier -S ws1 os status --json` after reboot.
 
 If the local server is down or lacks permission, inspect this machine with `atelier -S local os status --direct --json`. Only an explicit `--direct` uses local bootc without a server. It rejects other targets, including peers selected by `ATELIER_SERVER`. Direct changes return the result without a job. Only interactive direct use without `--json` can prompt for sudo.
 
