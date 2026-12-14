@@ -2,6 +2,8 @@ package miseapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -114,11 +116,15 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 	return st, nil
 }
 
-func (s *service) run(ctx context.Context, o *job.Job, path string, p Params) (any, error) {
+func (s *service) run(ctx context.Context, o *job.Job, path string, upgrade UpgradeParams) (any, error) {
+	p := upgrade.Params
 	r := s.runner(o)
 	before, err := s.inspect(ctx, r, path, p)
 	if err != nil {
 		return nil, err
+	}
+	if upgrade.Guard != "" && upgrade.Guard != Guard(s.hostID, s.instanceID, before) {
+		return nil, rpc.NewError(rpc.CodeRefused, "global requests, installations or available upgrades changed before dispatch")
 	}
 	if len(before.Outdated) == 0 {
 		o.Logf("No selected global tool is outdated.")
@@ -191,4 +197,15 @@ func (r Result) HistoryResult() any {
 		r.VerificationError = "verification failed. Check tools status"
 	}
 	return r
+}
+
+// Guard is an optimistic precondition, never an authorization. The
+// receiver recomputes it under the exclusive mise job before invoking mise.
+func Guard(hostID, instanceID string, st Status) string {
+	allowed := map[string]string{}
+	for _, t := range st.Outdated {
+		allowed[t.Name] = t.Latest
+	}
+	data, _ := json.Marshal([]any{st.Tools, allowed})
+	return fmt.Sprintf("%s/%s/%x", hostID, instanceID, sha256.Sum256(data))
 }

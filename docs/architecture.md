@@ -13,21 +13,53 @@ Every machine runs the same Go server for its user. The Mac is a control center 
 
 By default each server keeps its own in-memory view of the fleet. Persistent WebSockets carry peer events so dashboards can read a snapshot without waiting on every machine. An offline peer's snapshot can be stale. The server reads its own state in process for the local member (`self`). Servers exclude other servers' `fleet.*` events to prevent loops and `job.log` to keep job output off the fleet stream.
 
+Use the same `hosts` array on list, status, activity, drift and upgrade preview. Omission selects all. An absent name gets an unknown row. An ambiguous name cannot select a destination. Discovery keeps sleeping machines and reports stale membership after a failed poll. A replacement does not inherit the previous machine's observations. Only the local coordinator aggregates work or live tool status.
+
+### One-time tool changes
+
+`fleet.tools.preview` retains at most 64 immutable previews for ten minutes in the coordinator process. `fleet.tools.upgrade` consumes one ID and durably records the entire selection before dispatch. It rechecks discovery, identity, compatibility, permissions and global tool state. A guard binds the requests, installed versions and allowed upgrades to the target host and instance. The target verifies that guard again in its exclusive mise job before invoking mise. No selected request is overridden.
+
+The coordinator checkpoints unknown acceptance before each send, then a confirmed target job ID and observed structured effects as they arrive. Reopen the same job after a disconnect. A restart never resumes dispatch. `fleet.tools.recover` uses saved host identities and job IDs for fresh reads of unresolved jobs. It leaves the original history intact. See the [fixture walkthrough](jobs.md#fleet-upgrades).
+
 ## Transport & trust
 
 The same JSON-RPC registry serves both listeners. Admission depends on the connection.
 
 - **Local (`peer_credentials`).** `server.sock` (mode `0600`) checks kernel peer credentials against the server user's UID. A process on the same machine must use this socket. Calling its own tailnet address would bypass the UID check, so the server rejects itself by address and node ID.
-- **Tailnet (`tailscale_owner`).** The server binds plain HTTP on TCP `8443` only at its Tailscale addresses. WireGuard encrypts traffic. The server uses `tailscale whois` on the remote address once per connection and requires the owner's login and user ID. Tagged nodes, shared-in nodes and other users are refused. If identity is unavailable, access fails closed.
+- **Tailnet (`tailscale_owner`).** The server binds plain HTTP on TCP `8443` only at its Tailscale addresses. WireGuard encrypts traffic. The server checks current Tailscale status and `tailscale whois` on the remote address. A personal peer must match the owner's login and numeric user ID. Connections are bound to both stable node IDs, the owner and the original admission. The server rechecks them before dispatch and before sending protected replies, help or events. Retagging or changing identities requires a fresh connection even if a new grant applies. Shared-in nodes and unrelated users are refused. Tagged nodes require an explicit grant below. If identity is unavailable, access fails closed.
 
 The foreground development server uses `server run --local-only` with a private socket and temporary home. It omits both the tailnet listener and fleet discovery. The debug app connects to that socket through `ATELIER_SOCKET`. The app's separate single-instance socket accepts only diagnostic reports and quit coordination. A signed helper at the original bundle path also handles restart during upgrades.
 
 The direct listener avoids a proxy trust problem. Sandboxed Tailscale Serve on macOS cannot reach Atelier's socket, and a local process could forge identity headers on a loopback proxy. Atelier ignores identity headers, checks `Host` against its MagicDNS names and bound addresses, and rejects browser requests carrying `Origin` or `Sec-Fetch-Site` to guard against DNS rebinding.
 
-**An admitted peer can make changes**, including rebooting a machine with [OS permissions](setup.md#os-updates-over-the-api). Method safety labels describe effects and grant no permissions.
+**A personal peer or configured manager can make changes**, including rebooting a machine with [OS permissions](setup.md#os-updates-over-the-api). Method safety labels describe effects and grant no permissions.
 
 - Only local callers can use `fleet.call`, so a peer cannot relay requests through another server.
 - Only a WebSocket on `server.sock` can call `provider.register`. Each method declares `access` independently of `safety`. The server checks `local_only` (server.sock) or `admitted` (including trusted peers) in discovery and again before forwarding. A relay arrives as a peer. The provider receives the method and parameters without the caller's identity.
+
+### Restricted development VM
+
+The server reads `~/.config/atelier/fleet.json` on each machine. Use the stable node IDs from `tailscale status --json` and the personal manager’s numeric user ID and login. Names and reported roles grant no access. The server accepts a regular file up to 16 KiB owned by the server user, without group or other write permission. Use mode `0600`. Symlinks are refused. Missing, malformed or duplicate fields cannot add trust. If access fails, check file ownership, mode, both node IDs and the exact VM tag on the receiving machine. Reconnect after correcting a grant.
+
+On the personal manager, include this VM in discovery, including when asleep.
+
+```json
+{"vm_node_id":"nVM","vm_tag":"tag:dev-vm","manage":true}
+```
+
+On the VM, admit only the named personal identity for remote management. Both sides require the VM’s exact single tag and stable ID. Management uses the existing peer methods and local-only restrictions.
+
+```json
+{"vm_node_id":"nVM","vm_tag":"tag:dev-vm","manager_node_id":"nPersonal","manager_user_id":123,"manager_login":"me@example.com"}
+```
+
+This gives the VM no return access. On a receiving Mac, opt in independently. Include `"manage":true` too if the Mac also manages that VM.
+
+```json
+{"vm_node_id":"nVM","vm_tag":"tag:dev-vm","allow_notify":true}
+```
+
+The VM can discover the API revision and the admitted `mac.notify` provider method. It must declare a compatible revision to dispatch. The Mac app and Notification Center still decide delivery. The default in `listeners[].admission` describes the listener. Check `you.admission` in a full status for the actual grant. Tagged VMs have no personal owner access. Grant checks verify current identities on each request and before delivering RPC results and subscription events. Removing the grant revokes existing sessions. A reply lost after dispatch leaves acceptance uncertain. No network policy or VM provisioning is changed.
 
 ### Mac helper trust
 
@@ -35,13 +67,13 @@ The bundled core uses the same private helper for local recovery and for the rea
 
 Each launch checks the installed helper against that team's Developer ID and `com.elevenideas.Atelier.cli`. As in the app's update handoff, the core starts the helper suspended and checks the child PID against the same requirement before resuming it. A replacement during launch must pass in its own right. The core kills and reaps a refused child. This trusts releases signed by the same team across versions, including downgrades. It assumes the OS and the user's process control are trusted. A local actor able to signal or debug the suspended child is outside this boundary.
 
-## Migrating to API revision 8
+## Migrating to API revision 9
 
-Upgrade the CLI, server and Mac app together. Revision 8 uses the `job` namespace and `job_id` throughout. Older clients must upgrade before starting changes. Registration rejects the entire namespace if any method lacks a valid access declaration. Before registering on each new connection, Atelier.app checks revision compatibility and verifies that `help.method` for `provider.register` requires access and supports both values. Older servers must be restarted with the new core before Mac actions become available. The app cannot infer idleness from an unreadable job list. See [revision 7 migration](setup.md#upgrade-a-revision-7-server).
+Upgrade the CLI, server and Mac app together. Revision 9 replaces the old fleet.status host filter with the hosts array shared by all fleet reads. Revision 8 introduced the `job` namespace and `job_id`. Older clients must upgrade before starting changes. Registration rejects the entire namespace if any method lacks a valid access declaration. Before registering on each new connection, Atelier.app checks revision compatibility and verifies that `help.method` for `provider.register` requires access and supports both values. Older servers must be restarted with the new core before Mac actions become available. The app cannot infer idleness from an unreadable job list. See [revision 7 migration](setup.md#upgrade-a-revision-7-server).
 
-`server.status` reports both `api_revision` and `api_min_revision` as 8. Revision 6 changed managed tool selection and upgrade results. Servers advertising `mac_version` provide `host.mac_version` for the installed and running Mac builds, including pending updates. The native helper keeps permissions, configuration details and lifecycle actions local. The minimum is the oldest contract this server promises to honor. It does not gate connections. Clients can still talk to older peers using each peer's reported revision and capabilities.
+For fast cached fleet reads, `server.ping` reports host and instance IDs and both API revisions without polling capabilities. The CLI checks the live method schema before selecting a subset. `server.status` reports both `api_revision` and `api_min_revision` as 9. Revision 6 changed managed tool selection and upgrade results. Servers advertising `mac_version` provide `host.mac_version` for the installed and running Mac builds, including pending updates. The native helper keeps permissions, configuration details and lifecycle actions local. The minimum is the oldest contract this server promises to honor. It does not gate connections. Clients can still talk to older peers using each peer's reported revision and capabilities.
 
-Independent clients should check `server.status` and select a supported revision they implement. Send exactly one `Atelier-API-Revision: 8` header on each `POST /rpc` or the `GET /ws` handshake to start a job with `service.restart`, `service.repair`, `mise.upgrade`, `os.update`, `os.switch`, `os.rollback` or `os.reboot`. The WebSocket declaration covers that session. The CLI supplies the header automatically. A missing, malformed, repeated or unsupported revision returns `not_supported` before dispatch. The header declares compatibility and grants no permissions.
+Independent clients should check `server.status` and select a supported revision they implement. Send exactly one `Atelier-API-Revision: 9` header on each `POST /rpc` or the `GET /ws` handshake to start a job with `fleet.tools.upgrade`, `service.restart`, `service.repair`, `mise.upgrade`, `os.update`, `os.switch`, `os.rollback` or `os.reboot`. The WebSocket declaration covers that session. The CLI supplies the header automatically. A missing, malformed, repeated or unsupported revision returns `not_supported` before dispatch. The header declares compatibility and grants no permissions.
 
 Reads and discovery remain available without a declaration. Send the same header on `GET /api/help` or `GET /llms.txt` to see availability for that revision. Otherwise affected methods report `unavailable_reason=incompatible_revision`. For a change through `fleet.call`, the local server checks the original caller before invoking itself or contacting a peer. It also checks the peer's revision and identity before sending a change under its own revision.
 

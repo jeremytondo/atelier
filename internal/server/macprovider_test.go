@@ -47,7 +47,7 @@ func TestMacAppProvider(t *testing.T) {
 	status := result[Status](t, p.call("server.status", struct{}{}))
 	doc := result[rpc.MethodDoc](t, p.call("help.method", map[string]string{"method": "provider.register"}))
 	item := doc.Params.Properties["methods"].Items
-	if status.APIRevision < 8 || status.APIMinRevision > 8 || !doc.Available ||
+	if status.APIRevision < 9 || status.APIMinRevision > 9 || !doc.Available ||
 		!slices.Contains(item.Required, "access") ||
 		!slices.Equal(item.Properties["access"].Enum, []string{"admitted", "local_only"}) {
 		t.Fatalf("Mac registration cannot verify access: %+v, %+v", status, item)

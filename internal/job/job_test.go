@@ -1153,3 +1153,24 @@ func TestHistoryShutdownDuringCommit(t *testing.T) {
 		t.Fatalf("events %+v, old %+v, recovered %+v", events, old, got)
 	}
 }
+
+func TestCheckpointFailureAfterDispatch(t *testing.T) {
+	e, _ := newTestEngine(t)
+	path := filepath.Join(t.TempDir(), "jobs.json")
+	if err := e.Restore(path, "host", func(error) {}); err != nil {
+		t.Fatal(err)
+	}
+	s := start(t, e, "fleet.tools.upgrade", func(ctx context.Context, o *Job) (any, error) {
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+		if err := os.Mkdir(path, 0700); err != nil {
+			return nil, err
+		}
+		return observed{1}, o.Checkpoint(observed{1})
+	})
+	got := await(t, e, s.JobID)
+	if got.State != Failed || got.Error == nil || got.Error.Code != rpc.CodeUnavailable || strings.Contains(got.Error.Message, "restart") || strings.Contains(got.Error.Message, "No change") || string(got.Result) != `{"changed":1}` {
+		t.Fatalf("checkpoint result %s error %+v", got.Result, got.Error)
+	}
+}

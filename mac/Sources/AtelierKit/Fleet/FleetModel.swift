@@ -14,6 +14,8 @@ public struct FleetPeer: Equatable, Sendable {
     case connecting
     /// The last attempt to reach it failed; `lastError` says why.
     case unreachable
+    case offline
+    case stale
     /// A state this app does not know, from a newer server.
     case other(String)
 
@@ -21,6 +23,7 @@ public struct FleetPeer: Equatable, Sendable {
       switch name {
       case "online": self = .online
       case "connecting": self = .connecting
+      case "offline": self = .offline
       case "unreachable": self = .unreachable
       default: self = .other(name)
       }
@@ -30,6 +33,8 @@ public struct FleetPeer: Equatable, Sendable {
       switch self {
       case .online: "online"
       case .connecting: "connecting"
+      case .offline: "offline"
+      case .stale: "discovery stale"
       case .unreachable: "unreachable"
       case .other(let name): name
       }
@@ -39,7 +44,7 @@ public struct FleetPeer: Equatable, Sendable {
   /// The peer's short name, such as ws1, which identifies it in the fleet.
   public let host: String
   /// Whether it is this Mac, the machine the server runs on, rather than a
-  /// peer. It is always online.
+  /// peer. It starts connecting until the first read.
   public let isSelf: Bool
   public let state: State
   /// When the peer last answered or sent an event.
@@ -80,7 +85,7 @@ public struct FleetPeer: Equatable, Sendable {
     guard case .string(let host)? = json?["host"], case .string(let state)? = json?["status"]
     else { return nil }
     self.init(
-      host: host, state: State(state),
+      host: host, state: json?["discovery_stale"] == .bool(true) ? .stale : State(state),
       lastSeen: Self.string(json?["last_seen"]).flatMap(Self.date),
       lastError: Self.string(json?["last_error"]),
       atelierVersion: Self.string(json?["atelier_version"]),

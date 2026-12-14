@@ -89,9 +89,9 @@ enum FleetItems {
     peer.needs.isEmpty ? shortState(peer.state) : "\(shortState(peer.state)) · needs attention"
   }
 
-  /// online, connecting, offline when unreachable, or a newer server's name.
+  /// Use the server’s distinction between sleep and an unreachable server.
   static func shortState(_ state: FleetPeer.State) -> String {
-    state == .unreachable ? "offline" : state.name
+    state.name
   }
 
   /// State, platform, version, when last seen, and the last error, each a
@@ -156,6 +156,7 @@ enum FleetItems {
       case .online: attention ? .systemOrange : .systemGreen
       case .connecting: .systemYellow
       case .unreachable: .systemRed
+      case .offline, .stale: .systemGray
       case .other: .systemGray
       }
     return NSImage(systemSymbolName: "circle.fill", accessibilityDescription: shortState(state))?

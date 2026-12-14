@@ -136,10 +136,10 @@ func (g *globalFlags) waitError(start job.Snapshot, err error) *rpc.Error {
 	target, check := g.targetName(), job.StateCheck(start.Kind)
 	var report *rpc.Error
 	if errors.Is(err, context.Canceled) {
-		report = rpc.Errorf(rpc.CodeUnavailable, "interrupted wait for job %s on %s. The CLI left the job alone. Check atelier -S %s job wait job_id=%s or atelier -S %s %s", start.JobID, target, target, start.JobID, target, check)
+		report = rpc.Errorf(rpc.CodeUnavailable, "interrupted wait for job %s on %s. The CLI left the job alone. Check atelier -S %s job wait job_id=%s or atelier -S %s %s", start.JobID, target, shellArg(target), shellArg(start.JobID), shellArg(target), check)
 	} else {
 		e := rpc.AsError(err)
-		report = rpc.Errorf(e.Data.Code, "lost job %s on %s (%s). The outcome is unknown. Check atelier -S %s job wait job_id=%s or atelier -S %s %s after reconnecting", start.JobID, target, e.Message, target, start.JobID, target, check)
+		report = rpc.Errorf(e.Data.Code, "lost job %s on %s (%s). The outcome is unknown. Check atelier -S %s job wait job_id=%s or atelier -S %s %s after reconnecting", start.JobID, target, e.Message, shellArg(target), shellArg(start.JobID), shellArg(target), check)
 	}
 	report.Data.JobID, report.Data.Target, report.Data.HostID, report.Data.StateCheck = start.JobID, target, g.hostID, check
 	return report

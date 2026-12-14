@@ -128,7 +128,7 @@ func (s Status) Owner() (UserProfile, bool) {
 		return UserProfile{}, false
 	}
 	owner, ok := s.User[strconv.FormatInt(s.Self.UserID, 10)]
-	if !ok || owner.LoginName == "" || owner.LoginName == "tagged-devices" {
+	if !ok || owner.ID <= 0 || owner.ID != s.Self.UserID || owner.LoginName == "" || owner.LoginName == "tagged-devices" {
 		return UserProfile{}, false
 	}
 	return owner, true
@@ -164,7 +164,7 @@ func ParseOperator(data []byte) (string, error) {
 	return prefs.OperatorUser, nil
 }
 
-// OwnedPeers returns the online peers the user who owns this node also
+// OwnedPeers returns the known peers the user who owns this node also
 // owns, sorted by MagicDNS name. Tagged nodes, which no user owns, and nodes
 // shared in from another tailnet are left out, as is everything when this
 // node itself has no owner.
@@ -174,7 +174,7 @@ func (s Status) OwnedPeers() []*Node {
 	}
 	var nodes []*Node
 	for _, n := range s.Peer {
-		if n == nil || !n.Online || n.ShareeNode || len(n.Tags) > 0 || n.UserID != s.Self.UserID {
+		if n == nil || n.ShareeNode || len(n.Tags) > 0 || n.UserID != s.Self.UserID {
 			continue
 		}
 		nodes = append(nodes, n)

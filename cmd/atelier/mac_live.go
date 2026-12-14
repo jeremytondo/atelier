@@ -89,6 +89,10 @@ func addMacLiveCommands(parent *cobra.Command, g *globalFlags) {
 func (g *globalFlags) missingMacMethod(cmd *cobra.Command, method string) error {
 	var who server.Whoami
 	if err := g.callInto(cmd, "server.whoami", &who); err != nil {
+		switch rpc.AsError(err).Data.Code {
+		case rpc.CodeNotFound, rpc.CodeRefused, rpc.CodeNotSupported:
+			return rpc.Errorf(rpc.CodeNotSupported, "%s is unavailable to this caller on the selected server", method)
+		}
 		return err
 	}
 	for _, capability := range who.Capabilities {

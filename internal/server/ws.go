@@ -28,6 +28,13 @@ const (
 	wsMaxCalls = 16
 )
 
+type wsMessage struct {
+	data []byte
+	// A pre-dispatch busy response contains no protected data. It must
+	// reach the client even while all identity probes are occupied.
+	busy bool
+}
+
 // wsConn is one /ws connection. A reader loop dispatches each request in its
 // own goroutine, and a single writer sends everything the connection says, so
 // responses and event notifications never interleave and leave in the order
@@ -35,7 +42,7 @@ const (
 type wsConn struct {
 	conn *websocket.Conn
 	// out queues responses, which wait for room, and events, which don't.
-	out chan []byte
+	out chan wsMessage
 	// dropped is closed, by drop, when the bus drops the connection for
 	// falling behind on events.
 	dropped  chan struct{}
@@ -84,6 +91,10 @@ func WithoutWS(ctx context.Context) context.Context {
 // has ended. It's safe to call from any goroutine, during or after the
 // connection.
 func (c *wsConn) send(msg []byte) bool {
+	return c.enqueue(wsMessage{data: msg})
+}
+
+func (c *wsConn) enqueue(msg wsMessage) bool {
 	select {
 	case <-c.ctx.Done():
 		return false
@@ -105,7 +116,7 @@ func (c *wsConn) trySend(msg []byte) bool {
 		return true
 	}
 	select {
-	case c.out <- msg:
+	case c.out <- wsMessage{data: msg}:
 		return true
 	default:
 		return false
@@ -114,14 +125,20 @@ func (c *wsConn) trySend(msg []byte) bool {
 
 // writeLoop sends queued messages until the connection ends, ending it if a
 // write fails.
-func (c *wsConn) writeLoop() {
+func (c *wsConn) writeLoop(s *Server) {
 	for {
 		select {
 		case <-c.ctx.Done():
 			return
 		case msg := <-c.out:
+			if !msg.busy {
+				if _, denied := s.recheckTailnet(c.ctx, true); denied != nil {
+					c.cancel()
+					return
+				}
+			}
 			wctx, cancel := context.WithTimeout(c.ctx, wsWriteTimeout)
-			err := c.conn.Write(wctx, websocket.MessageText, msg)
+			err := c.conn.Write(wctx, websocket.MessageText, msg.data)
 			cancel()
 			if err != nil {
 				c.cancel()
@@ -184,7 +201,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	defer cancelCalls()
 	c := &wsConn{
 		conn:    conn,
-		out:     make(chan []byte, wsMaxCalls+wsEventQueue),
+		out:     make(chan wsMessage, wsMaxCalls+wsEventQueue),
 		dropped: make(chan struct{}),
 		ctx:     connCtx,
 		cancel:  cancelConn,
@@ -208,7 +225,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		case <-connCtx.Done():
 		}
 	})
-	loops.Go(c.writeLoop)
+	loops.Go(func() { c.writeLoop(s) })
 
 	var calls sync.WaitGroup
 	err = s.readLoop(callCtx, c, &calls)
@@ -251,6 +268,11 @@ var errUnsupportedData = errors.New("binary message")
 // connection sent with wsMaxCalls of its calls in flight, or nil if it's a
 // notification.
 func busyResponse(data []byte) []byte {
+	return errorResponse(data, rpc.Errorf(rpc.CodeUnavailable,
+		"this connection has %d calls in flight, the most a provider may; retry once one finishes", wsMaxCalls))
+}
+
+func errorResponse(data []byte, e *rpc.Error) []byte {
 	var req struct {
 		ID json.RawMessage `json:"id"`
 	}
@@ -259,8 +281,7 @@ func busyResponse(data []byte) []byte {
 	} else if req.ID == nil {
 		return nil
 	}
-	msg, _ := json.Marshal(rpc.Response{JSONRPC: "2.0", ID: req.ID, Error: rpc.Errorf(rpc.CodeUnavailable,
-		"this connection has %d calls in flight, the most a provider may; retry once one finishes", wsMaxCalls)})
+	msg, _ := json.Marshal(rpc.Response{JSONRPC: "2.0", ID: req.ID, Error: e})
 	return msg
 }
 
@@ -301,7 +322,18 @@ func (s *Server) readLoop(callCtx context.Context, c *wsConn, calls *sync.WaitGr
 		calls.Go(func() {
 			defer func() { <-sem }()
 			wc := &wsCallState{conn: c}
-			resp := s.reg.Handle(context.WithValue(callCtx, wsCallKey{}, wc), data)
+			ctx := context.WithValue(callCtx, wsCallKey{}, wc)
+			if status, denied := s.recheckTailnet(ctx, false); denied != nil {
+				if status == http.StatusServiceUnavailable {
+					if msg := errorResponse(data, denied); msg != nil {
+						c.enqueue(wsMessage{data: msg, busy: true})
+					}
+				} else {
+					c.cancel()
+				}
+				return
+			}
+			resp := s.callerRegistry(ctx).Handle(ctx, data)
 			var msg []byte
 			if resp != nil {
 				msg, _ = json.Marshal(resp)

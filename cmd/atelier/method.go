@@ -215,7 +215,7 @@ func (g *globalFlags) waitResult(cmd *cobra.Command, start job.Snapshot, wait ti
 	} else if s.State == job.Succeeded {
 		return show(s.Result)
 	} else if len(s.Result) > 0 {
-		if err := printJob(cmd.OutOrStdout(), s); err != nil {
+		if err := g.printJob(cmd.OutOrStdout(), s); err != nil {
 			return err
 		}
 	}
@@ -258,7 +258,17 @@ func (g *globalFlags) cancelJob(cmd *cobra.Command, id string) {
 
 func (g *globalFlags) checkRevision(cmd *cobra.Command, method string) error {
 	var status server.Status
-	if err := g.callInto(cmd, "server.status", &status); err != nil {
+	if method == "fleet.list" || method == "fleet.status" {
+		// These reads must stay independent of live capability probes.
+		var pong server.Pong
+		if err := g.callInto(cmd, "server.ping", &pong); err != nil {
+			return err
+		}
+		if !pong.Pong {
+			return rpc.NewError(rpc.CodeUnavailable, "invalid server.ping response")
+		}
+		status.APIRevision, status.APIMinRevision = pong.APIRevision, pong.APIMinRevision
+	} else if err := g.callInto(cmd, "server.status", &status); err != nil {
 		return err
 	}
 	if status.Compatibility() != "compatible" {
@@ -290,6 +300,6 @@ func (g *globalFlags) accepted(cmd *cobra.Command, raw json.RawMessage) error {
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Accepted %s as job %s on %s. Follow with atelier -S %s job wait job_id=%s\n", s.Kind, s.JobID, g.targetName(), g.targetName(), s.JobID)
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Accepted %s as job %s on %s. Follow with atelier -S %s job wait job_id=%s\n", s.Kind, s.JobID, g.targetName(), shellArg(g.targetName()), shellArg(s.JobID))
 	return err
 }

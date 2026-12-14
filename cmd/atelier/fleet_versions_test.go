@@ -94,7 +94,7 @@ func TestFleetStatusVersions(t *testing.T) {
 	}
 
 	// One peer, asked for alone, comes without this machine.
-	stdout, _, code = cli(t, "", "-S", host, "--json", "fleet", "status", "air")
+	stdout, _, code = cli(t, "", "-S", host, "--json", "fleet", "status", "hosts=air")
 	if code != 0 || strings.Contains(stdout, `"self"`) || strings.Contains(stdout, `"mini"`) || !strings.Contains(stdout, `"needs_restart":true`) {
 		t.Errorf("fleet status air --json = %d %s", code, stdout)
 	}

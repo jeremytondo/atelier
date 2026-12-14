@@ -56,16 +56,44 @@ echo '{"method": "host.status"}' | atelier api call help.method -   # params fro
 The fleet is the selected server’s host and its peers on the tailnet. The server keeps a live snapshot of each member. The examples below assume a local server.
 
 ```sh
-atelier fleet list --json                    # members, and whether the server is connected: status online, connecting or unreachable
+atelier fleet list --json                    # members, and whether the server is connected: online, connecting, offline or unreachable
+atelier fleet activity hosts=ws1 hosts=mini --json # waiting work first. Inspect peers[].rex.state and peers[].t3.state.
+atelier fleet drift hosts=mini hosts=ws1 tools=node --json # check peers[].mise.state and tools
 atelier fleet status --json                  # every member's cached snapshot: host_id, instance_id, capabilities, host_status, services, last_event
-atelier fleet status ws1 --json              # one member's
+atelier fleet status hosts=ws1 hosts=mini --json    # only these members
 atelier fleet call ws1 host.status           # run any method on a member through the local server, as api call does
 atelier fleet call ws1 os.update '{"reboot": false}'
 ```
 
-The selected server’s own host is flagged `"self": true`, with endpoint `local`; it's always `online`, and the CLI shows it first, marked `(this machine)`, or `(server)` when `-S` names another machine's server. `fleet status` answers from memory, so it's quick even when peers are slow. `fleet call` returns the member's result, or its error with the matching exit code; for this machine it runs the method on the local server, as `api call` would, so every entry of `fleet list` is called the same way. It fails with `not_found` (3) for a host not in the fleet and `unavailable` (7) for a peer that isn't online. It works only on the local server, never with `-S` to a peer. `atelier events --topic 'fleet.*' --json` streams changes: `fleet.peer.added`, `fleet.peer.updated` and `fleet.peer.removed` carry the member's snapshot, `fleet.peer.restarted` a peer's old and new `instance_id`, and `fleet.ready`, sent once when `fleet.*` goes live, has no data. This machine is added once it's first read, just after `fleet.ready` (until then `fleet status` doesn't list it), and updated as its own events come, such as `service.versions`. It's named as its peers know it, by its MagicDNS name, so if Tailscale comes up after the server, it's removed under its hostname and added again under that name. Until then, a peer with the same name is listed in its place.
+Open a returned T3 `link` in T3 Code. To focus a Rex terminal explicitly, use `atelier fleet call ws1 rex.focus '{"session":"session:…","block":"block:…"}'` with the exact host and IDs from `work`. Activity never moves focus. A source marked `truncated` or anything other than `ok` has incomplete coverage.
+
+Copy the exact, case-sensitive `host` from `fleet list --json`. Use repeated `hosts=` on fleet reads, or a `hosts` array in RPC. Omit for all. Each unknown name has an `unknown` row. When discovery fails, even an unknown name carries `discovery_stale`. Check again after discovery recovers. Duplicate, ambiguous and empty selections fail. The boolean `self: true` marks the selected server, listed once at endpoint `local`. Select it by its displayed `host` too. `offline` means discovery reports sleep, `unreachable` means the server did not answer. Missing `host_id` means unknown identity. Treat offline or `discovery_stale` snapshots as historical even if `last_seen` is recent. Subscribe with `atelier events --topic 'fleet.*' --json` before loading `fleet status`. Apply added, updated and removed snapshots in order. A replacement starts fresh. Only local callers can use `fleet call`. It refuses stale and ambiguous membership.
+
+`fleet drift` compares cached online running versions and channels separately. A tie marks every observed value with ≠. Only the joint leaders show `tie`. Less frequent values show `differs` with no single common version. Missing or stale observations do not count. The most frequent value is descriptive. Live global mise reads show each configured request, installed version and optional allowed upgrade. Different pins can both be current. No change is made.
+
+Activity, drift, preview and recovery each allow eight seconds across all live reads. A cold mise read may need up to 15 seconds. Check each row even on exit 0. Timed-out preview targets receive no upgrade. A fresh preview can check them again.
 
 Each snapshot's `services` is what that machine's `service.list` says of its services' versions (see Services), so `fleet status` shows every machine's Atelier server, OS, Rex and T3 versions and channels, what needs a restart, repair or update, and marks with `≠` a running version or channel that differs from the rest of the fleet. An offline machine's needs aren't shown, and it isn't compared. To repair a peer's T3: `atelier fleet call ws1 service.repair '{"name":"t3"}'`, then `fleet call ws1 job.wait` on its `job_id`.
+
+For a configured tagged VM, check `atelier fleet list hosts=dev --json` on the manager and `atelier -S dev api call host.status`. Check identity before a change. A manager grant gives the VM no return access. A Mac can independently allow that VM’s stable node ID and exact tag in `~/.config/atelier/fleet.json` (see docs/architecture.md). From the VM use `atelier -S mini api list`, then `atelier -S mini mac notify title=Done`. The restricted view exposes protocol revision, help and the live notification action alone.
+
+### One-time fleet tool upgrade
+
+Use the local coordinator. Start with a read-only preview. A named subset uses repeated `hosts=` and `tools=` keys, or arrays in RPC. Omit both for the whole fleet and all global mise requests.
+
+```sh
+atelier -S local fleet tools upgrade hosts=mini hosts=dev tools=node --json
+atelier -S local api describe fleet.tools.upgrade
+# After approval, replace the example ID with the exact returned preview_id.
+atelier -S local fleet tools upgrade confirm=preview_ABC --no-wait --json
+atelier -S local job wait job_id=job_01J timeout=16m --json
+atelier -S local job get job_id=job_01J --json
+atelier -S local fleet tools recover job_id=job_01J --json
+```
+
+Check each target's `host_id`, eligibility, reason, installed version, request and allowed update. Confirm once within ten minutes on the same coordinator. Without `--no-wait` the CLI waits. A completed fleet upgrade or recovery exits 0 for success including unchanged tools, 8 for failures or skipped targets and 11 for uncertainty. Independent clients call `fleet.tools.preview`, then `fleet.tools.upgrade` with only `{"confirm":"preview_ABC"}` and the current revision header. All checks and sends after confirmation share a 30-second dispatch window. Missed targets remain `unsent` or `skipped`. A request already in flight may have unknown acceptance. The coordinator never queues a later send. A preview cannot promote a skipped target. There is no bump or rollback.
+
+Keep the coordinator's `job_id`. A failed or unknown job may include verified changes. Check every `result.targets` row. `unsent` means no target acceptance, `acceptance_unknown` means the target may have started and no target job ID is confirmed. Never infer one from similar history or replay. For `accepted` or `wait_interrupted`, use `fleet.tools.recover` with the coordinator job ID to retry only known job reads. For a peer, use the saved `endpoint` as `TARGET`. For self, keep the coordinator selector. Compare `atelier -S TARGET status --json` with the recorded host ID before using `atelier -S TARGET job get job_id=TARGET_ID --json` and `atelier -S TARGET tools status --json`. Never substitute a short name for a missing endpoint. Stop on missing history or different identity. A sleeping machine gets no deferred change.
 
 ## Atelier OS
 
@@ -125,7 +153,7 @@ When the machine runs T3 Code (the `t3` capability), `atelier api call t3.status
 
 Start with `atelier -S mini whoami --json` and check `host_id` before selecting any window. Use only `atelier` for live actions, diagnostics and recovery. `atelier -S local doctor`, `version`, `mac quit` and `mac restart` work with the server down. Restart leaves a closed app closed. Open Atelier.app to reconnect and verify the provider with `mac window list`.
 
-Use `atelier -S mini mac window list`, `atelier -S mini mac window focus slot=2 --json`, `atelier -S mini mac app open bundle_id=com.apple.Safari`, `atelier mac notify title=Done`, `atelier mac space list` or `atelier mac space focus desktop=1`. The selected Mac needs API revision 8 with Atelier.app connected. Check `atelier -S mini api list` for live methods and access. Run local-only actions on the Mac with `-S local`. Only providers register methods.
+Use `atelier -S mini mac window list`, `atelier -S mini mac window focus slot=2 --json`, `atelier -S mini mac app open bundle_id=com.apple.Safari`, `atelier mac notify title=Done`, `atelier mac space list` or `atelier mac space focus desktop=1`. The selected Mac needs API revision 9 with Atelier.app connected. Check `atelier -S mini api list` for live methods and access. Run local-only actions on the Mac with `-S local`. Only providers register methods.
 
 Use listed IDs to guard changes. After `mac window list`, pass both `slot=2 id=42` to `mac window focus`. A changed slot fails before focus changes. Use `mac window move offset=-1` to reorder and `mac window arrange --help` for the native layouts.
 
@@ -164,11 +192,11 @@ atelier events --json                              # every topic
 atelier events --topic 'fleet.*' --topic job.event --json
 ```
 
-`events --json` prints one JSON object per line (NDJSON) as each event arrives, flushed immediately: `{"subscription_id", "topic", "seq", "time", "data"}`. Topics are dotted names; a filter is a topic, a prefix ending in `.*`, or `*`. Only `job.*`, `fleet.*`, `provider.*` and `service.versions` events are published today: read mise's, the services' state, Rex's and T3 Code's with their methods when you need it. `seq` counts from 1, so a gap means events were missed. The command runs until interrupted (exit 0) or the server ends the stream (exit 7, `unavailable`, unless it closed normally). `--timeout` bounds only connecting and subscribing. Read it from a background process, or bound it with `timeout 30s atelier events --json`.
+`events --json` prints one JSON object per line (NDJSON) as each event arrives, flushed immediately: `{"subscription_id", "topic", "seq", "time", "data"}`. Topics are dotted names; a filter is a topic, a prefix ending in `.*`, or `*`. Fleet topics include `fleet.ready` and `fleet.peer.added`, `fleet.peer.updated`, `fleet.peer.removed` and `fleet.peer.restarted`. Other topics include `job.*`, `provider.*` and `service.versions`. Read live mise, service, Rex and T3 state with their methods. `seq` counts from 1, so a gap means events were missed. The command runs until interrupted (exit 0) or the server ends the stream (exit 7, `unavailable`, unless it closed normally). `--timeout` bounds only connecting and subscribing. Read it from a background process, or bound it with `timeout 30s atelier events --json`.
 
 ## Jobs and recovery
 
-Start with `atelier -S ws1 status --json`. Save the target and its stable `host_id`. Check that `api_min_revision <= 8 <= api_revision` and inspect the method on that server before changing anything. Independent clients starting changes must send `Atelier-API-Revision: 8` on each POST or the WebSocket handshake, including when calling through `fleet.call`. The CLI supplies this header automatically. RPC and `api call` return a running job on acceptance. The service, OS and tools commands wait by default. Use `--no-wait --json` to save the accepted `job_id` immediately. Acceptance says nothing about completion.
+Start with `atelier -S ws1 status --json`. Save the target and its stable `host_id`. Check that `api_min_revision <= 9 <= api_revision` and inspect the method on that server before changing anything. Independent clients starting changes must send `Atelier-API-Revision: 9` on each POST or the WebSocket handshake, including when calling through `fleet.call`. The CLI supplies this header automatically. RPC and `api call` return a running job on acceptance. The service, OS and tools commands wait by default. Use `--no-wait --json` to save the accepted `job_id` immediately. Acceptance says nothing about completion.
 
 The CLI waits up to 2m for a service restart, 3m for repair, 15m for tools or a plain reboot and 24h for other OS changes. A separate `job wait` defaults to 10m. Its `timeout` can range from 0s (check once) to 24h. The RPC default is 30s. Allow time for the reply beyond that duration. After a disconnect, the CLI retries reads on the same host for up to 2m per outage, or 15m during an OS command requesting a reboot. The original wait deadline still applies. An immediate dropped read after a status probe uses the same budget. A timeout or interruption leaves the work alone.
 

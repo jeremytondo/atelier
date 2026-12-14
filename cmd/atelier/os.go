@@ -175,7 +175,7 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 			return err
 		}
 	} else if final.State != job.Succeeded && len(final.Result) > 0 {
-		if err := printJob(out, final); err != nil {
+		if err := g.printJob(out, final); err != nil {
 			return err
 		}
 	} else if final.State == job.Succeeded && len(final.Result) != 0 {

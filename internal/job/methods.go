@@ -191,7 +191,7 @@ func waitTimeout(p WaitParams) (time.Duration, error) {
 // changed in revision 8, including when called through a generic relay.
 func StartsChange(method string) bool {
 	switch method {
-	case "service.restart", "service.repair", "os.update", "os.switch", "os.rollback", "os.reboot", "mise.upgrade":
+	case "service.restart", "service.repair", "os.update", "os.switch", "os.rollback", "os.reboot", "mise.upgrade", "fleet.tools.upgrade":
 		return true
 	}
 	return false
@@ -202,6 +202,8 @@ func StateCheck(method string) string {
 	switch {
 	case strings.HasPrefix(method, "os."):
 		return "os status"
+	case method == "fleet.tools.upgrade":
+		return "fleet drift"
 	case method == "mise.upgrade":
 		return "tools status"
 	case strings.HasPrefix(method, "service."):

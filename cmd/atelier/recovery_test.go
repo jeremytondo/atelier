@@ -607,7 +607,7 @@ func TestRecoveryFleetFirstReply(t *testing.T) {
 			}})
 			host := drop(relay, "fleet.call", &relays, hop == "relay")
 			testutil.WaitFor(t, 5*time.Second, func() bool {
-				r := peerPOST(t, host, "fleet.status", `{"host":"ws1"}`)
+				r := peerPOST(t, host, "fleet.status", `{"hosts":["ws1"]}`)
 				return strings.Contains(string(r.Result), `"status":"online"`)
 			})
 			for i, args := range [][]string{
@@ -697,7 +697,7 @@ func testFleetShutdown(t *testing.T, hold string) {
 	}})
 	host := "unix://" + relay.Socket
 	testutil.WaitFor(t, 5*time.Second, func() bool {
-		r := peerPOST(t, host, "fleet.status", `{"host":"ws1"}`)
+		r := peerPOST(t, host, "fleet.status", `{"hosts":["ws1"]}`)
 		return strings.Contains(string(r.Result), `"status":"online"`)
 	})
 	// Let initial discovery finish before intercepting the identity check.

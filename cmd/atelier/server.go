@@ -54,7 +54,7 @@ func newServerRunCmd() *cobra.Command {
 
   server.sock     a Unix socket for local processes running as this user
   tailnet://:8443 plain HTTP at this machine's tailnet addresses, admitting
-                  only the tailnet owner's other machines
+                  personal peers and explicitly granted identities
 
 server.sock defaults to $XDG_RUNTIME_DIR/atelier/server.sock on Linux and
 ~/Library/Application Support/Atelier/server.sock on macOS, or $ATELIER_SOCKET.
@@ -63,12 +63,12 @@ The tailnet listener binds :8443 at each of this machine's Tailscale
 addresses, never at a wildcard, and follows them: it binds once Tailscale
 comes up, and moves when the addresses change. WireGuard encrypts the
 traffic, so it's plain HTTP. Each connection's caller is found with
-tailscale whois, and admitted only when it's another machine of the
-tailnet's owner: this machine itself, tagged machines, machines shared in,
-and other users' machines are refused, as are requests from web pages or
-naming another host. A Tailscale Serve rule on :8443 would hide it.
+tailscale whois. Personal peers are admitted by owner. To manage a tagged
+VM or grant only mac.notify, configure ~/.config/atelier/fleet.json on each
+receiver (docs/architecture.md). Grants require stable Tailscale node IDs.
+Shared machines, web pages and calls naming another host are refused. A Tailscale Serve rule on :8443 would hide it.
 
-It also follows the tailnet's other Atelier servers for fleet.*: the online
+It also follows the tailnet's other Atelier servers for fleet.*: the known
 Linux and macOS machines this machine's tailnet owner owns, found with
 tailscale status every 30 seconds. --fleet=false turns that off.
 --local-only disables both the tailnet listener and fleet discovery. Use it
@@ -96,12 +96,17 @@ SIGINT or SIGTERM shuts the server down and removes server.sock.`,
 				return err
 			}
 			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return err
+			}
 			srv, err := server.New(server.Config{
-				SocketPath: socketPath,
-				LocalOnly:  localOnly,
-				HostIDPath: hostID,
-				Probes:     host.DefaultProbes(),
-				Logger:     logger,
+				FleetPolicyPath: filepath.Join(home, ".config", "atelier", "fleet.json"),
+				SocketPath:      socketPath,
+				LocalOnly:       localOnly,
+				HostIDPath:      hostID,
+				Probes:          host.DefaultProbes(),
+				Logger:          logger,
 			})
 			if err != nil {
 				return err

@@ -127,25 +127,25 @@ func (g *globalFlags) toolsUpgrade(cmd *cobra.Command, _ map[string]any, raw jso
 
 func showUpgrade(w io.Writer, result miseapi.Result) {
 	for _, u := range result.Upgraded {
-		fmt.Fprintf(w, "%s  %s → %s", u.Name, cmp.Or(u.From, "missing"), u.To)
+		fmt.Fprintf(w, "%s  %s → %s", terminalField(u.Name), terminalField(cmp.Or(u.From, "missing")), terminalField(u.To))
 		if u.RequestedBefore != u.RequestedAfter {
-			fmt.Fprintf(w, "  (request %s → %s)", u.RequestedBefore, u.RequestedAfter)
+			fmt.Fprintf(w, "  (request %s → %s)", terminalField(u.RequestedBefore), terminalField(u.RequestedAfter))
 		}
 		fmt.Fprintln(w)
 	}
 	for _, v := range result.Unchanged {
-		fmt.Fprintf(w, "%s  unchanged at %s (request %s)\n", v.Name, cmp.Or(v.Current, "missing"), v.Requested)
+		fmt.Fprintf(w, "%s  unchanged at %s (request %s)\n", terminalField(v.Name), terminalField(cmp.Or(v.Current, "missing")), terminalField(v.Requested))
 	}
 	for _, v := range result.Unverified {
-		fmt.Fprintf(w, "%s  %s → unknown (previous request %s)\n", v.Name, cmp.Or(v.Current, "missing"), v.Requested)
+		fmt.Fprintf(w, "%s  %s → unknown (previous request %s)\n", terminalField(v.Name), terminalField(cmp.Or(v.Current, "missing")), terminalField(v.Requested))
 	}
 	if result.Outdated != nil {
 		for _, t := range *result.Outdated {
-			fmt.Fprintf(w, "%s  still outdated (%s available)\n", t.Name, t.Latest)
+			fmt.Fprintf(w, "%s  still outdated (%s available)\n", terminalField(t.Name), terminalField(t.Latest))
 		}
 	}
 	if result.VerificationError != "" {
-		fmt.Fprintf(w, "Verification failed. Remaining updates unknown. %s\n", result.VerificationError)
+		fmt.Fprintf(w, "Verification failed. Remaining updates unknown. %s\n", terminalField(result.VerificationError))
 	} else if !result.Attempted {
 		fmt.Fprintln(w, "Nothing to upgrade.")
 	}

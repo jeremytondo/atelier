@@ -107,6 +107,18 @@ import Testing
     #expect(ownRepair.needs == ["rex needs a restart", "rex is behind", "t3 needs repair"])
   }
 
+  @Test func staleDiscoveryOverridesCachedOnlineStatus() throws {
+    let result: JSONValue = [
+      "peers": [
+        ["host": "sleeping", "status": "offline"],
+        ["host": "cached", "status": "online", "discovery_stale": true],
+        ["host": "current", "status": "online", "discovery_stale": false],
+      ]
+    ]
+    let peers = try #require(FleetPeer.peers(inStatus: result))
+    #expect(peers.map(\.state) == [.offline, .stale, .online])
+  }
+
   @Test func eventsApplyOnTheSnapshotInOrder() throws {
     var model = FleetModel()
     let generation = sync(&model)

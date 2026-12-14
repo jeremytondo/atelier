@@ -141,7 +141,7 @@ func (e *Engine) admit(s Snapshot) error {
 		}
 		h.warn(err)
 		if exists {
-			return rpc.NewError(rpc.CodeUnavailable, "cannot save verification evidence. The restart was withheld. Check the job result and current state for earlier changes")
+			return rpc.NewError(rpc.CodeUnavailable, "cannot save job progress. Check the job result and current state before making further changes")
 		}
 		return rpc.NewError(rpc.CodeUnavailable, "cannot save private job history. No change started")
 	}
@@ -191,4 +191,28 @@ func (h *history) save() error {
 	}
 	defer d.Close()
 	return d.Sync()
+}
+
+// Checkpoint replaces the structured result while a job runs. Callers
+// must stop before sending a change if this write-ahead save fails.
+func (o *Job) Checkpoint(result HistoricalResult) error {
+	data, err := json.Marshal(result.HistoryResult())
+	if err != nil {
+		return err
+	}
+	e := o.e
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if e.history == nil || e.history.lock == nil || e.history.records == nil || o.snap.State != Running {
+		return UnavailableHistory()
+	}
+	s := e.history.records[o.ID()]
+	s.Result = data
+	if err := e.admit(s); err != nil {
+		return err
+	}
+	o.snap.Result, o.historical = data, data
+	return nil
 }

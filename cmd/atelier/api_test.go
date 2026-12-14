@@ -147,7 +147,7 @@ func TestStatusAndWhoamiForHumans(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("status: exit %d: %s", code, stderr)
 	}
-	for _, want := range []string{"Atelier server  v0.4.0\n", "API revision    8 (oldest supported 8)\n", "Capabilities    server, help, host, events, job\n", "unix://" + ts.Socket + " (peer_credentials, primary)", "admitted by peer_credentials"} {
+	for _, want := range []string{"Atelier server  v0.4.0\n", "API revision    9 (oldest supported 9)\n", "Capabilities    server, help, host, events, job\n", "unix://" + ts.Socket + " (peer_credentials, primary)", "admitted by peer_credentials"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("status doesn't say %q:\n%s", want, stdout)
 		}
@@ -186,7 +186,7 @@ func TestStatusAndWhoamiForHumans(t *testing.T) {
 			}
 			var st server.Status
 			oneLine(t, jsonOut, &st)
-			if st.APIRevision != 8 || st.APIMinRevision != 8 || st.Commit != tt.info.Commit || st.Dirty != tt.info.Dirty {
+			if st.APIRevision != 9 || st.APIMinRevision != 9 || st.Commit != tt.info.Commit || st.Dirty != tt.info.Dirty {
 				t.Errorf("status --json = %+v, want api=7/7 commit=%q dirty=%v", st, tt.info.Commit, tt.info.Dirty)
 			}
 		})

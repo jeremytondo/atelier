@@ -88,9 +88,9 @@ func TestSnapshotsAreCopies(t *testing.T) {
 	}
 	f.peers["ws1"] = &peer{snap: cached()}
 
-	all, _ := f.snapshots("")
-	one, _ := f.snapshots("ws1")
-	for _, s := range []Snapshot{all[0], one[0]} {
+	all, _ := f.snapshots()
+	one, _ := f.snapshot("ws1")
+	for _, s := range []Snapshot{all[0], one} {
 		s.Capabilities[0] = "changed"
 		*s.Dirty = false
 		*s.LastSeen = time.Time{}
@@ -98,8 +98,8 @@ func TestSnapshotsAreCopies(t *testing.T) {
 		s.LastEvent.Topic = "changed"
 		s.LastEvent.Data[2] = 'b'
 	}
-	if again, _ := f.snapshots("ws1"); !reflect.DeepEqual(again[0], cached()) {
-		t.Errorf("changing a copy changed the cache: %+v", again[0])
+	if again, _ := f.snapshot("ws1"); !reflect.DeepEqual(again, cached()) {
+		t.Errorf("changing a copy changed the cache: %+v", again)
 	}
 }
 
@@ -180,11 +180,11 @@ func TestTailscaleSource(t *testing.T) {
 		Self:         &tailscale.Node{DNSName: "mac.example.ts.net.", UserID: 1},
 		User:         map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "me@example.com"}},
 		Peer: map[string]*tailscale.Node{
-			"a": {DNSName: "ws1.example.ts.net.", OS: "linux", UserID: 1, Online: true},
-			"b": {DNSName: "mini.example.ts.net.", OS: "macOS", UserID: 1, Online: true},
+			"a": {ID: "nws1", DNSName: "ws1.example.ts.net.", OS: "linux", UserID: 1, Online: true},
+			"b": {ID: "nmini", DNSName: "mini.example.ts.net.", OS: "macOS", UserID: 1, Online: true},
 			"c": {DNSName: "phone.example.ts.net.", OS: "iOS", UserID: 1, Online: true},
 			"d": {DNSName: "ci.example.ts.net.", OS: "linux", UserID: 1, Online: true, Tags: []string{"tag:ci"}},
-			"e": {DNSName: "off.example.ts.net.", OS: "linux", UserID: 1},
+			"e": {ID: "noff", DNSName: "off.example.ts.net.", OS: "linux", UserID: 1},
 			"f": {DNSName: "", OS: "linux", UserID: 1, Online: true},
 		},
 	}
@@ -193,8 +193,9 @@ func TestTailscaleSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Peer{
-		{Host: "mini", DNSName: "mini.example.ts.net", Target: "http://mini.example.ts.net:8443"},
-		{Host: "ws1", DNSName: "ws1.example.ts.net", Target: "http://ws1.example.ts.net:8443"},
+		{NodeID: "nmini", Host: "mini", DNSName: "mini.example.ts.net", Target: "http://mini.example.ts.net:8443"},
+		{NodeID: "noff", Host: "off", DNSName: "off.example.ts.net", Target: "http://off.example.ts.net:8443", Offline: true},
+		{NodeID: "nws1", Host: "ws1", DNSName: "ws1.example.ts.net", Target: "http://ws1.example.ts.net:8443"},
 		{Host: "mac", DNSName: "mac.example.ts.net", Self: true},
 	}
 	if !slices.Equal(peers, want) {
@@ -249,5 +250,37 @@ func TestServicesOfRetries(t *testing.T) {
 	}
 	if s, retry := servicesOf(context.Background(), st, empty); s != nil || retry {
 		t.Errorf("an empty list = %v, retry %v", s, retry)
+	}
+}
+
+func TestManagedVMDiscovery(t *testing.T) {
+	st := tailscale.Status{BackendState: "Running", Self: &tailscale.Node{ID: "nSelf", UserID: 1}, User: map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "me"}}, Peer: map[string]*tailscale.Node{
+		"vm":    {ID: "nVM", DNSName: "dev.example.", OS: "linux", Tags: []string{"tag:dev-vm"}, TailscaleIPs: []string{"100.64.0.2"}},
+		"other": {ID: "nOther", DNSName: "other.example.", OS: "linux", Tags: []string{"tag:dev-vm"}, TailscaleIPs: []string{"100.64.0.3"}},
+	}}
+	policy := server.FleetPolicy{Manage: true, VMNode: "nVM", VMTag: "tag:dev-vm"}
+	src := policySource(func(context.Context) (tailscale.Status, error) { return st, nil }, func() server.FleetPolicy { return policy })
+	if peers, err := src(t.Context()); err != nil || len(peers) != 1 || !peers[0].Offline || peers[0].Target != "http://100.64.0.2:8443" {
+		t.Fatal(peers, err)
+	}
+	st.Peer["vm"].Tags = append(st.Peer["vm"].Tags, "tag:other")
+	if peers, _ := src(t.Context()); len(peers) > 0 {
+		t.Fatal(peers)
+	}
+}
+
+func TestRelayBoundsDiscovery(t *testing.T) {
+	checked := false
+	f := newManager(func(ctx context.Context) ([]Peer, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > callTimeout {
+			t.Error("relay discovery has no time limit")
+		}
+		checked = true
+		return nil, errors.New("discovery unavailable")
+	}, (&recorder{}).publish, discard)
+	f.peers["ws1"] = &peer{snap: Snapshot{ListEntry: ListEntry{Host: "ws1", NodeID: "n1", Status: Online}}}
+	if _, err := f.call(t.Context(), "ws1", "host.status", nil); err == nil || !checked {
+		t.Fatal("relay did not reject failed discovery", err)
 	}
 }

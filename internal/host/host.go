@@ -213,9 +213,8 @@ type Tailnet struct {
 	Self tailscale.Node
 }
 
-// Tailnet returns this machine's tailnet owner and node. It fails unless
-// Tailscale is running and the machine has an owner, which a tagged machine
-// doesn't. What it reads is cached for a minute, and a failure for five
+// Tailnet returns this machine's tailnet owner and node. Tagged machines
+// have no owner and require explicit grants. What it reads is cached for a minute, and a failure for five
 // seconds; concurrent callers share one probe.
 func (h *Host) Tailnet(ctx context.Context) (Tailnet, error) {
 	for {
@@ -240,7 +239,7 @@ func (h *Host) Tailnet(ctx context.Context) (Tailnet, error) {
 
 		// The result is shared, so this caller's cancellation mustn't fail it.
 		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
-		t, err := h.readTailnet(probeCtx)
+		t, err := h.ReadTailnet(probeCtx)
 		cancel()
 		ttl := tailnetTTL
 		if err != nil {
@@ -255,7 +254,8 @@ func (h *Host) Tailnet(ctx context.Context) (Tailnet, error) {
 	}
 }
 
-func (h *Host) readTailnet(ctx context.Context) (Tailnet, error) {
+// ReadTailnet reads the current self identity without trusting cached tags.
+func (h *Host) ReadTailnet(ctx context.Context) (Tailnet, error) {
 	status, err := h.probes.Tailscale(ctx)
 	if err != nil {
 		return Tailnet{}, err
@@ -264,7 +264,7 @@ func (h *Host) readTailnet(ctx context.Context) (Tailnet, error) {
 		return Tailnet{}, fmt.Errorf("tailscale isn't running (its state is %q)", status.BackendState)
 	}
 	profile, ok := status.Owner()
-	if !ok {
+	if !ok && (status.Self == nil || len(status.Self.Tags) == 0) {
 		return Tailnet{}, errors.New("this machine has no owner on the tailnet")
 	}
 	return Tailnet{Owner: profile.LoginName, Self: *status.Self}, nil

@@ -133,7 +133,7 @@ If a new CLI refuses a change or the Mac update menu cannot read the server's jo
 1. Pause new changes. Use the running build's own tools and the people or processes that started work to confirm that all changes have finished. If you cannot establish that, leave the server running.
 2. Install the current core on Linux or the current Atelier.app on Mac. Ensure the managed service points at that installation. For a standalone installation that moved or an older Mac plist, follow [Server unavailable](#server-unavailable).
 3. If the old server is still running, use `atelier -S local server restart` on that machine. This works through systemd or launchd independently of the API and can interrupt active work. For the bundled Mac agent, open the updated app if it is closed. If an older app is still running, use `atelier -S local mac restart` after its commands finish.
-4. Check `atelier -S local status --json` again. Confirm the same host, a new instance and `api_min_revision <= 8 <= api_revision`. Check `atelier -S local job list --json` and `atelier -S local doctor`. The new history cannot establish outcomes of work started on the old API. Check the affected tools, service or OS separately before deciding whether another change is needed.
+4. Check `atelier -S local status --json` again. Confirm the same host, a new instance and `api_min_revision <= 9 <= api_revision`. Check `atelier -S local job list --json` and `atelier -S local doctor`. The new history cannot establish outcomes of work started on the old API. Check the affected tools, service or OS separately before deciding whether another change is needed.
 
 ### Recover private job history
 

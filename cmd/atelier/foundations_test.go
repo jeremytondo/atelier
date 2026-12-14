@@ -38,7 +38,7 @@ type peerReply struct {
 
 func peerPOST(t *testing.T, target, method, params string) peerReply {
 	t.Helper()
-	return peerPOSTRevision(t, target, method, params, "8")
+	return peerPOSTRevision(t, target, method, params, "9")
 }
 
 func peerPOSTRevision(t *testing.T, target, method, params string, revisions ...string) peerReply {
@@ -161,7 +161,7 @@ func TestFoundations(t *testing.T) {
 		t.Fatal(err)
 	}
 	if who.Host != "ws1" || who.You.Admission != "tailscale_owner" || who.HostID == "" || who.HostID != status.HostID ||
-		status.InstanceID == "" || status.Revision < 8 || status.Minimum < 1 || status.Minimum > 8 || !slices.Contains(status.Capabilities, "mac") {
+		status.InstanceID == "" || status.Revision < 9 || status.Minimum < 1 || status.Minimum > 9 || !slices.Contains(status.Capabilities, "mac") {
 		t.Fatalf("unexpected peer: %+v %+v", who, status)
 	}
 

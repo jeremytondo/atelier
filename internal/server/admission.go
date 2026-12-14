@@ -23,7 +23,9 @@ const (
 	// TailscaleOwner admits connections to the tailnet listener from
 	// another machine of the tailnet user who owns this one, as `tailscale
 	// whois` reports the connection's peer.
-	TailscaleOwner Admission = "tailscale_owner"
+	TailscaleOwner   Admission = "tailscale_owner"
+	TailscaleManager Admission = "tailscale_manager"
+	TailscaleNotify  Admission = "tailscale_notify"
 )
 
 // Transports, as Caller.Transport reports them.
@@ -56,7 +58,7 @@ func (l Listener) Endpoint() string {
 // Caller is who made a call, as the listener's admission established it.
 type Caller struct {
 	Transport string    `json:"transport" doc:"unix for server.sock, tailnet for the tailnet listener."`
-	Admission Admission `json:"admission" doc:"How the caller was admitted: peer_credentials or tailscale_owner."`
+	Admission Admission `json:"admission" doc:"How the caller was admitted: peer_credentials, tailscale_owner, tailscale_manager or tailscale_notify."`
 	UID       *int      `json:"uid,omitempty" doc:"The local caller's user ID."`
 	PID       int       `json:"pid,omitempty" doc:"The local caller's process ID when it connected."`
 	Login     string    `json:"login,omitempty" doc:"The tailnet caller's login."`
@@ -131,16 +133,17 @@ func (s *Server) admitPeer(l Listener, uid int, next http.Handler) http.Handler 
 // connection's address.
 const identifyTimeout = 5 * time.Second
 
-// maxIdentifying is how many tailnet connections are identified at once,
-// each with a `tailscale whois`; a connection beyond them is turned away
-// to try again.
+// maxIdentifying bounds concurrent identity probes across all connections.
 const maxIdentifying = 8
+
+// Established WebSocket calls can wait briefly for a probe slot when a
+// burst fills the pool. This only bounds queueing, not the probe itself.
+const wsIdentityWait = 500 * time.Millisecond
 
 type connWhoKey struct{}
 
-// connWho is who a tailnet connection's caller is, found on its first
-// request and kept for the connection's life: a TCP connection's peer never
-// changes.
+// connWho pins a connection to its initial authenticated identity. A later
+// check may deny access, but never upgrades or replaces that identity.
 type connWho struct {
 	local, remote net.Addr
 	once          sync.Once
@@ -150,9 +153,20 @@ type connWho struct {
 // verdict is whether the tailnet listener admits a connection: its caller,
 // or the status and error that refuse it.
 type verdict struct {
-	caller Caller
-	status int
-	err    *rpc.Error
+	binding tailnetBinding
+	caller  Caller
+	status  int
+	err     *rpc.Error
+}
+
+// Names are display metadata. A change to either stable node or the
+// authenticated owner invalidates even a previously personal connection.
+// For a tagged receiver the policy also pins the personal manager.
+type tailnetBinding struct {
+	receiver, peer string
+	ownerID        int64
+	owner          string
+	policy         FleetPolicy
 }
 
 // tailnetConnContext gives each tailnet connection its connWho. Identifying
@@ -162,11 +176,25 @@ func tailnetConnContext(ctx context.Context, c net.Conn) context.Context {
 	return context.WithValue(ctx, connWhoKey{}, &connWho{local: c.LocalAddr(), remote: c.RemoteAddr()})
 }
 
-// admitOwner admits a request on the tailnet listener if its connection
-// comes from another machine of the tailnet user who owns this one, and it
-// names this machine as its Host. It reads who the caller is from
-// Tailscale, by the connection's address, and never from the request's
-// headers.
+// A change of admission requires a fresh connection even when the new
+// identity would be allowed. Local socket calls have no tailnet binding.
+func (s *Server) recheckTailnet(ctx context.Context, delivering bool) (int, *rpc.Error) {
+	who, ok := ctx.Value(connWhoKey{}).(*connWho)
+	if !ok {
+		return 0, nil
+	}
+	v := s.identify(ctx, who.local, who.remote, delivering)
+	if v.status == http.StatusServiceUnavailable {
+		return v.status, rpc.NewError(rpc.CodeUnavailable, "cannot verify tailnet access right now")
+	}
+	if v.err != nil || v.binding != who.verdict.binding || v.caller.Admission != who.verdict.caller.Admission {
+		return http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "tailnet identity or grant changed")
+	}
+	return 0, nil
+}
+
+// admitOwner admits personal peers and explicitly granted connections
+// by Tailscale identity. Headers never establish a caller's identity.
 func (s *Server) admitOwner(l Listener, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		who, ok := r.Context().Value(connWhoKey{}).(*connWho)
@@ -179,14 +207,19 @@ func (s *Server) admitOwner(l Listener, next http.Handler) http.Handler {
 			return
 		}
 		// The request's context ends if the caller goes away meanwhile.
-		who.once.Do(func() { who.verdict = s.identify(r.Context(), who.local, who.remote) })
+		first := false
+		who.once.Do(func() {
+			first = true
+			who.verdict = s.identify(r.Context(), who.local, who.remote, false)
+		})
 		v := who.verdict
+		// POST /rpc rechecks after reading the body, just before dispatch.
+		if !first && v.err == nil && r.Method != http.MethodPost {
+			v.status, v.err = s.recheckTailnet(r.Context(), false)
+		}
 		if v.err != nil {
-			if v.status != http.StatusForbidden {
-				// The refusal may pass: let the next request try again on a
-				// new connection.
-				w.Header().Set("Connection", "close")
-			}
+			// A subsequent request may have a new grant.
+			w.Header().Set("Connection", "close")
 			writeError(w, v.status, v.err)
 			return
 		}
@@ -238,13 +271,33 @@ func (s *Server) checkTailnetRequest(r *http.Request, local net.Addr) (int, *rpc
 	return 0, nil
 }
 
-// identify asks Tailscale who is at remote, a tailnet connection's address,
-// and admits only another machine of this machine's owner: never this
-// machine itself, which any local process or sandboxed app can reach at its
-// own tailnet address (local callers use server.sock, whose peer
-// credentials tell users apart), a tagged machine, which no user owns, or
-// one shared in from another tailnet.
-func (s *Server) identify(ctx context.Context, local, remote net.Addr) verdict {
+// New connections and HTTP dispatch never queue. WebSocket dispatch
+// gets a short wait, while protected deliveries retain the full deadline.
+func (s *Server) acquireIdentitySlot(ctx context.Context, delivering bool) bool {
+	if !delivering {
+		select {
+		case s.identifying <- struct{}{}:
+			return true
+		default:
+		}
+		if wsCallFromContext(ctx) == nil {
+			return false
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, wsIdentityWait)
+		defer cancel()
+	}
+	select {
+	case s.identifying <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// identify refuses self and shared nodes. Tagged nodes in either
+// direction require a matching receiver-side grant.
+func (s *Server) identify(ctx context.Context, local, remote net.Addr, delivering bool) verdict {
 	refuse := func(msg string, args ...any) verdict {
 		return verdict{status: http.StatusForbidden, err: rpc.Errorf(rpc.CodeRefused, msg, args...)}
 	}
@@ -265,16 +318,13 @@ func (s *Server) identify(ctx context.Context, local, remote net.Addr) verdict {
 		s.log.Warn("refused a tailnet caller on this machine itself", "addr", ip)
 		return refuse("%s", selfRefusal)
 	}
-	select {
-	case s.identifying <- struct{}{}:
-		defer func() { <-s.identifying }()
-	default:
-		s.log.Warn("turned away a tailnet caller while others are being identified", "addr", ip)
-		return unavailable("the server is busy identifying other tailnet callers; try again")
-	}
 	ctx, cancel := context.WithTimeout(ctx, identifyTimeout)
 	defer cancel()
-	tailnet, err := s.host.Tailnet(ctx)
+	if !s.acquireIdentitySlot(ctx, delivering) {
+		return unavailable("the server is busy identifying other tailnet callers; try again")
+	}
+	defer func() { <-s.identifying }()
+	tailnet, err := s.host.ReadTailnet(ctx)
 	if err != nil {
 		s.log.Warn("can't resolve this machine's tailnet owner", "err", err)
 		return unavailable("this machine's tailnet owner can't be resolved: %v", err)
@@ -284,22 +334,31 @@ func (s *Server) identify(ctx context.Context, local, remote net.Addr) verdict {
 		s.log.Warn("refused a tailnet caller Tailscale can't identify", "addr", ip, "err", err)
 		return unavailable("Tailscale can't say who %s is: %v", ip, err)
 	}
+	if who.Node == nil || who.UserProfile == nil || who.Node.StableID == "" || tailnet.Self.ID == "" || who.Node.User != who.UserProfile.ID || tailnet.Self.ShareeNode {
+		return refuse("missing or inconsistent tailnet identity")
+	}
 	node, login := who.Node, who.UserProfile.LoginName
+	if node.Sharer != 0 || node.StableID == tailnet.Self.ID {
+		return refuse("shared or self identity refused. Use server.sock locally")
+	}
+	binding := tailnetBinding{
+		receiver: tailnet.Self.ID, peer: node.StableID,
+		ownerID: tailnet.Self.UserID, owner: tailnet.Owner,
+	}
+	if len(tailnet.Self.Tags) > 0 || len(node.Tags) > 0 {
+		binding.policy = s.Policy()
+		access := binding.policy.grants(&tailnet.Self, who)
+		if access == "" {
+			return refuse("no grant for this tailnet identity")
+		}
+		return verdict{binding: binding, caller: Caller{Transport: TransportTailnet, Admission: access, Node: strings.TrimSuffix(node.Name, ".")}}
+	}
 	switch {
-	case tailnet.Self.ID != "" && node.StableID == tailnet.Self.ID:
-		s.log.Warn("refused a tailnet caller on this machine itself", "addr", ip)
-		return refuse("%s", selfRefusal)
-	case len(node.Tags) > 0:
-		s.log.Warn("refused a tagged machine", "addr", ip, "node", node.Name, "tags", node.Tags)
-		return refuse("%s is a tagged machine, which no tailnet user owns; only this machine's owner may call it", node.Name)
-	case node.Sharer != 0:
-		s.log.Warn("refused a machine shared in from another tailnet", "addr", ip, "node", node.Name)
-		return refuse("%s is shared in from another tailnet; only this machine's owner may call it", node.Name)
-	case login != tailnet.Owner || node.User != tailnet.Self.UserID:
+	case login == "" || node.User <= 0 || login != tailnet.Owner || node.User != tailnet.Self.UserID:
 		s.log.Warn("refused a tailnet user who doesn't own this machine", "addr", ip, "node", node.Name, "login", login)
 		return refuse("only this machine's owner on the tailnet may call it, not %s", login)
 	}
-	return verdict{caller: Caller{
+	return verdict{binding: binding, caller: Caller{
 		Transport: TransportTailnet,
 		Admission: TailscaleOwner,
 		Login:     login,

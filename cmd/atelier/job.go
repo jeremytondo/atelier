@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jeremytondo/atelier/internal/client"
+	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
@@ -111,7 +112,7 @@ func (g *globalFlags) showJob(cmd *cobra.Command, params map[string]any, raw jso
 	if g.json {
 		return printJSON(cmd.OutOrStdout(), raw)
 	}
-	if err := printJob(cmd.OutOrStdout(), s); err != nil {
+	if err := g.printJob(cmd.OutOrStdout(), s); err != nil {
 		return err
 	}
 	if params["include_logs"] == true {
@@ -179,7 +180,7 @@ func (g *globalFlags) jobEnded(cmd *cobra.Command, s job.Snapshot, running strin
 		return nil
 	}
 	if !g.json {
-		why := running + " on " + g.targetName() + ". Check atelier -S " + g.targetName() + " job wait job_id=" + s.JobID
+		why := running + " on " + g.targetName() + ". Check atelier -S " + shellArg(g.targetName()) + " job wait job_id=" + shellArg(s.JobID)
 		switch s.State {
 		case job.Failed, job.Unknown:
 			why = string(s.State)
@@ -281,7 +282,7 @@ func (g *globalFlags) logError(id string, err error) *rpc.Error {
 	}
 	cause := rpc.AsError(err)
 	target := g.targetName()
-	report := rpc.Errorf(cause.Data.Code, "cannot read logs for job %s on %s (%s). Check atelier -S %s job get job_id=%s", id, target, cause.Message, target, id)
+	report := rpc.Errorf(cause.Data.Code, "cannot read logs for job %s on %s (%s). Check atelier -S %s job get job_id=%s", id, target, cause.Message, shellArg(target), shellArg(id))
 	report.Data.JobID, report.Data.Target, report.Data.HostID = id, target, g.hostID
 	return report
 }
@@ -430,6 +431,11 @@ func printLogs(w io.Writer, asJSON bool, lines []job.LogLine) error {
 	return nil
 }
 
+// terminalField also escapes tabs so an untrusted value stays in one cell.
+func terminalField(s string) string {
+	return strings.ReplaceAll(escapeControls(s), "\t", `\x09`)
+}
+
 // escapeControls writes control characters in s, but tab, as \xNN.
 func escapeControls(s string) string {
 	isControl := func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f || r >= 0x80 && r <= 0x9f }
@@ -470,7 +476,7 @@ func decodeSnapshot(method string, data json.RawMessage) (job.Snapshot, error) {
 }
 
 // printJob describes a job for people.
-func printJob(w io.Writer, s job.Snapshot) error {
+func (g *globalFlags) printJob(w io.Writer, s job.Snapshot) error {
 	state := string(s.State)
 	if s.CancelRequested && s.State == job.Running {
 		state += " (cancel requested)"
@@ -507,6 +513,17 @@ func printJob(w io.Writer, s job.Snapshot) error {
 	}
 	if s.Error != nil {
 		rows = append(rows, [2]string{"Error", fmt.Sprintf("%s: %s", s.Error.Code, s.Error.Message)})
+	}
+	if s.Kind == "fleet.tools.upgrade" && len(s.Result) > 0 {
+		var u fleet.Upgrade
+		if json.Unmarshal(s.Result, &u) != nil || u.Targets == nil {
+			return rpc.NewError(rpc.CodeUnavailable, "invalid fleet result")
+		}
+		if _, err := io.WriteString(w, columns(rows)); err != nil {
+			return err
+		}
+		g.printFleetOutcomes(w, u)
+		return nil
 	}
 	if len(s.Result) > 0 {
 		rows = append(rows, [2]string{"Result", string(s.Result)})

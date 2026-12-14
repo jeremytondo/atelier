@@ -85,7 +85,8 @@ type Params struct {
 
 // service serves mise.*.
 type service struct {
-	jobs *job.Engine
+	hostID, instanceID string
+	jobs               *job.Engine
 	// life is the server's lifetime, which bounds every read.
 	life context.Context
 	// dir is where mise runs, whose config it reads: the user's home
@@ -143,7 +144,7 @@ func Register(srv *server.Server, cfg Config) {
 	if cfg.Runner == nil {
 		cfg.Runner = func(o *job.Job) command.Runner { return job.Runner{Job: o} }
 	}
-	s := &service{jobs: srv.Jobs(), life: srv.Context(), dir: home, runner: cfg.Runner, find: cfg.Find, reads: map[string]*read{}}
+	s := &service{hostID: srv.HostID(), instanceID: srv.InstanceID(), jobs: srv.Jobs(), life: srv.Context(), dir: home, runner: cfg.Runner, find: cfg.Find, reads: map[string]*read{}}
 	s.probe = &probe.Cached{TTL: probeTTL, Timeout: probeTimeout, Life: s.life, Check: func(context.Context) bool {
 		_, err := s.find()
 		return err == nil
@@ -281,7 +282,15 @@ func (s *service) status(ctx context.Context, p Params) (Status, error) {
 
 // upgrade starts an upgrade, unless another is running: one runs at a
 // time, since they'd change the same tools.
-func (s *service) upgrade(_ context.Context, p Params) (job.Snapshot, error) {
+type UpgradeParams struct {
+	Params
+	Guard string `json:"guard,omitempty" doc:"Optional fleet precondition binding the host, instance, selected requests, installed and allowed versions. Cannot be combined with bump."`
+}
+
+func (s *service) upgrade(_ context.Context, p UpgradeParams) (job.Snapshot, error) {
+	if p.Guard != "" && (p.Bump || !strings.HasPrefix(p.Guard, s.hostID+"/"+s.instanceID+"/")) {
+		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "upgrade guard does not match this target or mode")
+	}
 	if err := p.Validate(); err != nil {
 		return job.Snapshot{}, err
 	}

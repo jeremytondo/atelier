@@ -58,6 +58,7 @@ const shutdownTimeout = 12 * time.Second
 
 // Config configures a server.
 type Config struct {
+	FleetPolicyPath string
 	// SocketPath is where server.sock listens; see socket.DefaultPath.
 	SocketPath string
 	// LocalOnly serves just the private socket, without a tailnet listener.
@@ -100,6 +101,7 @@ type Server struct {
 	bus         *bus
 	jobs        *job.Engine
 	historyPath string
+	policyPath  string
 
 	tailnet      tailnetListener
 	tailnetAddrs func(ctx context.Context) ([]netip.Addr, error)
@@ -159,6 +161,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{
 		host:          host.New(id, cfg.Probes),
+		policyPath:    cfg.FleetPolicyPath,
 		historyPath:   filepath.Join(filepath.Dir(cfg.HostIDPath), "jobs.json"),
 		log:           cfg.Logger,
 		uid:           os.Geteuid(),
@@ -211,6 +214,12 @@ func New(cfg Config) (*Server, error) {
 
 // InstanceID changes with each new server, including within one boot.
 func (s *Server) InstanceID() string { return s.instanceID }
+
+// HostID is the persistent identity pinned by coordinated changes.
+func (s *Server) HostID() string { return s.host.ID }
+
+// Hostname returns the local hostname before host.status has finished probing.
+func (s *Server) Hostname() string { return s.host.Hostname() }
 
 // Registry is the server's method registry, for adding methods before Start.
 func (s *Server) Registry() *rpc.Registry { return s.reg }
@@ -463,19 +472,40 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /rpc", s.handleRPC)
 	mux.HandleFunc("GET /ws", s.handleWS)
 	mux.HandleFunc("GET /api/help", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, s.reg.Catalog(r.Context()))
+		catalog := s.callerRegistry(r.Context()).Catalog(r.Context())
+		if s.allowHelp(w, r) {
+			writeJSON(w, http.StatusOK, catalog)
+		}
 	})
 	mux.HandleFunc("GET /llms.txt", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-		io.WriteString(w, s.reg.Markdown(r.Context()))
+		markdown := s.callerRegistry(r.Context()).Markdown(r.Context())
+		if s.allowHelp(w, r) {
+			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+			io.WriteString(w, markdown)
+		}
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if call, _ := CallFromContext(r.Context()); call.Caller.Admission == TailscaleNotify {
+			writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "notification access only"))
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := rpc.WithClientRevision(r.Context(), r.Header.Values(rpc.RevisionHeader))
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// Catalog generation can block on a capability probe. Unlike a dispatched
+// mutation, a help read can report refusal without implying lost work.
+func (s *Server) allowHelp(w http.ResponseWriter, r *http.Request) bool {
+	if status, denied := s.recheckTailnet(r.Context(), true); denied != nil {
+		w.Header().Set("Connection", "close")
+		writeError(w, status, denied)
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
@@ -493,7 +523,18 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, rpc.Errorf(rpc.CodeBadRequest, "reading the request: %v", err))
 		return
 	}
-	resp := s.reg.Handle(r.Context(), body)
+	// A grant can change while reading a request or waiting for a result.
+	if status, denied := s.recheckTailnet(r.Context(), false); denied != nil {
+		w.Header().Set("Connection", "close")
+		writeError(w, status, denied)
+		return
+	}
+	resp := s.callerRegistry(r.Context()).Handle(r.Context(), body)
+	if _, denied := s.recheckTailnet(r.Context(), true); denied != nil {
+		// Dispatch may have accepted a change. A 403 would falsely tell
+		// clients the request was refused before dispatch.
+		panic(http.ErrAbortHandler)
+	}
 	if resp == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return
