@@ -241,6 +241,163 @@ func TestFleetToolConfirmation(t *testing.T) {
 	}
 }
 
+// Interrupt the compiled CLI only once it has started waiting for an
+// accepted coordinator job. The coordinator and all workers stay alive.
+func interruptConfirmation(t *testing.T, local *testserver.Server, previewID string) (string, string) {
+	t.Helper()
+	waiting := make(chan struct{}, 1)
+	proxy := recoveryProxy(t, local, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
+		if method == "job.wait" {
+			waiting <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+	binary := buildCLI(t, local.Socket)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := binary(ctx, "-S", proxy.host, "fleet", "tools", "upgrade", "confirm="+previewID, "--json")
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	}()
+	select {
+	case <-waiting:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != 7 || stdout.Len() != 0 {
+		t.Fatal(err, stdout.String(), stderr.String())
+	}
+	var interrupted struct {
+		Error struct {
+			Data struct {
+				JobID  string `json:"job_id"`
+				HostID string `json:"host_id"`
+				Target string
+			}
+		}
+	}
+	if json.Unmarshal([]byte(stderr.String()), &interrupted) != nil || interrupted.Error.Data.JobID == "" || interrupted.Error.Data.HostID == "" || interrupted.Error.Data.Target != proxy.host {
+		t.Fatal(stderr.String())
+	}
+	return interrupted.Error.Data.JobID, interrupted.Error.Data.HostID
+}
+
+// Recover one named subset after the offline member wakes and the
+// coordinator restarts. Count incoming requests even when refused.
+func TestFleetSubsetAfterInterrupt(t *testing.T) {
+	dev := testserver.StartWith(t, testserver.Options{Hostname: "dev"})
+	sleep := testserver.StartWith(t, testserver.Options{Hostname: "sleep"})
+	home := serveTools(t, dev)
+	sleepingHome := serveTools(t, sleep)
+	var sent, deferred atomic.Int32
+	track := func(peer *testserver.Server, count *atomic.Int32) string {
+		return recoveryProxy(t, peer, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
+			if method == "mise.upgrade" {
+				count.Add(1)
+			}
+			next.ServeHTTP(w, r)
+		}).host
+	}
+	dest, other := track(dev, &sent), track(sleep, &deferred)
+	source := func(asleep bool) fleet.Source {
+		return func(context.Context) ([]fleet.Peer, error) {
+			return []fleet.Peer{{Host: "dev", NodeID: "nDev", Target: dest}, {Host: "sleep", NodeID: "nSleep", Target: other, Offline: asleep}}, nil
+		}
+	}
+	local := fleetCoordinator(t, "", source(true))
+	host := "unix://" + local.Socket
+	preview := fleetPlan(t, host)
+	if sent.Load() != 0 || deferred.Load() != 0 {
+		t.Fatal("preview dispatched a change")
+	}
+	id, coordinatorID := interruptConfirmation(t, local, preview.PreviewID)
+	wait := peerPOST(t, host, "job.wait", fmt.Sprintf(`{"job_id":%q,"timeout":"4s"}`, id))
+	var done job.Waited
+	var upgrade fleet.Upgrade
+	if json.Unmarshal(wait.Result, &done) != nil || done.JobID != id || done.HostID != coordinatorID || !done.Done || done.State != job.Failed || json.Unmarshal(done.Result, &upgrade) != nil || len(upgrade.Targets) != 2 || upgrade.PreviewID != preview.PreviewID {
+		t.Fatal(string(wait.Result), wait.Error)
+	}
+	changed, skipped := upgrade.Targets[0], upgrade.Targets[1]
+	if changed.Host != "dev" || changed.Endpoint != dest || changed.HostID != preview.Targets[0].HostID || changed.State != "succeeded" || changed.JobID == "" || skipped.Host != "sleep" || skipped.State != "skipped" || skipped.Reason != "offline" || skipped.JobID != "" {
+		t.Fatal(string(done.Result))
+	}
+	local.Stop(t)
+	again := fleetCoordinator(t, local.Dir, source(false))
+	host = "unix://" + again.Socket
+	members := peerPOST(t, host, "fleet.list", `{"hosts":["sleep"]}`)
+	if !strings.Contains(string(members.Result), `"status":"online"`) {
+		t.Fatal(string(members.Result))
+	}
+	// Compare both original records and the read-only recovery view.
+	for _, read := range []struct {
+		target, method, id string
+		args               []string
+		exit               int
+	}{
+		{host, "job.get", id, []string{"job", "get"}, 0},
+		{host, "fleet.tools.recover", id, []string{"fleet", "tools", "recover"}, 8},
+		{dest, "job.get", changed.JobID, []string{"job", "get"}, 0},
+	} {
+		args := append([]string{"-S", read.target, "--json"}, read.args...)
+		out, detail, code := cli(t, "", append(args, "job_id="+read.id)...)
+		raw := peerPOST(t, read.target, read.method, fmt.Sprintf(`{"job_id":%q}`, read.id))
+		if code != read.exit || detail != "" || raw.Error != nil {
+			t.Fatal(args, code, out, detail, raw.Error)
+		}
+		testutil.SameJSON(t, read.method, []byte(out), string(raw.Result))
+		if read.method == "fleet.tools.recover" {
+			var view fleet.Recovery
+			if json.Unmarshal(raw.Result, &view) != nil || view.JobID != id {
+				t.Fatal(out)
+			}
+			got, _ := json.Marshal(view.Upgrade)
+			testutil.SameJSON(t, "recovered selection", got, string(done.Result))
+			continue
+		}
+		var record job.Snapshot
+		if json.Unmarshal(raw.Result, &record) != nil || record.JobID != read.id {
+			t.Fatal(out)
+		}
+		if read.target == host {
+			if record.HostID != coordinatorID || record.State != job.Failed {
+				t.Fatal(out)
+			}
+			testutil.SameJSON(t, "restored selection", record.Result, string(done.Result))
+		} else {
+			if record.HostID != changed.HostID || record.State != job.Succeeded {
+				t.Fatal(out)
+			}
+			effects, _ := json.Marshal(changed.Result)
+			testutil.SameJSON(t, "target effects", record.Result, string(effects))
+		}
+	}
+	calls, err := os.ReadFile(filepath.Join(home, "calls"))
+	if err != nil || strings.Count(string(calls), "--yes upgrade") != 1 || sent.Load() != 1 || deferred.Load() != 0 {
+		t.Fatalf("dispatches %d/%d: %s %v", sent.Load(), deferred.Load(), calls, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "changed")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(sleepingHome, "changed")); !os.IsNotExist(err) {
+		t.Fatal("sleeping peer changed", err)
+	}
+	t.Log("simulated upgrade: one dev dispatch and install, zero to sleep after wake, both job records agree")
+}
+
 // A real signal to the retained CLI process must leave the accepted
 // coordinator job alone. The two fake mise homes have different pins.
 func TestFleetInterruptedCLI(t *testing.T) {
@@ -269,57 +426,11 @@ func TestFleetInterruptedCLI(t *testing.T) {
 	if r := peerPOSTRevision(t, host, "fleet.tools.upgrade", fmt.Sprintf(`{"confirm":%q}`, p.PreviewID)); r.Error == nil {
 		t.Fatal("missing revision accepted")
 	}
-	waiting := make(chan struct{}, 1)
-	proxy := recoveryProxy(t, local, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
-		if method == "job.wait" {
-			waiting <- struct{}{}
-			<-r.Context().Done()
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-	binary := buildCLI(t, local.Socket)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	cmd := binary(ctx, "-S", proxy.host, "fleet", "tools", "upgrade", "confirm="+p.PreviewID, "--json")
-	var stdout, stderr strings.Builder
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if cmd.ProcessState == nil {
-			cmd.Process.Kill()
-			cmd.Wait()
-		}
-	}()
-	select {
-	case <-waiting:
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	if err := cmd.Process.Signal(os.Interrupt); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != 7 || stdout.Len() != 0 {
-		t.Fatal(err, stdout.String(), stderr.String())
-	}
-	var interrupted struct {
-		Error struct {
-			Data struct {
-				JobID string `json:"job_id"`
-			}
-		}
-	}
-	if json.Unmarshal([]byte(stderr.String()), &interrupted) != nil || interrupted.Error.Data.JobID == "" {
-		t.Fatal(stderr.String())
-	}
-	id := interrupted.Error.Data.JobID
+	id, coordinatorID := interruptConfirmation(t, local, p.PreviewID)
 	wait := peerPOST(t, host, "job.wait", fmt.Sprintf(`{"job_id":%q,"timeout":"4s"}`, id))
 	var done job.Waited
 	var u fleet.Upgrade
-	if json.Unmarshal(wait.Result, &done) != nil || done.State != job.Failed || !done.Done || json.Unmarshal(done.Result, &u) != nil || len(u.Targets) != 3 || u.Targets[0].State != "succeeded" || u.Targets[1].State != "succeeded" || u.Targets[2].State != "skipped" {
+	if json.Unmarshal(wait.Result, &done) != nil || done.HostID != coordinatorID || done.State != job.Failed || !done.Done || json.Unmarshal(done.Result, &u) != nil || len(u.Targets) != 3 || u.Targets[0].State != "succeeded" || u.Targets[1].State != "succeeded" || u.Targets[2].State != "skipped" {
 		t.Fatal(string(wait.Result))
 	}
 	for _, cmd := range [][]string{{"job", "get"}, {"fleet", "tools", "recover"}} {

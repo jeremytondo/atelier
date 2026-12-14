@@ -79,10 +79,11 @@ On the local server run `atelier -S local fleet tools preview hosts=dev hosts=sl
 
 After the coordinator job ends, use `atelier -S local fleet tools recover job_id=COORDINATOR_ID` for read-only follow-up after an interruption. An accepted target has its own job ID. Use the saved endpoint for a peer and the same coordinator selector for self. Verify the recorded host ID against `atelier -S TARGET status --json` before inspecting `atelier -S TARGET job get job_id=TARGET_ID` and `atelier -S TARGET tools status`. An expired record or a lost acceptance reply cannot identify a change through a similar job. Never repeat a dispatch as recovery.
 
-The revision 9 Linux fixtures use private sockets, temporary homes, fake mise and a proxy that can interrupt replies. Run `go test -race ./cmd/atelier -run 'TestFleet(ToolConfirmation|InterruptedCLI|CrashRecovery)'` with the repository toolchain. These counts concern simulated changes only.
+The revision 9 Linux fixtures use private sockets, temporary homes, fake mise and a proxy that can interrupt replies. Run `go test -count=1 -race ./cmd/atelier -run 'TestFleet(ActivityHandoff|DriftIndependentPins|ToolConfirmation|SubsetAfterInterrupt|InterruptedCLI|CrashRecovery)'` with the repository toolchain. These counts concern simulated changes only.
 
 | Fixture | Observed effect |
 | --- | --- |
+| Named subset, interrupt after confirmation, restart coordinator with the sleeping peer online | The coordinator records a mixed outcome. CLI and RPC agree on both job IDs and the target effects. One upgrade request and install on dev, zero requests or installs on sleep even after recovery. |
 | CLI interrupted while waiting on two hosts pinned to Node 20 and 22 | One fake upgrade per eligible host. Fresh tool reads report no pending upgrades. |
 | Repeated confirmation, sleeping host wakes, pin changes, replacement, unreachable peer | Zero repeat sends and zero sends to ineligible or changed hosts. |
 | Acceptance lost or coordinator stopped during dispatch | One send. No inferred job ID or retry. |

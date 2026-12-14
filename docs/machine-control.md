@@ -7,13 +7,15 @@ Record fixture runs and real-machine observations separately. Leave any unobserv
 From the repository root run `mise run core:test` and `mise run mac:release-test`. To repeat the main journeys without Go's result cache, use
 
 ```sh
-go test -count=1 -race -v ./cmd/atelier -run '^Test(Foundations|WorkspaceRecovery|MacCommands|MacReportsAndGuards|MissingMac|MacRecoveryOffline|MacVersionOfflineAndTargeted|MacDoctor|MacDevServer|CompiledService|ServiceFollow|CompiledOS|OSDirectSelection|OSDirectPrivileges|OSLostMutationReply|CompiledTools|ToolsPreflightAndLostReplies|MachineControlBadRequests)$'
+go test -count=1 -race -v ./cmd/atelier -run '^Test(Foundations|NotificationOnlyDiscovery|WorkspaceRecovery|MacCommands|MacReportsAndGuards|MissingMac|MacRecoveryOffline|MacVersionOfflineAndTargeted|MacDoctor|MacDevServer|CompiledService|ServiceFollow|CompiledOS|OSDirectSelection|OSDirectPrivileges|OSLostMutationReply|CompiledTools|ToolsPreflightAndLostReplies|MachineControlBadRequests)$'
+go test -count=1 -race ./internal/server -run '^Test(NotificationGrant|NotificationGrantRespectsLocalProvider|VMManager|ManagerGrantRechecks)$'
 go test -count=1 -race ./internal/setup -run '^TestMacCommandUpgrade$'
 ```
 
 The Go tests use temporary homes, Unix sockets and loopback peers with simulated admission. The compiled CLI and a separate HTTP client use the public API. No fleet login is needed.
 
 - `TestFoundations` checks identity, admission, discovery and reads. `TestWorkspaceRecovery` starts with help and the bundled skill. It uses two providers to catch accidental fallback. Expect eight focus requests and six changes on the selected workspace, including two stale refusals and one change with a lost reply. The other provider must receive no calls. After reconnection and a server restart, the test checks focus, host ID, new instance ID and restoration.
+- `TestNotificationOnlyDiscovery` compares the compiled CLI with raw RPC for a simulated tagged VM. It expects refusal before the grant and after revocation, one provider request while granted, and no host identity in the restricted status. Server grant tests cover denied methods, incompatible clients and revocation on existing connections. The simulated provider cannot establish Notification Center delivery.
 - The Mac command and recovery tests cover provider loss, incompatible versions, denied writes and offline diagnostics and lifecycle. The development test starts a real private server with a stand-in app. Setup and release tests exercise temporary prefixes, previous links and both casks.
 - The service, OS and tools tests exercise log streaming and cancellation, direct recovery, fake OS changes and targeted upgrades with readback. `TestMachineControlBadRequests` compares CLI failures with raw POST errors, including the field, and checks for unintended commands.
 
