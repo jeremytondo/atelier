@@ -18,16 +18,40 @@ By default each server keeps its own in-memory view of the fleet. Persistent Web
 The same JSON-RPC registry serves both listeners. Admission depends on the connection.
 
 - **Local (`peer_credentials`).** `server.sock` (mode `0600`) checks kernel peer credentials against the server user's UID. A process on the same machine must use this socket. Calling its own tailnet address would bypass the UID check, so the server rejects itself by address and node ID.
-- **Tailnet (`tailscale_owner`).** The server binds plain HTTP on TCP `8443` only at its Tailscale addresses. WireGuard encrypts traffic. The server uses `tailscale whois` on the remote address once per connection and requires the owner's login and user ID. Tagged nodes, shared-in nodes and other users are refused. If identity is unavailable, access fails closed.
+- **Tailnet (`tailscale_owner`).** The server binds plain HTTP on TCP `8443` only at its Tailscale addresses. WireGuard encrypts traffic. The server uses `tailscale whois` on the remote address once per connection and requires the owner's login and user ID. Shared-in nodes and unrelated users are refused. Tagged nodes require an explicit grant below. If identity is unavailable, access fails closed.
 
 The foreground development server uses `server run --local-only` with a private socket and temporary home. It omits both the tailnet listener and fleet discovery. The debug app connects to that socket through `ATELIER_SOCKET`. The app's separate single-instance socket accepts only diagnostic reports and quit coordination. A signed helper at the original bundle path also handles restart during upgrades.
 
 The direct listener avoids a proxy trust problem. Sandboxed Tailscale Serve on macOS cannot reach Atelier's socket, and a local process could forge identity headers on a loopback proxy. Atelier ignores identity headers, checks `Host` against its MagicDNS names and bound addresses, and rejects browser requests carrying `Origin` or `Sec-Fetch-Site` to guard against DNS rebinding.
 
-**An admitted peer can make changes**, including rebooting a machine with [OS permissions](setup.md#os-updates-over-the-api). Method safety labels describe effects and grant no permissions.
+**A personal peer or configured manager can make changes**, including rebooting a machine with [OS permissions](setup.md#os-updates-over-the-api). Method safety labels describe effects and grant no permissions.
 
 - Only local callers can use `fleet.call`, so a peer cannot relay requests through another server.
 - Only a WebSocket on `server.sock` can call `provider.register`. Each method declares `access` independently of `safety`. The server checks `local_only` (server.sock) or `admitted` (including trusted peers) in discovery and again before forwarding. A relay arrives as a peer. The provider receives the method and parameters without the caller's identity.
+
+### Restricted development VM
+
+The server reads `~/.config/atelier/fleet.json` on each machine. Use the stable node IDs from `tailscale status --json` and the personal manager’s numeric user ID and login. Names and reported roles grant no access. Keep this file under the server user’s control. Missing, malformed or duplicate fields cannot add trust.
+
+On the personal manager, include this VM in discovery, including when asleep.
+
+```json
+{"vm_node_id":"nVM","vm_tag":"tag:dev-vm","manage":true}
+```
+
+On the VM, admit only the named personal identity for remote management. Both sides require the VM’s exact single tag and stable ID. Management uses the existing peer methods and local-only restrictions.
+
+```json
+{"vm_node_id":"nVM","vm_tag":"tag:dev-vm","manager_node_id":"nPersonal","manager_user_id":123,"manager_login":"me@example.com"}
+```
+
+This gives the VM no return access. On a receiving Mac, opt in independently. Include `"manage":true` too if the Mac also manages that VM.
+
+```json
+{"vm_node_id":"nVM","vm_tag":"tag:dev-vm","allow_notify":true}
+```
+
+The VM can discover the API revision and the admitted `mac.notify` provider method. It must declare a compatible revision to dispatch. The Mac app and Notification Center still decide delivery. Removing the grant revokes existing sessions. No network policy or VM provisioning is changed.
 
 ### Mac helper trust
 

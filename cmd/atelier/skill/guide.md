@@ -73,6 +73,8 @@ Use repeated `hosts=` on fleet reads, or a `hosts` array in RPC. Omit for all. E
 
 Each snapshot's `services` is what that machine's `service.list` says of its services' versions (see Services), so `fleet status` shows every machine's Atelier server, OS, Rex and T3 versions and channels, what needs a restart, repair or update, and marks with `≠` a running version or channel that differs from the rest of the fleet. An offline machine's needs aren't shown, and it isn't compared. To repair a peer's T3: `atelier fleet call ws1 service.repair '{"name":"t3"}'`, then `fleet call ws1 job.wait` on its `job_id`.
 
+For a configured tagged VM, check `atelier fleet list hosts=dev --json` on the manager and `atelier -S dev api call host.status`. Check identity before a change. A manager grant gives the VM no return access. A Mac can independently allow that VM’s stable node ID and exact tag in `~/.config/atelier/fleet.json` (see docs/architecture.md). From the VM use `atelier -S mini api list`, then `atelier -S mini mac notify title=Done`. The restricted view exposes protocol revision, help and the live notification action alone.
+
 ## Atelier OS
 
 Use the same commands for a local or remote machine with the `os` capability. Both use the selected server's `os.*` methods. The server runs `sudo -n` and returns `refused` if it lacks privileges.

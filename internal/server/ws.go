@@ -120,6 +120,10 @@ func (c *wsConn) writeLoop() {
 		case <-c.ctx.Done():
 			return
 		case msg := <-c.out:
+			if who, ok := c.ctx.Value(connWhoKey{}).(*connWho); ok && who.verdict.policy.VMNode != "" && who.verdict.policy != who.server.Policy() {
+				c.cancel()
+				return
+			}
 			wctx, cancel := context.WithTimeout(c.ctx, wsWriteTimeout)
 			err := c.conn.Write(wctx, websocket.MessageText, msg)
 			cancel()
@@ -301,7 +305,15 @@ func (s *Server) readLoop(callCtx context.Context, c *wsConn, calls *sync.WaitGr
 		calls.Go(func() {
 			defer func() { <-sem }()
 			wc := &wsCallState{conn: c}
-			resp := s.reg.Handle(context.WithValue(callCtx, wsCallKey{}, wc), data)
+			ctx := context.WithValue(callCtx, wsCallKey{}, wc)
+			if who, ok := ctx.Value(connWhoKey{}).(*connWho); ok && who.verdict.policy.VMNode != "" {
+				v := s.identify(ctx, who.local, who.remote)
+				if v.err != nil || v.nodeID != who.verdict.nodeID || v.caller.Admission != who.verdict.caller.Admission {
+					c.cancel()
+					return
+				}
+			}
+			resp := s.callerRegistry(ctx).Handle(ctx, data)
 			var msg []byte
 			if resp != nil {
 				msg, _ = json.Marshal(resp)

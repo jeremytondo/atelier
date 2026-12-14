@@ -58,6 +58,7 @@ const shutdownTimeout = 12 * time.Second
 
 // Config configures a server.
 type Config struct {
+	FleetPolicyPath string
 	// SocketPath is where server.sock listens; see socket.DefaultPath.
 	SocketPath string
 	// LocalOnly serves just the private socket, without a tailnet listener.
@@ -100,6 +101,7 @@ type Server struct {
 	bus         *bus
 	jobs        *job.Engine
 	historyPath string
+	policyPath  string
 
 	tailnet      tailnetListener
 	tailnetAddrs func(ctx context.Context) ([]netip.Addr, error)
@@ -159,6 +161,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{
 		host:          host.New(id, cfg.Probes),
+		policyPath:    cfg.FleetPolicyPath,
 		historyPath:   filepath.Join(filepath.Dir(cfg.HostIDPath), "jobs.json"),
 		log:           cfg.Logger,
 		uid:           os.Geteuid(),
@@ -466,11 +469,11 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /rpc", s.handleRPC)
 	mux.HandleFunc("GET /ws", s.handleWS)
 	mux.HandleFunc("GET /api/help", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, s.reg.Catalog(r.Context()))
+		writeJSON(w, http.StatusOK, s.callerRegistry(r.Context()).Catalog(r.Context()))
 	})
 	mux.HandleFunc("GET /llms.txt", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-		io.WriteString(w, s.reg.Markdown(r.Context()))
+		io.WriteString(w, s.callerRegistry(r.Context()).Markdown(r.Context()))
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -496,7 +499,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, rpc.Errorf(rpc.CodeBadRequest, "reading the request: %v", err))
 		return
 	}
-	resp := s.reg.Handle(r.Context(), body)
+	resp := s.callerRegistry(r.Context()).Handle(r.Context(), body)
 	if resp == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return

@@ -252,3 +252,19 @@ func TestServicesOfRetries(t *testing.T) {
 		t.Errorf("an empty list = %v, retry %v", s, retry)
 	}
 }
+
+func TestManagedVMDiscovery(t *testing.T) {
+	st := tailscale.Status{BackendState: "Running", Self: &tailscale.Node{ID: "nSelf", UserID: 1}, User: map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "me"}}, Peer: map[string]*tailscale.Node{
+		"vm":    {ID: "nVM", DNSName: "dev.example.", OS: "linux", Tags: []string{"tag:dev-vm"}, TailscaleIPs: []string{"100.64.0.2"}},
+		"other": {ID: "nOther", DNSName: "other.example.", OS: "linux", Tags: []string{"tag:dev-vm"}, TailscaleIPs: []string{"100.64.0.3"}},
+	}}
+	policy := server.FleetPolicy{Manage: true, VMNode: "nVM", VMTag: "tag:dev-vm"}
+	src := policySource(func(context.Context) (tailscale.Status, error) { return st, nil }, func() server.FleetPolicy { return policy })
+	if peers, err := src(t.Context()); err != nil || len(peers) != 1 || !peers[0].Offline || peers[0].Target != "http://100.64.0.2:8443" {
+		t.Fatal(peers, err)
+	}
+	st.Peer["vm"].Tags = append(st.Peer["vm"].Tags, "tag:other")
+	if peers, _ := src(t.Context()); len(peers) > 0 {
+		t.Fatal(peers)
+	}
+}

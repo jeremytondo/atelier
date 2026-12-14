@@ -23,6 +23,8 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net"
+	"net/netip"
 	"os"
 	"reflect"
 	"slices"
@@ -126,6 +128,10 @@ type Source func(ctx context.Context) ([]Peer, error)
 // reached at their tailnet listeners, on socket.TailnetPort; and this
 // machine, by the MagicDNS name they know it by.
 func tailscaleSource(read func(context.Context) (tailscale.Status, error)) Source {
+	return policySource(read, func() server.FleetPolicy { return server.FleetPolicy{} })
+}
+
+func policySource(read func(context.Context) (tailscale.Status, error), policy func() server.FleetPolicy) Source {
 	return func(ctx context.Context) ([]Peer, error) {
 		st, err := read(ctx)
 		if err != nil {
@@ -138,6 +144,21 @@ func tailscaleSource(read func(context.Context) (tailscale.Status, error)) Sourc
 			return nil, errors.New("this machine has no owner on the tailnet, so it has no fleet")
 		}
 		peers := peersOf(st)
+		cfg := policy()
+		if cfg.Manage && st.Self.ID != "" && st.Self.ID != cfg.VMNode {
+			for _, n := range st.Peer {
+				if n == nil || n.ShareeNode || !cfg.IsVM(n.ID, n.Tags) || n.OS != "linux" || len(n.TailscaleIPs) == 0 {
+					continue
+				}
+				dns := strings.TrimSuffix(n.DNSName, ".")
+				name, _, _ := strings.Cut(dns, ".")
+				ip, err := netip.ParseAddr(n.TailscaleIPs[0])
+				if name == "" || err != nil {
+					continue
+				}
+				peers = append(peers, Peer{Host: name, DNSName: dns, NodeID: n.ID, Offline: !n.Online, Target: "http://" + net.JoinHostPort(ip.String(), socket.TailnetPort)})
+			}
+		}
 		if st.Self != nil {
 			dns := strings.TrimSuffix(st.Self.DNSName, ".")
 			if name, _, _ := strings.Cut(dns, "."); name != "" {
@@ -280,7 +301,7 @@ type peer struct {
 // live once the Source has answered.
 func Register(srv *server.Server, cfg Config) {
 	if cfg.Source == nil {
-		cfg.Source = tailscaleSource(tailscale.ReadStatus)
+		cfg.Source = policySource(tailscale.ReadStatus, srv.Policy)
 	}
 	f := newManager(cfg.Source, srv.Publish, srv.Logger())
 	f.local = &localServer{hostname: srv.Hostname(), call: srv.Registry().Call, watch: srv.Watch}
