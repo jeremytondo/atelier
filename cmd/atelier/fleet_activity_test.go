@@ -1,0 +1,66 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/fleet"
+	"github.com/jeremytondo/atelier/internal/rexapi"
+	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/t3api"
+	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/testutil/testserver"
+)
+
+func TestFleetActivityHandoff(t *testing.T) {
+	local := testserver.StartWith(t, testserver.Options{Hostname: "mini"})
+	peer := testserver.StartWith(t, testserver.Options{Hostname: "dev"})
+	var focused atomic.Int32
+	rpc.Register(peer.Registry(), rpc.Spec{Name: "rex.sessions", Safety: rpc.ReadOnly, Summary: "fixture"}, func(context.Context, struct{}) (rexapi.Sessions, error) {
+		b := rexapi.Block{ID: "block:2", Agent: &rexapi.Agent{Record: rexapi.Record{State: "blocked", Title: "Build", Message: "private"}}}
+		return rexapi.Sessions{Sessions: []rexapi.Session{{ID: "session:1", Windows: []rexapi.Window{{Blocks: []rexapi.Block{b}}}}}}, nil
+	})
+	rpc.Register(peer.Registry(), rpc.Spec{Name: "rex.focus", Safety: rpc.Mutating, Summary: "fixture"}, func(_ context.Context, p rexapi.FocusParams) (struct{}, error) {
+		if p.Session == "session:1" && p.Block == "block:2" {
+			focused.Add(1)
+		}
+		return struct{}{}, nil
+	})
+	rpc.Register(local.Registry(), rpc.Spec{Name: "t3.threads", Safety: rpc.ReadOnly, Summary: "fixture"}, func(_ context.Context, p t3api.ThreadsParams) (t3api.Threads, error) {
+		if !p.ActiveOnly || p.Limit == nil || *p.Limit != 500 {
+			return t3api.Threads{}, rpc.NewError(rpc.CodeBadRequest, "missing filter")
+		}
+		return t3api.Threads{Threads: []t3api.Thread{{ID: "busy", Status: "running"}, {ID: "waiting-id", Status: "waiting", Title: "Build", Link: "t3-thread://fixture/waiting-id"}}, Total: 3, Truncated: true}, nil
+	})
+	rpc.Register(peer.Registry(), rpc.Spec{Name: "t3.threads", Safety: rpc.ReadOnly, Summary: "fixture"}, func(context.Context, t3api.ThreadsParams) (t3api.Threads, error) {
+		return t3api.Threads{}, rpc.NewError(rpc.CodeRefused, "private")
+	})
+	fleet.Register(local.Server, fleet.Config{Source: func(context.Context) ([]fleet.Peer, error) {
+		return []fleet.Peer{{Host: "dev", Target: "unix://" + peer.Socket}, {Host: "sleep", Offline: true}}, nil
+	}})
+	dst := "unix://" + local.Socket
+	var report fleet.Activity
+	testutil.WaitFor(t, 5*time.Second, func() bool {
+		raw := peerPOST(t, dst, "fleet.activity", "{}").Result
+		return json.Unmarshal(raw, &report) == nil && len(report.Work) == 3
+	})
+	if report.Work[0].Block != "block:2" || report.Work[1].ThreadID != "waiting-id" || report.Work[2].ThreadID != "busy" || report.Peers[0].T3.State != "refused" || report.Peers[1].T3.State != "truncated" || report.Peers[1].Rex.State != "not_found" || report.Peers[2].Rex.State != "offline" {
+		t.Fatal(report)
+	}
+	for _, opt := range [][]string{nil, {"--json"}} {
+		out, err, code := cli(t, "", append([]string{"-S", dst, "fleet", "activity", "hosts=mini", "hosts=dev"}, opt...)...)
+		if code != 0 || strings.Contains(out, "private") || strings.Contains(out, "sleep") || !strings.Contains(out, "session:1") || !strings.Contains(out, "t3-thread://fixture/waiting-id") || !strings.Contains(out, "truncated") {
+			t.Fatalf("%d %s %s", code, out, err)
+		}
+	}
+	if focused.Load() != 0 {
+		t.Fatal("activity moved focus")
+	}
+	if r := peerPOST(t, dst, "fleet.call", `{"host":"dev","method":"rex.focus","params":{"session":"session:1","block":"block:2"}}`); r.Error != nil || focused.Load() != 1 {
+		t.Fatal(r)
+	}
+}

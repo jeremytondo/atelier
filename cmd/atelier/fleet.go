@@ -34,6 +34,7 @@ directly, use atelier -S <peer> api call.`,
 		RunE: g.group,
 	}
 	methods := fleet.CommandMethods()
+	cmd.AddCommand(methodCommand{Method: methods["fleet.activity"], Detail: "Check coverage for each source below the work. Open link in T3 or explicitly call rex.focus on the named host with session and block. This read never changes focus.", Example: "  atelier fleet activity hosts=ws1 hosts=mini", Result: g.fleetActivity}.command(g))
 	cmd.AddCommand(g.fleetListCmd(methods["fleet.list"]), g.fleetStatusCmd(methods["fleet.status"]), newFleetCallCmd(g))
 	return cmd
 }
@@ -332,4 +333,30 @@ func memberState(p fleet.ListEntry) string {
 		state += " (identity unknown)"
 	}
 	return state
+}
+
+func (g *globalFlags) fleetActivity(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
+	if g.json {
+		return printJSON(cmd.OutOrStdout(), raw)
+	}
+	var report fleet.Activity
+	if err := json.Unmarshal(raw, &report); err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	for _, v := range report.Work {
+		handoff := "session=" + v.Session + " block=" + v.Block
+		if v.Source == "t3" {
+			handoff = v.ThreadID + " " + v.Link
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%q\n", v.Host, v.Source, v.State, handoff, v.Title)
+	}
+	if len(report.Work) == 0 {
+		fmt.Fprintln(w, "No active work in the returned results.")
+	}
+	fmt.Fprintln(w, "HOST\tSTATUS\tREX\tT3")
+	for _, p := range report.Peers {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", p.Host, memberState(p.ListEntry), p.Rex.State, p.T3.State)
+	}
+	return w.Flush()
 }

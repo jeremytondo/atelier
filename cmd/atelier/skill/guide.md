@@ -57,11 +57,14 @@ The fleet is the selected server’s host and its peers on the tailnet. The serv
 
 ```sh
 atelier fleet list --json                    # members, and whether the server is connected: online, connecting, offline or unreachable
+atelier fleet activity hosts=ws1 hosts=mini --json # waiting work first. Inspect peers[].rex.state and peers[].t3.state.
 atelier fleet status --json                  # every member's cached snapshot: host_id, instance_id, capabilities, host_status, services, last_event
 atelier fleet status hosts=ws1 hosts=mini --json    # only these members
 atelier fleet call ws1 host.status           # run any method on a member through the local server, as api call does
 atelier fleet call ws1 os.update '{"reboot": false}'
 ```
+
+Open a returned T3 `link` in T3 Code. To focus a Rex terminal explicitly, use `atelier fleet call ws1 rex.focus '{"session":"session:…","block":"block:…"}'` with the exact host and IDs from `work`. Activity never moves focus. A source marked `truncated` or anything other than `ok` has incomplete coverage.
 
 Use repeated `hosts=` on fleet reads, or a `hosts` array in RPC. Omit for all. Each unknown name has an `unknown` row. Duplicate, ambiguous and empty selections fail. `self` identifies the selected server, listed once at endpoint `local`. `offline` means discovery reports sleep, `unreachable` means the server did not answer. Missing `host_id` means unknown identity. Treat offline or `discovery_stale` snapshots as historical even if `last_seen` is recent. Subscribe with `atelier events --topic 'fleet.*' --json` before loading `fleet status`. Apply added, updated and removed snapshots in order. A replacement starts fresh. Only local callers can use `fleet call`.
 
