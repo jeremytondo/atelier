@@ -513,8 +513,8 @@ func (s *Server) forward(ctx context.Context, p *provider, m *rpc.Method, params
 	}
 	defer func() { <-p.slots }()
 
-	if s.grantRevoked(ctx) {
-		return nil, rpc.NewError(rpc.CodeRefused, "fleet grant changed")
+	if _, denied := s.recheckGrant(ctx, false); denied != nil {
+		return nil, denied
 	}
 	id := "fwd_" + strconv.FormatUint(s.fwdSeq.Add(1), 10)
 	reply := make(chan providerReply, 1)
@@ -532,7 +532,7 @@ func (s *Server) forward(ctx context.Context, p *provider, m *rpc.Method, params
 		return nil, rpc.Errorf(rpc.CodeInternal, "encoding the forwarded call: %v", err)
 	}
 	select {
-	case p.conn.out <- msg:
+	case p.conn.out <- wsMessage{data: msg}:
 	case <-p.conn.ctx.Done():
 		return nil, gone()
 	case <-p.done:

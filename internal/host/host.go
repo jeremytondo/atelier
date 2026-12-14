@@ -239,7 +239,7 @@ func (h *Host) Tailnet(ctx context.Context) (Tailnet, error) {
 
 		// The result is shared, so this caller's cancellation mustn't fail it.
 		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
-		t, err := h.readTailnet(probeCtx)
+		t, err := h.ReadTailnet(probeCtx)
 		cancel()
 		ttl := tailnetTTL
 		if err != nil {
@@ -254,7 +254,8 @@ func (h *Host) Tailnet(ctx context.Context) (Tailnet, error) {
 	}
 }
 
-func (h *Host) readTailnet(ctx context.Context) (Tailnet, error) {
+// ReadTailnet reads the current self identity without trusting cached tags.
+func (h *Host) ReadTailnet(ctx context.Context) (Tailnet, error) {
 	status, err := h.probes.Tailscale(ctx)
 	if err != nil {
 		return Tailnet{}, err

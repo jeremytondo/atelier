@@ -39,7 +39,7 @@ The direct listener avoids a proxy trust problem. Sandboxed Tailscale Serve on m
 
 ### Restricted development VM
 
-The server reads `~/.config/atelier/fleet.json` on each machine. Use the stable node IDs from `tailscale status --json` and the personal manager’s numeric user ID and login. Names and reported roles grant no access. Keep this file under the server user’s control. Missing, malformed or duplicate fields cannot add trust.
+The server reads `~/.config/atelier/fleet.json` on each machine. Use the stable node IDs from `tailscale status --json` and the personal manager’s numeric user ID and login. Names and reported roles grant no access. The server accepts a regular file up to 16 KiB owned by the server user, without group or other write permission. Use mode `0600`. Symlinks are refused. Missing, malformed or duplicate fields cannot add trust.
 
 On the personal manager, include this VM in discovery, including when asleep.
 
@@ -59,7 +59,7 @@ This gives the VM no return access. On a receiving Mac, opt in independently. In
 {"vm_node_id":"nVM","vm_tag":"tag:dev-vm","allow_notify":true}
 ```
 
-The VM can discover the API revision and the admitted `mac.notify` provider method. It must declare a compatible revision to dispatch. The Mac app and Notification Center still decide delivery. Removing the grant revokes existing sessions. No network policy or VM provisioning is changed.
+The VM can discover the API revision and the admitted `mac.notify` provider method. It must declare a compatible revision to dispatch. The Mac app and Notification Center still decide delivery. The default in `listeners[].admission` describes the listener. Check `you.admission` in a full status for the actual grant. Tagged VMs have no personal owner access. Grant checks verify current identities on each request and before delivering RPC results and subscription events. Removing the grant revokes existing sessions. A reply lost after dispatch leaves acceptance uncertain. No network policy or VM provisioning is changed.
 
 ### Mac helper trust
 

@@ -26,7 +26,7 @@ type Status struct {
 // ListenerInfo describes a listener in server.status.
 type ListenerInfo struct {
 	Endpoint  string    `json:"endpoint" doc:"unix://<path> for server.sock, tailnet://:<port> for the tailnet listener."`
-	Admission Admission `json:"admission" doc:"peer_credentials or tailscale_owner."`
+	Admission Admission `json:"admission" doc:"Listener default, peer_credentials or tailscale_owner. See you.admission for actual access. Tagged VMs require an explicit manager grant."`
 	Primary   bool      `json:"primary,omitempty" doc:"Whether local clients should use this listener."`
 	// Addresses and Problem describe the tailnet listener only.
 	Addresses []string `json:"addresses,omitempty" doc:"The tailnet listener's addresses, as host:port: one for each of this machine's tailnet addresses it's bound at now."`

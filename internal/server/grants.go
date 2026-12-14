@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"strings"
+	"syscall"
 
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -31,8 +33,21 @@ func (s *Server) Policy() FleetPolicy {
 	if s.policyPath == "" {
 		return p
 	}
-	data, err := os.ReadFile(s.policyPath)
-	if err != nil || policySchema.ValidateParams(data) != nil || json.Unmarshal(data, &p) != nil ||
+	const limit = 16 << 10
+	file, err := os.OpenFile(s.policyPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return p
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > limit {
+		return p
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); !ok || int(stat.Uid) != s.uid {
+		return p
+	}
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil || len(data) > limit || policySchema.ValidateParams(data) != nil || json.Unmarshal(data, &p) != nil ||
 		!strings.HasPrefix(p.VMTag, "tag:") || len(p.VMTag) <= 4 || p.VMNode == "" || p.VMNode == p.ManagerNode {
 		return FleetPolicy{}
 	}

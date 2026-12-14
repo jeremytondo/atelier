@@ -1311,7 +1311,7 @@ func TestShutdownWithStalledWebSocket(t *testing.T) {
 
 func TestWebSocketSendAfterDisconnect(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &wsConn{out: make(chan []byte, 1), ctx: ctx, cancel: cancel}
+	c := &wsConn{out: make(chan wsMessage, 1), ctx: ctx, cancel: cancel}
 	if !c.send([]byte("queued")) {
 		t.Fatal("send failed on a live connection")
 	}

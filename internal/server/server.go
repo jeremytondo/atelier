@@ -512,7 +512,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := s.callerRegistry(r.Context()).Handle(r.Context(), body)
-	if s.grantRevoked(r.Context()) {
+	if _, denied := s.recheckGrant(r.Context(), true); denied != nil {
 		// Dispatch may have accepted a change. A 403 would falsely tell
 		// clients the request was refused before dispatch.
 		panic(http.ErrAbortHandler)

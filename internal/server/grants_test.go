@@ -210,3 +210,139 @@ func TestNotificationRevokedDuringDelivery(t *testing.T) {
 		t.Fatalf("before dispatch: %v", err)
 	}
 }
+
+func TestPolicyFileAndIdentity(t *testing.T) {
+	const good = `{"vm_node_id":"nMAC","vm_tag":"tag:dev","allow_notify":true}`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fleet.json")
+	ts := newTestServer(t, func(cfg *Config, _ *Server) {
+		if cfg != nil {
+			cfg.FleetPolicyPath = path
+		}
+	})
+	for _, tc := range []struct {
+		name, data string
+		mode       os.FileMode
+		allow      bool
+	}{
+		{"readable", good, 0644, true},
+		{"group write", good, 0660, false},
+		{"other write", good, 0602, false},
+		{"link", good, 0600, false},
+		{"oversize", good + strings.Repeat(" ", 65536), 0600, false},
+		{"duplicate", strings.Replace(good, `"allow_notify"`, `"allow_notify":false,"allow_notify"`, 1), 0600, false},
+		{"unknown", strings.Replace(good, "}", `,"other":true}`, 1), 0600, false},
+		{"broken", good + "{", 0600, false},
+		{"multi-tag", good, 0600, false},
+		{"shared", good, 0600, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer os.Remove(path)
+			file := path
+			if tc.name == "link" {
+				file = filepath.Join(dir, "target")
+				if err := os.Symlink(file, path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(file, []byte(tc.data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(file, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			vm := peer(9, "tagged-devices")
+			vm.Node.Tags = []string{"tag:dev"}
+			if tc.name == "multi-tag" {
+				vm.Node.Tags = append(vm.Node.Tags, "tag:unrelated")
+			}
+			if tc.name == "shared" {
+				vm.Node.Sharer = 2
+			}
+			ts.who.Store(&vm)
+			if code, _ := ts.serve.call(t, "help.all", nil, nil); (code == 200) != tc.allow {
+				t.Errorf("grant: %d", code)
+			}
+			ts.who.Store(new(peer(1, owner)))
+			if code, _ := ts.serve.call(t, "server.ping", nil, nil); code != 200 {
+				t.Errorf("personal peer: %d", code)
+			}
+		})
+	}
+}
+
+func TestManagerGrantRechecks(t *testing.T) {
+	for _, withdraw := range []string{"file", "tag", "caller"} {
+		t.Run(withdraw, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "fleet.json")
+			if err := os.WriteFile(path, []byte(`{"vm_node_id":"nWS1","vm_tag":"tag:dev","manager_node_id":"nMAC","manager_login":"me@example.com","manager_user_id":1}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var changed atomic.Bool
+			ts := newTestServer(t, func(cfg *Config, _ *Server) {
+				if cfg != nil {
+					cfg.FleetPolicyPath = path
+					cfg.Probes.Tailscale = func(ctx context.Context) (tailscale.Status, error) {
+						st, _ := fakeProbes().Tailscale(ctx)
+						st.Self.Tags = []string{"tag:dev"}
+						if changed.Load() {
+							st.Self.Tags = []string{"tag:other"}
+						}
+						return st, nil
+					}
+				}
+			})
+			ts.serve.http.Transport.(*http.Transport).DisableKeepAlives = false
+			t.Cleanup(ts.serve.http.CloseIdleConnections)
+			conn, _, err := wsDial(t, ts.serve, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.CloseNow()
+			if code, _ := ts.serve.call(t, "server.ping", nil, nil); code != 200 {
+				t.Fatal(code)
+			}
+			for range cap(ts.identifying) {
+				ts.identifying <- struct{}{}
+			}
+			if code, _ := ts.serve.call(t, "server.ping", nil, nil); code != 503 {
+				t.Errorf("pressure: %d", code)
+			}
+			if r := wsCall(t, conn, `{"jsonrpc":"2.0","id":1,"method":"server.ping"}`); r.Error == nil || r.Error.Data.Code != rpc.CodeUnavailable {
+				t.Fatal(r)
+			}
+			for range cap(ts.identifying) {
+				<-ts.identifying
+			}
+			if code, _ := ts.serve.call(t, "server.ping", nil, nil); code != 200 {
+				t.Fatal(code)
+			}
+			if r := wsCall(t, conn, `{"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"topics":["test.*"]}}`); r.Error != nil {
+				t.Fatal(r.Error)
+			}
+			switch withdraw {
+			case "file":
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			case "tag":
+				changed.Store(true)
+			case "caller":
+				other := peer(1, owner)
+				other.Node.StableID = "other"
+				ts.who.Store(&other)
+			}
+			if err := ts.Publish("test.private", map[string]string{"value": "private"}); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			if _, data, err := conn.Read(ctx); err == nil || ctx.Err() != nil {
+				t.Fatalf("withdrawn subscription: %s %v", data, err)
+			}
+			if code, _ := ts.serve.call(t, "job.list", nil, nil); code != 403 {
+				t.Fatalf("withdrawn HTTP: %d", code)
+			}
+		})
+	}
+}

@@ -168,13 +168,19 @@ func tailnetConnContext(ctx context.Context, c net.Conn) context.Context {
 
 // A grant is bound to the original authenticated peer and policy, even
 // on a long-lived connection. Recheck both on each new request.
-func (s *Server) grantInvalid(ctx context.Context) bool {
+func (s *Server) recheckGrant(ctx context.Context, delivering bool) (int, *rpc.Error) {
 	who, ok := ctx.Value(connWhoKey{}).(*connWho)
 	if !ok || who.verdict.policy.VMNode == "" {
-		return false
+		return 0, nil
 	}
-	v := s.identify(ctx, who.local, who.remote)
-	return v.err != nil || v.nodeID != who.verdict.nodeID || v.caller.Admission != who.verdict.caller.Admission || v.policy != who.verdict.policy
+	v := s.identify(ctx, who.local, who.remote, delivering)
+	if v.status == http.StatusServiceUnavailable {
+		return v.status, rpc.NewError(rpc.CodeUnavailable, "cannot verify fleet grant right now")
+	}
+	if v.err != nil || v.nodeID != who.verdict.nodeID || v.caller.Admission != who.verdict.caller.Admission || v.policy != who.verdict.policy {
+		return http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "fleet grant changed")
+	}
+	return 0, nil
 }
 
 // Check the policy again before forwarding or delivering queued messages.
@@ -200,13 +206,11 @@ func (s *Server) admitOwner(l Listener, next http.Handler) http.Handler {
 		first := false
 		who.once.Do(func() {
 			first = true
-			who.verdict = s.identify(r.Context(), who.local, who.remote)
+			who.verdict = s.identify(r.Context(), who.local, who.remote, false)
 		})
 		v := who.verdict
-		if !first && s.grantInvalid(r.Context()) {
-			w.Header().Set("Connection", "close")
-			writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "fleet grant changed"))
-			return
+		if !first && v.err == nil {
+			v.status, v.err = s.recheckGrant(r.Context(), false)
 		}
 		if v.err != nil {
 			// A subsequent request may have a new grant.
@@ -264,7 +268,7 @@ func (s *Server) checkTailnetRequest(r *http.Request, local net.Addr) (int, *rpc
 
 // identify refuses self and shared nodes. Tagged nodes in either
 // direction require a matching receiver-side grant.
-func (s *Server) identify(ctx context.Context, local, remote net.Addr) verdict {
+func (s *Server) identify(ctx context.Context, local, remote net.Addr, delivering bool) verdict {
 	refuse := func(msg string, args ...any) verdict {
 		return verdict{status: http.StatusForbidden, err: rpc.Errorf(rpc.CodeRefused, msg, args...)}
 	}
@@ -285,16 +289,25 @@ func (s *Server) identify(ctx context.Context, local, remote net.Addr) verdict {
 		s.log.Warn("refused a tailnet caller on this machine itself", "addr", ip)
 		return refuse("%s", selfRefusal)
 	}
-	select {
-	case s.identifying <- struct{}{}:
-		defer func() { <-s.identifying }()
-	default:
-		s.log.Warn("turned away a tailnet caller while others are being identified", "addr", ip)
-		return unavailable("the server is busy identifying other tailnet callers; try again")
-	}
 	ctx, cancel := context.WithTimeout(ctx, identifyTimeout)
 	defer cancel()
-	tailnet, err := s.host.Tailnet(ctx)
+	// Bound identity probes globally. Already dispatched results and
+	// subscriptions may wait for capacity instead of losing the reply.
+	if delivering {
+		select {
+		case s.identifying <- struct{}{}:
+		case <-ctx.Done():
+			return unavailable("identity check timed out")
+		}
+	} else {
+		select {
+		case s.identifying <- struct{}{}:
+		default:
+			return unavailable("the server is busy identifying other tailnet callers; try again")
+		}
+	}
+	defer func() { <-s.identifying }()
+	tailnet, err := s.host.ReadTailnet(ctx)
 	if err != nil {
 		s.log.Warn("can't resolve this machine's tailnet owner", "err", err)
 		return unavailable("this machine's tailnet owner can't be resolved: %v", err)
