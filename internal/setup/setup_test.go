@@ -60,8 +60,8 @@ bootstrap)
 	fi
 	if [ ! -e "$FAKE_DIR/no-role-tools" ]; then
 		installs=$HOME/.local/share/mise/installs
-		mkdir -p "$installs/github-jeremytondo-atelier/latest" "$installs/http-rex/latest"
-		: >"$installs/github-jeremytondo-atelier/latest/atelier"
+		mkdir -p "$installs/github-jeremytondo-atelier/global" "$installs/http-rex/latest"
+		: >"$installs/github-jeremytondo-atelier/global/atelier"
 		: >"$installs/http-rex/latest/rex"
 	fi
 	;;
@@ -450,10 +450,9 @@ func TestRunWithToken(t *testing.T) {
 	if got := f.read(t, filepath.Join(f.home, ".ssh", "authorized_keys")); got != "ssh-ed25519 AAAA octo\n" {
 		t.Errorf("authorized_keys = %q", got)
 	}
-	// The service runs the workstation module's atelier, through mise's
-	// latest link, which follows upgrades.
+	// Follow the workstation's channel even when latest still points to stable.
 	unit := f.read(t, filepath.Join(f.home, ".config", "systemd", "user", "atelier.service"))
-	if want := "ExecStart=" + coreBinary(f.home) + " server run"; !strings.Contains(unit, want) {
+	if want := "ExecStart=" + f.home + "/.local/share/mise/installs/github-jeremytondo-atelier/global/atelier server run"; !strings.Contains(unit, want) {
 		t.Errorf("atelier.service doesn't run %q:\n%s", want, unit)
 	}
 	if rex := f.read(t, filepath.Join(f.home, ".config", "systemd", "user", "rex.service")); !strings.Contains(rex, "--extra-listen tailnet-serve://%t/rex-serve.sock") {
@@ -530,6 +529,34 @@ func TestRunWiresALinuxWorkstation(t *testing.T) {
 	}
 	if asked != Workstation {
 		t.Errorf("Health was asked about the %q role", asked)
+	}
+}
+
+func TestMigrateCoreService(t *testing.T) {
+	f := newFixture(t)
+	f.done(t)
+	run := func() {
+		t.Helper()
+		if err := Run(context.Background(), f.opts, &fakeUI{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	unit := filepath.Join(f.home, ".config/systemd/user/atelier.service")
+	want := f.read(t, unit)
+	legacy := strings.Replace(want, "/global/atelier", "/latest/atelier", 1)
+	if legacy == want {
+		t.Fatal("new unit does not use mise's global link")
+	}
+	f.touch(t, unit, legacy)
+	f.touch(t, filepath.Join(f.dir, "log"), "")
+	run()
+	run()
+	if got := f.read(t, unit); got != want {
+		t.Errorf("migrated unit (-want +got):\n%s", cmp.Diff(want, got))
+	}
+	if calls := strings.Join(f.log(t), "\n"); strings.Count(calls, "systemctl --user restart atelier.service") != 1 {
+		t.Errorf("expected exactly one restart during migration, got:\n%s", calls)
 	}
 }
 

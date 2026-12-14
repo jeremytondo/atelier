@@ -1,12 +1,13 @@
 name: Core release
+run-name: Core release (${{ inputs.bump }}, ${{ github.ref_name }})
 
 # One workflow, one input, like OS release. patch/minor/major cut a
 # production release: the next version is computed from the remote's core/
 # tags, the core is tested and built for Linux and macOS on amd64 and arm64,
 # the commit is tagged core/vX.Y.Z, and a GitHub Release carries the binaries.
-# mise installs the core from these releases, so they must be full releases
-# with the binaries attached: mise skips prereleases and releases without
-# assets.
+# Dev builds use the Mac dev version stamp and separate core/dev/v* tags.
+# A distinct version per build lets mise detect updates. Only opted-in
+# machines include these prereleases.
 #
 # Production tags and releases are never moved, edited or deleted. A failed
 # run never advances the version chain: everything is built before the tag is
@@ -17,10 +18,12 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "Cut a production release from this ref"
+        description: "Publish a dev build or cut a stable release from main"
         required: true
         type: choice
+        default: dev
         options:
+          - dev
           - patch
           - minor
           - major
@@ -42,6 +45,7 @@ env:
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -53,23 +57,43 @@ jobs:
       - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4.2.5
 
       - name: Test
-        run: mise run core:test
+        run: |
+          mise run core:test
+          mise run core:release-test
 
       - name: Choose version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           git fetch --tags --force origin
+          if [[ $BUMP == dev ]]; then
+            version=$(mac/scripts/core-version.sh dev)
+            if [[ $version != *-dev.* ]]; then
+              echo "::error::HEAD already has stable Core $version. Dispatch dev after the next change."
+              exit 1
+            fi
+            tag="core/dev/$version"
+            if git show-ref --verify --quiet "refs/tags/$tag"; then
+              test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$GITHUB_SHA"
+            else
+              echo "NEW_TAG=true" >>"$GITHUB_ENV"
+            fi
+            {
+              echo "TAG=$tag"
+              echo "VERSION=$version"
+            } >>"$GITHUB_ENV"
+            exit 0
+          fi
           tags=$(git tag --list 'core/v*' | { grep -E '^core/v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V)
           latest=$(tail -n1 <<<"$tags")
-          read -ra targets <<<"$TARGETS"
+          read -ra platforms <<<"$TARGETS"
 
           # A complete release has a binary per target and checksums.txt.
           # Resume a newest tag without one rather than bumping past it.
           tag=""
           if [ -n "$latest" ]; then
             assets=$(gh release view "$latest" --json assets --jq '.assets | length' 2>/dev/null || echo 0)
-            if [ "$assets" -lt $((${#targets[@]} + 1)) ]; then
+            if [ "$assets" -lt $((${#platforms[@]} + 1)) ]; then
               tagged=$(git rev-parse "${latest}^{commit}")
               if [ "$tagged" != "$GITHUB_SHA" ]; then
                 echo "::error::$latest has no complete release and points at $tagged, not this ref's head $GITHUB_SHA; re-dispatch from that commit, or delete the tag to abandon that version"
@@ -140,6 +164,11 @@ jobs:
           sha256sum atelier_*.tar.gz >checksums.txt
           cat checksums.txt
 
+      - name: Verify this commit is still main
+        run: |
+          head=$(git ls-remote origin refs/heads/main | awk '{print $1}')
+          test "$head" = "$GITHUB_SHA" && test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
       - name: Push the tag
         if: env.NEW_TAG == 'true'
         run: |
@@ -150,6 +179,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          files=(dist/atelier_*.tar.gz dist/checksums.txt)
+          if [[ $BUMP == dev ]]; then
+            # A retry can find a published build or an interrupted draft.
+            # Never overwrite a published prerelease.
+            if release=$(gh release view "$TAG" --json isDraft,isPrerelease,assets); then
+              jq -e '.isPrerelease' <<<"$release"
+              if jq -e '.isDraft' <<<"$release"; then
+                gh release upload "$TAG" "${files[@]}" --clobber
+                gh release edit "$TAG" --draft=false --prerelease --latest=false
+              else
+                jq -e --args '([.assets[].name] | sort) == ($ARGS.positional | sort)' \
+                  "${files[@]#dist/}" <<<"$release"
+              fi
+              exit 0
+            fi
+            guide="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/setup.md#core-release-channels"
+            printf -v notes '%s\n' \
+              "Atelier Core $VERSION for Linux and macOS on amd64 and arm64." \
+              '' "[Select the dev channel in mise]($guide). Desktop Macs use the separate Atelier.app release."
+            gh release create "$TAG" "${files[@]}" --verify-tag --prerelease --latest=false \
+              --title "Atelier Core Dev $VERSION" --notes "$notes"
+            exit 0
+          fi
           changes="First release."
           if [ -n "$PREVIOUS" ]; then
             changes="Changes since $PREVIOUS: https://github.com/$GITHUB_REPOSITORY/compare/$PREVIOUS...$TAG"
@@ -165,7 +217,6 @@ jobs:
             '```' \
             '' \
             "$changes"
-          files=(dist/atelier_*.tar.gz dist/checksums.txt)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber
           else

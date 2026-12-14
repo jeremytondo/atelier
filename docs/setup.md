@@ -28,6 +28,30 @@ The app's LaunchAgent runs the server at login. You don't need a separate `ateli
 2. On bare metal, approve the Tailscale QR code. VMs and noninteractive runs skip enrollment. To join later, run `sudo tailscale up --qr`, then `atelier-setup` again.
 3. Allow sudo when prompted. Setup enables linger to keep user services running after logout, sets zsh as the login shell and makes you Tailscale's operator when connected. The `workstation` module provides the core, Rex and T3 Code. Setup configures the Atelier and Rex user services.
 
+## Core release channels
+
+Linux workstations and VMs follow stable Core by default through the workstation dotfiles. The OS image has its own channel. Desktop Macs get Core inside Atelier.app, so use the [Mac cask](../mac/docs/releases.md#with-mise) there.
+
+To opt one Linux machine into dev, merge this entry into `~/.config/mise/config.local.toml` under a single `[tools]` heading. Preserve the other settings. The local entry overrides the workstation module on this machine only.
+
+```toml
+[tools]
+"github:jeremytondo/atelier" = { version = "latest", version_prefix = "core/dev/v", prerelease = true, minimum_release_age = "0s" }
+```
+
+To return to stable, remove just that entry. For either switch, run the following from the user's login shell. Confirm the selected version before restarting. Dev builds include `-dev.` and a commit hash.
+
+```sh
+cd "$HOME"
+mise install github:jeremytondo/atelier
+mise exec -- atelier -S local version --json
+systemctl --user show atelier.service -p ExecStart
+```
+
+Wait for active work to finish. If the old server cannot list jobs, [confirm it is idle independently](#upgrade-a-revision-7-server). Older units use mise's `latest` link, which stays on stable. **Once per older unit**, run `mise exec -- atelier -S local setup` with the new Core to migrate the service to `global/atelier`. Setup can restart the server and reapply other machine settings.
+
+Once the unit uses `global/atelier`, run `mise upgrade github:jeremytondo/atelier` from home for subsequent upgrades. After an upgrade or channel change, restart an idle server with `mise exec -- atelier -S local server restart` if it still runs the old build. Check `mise exec -- atelier -S local version --json` for matching CLI and server versions and run `atelier -S local doctor`.
+
 ## GitHub scopes
 
 Follow the device link or scan the QR code, enter the one-time code and approve access. Setup stores the login with gh. A new device login requests `repo read:org gist workflow read:project`, including access to push workflow changes and read projects. Agents running as you can use that login. Setup preserves existing scopes when requesting missing ones. If setup can't verify a login, check `gh auth status`. To add a missing scope, use `gh auth refresh -h github.com -s SCOPE`.

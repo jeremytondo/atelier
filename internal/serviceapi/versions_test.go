@@ -222,6 +222,35 @@ func TestVersionsLinux(t *testing.T) {
 	}
 }
 
+// Both links can exist. A restart follows the link named by the unit.
+func TestCoreChannelSwitch(t *testing.T) {
+	home := t.TempDir()
+	linuxHome(t, home, "0.5.0", "1.0.2")
+	const dev = "0.5.1-dev.7+abcdef0"
+	root := filepath.Join(home, ".local/share/mise/installs/github-jeremytondo-atelier")
+	writeFile(t, filepath.Join(root, dev, "atelier"), "", true)
+	if err := os.Symlink("./"+dev, filepath.Join(root, "global")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(home, ".config/systemd/user/atelier.service"),
+		"[Service]\nExecStart="+root+"/global/atelier server run\n", false)
+	for _, tc := range []struct {
+		build, channel string
+		restart        bool
+	}{
+		{"v0.5.0", "stable", true},
+		{"v" + dev, "dev", false},
+	} {
+		t.Run(tc.channel, func(t *testing.T) {
+			e := startHome(t, service.Linux, home, serviceapi.VersionProbes{Build: func() string { return tc.build }})
+			v := versionsOf(t, e)[serviceapi.Atelier].Versions
+			if v.Installed != dev || v.Channel != tc.channel || !is(v.NeedsRestart, tc.restart) {
+				t.Errorf("core versions = %+v", v)
+			}
+		})
+	}
+}
+
 // TestVersionsNeedRestart is the Air's case and workstation's: what runs
 // isn't what a restart would start.
 func TestVersionsNeedRestart(t *testing.T) {
