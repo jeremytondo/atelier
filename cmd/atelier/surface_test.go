@@ -317,9 +317,9 @@ func renderSurface(t *testing.T) string {
 		formatCodeList(localOnly))
 	fmt.Fprintf(&b, "Plain-text commands, which refuse `--json` with `bad_request`: %s, and every command group, `atelier` included, run without a subcommand. The `--help` flag still shows help with `--json`, since help was asked for.\n\n",
 		formatCodeList(refusesJSON))
-	b.WriteString("```text\n")
-	b.WriteString(renderCLITree(root))
-	b.WriteString("```\n")
+	b.WriteString("| Command | Description |\n")
+	b.WriteString("| --- | --- |\n")
+	writeCLITree(&b, root)
 
 	// 3. API methods by namespace.
 	b.WriteString("\n## RPC API\n\n")
@@ -400,38 +400,21 @@ func formatPersistentFlags(root *cobra.Command) string {
 	return strings.Join(parts, ", ")
 }
 
-type cliRow struct {
-	left  string
-	short string
-}
-
-func renderCLITree(root *cobra.Command) string {
-	var rows []cliRow
-	var walk func(cmd *cobra.Command, depth int)
-	walk = func(cmd *cobra.Command, depth int) {
-		if cmd.Hidden {
-			return
-		}
-		left := strings.Repeat("  ", depth) + cmd.Use
-		if extra := unlistedLocalFlags(cmd); len(extra) > 0 {
-			left += " [" + strings.Join(extra, ", ") + "]"
-		}
-		rows = append(rows, cliRow{left: left, short: cmd.Short})
-		for _, sub := range cmd.Commands() {
-			walk(sub, depth+1)
-		}
+func writeCLITree(b *strings.Builder, cmd *cobra.Command) {
+	if cmd.Hidden {
+		return
 	}
-	walk(root, 0)
-
-	width := 0
-	for _, r := range rows {
-		width = max(width, len(r.left))
+	usage := cmd.Use
+	if cmd.HasParent() {
+		usage = cmd.Parent().CommandPath() + " " + usage
 	}
-	var b strings.Builder
-	for _, r := range rows {
-		fmt.Fprintf(&b, "%-*s  %s\n", width, r.left, r.short)
+	if extra := unlistedLocalFlags(cmd); len(extra) > 0 {
+		usage += " [" + strings.Join(extra, ", ") + "]"
 	}
-	return b.String()
+	fmt.Fprintf(b, "| `%s` | %s |\n", escapeTable(usage), escapeTable(cmd.Short))
+	for _, sub := range cmd.Commands() {
+		writeCLITree(b, sub)
+	}
 }
 
 // unlistedLocalFlags returns visible local flags whose names aren't already
