@@ -88,9 +88,9 @@ func TestSnapshotsAreCopies(t *testing.T) {
 	}
 	f.peers["ws1"] = &peer{snap: cached()}
 
-	all, _ := f.snapshots("")
-	one, _ := f.snapshots("ws1")
-	for _, s := range []Snapshot{all[0], one[0]} {
+	all, _ := f.snapshots()
+	one, _ := f.snapshot("ws1")
+	for _, s := range []Snapshot{all[0], one} {
 		s.Capabilities[0] = "changed"
 		*s.Dirty = false
 		*s.LastSeen = time.Time{}
@@ -98,8 +98,8 @@ func TestSnapshotsAreCopies(t *testing.T) {
 		s.LastEvent.Topic = "changed"
 		s.LastEvent.Data[2] = 'b'
 	}
-	if again, _ := f.snapshots("ws1"); !reflect.DeepEqual(again[0], cached()) {
-		t.Errorf("changing a copy changed the cache: %+v", again[0])
+	if again, _ := f.snapshot("ws1"); !reflect.DeepEqual(again, cached()) {
+		t.Errorf("changing a copy changed the cache: %+v", again)
 	}
 }
 

@@ -1571,3 +1571,92 @@ func TestClonedHostBeforeConfirmation(t *testing.T) {
 		t.Fatal(err, string(raw), sends.Load())
 	}
 }
+
+func TestUnknownSubsetDuringDiscoveryFailure(t *testing.T) {
+	h := newHarness(t)
+	h.waitPeer("mac", online)
+	for _, stale := range []bool{true, false} {
+		if stale {
+			h.src.set(errors.New("discovery unavailable"))
+		} else {
+			h.src.set(nil)
+		}
+		testutil.WaitFor(t, time.Second, func() bool {
+			raw, err := h.call("fleet.list", fleet.StatusParams{Hosts: []string{"unknown"}})
+			var result fleet.List
+			return err == nil && json.Unmarshal(raw, &result) == nil && len(result.Peers) == 1 && result.Peers[0].Status == fleet.Unknown && result.Peers[0].Stale == stale
+		})
+		for _, method := range []string{"fleet.status", "fleet.activity", "fleet.drift", "fleet.tools.preview"} {
+			raw, err := h.call(method, fleet.StatusParams{Hosts: []string{"unknown"}})
+			var rows struct {
+				Peers   []fleet.ListEntry
+				Targets []fleet.ListEntry
+			}
+			if err != nil || json.Unmarshal(raw, &rows) != nil {
+				t.Fatal(method, err, string(raw))
+			}
+			got := append(rows.Peers, rows.Targets...)
+			if len(got) != 1 || got[0].Host != "unknown" || got[0].Status != fleet.Unknown || got[0].Stale != stale {
+				t.Fatal(method, string(raw))
+			}
+		}
+		if s := h.status(); len(s) != 1 || !s[0].Self || s[0].Stale {
+			t.Fatal(s)
+		}
+	}
+}
+
+func TestDiscoveredRelayIdentity(t *testing.T) {
+	for _, scenario := range []string{"current", "changed_ping", "empty_ping", "older", "older_replaced"} {
+		t.Run(scenario, func(t *testing.T) {
+			ts := testserver.Start(t)
+			status := serverStatus(t, ts)
+			older := strings.HasPrefix(scenario, "older")
+			var changed atomic.Bool
+			var checks, reads atomic.Int32
+			if older {
+				ts.Registry().Remove("server.status")
+				rpc.Register(ts.Registry(), rpc.Spec{Name: "server.status", Summary: "old status", Safety: rpc.ReadOnly}, func(context.Context, struct{}) (server.Status, error) {
+					v := status
+					v.APIRevision, v.APIMinRevision = 8, 8
+					if changed.Load() {
+						v.HostID = "other"
+					}
+					return v, nil
+				})
+				ts.Registry().Remove("server.ping")
+			} else {
+				ts.AddCapability("unrelated", func(context.Context) bool { checks.Add(1); return true })
+			}
+			rpc.Register(ts.Registry(), rpc.Spec{Name: "fixture.read", Summary: "fixture", Safety: rpc.ReadOnly}, func(context.Context, struct{}) (int32, error) { return reads.Add(1), nil })
+			p := peerOf("ws1", ts)
+			p.NodeID = "node1"
+			tm := fast
+			tm.Heartbeat = time.Hour
+			h := newHarnessWith(t, tm, p)
+			h.waitPeer("ws1", online)
+			checks.Store(0)
+			switch scenario {
+			case "changed_ping", "empty_ping":
+				ts.Registry().Remove("server.ping")
+				rpc.Register(ts.Registry(), rpc.Spec{Name: "server.ping", Summary: "changed identity", Safety: rpc.ReadOnly}, func(context.Context, struct{}) (server.Pong, error) {
+					id := "other"
+					if scenario == "empty_ping" {
+						id = ""
+					}
+					return server.Pong{Pong: true, HostID: id, InstanceID: status.InstanceID, APIRevision: 9, APIMinRevision: 9}, nil
+				})
+			case "older_replaced":
+				changed.Store(true)
+			}
+			raw, err := h.call("fleet.call", fleet.CallParams{Host: "ws1", Method: "fixture.read"})
+			if scenario == "current" || scenario == "older" {
+				if err != nil || string(raw) != "1" || checks.Load() != 0 {
+					t.Fatalf("read %s %v, %d unrelated probes", raw, err, checks.Load())
+				}
+			} else if err == nil || reads.Load() != 0 || checks.Load() != 0 {
+				t.Fatalf("unverified relay: %s, %v, %d reads, %d probes", raw, err, reads.Load(), checks.Load())
+			}
+		})
+	}
+}

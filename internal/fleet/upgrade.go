@@ -360,11 +360,11 @@ func (f *manager) dispatch(ctx context.Context, t *Outcome, before func() error)
 // instance may answer after restart, but a replacement must never be asked.
 func (f *manager) observe(ctx context.Context, t *Outcome, wait bool) {
 	t.State, t.Reason = "wait_interrupted", "membership_changed"
-	current, ok := f.snapshots(t.Host)
+	current, ok := f.snapshot(t.Host)
 	if !ok {
 		return
 	}
-	m := current[0].ListEntry
+	m := current.ListEntry
 	if m.HostID != t.HostID || m.NodeID != t.NodeID || m.Self != t.Self || m.Endpoint != t.Endpoint {
 		return
 	}

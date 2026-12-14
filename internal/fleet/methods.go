@@ -75,7 +75,7 @@ func (f *manager) register(r *rpc.Registry) {
 		Commit: "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90", Dirty: new(false),
 	}
 	eventsNote := "Changes to the cache are published as events: fleet.peer.added, fleet.peer.updated and fleet.peer.removed carry the member's full snapshot, as fleet.status returns it; fleet.peer.restarted carries {host, previous_instance_id, instance_id} when a peer's instance_id changes, before the fleet.peer.updated with its new snapshot; fleet.ready is published once, with no data, when fleet.* goes live. Subscribe to fleet.* over GET /ws."
-	selfNote := "This machine is flagged self and starts connecting until its first local read. If its hostname conflicts with a discovered peer, its display name gains an @ prefix. Renames and replacements publish removal and addition. Offline members retain observations while their discovery identity is unchanged. discovery_stale marks peers after a failed poll."
+	selfNote := "This machine is flagged self and starts connecting until its first local read. If its hostname conflicts with a discovered peer, its display name gains an @ prefix. Renames and replacements publish removal and addition. Offline members retain observations while their discovery identity is unchanged. discovery_stale marks peers and unknown names after a failed poll. Self remains a local observation."
 
 	rpc.Register(r, rpc.Spec{
 		Name:        "fleet.list",
@@ -177,7 +177,7 @@ func CommandMethods() map[string]rpc.MethodDefinition {
 }
 
 func (f *manager) selectMembers(names []string) ([]Snapshot, error) {
-	all, _ := f.snapshots("")
+	all, stale := f.snapshots()
 	if names == nil {
 		return all, nil
 	}
@@ -196,7 +196,7 @@ func (f *manager) selectMembers(names []string) ([]Snapshot, error) {
 		}
 		s, found := byName[name]
 		if !found {
-			s = Snapshot{ListEntry: ListEntry{Host: name, Status: Unknown}}
+			s = Snapshot{ListEntry: ListEntry{Host: name, Status: Unknown, Stale: stale}}
 		}
 		if s.Status == Ambiguous {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "ambiguous fleet name %q", name).WithField("hosts")

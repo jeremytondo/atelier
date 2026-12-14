@@ -261,6 +261,8 @@ type manager struct {
 	// changes.
 	mu    sync.RWMutex
 	peers map[string]*peer
+	// discoveryStale also covers requested names absent from the cache.
+	discoveryStale bool
 	// self is this machine's snapshot, nil until it's first read, after
 	// fleet.* went live. It's listed only while selfShownLocked.
 	self *Snapshot
@@ -346,6 +348,7 @@ func (f *manager) run(ctx context.Context) {
 			}
 			lastErr = err.Error()
 			f.mu.Lock()
+			f.discoveryStale = true
 			for _, p := range f.peers {
 				if !p.snap.Stale {
 					p.snap.Stale = true
@@ -460,6 +463,7 @@ func (f *manager) sync(ctx context.Context, found []Peer) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.discoveryStale = false
 	if f.discovered.CompareAndSwap(false, true) {
 		f.publishLocked(TopicReady, struct{}{})
 	}
@@ -1148,23 +1152,23 @@ func localName(hs *host.Status) string {
 	return cmp.Or(short, "localhost")
 }
 
-// snapshots returns copies of the cached snapshots of every member, this
-// machine and its peers, or of host only if it isn't empty, sorted by host.
-// It never touches the network.
-func (f *manager) snapshots(host string) ([]Snapshot, bool) {
+func (f *manager) snapshot(host string) (Snapshot, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if self := f.selfShownLocked(); self != nil && self.Host == host {
+		return *self, true
+	}
+	if p, ok := f.peers[host]; ok {
+		return p.snap.clone(), true
+	}
+	return Snapshot{}, false
+}
+
+// snapshots copies all members and the discovery state from the same poll.
+func (f *manager) snapshots() ([]Snapshot, bool) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	self := f.selfShownLocked()
-	if host != "" {
-		if self != nil && self.Host == host {
-			return []Snapshot{*self}, true
-		}
-		p, ok := f.peers[host]
-		if !ok {
-			return nil, false
-		}
-		return []Snapshot{p.snap.clone()}, true
-	}
 	snaps := make([]Snapshot, 0, len(f.peers)+1)
 	if self != nil {
 		snaps = append(snaps, *self)
@@ -1173,7 +1177,7 @@ func (f *manager) snapshots(host string) ([]Snapshot, bool) {
 		snaps = append(snaps, p.snap.clone())
 	}
 	slices.SortFunc(snaps, func(a, b Snapshot) int { return strings.Compare(a.Host, b.Host) })
-	return snaps, true
+	return snaps, f.discoveryStale
 }
 
 // call forwards method with params to host and returns its result, or the
@@ -1182,7 +1186,8 @@ func (f *manager) snapshots(host string) ([]Snapshot, bool) {
 // not_found for a host that isn't a member and unavailable for one that
 // isn't online.
 func (f *manager) call(ctx context.Context, host, method string, params json.RawMessage) (json.RawMessage, error) {
-	if job.StartsChange(method) {
+	change := job.StartsChange(method)
+	if change {
 		if err := rpc.CheckRevision(ctx, method); err != nil {
 			return nil, err
 		}
@@ -1218,21 +1223,16 @@ func (f *manager) call(ctx context.Context, host, method string, params json.Raw
 			return nil, rpc.Errorf(rpc.CodeRefused, "cannot verify fleet membership: %s", gap)
 		}
 	}
-	if job.StartsChange(method) || snap.NodeID != "" {
-		raw, err := p.client.Call(ctx, "server.status", nil)
-		if err != nil {
+	if change || snap.NodeID != "" {
+		if err := relayIdentity(ctx, p.client.Call, snap, change); err != nil {
 			return nil, err
 		}
-		var live server.Status
-		if json.Unmarshal(raw, &live) != nil || job.StartsChange(method) && live.Compatibility() != "compatible" {
-			return nil, rpc.Errorf(rpc.CodeNotSupported, "incompatible API revision on %s. Update before starting a job", host)
-		}
-		if live.HostID == "" || live.HostID != snap.HostID {
-			return nil, rpc.Errorf(rpc.CodeRefused, "host identity changed for %s", host)
+		if _, gap := f.memberCaller(snap.ListEntry); gap != "" {
+			return nil, rpc.Errorf(rpc.CodeRefused, "fleet membership changed for %s", host)
 		}
 	}
 	result, err := p.client.Call(ctx, method, params)
-	if job.StartsChange(method) {
+	if change {
 		var lost *client.LostReply
 		if errors.As(err, &lost) {
 			return nil, UnknownAcceptance(host, method, snap.HostID, err)
@@ -1242,6 +1242,35 @@ func (f *manager) call(ctx context.Context, host, method string, params json.Raw
 		}
 	}
 	return result, err
+}
+
+// Revision 9 added identity to server.ping. Select the preflight from the
+// hydrated revision, never by retrying a failed or inconsistent ping.
+func relayIdentity(ctx context.Context, call caller, snap Snapshot, change bool) error {
+	var hostID, instanceID string
+	if !change && snap.APIRevision >= 9 {
+		pong, err := callAs[server.Pong](ctx, call, "server.ping")
+		if err != nil {
+			return err
+		}
+		if !pong.Pong || pong.APIRevision < 9 {
+			return rpc.Errorf(rpc.CodeRefused, "cannot verify server.ping identity for %s", snap.Host)
+		}
+		hostID, instanceID = pong.HostID, pong.InstanceID
+	} else {
+		live, err := callAs[server.Status](ctx, call, "server.status")
+		if err != nil {
+			return err
+		}
+		if change && live.Compatibility() != "compatible" {
+			return rpc.Errorf(rpc.CodeNotSupported, "incompatible API revision on %s. Update before starting a job", snap.Host)
+		}
+		hostID, instanceID = live.HostID, live.InstanceID
+	}
+	if hostID == "" || hostID != snap.HostID || instanceID == "" || instanceID != snap.InstanceID {
+		return rpc.Errorf(rpc.CodeRefused, "host identity changed for %s", snap.Host)
+	}
+	return nil
 }
 
 // UnknownAcceptance names the destination even when the relay itself lost
