@@ -141,7 +141,7 @@ func (e *Engine) admit(s Snapshot) error {
 		}
 		h.warn(err)
 		if exists {
-			return rpc.NewError(rpc.CodeUnavailable, "cannot save verification evidence. The restart was withheld. Check the job result and current state for earlier changes")
+			return rpc.NewError(rpc.CodeUnavailable, "cannot save job progress. Check the job result and current state before making further changes")
 		}
 		return rpc.NewError(rpc.CodeUnavailable, "cannot save private job history. No change started")
 	}

@@ -59,7 +59,7 @@ func (o *Job) Expect(v Verification) error {
 	s := h.records[o.ID()]
 	s.Verification = &v
 	if err := e.admit(s); err != nil {
-		return err
+		return rpc.NewError(rpc.CodeUnavailable, "cannot save verification evidence. The restart was withheld. Check the job result and current state for earlier changes")
 	}
 	o.snap.Verification = &v
 	return nil
