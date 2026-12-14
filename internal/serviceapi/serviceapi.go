@@ -324,9 +324,6 @@ func CommandMethods() map[string]rpc.MethodDefinition {
 }
 
 func (s *svc) register(reg *rpc.Registry) {
-	started := func(kind string) job.Snapshot {
-		return job.Snapshot{JobID: "job_01JE2Y5Q3M8V7K4N6R9T0W1X2Z", Kind: kind, State: job.Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)}
-	}
 	since := time.Date(2026, 11, 29, 12, 55, 24, 0, time.UTC)
 	rex := Service{Name: Rex, Manager: "systemd", Unit: "rex.service", State: "active", Active: true, Detail: "running, enabled", PID: 13257, Since: since,
 		Versions: Versions{Running: "1.0.2-snapshot.2714", Installed: "1.0.2.3099+3f2a1c9", NeedsRestart: new(true), Behind: new(false), Channel: "snapshot", CheckedAt: since}}
@@ -384,7 +381,7 @@ func (s *svc) register(reg *rpc.Registry) {
 			"From another machine, run it with fleet.call, or atelier -S <peer> service repair name=t3.",
 		},
 		Examples: []rpc.Example{
-			{Title: "Repair t3", Params: RepairParams{Name: T3}, Result: started("service.repair")},
+			{Title: "Repair t3", Params: RepairParams{Name: T3}, Result: job.ExampleStart("service.repair")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: s.manager,
@@ -406,9 +403,9 @@ func (s *svc) register(reg *rpc.Registry) {
 				"If this server is still running 30 seconds after asking, it doesn't run as the atelier service, and the job fails.",
 		},
 		Examples: []rpc.Example{
-			{Title: "Restart rex", Params: RestartParams{Name: Rex}, Result: started("service.restart")},
-			{Title: "Restart this server", Params: RestartParams{Name: Atelier}, Result: started("service.restart")},
-			{Title: "Restart this server, cutting running jobs short", Params: RestartParams{Name: Atelier, Force: true}, Result: started("service.restart")},
+			{Title: "Restart rex", Params: RestartParams{Name: Rex}, Result: job.ExampleStart("service.restart")},
+			{Title: "Restart this server", Params: RestartParams{Name: Atelier}, Result: job.ExampleStart("service.restart")},
+			{Title: "Restart this server, cutting running jobs short", Params: RestartParams{Name: Atelier, Force: true}, Result: job.ExampleStart("service.restart")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: s.manager,
@@ -428,8 +425,8 @@ func (s *svc) register(reg *rpc.Registry) {
 			"A job keeps its latest 2000 lines; earlier ones only reached job.log subscribers.",
 		},
 		Examples: []rpc.Example{
-			{Title: "The last 50 lines", Params: LogsParams{Name: Rex, Lines: new(50)}, Result: started("service.logs")},
-			{Title: "Follow t3's log", Params: LogsParams{Name: T3, Follow: true}, Result: started("service.logs")},
+			{Title: "The last 50 lines", Params: LogsParams{Name: Rex, Lines: new(50)}, Result: job.ExampleStart("service.logs")},
+			{Title: "Follow t3's log", Params: LogsParams{Name: T3, Follow: true}, Result: job.ExampleStart("service.logs")},
 		},
 		Safety:     rpc.ReadOnly,
 		Capability: s.manager,

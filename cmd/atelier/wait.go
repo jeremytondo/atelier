@@ -146,11 +146,8 @@ func (g *globalFlags) waitError(start job.Snapshot, err error) *rpc.Error {
 }
 
 func (g *globalFlags) printWait(cmd *cobra.Command, raw json.RawMessage, s job.Snapshot) error {
-	if s.Done() {
+	if g.json {
 		return printJSON(cmd.OutOrStdout(), raw)
 	}
-	return printValue(cmd.OutOrStdout(), struct {
-		job.Waited
-		Target string `json:"target"`
-	}{job.Waited{Snapshot: s}, g.targetName()})
+	return g.printJob(cmd.OutOrStdout(), s)
 }

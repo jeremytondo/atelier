@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -112,6 +113,47 @@ func TestJobWaitSucceeds(t *testing.T) {
 	oneLine(t, stdout, &w)
 	if !w.Done || w.State != job.Succeeded || time.Since(start) < 400*time.Millisecond {
 		t.Errorf("job wait = %s after %v", stdout, time.Since(start))
+	}
+}
+
+func TestJobWaitContract(t *testing.T) {
+	ts, _ := jobServer(t)
+	// No progress or changing timestamps between the two reads.
+	id := startJob(t, ts, stepsParams{Block: true, DelayMS: 60000})
+	host := "unix://" + ts.Socket
+	params := fmt.Sprintf(`{"job_id":%q,"timeout":"0s"}`, id)
+	raw := peerPOST(t, host, "job.wait", params).Result
+	out, detail, code := cli(t, "", "-S", host, "job", "wait", "job_id="+id, "timeout=0s", "--json")
+	if code != 10 || detail != "" {
+		t.Fatal(code, out, detail)
+	}
+	testutil.SameJSON(t, "running wait", []byte(out), string(raw))
+	if out, detail, code := cli(t, "", "job", "wait", "--help"); code != 0 || !strings.Contains(out, "default is 30s") || strings.Contains(out, "10m") {
+		t.Fatal(code, out, detail)
+	}
+	// Observe the requested timeout without waiting thirty seconds.
+	proxy := recoveryProxy(t, ts, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
+		if method != "job.wait" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		var req struct {
+			ID     json.RawMessage
+			Params struct{ Timeout string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		d, err := time.ParseDuration(req.Params.Timeout)
+		if err != nil || d < 29*time.Second || d > 30*time.Second {
+			t.Errorf("default timeout %q", req.Params.Timeout)
+		}
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, req.ID, raw)
+	})
+	text, _, code := cli(t, "", "-S", proxy.host, "job", "wait", "job_id="+id)
+	get, detail, exit := cli(t, "", "-S", host, "job", "get", "job_id="+id)
+	if code != 10 || exit != 0 || text != get || !strings.Contains(text, id) || !strings.Contains(text, ts.Jobs().List("")[0].HostID) {
+		t.Fatal(code, text, exit, get, detail)
 	}
 }
 
@@ -236,8 +278,8 @@ func TestOpErrors(t *testing.T) {
 		"cancel unknown":   {[]string{"job", "cancel", "job_id=job_nope"}, 3, "not_found"},
 		"empty state":      {[]string{"job", "list", "state="}, 2, "bad_request"},
 		"bad state":        {[]string{"job", "list", "state=done"}, 2, "bad_request"},
-		"negative timeout": {[]string{"job", "wait", "job_id=job_x", "timeout=-1s"}, 2, "timeout must be a duration"},
-		"timeout too long": {[]string{"job", "wait", "job_id=job_x", "timeout=25h"}, 2, "timeout must be a duration"},
+		"negative timeout": {[]string{"job", "wait", "job_id=job_x", "timeout=-1s"}, 2, "timeout can't be negative"},
+		"timeout too long": {[]string{"job", "wait", "job_id=job_x", "timeout=25h"}, 2, "timeout can't be longer"},
 		"no job ID":        {[]string{"job", "wait"}, 2, "bad_request"},
 		"unknown sub":      {[]string{"job", "nope"}, 2, "unknown command"},
 	} {

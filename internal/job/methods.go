@@ -59,7 +59,7 @@ type GetParams struct {
 // WaitParams is job.wait's params.
 type WaitParams struct {
 	JobID   string `json:"job_id"`
-	Timeout string `json:"timeout,omitempty" doc:"How long to wait, as a Go duration such as 90s or 15m. The default is 30s, the most 24h."`
+	Timeout string `json:"timeout,omitempty" doc:"How long to wait, as a Go duration such as 90s or 15m. The default is 30s, the most 24h. Use 0s to check once."`
 }
 
 // Waited is job.wait's result.
@@ -79,15 +79,25 @@ var eventNote = fmt.Sprintf(`Live progress: subscribe to job.event with events.s
 	`On job.event, kind progress adds "message" and "percent" (0 to 100, when known), and kind done, always a job's last event, adds "state" and, as they apply, "result" and "error" with "code", "message" and optional "field". `+
 	`On job.log, kind log adds "line_no", "stream" (stdout, stderr or info) and "line" (left out when empty); after a burst of %d, a job logs at most %d lines a second, and a program that writes faster is slowed to that pace.`, logBurst, time.Second/logEvery)
 
+// ExampleStart keeps discovery examples consistent with ValidAcceptance.
+func ExampleStart(kind string) Snapshot {
+	return Snapshot{
+		HostID: "4362a220-5d8e-4b6a-9f0e-0c1d2e3f4a5b",
+		JobID:  "job_01JE2Y5Q3M8V7K4N6R9T0W1X2Z",
+		Kind:   kind, State: Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC),
+	}
+}
+
 // Register adds job.list, job.get, job.wait and job.cancel, all needing
 // Capability, to reg.
 func Register(reg *rpc.Registry, e *Engine) {
-	const exampleID = "job_01JE2Y5Q3M8V7K4N6R9T0W1X2Z"
-	started := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
-	ended := started.Add(26 * time.Second)
-	running := Snapshot{JobID: exampleID, Kind: "os.update", State: Running, StartedAt: started, LogLines: 12}
-	succeeded := Snapshot{JobID: exampleID, Kind: "os.update", State: Succeeded, StartedAt: started, EndedAt: &ended, LogLines: 40,
-		Result: []byte(`{"staged":"v0.9.3","reboot_required":true}`)}
+	running := ExampleStart("os.update")
+	running.LogLines = 12
+	exampleID := running.JobID
+	ended := running.StartedAt.Add(26 * time.Second)
+	succeeded := running
+	succeeded.State, succeeded.EndedAt, succeeded.LogLines = Succeeded, &ended, 40
+	succeeded.Result = []byte(`{"channel":"stable","booted":"v0.9.2","staged":"v0.9.3","reboot_required":true,"rebooting":false}`)
 	lifetime := fmt.Sprintf("Finished jobs are kept for %s, at most %d of them; after that, job_id is not_found. Logs and progress are memory only. After restart logs_unavailable is true. Service logs are never saved. Each job keeps its last %d log lines, fewer if they come to more than %d KiB.", keepFor, keepFinished, maxLogLines, maxLogBytes>>10)
 
 	rpc.Register(reg, rpc.Spec{
@@ -142,7 +152,7 @@ func Register(reg *rpc.Registry, e *Engine) {
 		Safety:     rpc.ReadOnly,
 		Capability: Capability,
 	}, func(ctx context.Context, p WaitParams) (Waited, error) {
-		timeout, err := waitTimeout(p)
+		timeout, err := p.Duration()
 		if err != nil {
 			return Waited{}, err
 		}
@@ -170,8 +180,8 @@ func Register(reg *rpc.Registry, e *Engine) {
 	})
 }
 
-// waitTimeout is how long job.wait's params say to wait.
-func waitTimeout(p WaitParams) (time.Duration, error) {
+// Duration applies the same default and limits to CLI and RPC waits.
+func (p WaitParams) Duration() (time.Duration, error) {
 	if p.Timeout == "" {
 		return defaultWait, nil
 	}

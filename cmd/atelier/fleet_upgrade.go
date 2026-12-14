@@ -71,12 +71,7 @@ func (g *globalFlags) fleetUpgrade(cmd *cobra.Command, _ map[string]any, raw jso
 	if err != nil {
 		return err
 	}
-	if g.json {
-		err = g.printWait(cmd, result, s)
-	} else {
-		err = g.printJob(cmd.OutOrStdout(), s)
-	}
-	if err != nil {
+	if err := g.printWait(cmd, result, s); err != nil {
 		return err
 	}
 	return g.jobEnded(cmd, s, "is still running after 16m")

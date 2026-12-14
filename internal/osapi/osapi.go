@@ -160,10 +160,6 @@ func CommandMethods() map[string]rpc.MethodDefinition {
 }
 
 func (s *service) register(reg *rpc.Registry) {
-	const exampleID = "job_01JE2Y5Q3M8V7K4N6R9T0W1X2Z"
-	started := func(kind string) job.Snapshot {
-		return job.Snapshot{JobID: exampleID, Kind: kind, State: job.Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)}
-	}
 	status := Status{Channel: "stable", Booted: "v0.9.2", Downloaded: "v0.9.3", Rollback: "v0.9.1"}
 	jobNotes := []string{
 		"Returns the job at once, running. job.wait for it (or atelier job wait job_id=<job_id> timeout=15m), or follow its bootc output live on job.log. " +
@@ -197,8 +193,8 @@ func (s *service) register(reg *rpc.Registry) {
 		Description: "A machine that stays on a release isn't updated; os.switch to stable to follow updates again.",
 		Notes:       jobNotes,
 		Examples: []rpc.Example{
-			{Title: "Stage the update for the next boot", Params: ChangeParams{}, Result: started("os.update")},
-			{Title: "Update and reboot into it", Params: ChangeParams{Reboot: true}, Result: started("os.update")},
+			{Title: "Stage the update for the next boot", Params: ChangeParams{}, Result: job.ExampleStart("os.update")},
+			{Title: "Update and reboot into it", Params: ChangeParams{Reboot: true}, Result: job.ExampleStart("os.update")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: capability,
@@ -215,8 +211,8 @@ func (s *service) register(reg *rpc.Registry) {
 			"Switching to the channel it already follows changes nothing.",
 		Notes: jobNotes,
 		Examples: []rpc.Example{
-			{Title: "Follow dev from the next boot", Params: SwitchParams{Channel: "dev"}, Result: started("os.switch")},
-			{Title: "Stay on a release, rebooting into it", Params: SwitchParams{Channel: "v0.9.1", Reboot: true}, Result: started("os.switch")},
+			{Title: "Follow dev from the next boot", Params: SwitchParams{Channel: "dev"}, Result: job.ExampleStart("os.switch")},
+			{Title: "Stay on a release, rebooting into it", Params: SwitchParams{Channel: "v0.9.1", Reboot: true}, Result: job.ExampleStart("os.switch")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: capability,
@@ -237,8 +233,8 @@ func (s *service) register(reg *rpc.Registry) {
 			"The job fails when there's no previous version.",
 		Notes: jobNotes,
 		Examples: []rpc.Example{
-			{Title: "Roll back at the next boot", Params: ChangeParams{}, Result: started("os.rollback")},
-			{Title: "Roll back now", Params: ChangeParams{Reboot: true}, Result: started("os.rollback")},
+			{Title: "Roll back at the next boot", Params: ChangeParams{}, Result: job.ExampleStart("os.rollback")},
+			{Title: "Roll back now", Params: ChangeParams{Reboot: true}, Result: job.ExampleStart("os.rollback")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: capability,
@@ -255,7 +251,7 @@ func (s *service) register(reg *rpc.Registry) {
 			"Check the original job after reconnecting. Success requires a new boot_id on this host and the expected staged deployment, if any.",
 		Notes: []string{sudoNote},
 		Examples: []rpc.Example{
-			{Title: "Reboot", Params: struct{}{}, Result: started("os.reboot")},
+			{Title: "Reboot", Params: struct{}{}, Result: job.ExampleStart("os.reboot")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: capability,

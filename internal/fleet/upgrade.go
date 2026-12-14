@@ -111,7 +111,7 @@ func (f *manager) registerUpgrades(r *rpc.Registry) {
 			"Only preview-eligible targets can receive a guarded mise.upgrade. All rechecks and sends share a 30-second dispatch window. Missed targets remain unsent or skipped. A lost reply can leave acceptance_unknown. No changes are queued for later.",
 			"Use job.wait or job.get here. On interruption use fleet.tools.recover for read-only checks. Never infer acceptance from similar jobs.",
 		},
-		Examples: []rpc.Example{{Title: "Confirm a preview", Params: Confirm{Confirm: "preview_ABC"}}}}, f.confirm)
+		Examples: []rpc.Example{{Title: "Confirm a preview", Params: Confirm{Confirm: "preview_ABC"}, Result: job.ExampleStart(upgradeMethod)}}}, f.confirm)
 	rpc.Register(r, rpc.Spec{Name: "fleet.tools.recover", Summary: "Recheck confirmed target jobs by their saved identities without dispatching changes.", LocalOnly: true, Safety: rpc.ReadOnly,
 		Notes:    []string{"Read-only view of a finished coordinator job. Does not overwrite the original record or retry unconfirmed changes. Missing target history leaves the outcome uncertain."},
 		Examples: []rpc.Example{{Title: "Recheck known jobs", Params: Recover{JobID: "job_01J"}}}}, f.recover)
