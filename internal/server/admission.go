@@ -140,9 +140,8 @@ const maxIdentifying = 8
 
 type connWhoKey struct{}
 
-// connWho is who a tailnet connection's caller is, found on its first
-// request and kept for the connection's life: a TCP connection's peer never
-// changes.
+// connWho pins a connection to its initial authenticated identity. A later
+// check may deny access, but never upgrades or replaces that identity.
 type connWho struct {
 	local, remote net.Addr
 	once          sync.Once
@@ -152,11 +151,20 @@ type connWho struct {
 // verdict is whether the tailnet listener admits a connection: its caller,
 // or the status and error that refuse it.
 type verdict struct {
-	policy FleetPolicy
-	nodeID string
-	caller Caller
-	status int
-	err    *rpc.Error
+	binding tailnetBinding
+	caller  Caller
+	status  int
+	err     *rpc.Error
+}
+
+// Names are display metadata. A change to either stable node or the
+// authenticated owner invalidates even a previously personal connection.
+// For a tagged receiver the policy also pins the personal manager.
+type tailnetBinding struct {
+	receiver, peer string
+	ownerID        int64
+	owner          string
+	policy         FleetPolicy
 }
 
 // tailnetConnContext gives each tailnet connection its connWho. Identifying
@@ -166,19 +174,19 @@ func tailnetConnContext(ctx context.Context, c net.Conn) context.Context {
 	return context.WithValue(ctx, connWhoKey{}, &connWho{local: c.LocalAddr(), remote: c.RemoteAddr()})
 }
 
-// A grant is bound to the original authenticated peer and policy, even
-// on a long-lived connection. Recheck both on each new request.
-func (s *Server) recheckGrant(ctx context.Context, delivering bool) (int, *rpc.Error) {
+// A change of admission requires a fresh connection even when the new
+// identity would be allowed. Local socket calls have no tailnet binding.
+func (s *Server) recheckTailnet(ctx context.Context, delivering bool) (int, *rpc.Error) {
 	who, ok := ctx.Value(connWhoKey{}).(*connWho)
-	if !ok || who.verdict.policy.VMNode == "" {
+	if !ok {
 		return 0, nil
 	}
 	v := s.identify(ctx, who.local, who.remote, delivering)
 	if v.status == http.StatusServiceUnavailable {
-		return v.status, rpc.NewError(rpc.CodeUnavailable, "cannot verify fleet grant right now")
+		return v.status, rpc.NewError(rpc.CodeUnavailable, "cannot verify tailnet access right now")
 	}
-	if v.err != nil || v.nodeID != who.verdict.nodeID || v.caller.Admission != who.verdict.caller.Admission || v.policy != who.verdict.policy {
-		return http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "fleet grant changed")
+	if v.err != nil || v.binding != who.verdict.binding || v.caller.Admission != who.verdict.caller.Admission {
+		return http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "tailnet identity or grant changed")
 	}
 	return 0, nil
 }
@@ -205,7 +213,7 @@ func (s *Server) admitOwner(l Listener, next http.Handler) http.Handler {
 		v := who.verdict
 		// POST /rpc rechecks after reading the body, just before dispatch.
 		if !first && v.err == nil && r.Method != http.MethodPost {
-			v.status, v.err = s.recheckGrant(r.Context(), false)
+			v.status, v.err = s.recheckTailnet(r.Context(), false)
 		}
 		if v.err != nil {
 			// A subsequent request may have a new grant.
@@ -319,20 +327,24 @@ func (s *Server) identify(ctx context.Context, local, remote net.Addr, deliverin
 	if node.Sharer != 0 || node.StableID == tailnet.Self.ID {
 		return refuse("shared or self identity refused. Use server.sock locally")
 	}
+	binding := tailnetBinding{
+		receiver: tailnet.Self.ID, peer: node.StableID,
+		ownerID: tailnet.Self.UserID, owner: tailnet.Owner,
+	}
 	if len(tailnet.Self.Tags) > 0 || len(node.Tags) > 0 {
-		policy := s.Policy()
-		access := policy.grants(&tailnet.Self, who)
+		binding.policy = s.Policy()
+		access := binding.policy.grants(&tailnet.Self, who)
 		if access == "" {
 			return refuse("no grant for this tailnet identity")
 		}
-		return verdict{policy: policy, nodeID: node.StableID, caller: Caller{Transport: TransportTailnet, Admission: access, Node: strings.TrimSuffix(node.Name, ".")}}
+		return verdict{binding: binding, caller: Caller{Transport: TransportTailnet, Admission: access, Node: strings.TrimSuffix(node.Name, ".")}}
 	}
 	switch {
 	case login == "" || node.User <= 0 || login != tailnet.Owner || node.User != tailnet.Self.UserID:
 		s.log.Warn("refused a tailnet user who doesn't own this machine", "addr", ip, "node", node.Name, "login", login)
 		return refuse("only this machine's owner on the tailnet may call it, not %s", login)
 	}
-	return verdict{caller: Caller{
+	return verdict{binding: binding, caller: Caller{
 		Transport: TransportTailnet,
 		Admission: TailscaleOwner,
 		Login:     login,

@@ -132,7 +132,7 @@ func (c *wsConn) writeLoop(s *Server) {
 			return
 		case msg := <-c.out:
 			if !msg.busy {
-				if _, denied := s.recheckGrant(c.ctx, true); denied != nil {
+				if _, denied := s.recheckTailnet(c.ctx, true); denied != nil {
 					c.cancel()
 					return
 				}
@@ -323,7 +323,7 @@ func (s *Server) readLoop(callCtx context.Context, c *wsConn, calls *sync.WaitGr
 			defer func() { <-sem }()
 			wc := &wsCallState{conn: c}
 			ctx := context.WithValue(callCtx, wsCallKey{}, wc)
-			if status, denied := s.recheckGrant(ctx, false); denied != nil {
+			if status, denied := s.recheckTailnet(ctx, false); denied != nil {
 				if status == http.StatusServiceUnavailable {
 					if msg := errorResponse(data, denied); msg != nil {
 						c.enqueue(wsMessage{data: msg, busy: true})

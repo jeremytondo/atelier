@@ -26,7 +26,7 @@ The coordinator checkpoints unknown acceptance before each send, then a confirme
 The same JSON-RPC registry serves both listeners. Admission depends on the connection.
 
 - **Local (`peer_credentials`).** `server.sock` (mode `0600`) checks kernel peer credentials against the server user's UID. A process on the same machine must use this socket. Calling its own tailnet address would bypass the UID check, so the server rejects itself by address and node ID.
-- **Tailnet (`tailscale_owner`).** The server binds plain HTTP on TCP `8443` only at its Tailscale addresses. WireGuard encrypts traffic. The server uses `tailscale whois` on the remote address once per connection and requires the owner's login and user ID. Shared-in nodes and unrelated users are refused. Tagged nodes require an explicit grant below. If identity is unavailable, access fails closed.
+- **Tailnet (`tailscale_owner`).** The server binds plain HTTP on TCP `8443` only at its Tailscale addresses. WireGuard encrypts traffic. The server checks current Tailscale status and `tailscale whois` on the remote address. A personal peer must match the owner's login and numeric user ID. Connections are bound to both stable node IDs, the owner and the original admission. The server rechecks them before dispatch and before sending protected replies, help or events. Retagging or changing identities requires a fresh connection even if a new grant applies. Shared-in nodes and unrelated users are refused. Tagged nodes require an explicit grant below. If identity is unavailable, access fails closed.
 
 The foreground development server uses `server run --local-only` with a private socket and temporary home. It omits both the tailnet listener and fleet discovery. The debug app connects to that socket through `ATELIER_SOCKET`. The app's separate single-instance socket accepts only diagnostic reports and quit coordination. A signed helper at the original bundle path also handles restart during upgrades.
 
@@ -39,7 +39,7 @@ The direct listener avoids a proxy trust problem. Sandboxed Tailscale Serve on m
 
 ### Restricted development VM
 
-The server reads `~/.config/atelier/fleet.json` on each machine. Use the stable node IDs from `tailscale status --json` and the personal manager’s numeric user ID and login. Names and reported roles grant no access. The server accepts a regular file up to 16 KiB owned by the server user, without group or other write permission. Use mode `0600`. Symlinks are refused. Missing, malformed or duplicate fields cannot add trust.
+The server reads `~/.config/atelier/fleet.json` on each machine. Use the stable node IDs from `tailscale status --json` and the personal manager’s numeric user ID and login. Names and reported roles grant no access. The server accepts a regular file up to 16 KiB owned by the server user, without group or other write permission. Use mode `0600`. Symlinks are refused. Missing, malformed or duplicate fields cannot add trust. If access fails, check file ownership, mode, both node IDs and the exact VM tag on the receiving machine. Reconnect after correcting a grant.
 
 On the personal manager, include this VM in discovery, including when asleep.
 

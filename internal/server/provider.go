@@ -513,7 +513,7 @@ func (s *Server) forward(ctx context.Context, p *provider, m *rpc.Method, params
 	}
 	defer func() { <-p.slots }()
 
-	if _, denied := s.recheckGrant(ctx, false); denied != nil {
+	if _, denied := s.recheckTailnet(ctx, false); denied != nil {
 		return nil, denied
 	}
 	id := "fwd_" + strconv.FormatUint(s.fwdSeq.Add(1), 10)
