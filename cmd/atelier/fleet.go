@@ -59,7 +59,7 @@ func (g *globalFlags) fleetListCmd(def rpc.MethodDefinition) *cobra.Command {
 			fmt.Fprintln(tw, "HOST\tSTATUS\tHOST ID\tLAST SEEN\tENDPOINT\tERROR")
 			slices.SortStableFunc(list.Peers, func(a, b fleet.ListEntry) int { return selfFirst(a.Self, b.Self) })
 			for _, p := range list.Peers {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", memberName(p, g.remote()), memberState(p), orDash(p.HostID), seen(p.LastSeen), p.Endpoint, p.LastError)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", memberName(p, g.remote()), memberState(p), terminalField(orDash(p.HostID)), seen(p.LastSeen), terminalField(p.Endpoint), terminalField(p.LastError))
 			}
 			return tw.Flush()
 		}}.command(g)
@@ -91,7 +91,7 @@ func (g *globalFlags) fleetStatusCmd(def rpc.MethodDefinition) *cobra.Command {
 				if s.LastEvent != nil {
 					event = s.LastEvent.Topic
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", memberName(s.ListEntry, g.remote()), memberState(s.ListEntry), orDash(s.HostID), role, osName, s.AtelierVersion, api, seen(s.LastSeen), event)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", memberName(s.ListEntry, g.remote()), memberState(s.ListEntry), terminalField(orDash(s.HostID)), terminalField(role), terminalField(osName), terminalField(s.AtelierVersion), api, seen(s.LastSeen), terminalField(event))
 			}
 			if err := tw.Flush(); err != nil {
 				return err
@@ -149,6 +149,7 @@ func selfFirst(a, b bool) int {
 // (this machine) when the server is this machine's, or (server) when it's
 // another machine's, which remote reports.
 func memberName(e fleet.ListEntry, remote bool) string {
+	e.Host = terminalField(e.Host)
 	switch {
 	case !e.Self:
 		return e.Host
@@ -209,7 +210,7 @@ func printVersions(w io.Writer, machines []fleet.Snapshot, remote bool) error {
 			if marked[s.Host][part] {
 				cell += " ≠"
 			}
-			cells = append(cells, cell)
+			cells = append(cells, terminalField(cell))
 		}
 		// An offline machine's needs are from when it was last seen, so
 		// none are shown.
@@ -222,7 +223,7 @@ func printVersions(w io.Writer, machines []fleet.Snapshot, remote bool) error {
 				needs = append(needs, string(sv.Name)+" "+need)
 			}
 		}
-		cells = append(cells, orDash(strings.Join(needs, ", ")))
+		cells = append(cells, terminalField(orDash(strings.Join(needs, ", "))))
 		fmt.Fprintln(tw, strings.Join(cells, "\t"))
 	}
 	if err := tw.Flush(); err != nil {
@@ -236,7 +237,7 @@ func printVersions(w io.Writer, machines []fleet.Snapshot, remote bool) error {
 }
 
 func memberState(p fleet.ListEntry) string {
-	state := string(p.Status)
+	state := terminalField(string(p.Status))
 	if p.Stale {
 		state += " (discovery stale)"
 	}
@@ -260,7 +261,7 @@ func (g *globalFlags) fleetActivity(cmd *cobra.Command, _ map[string]any, raw js
 		if v.Source == "t3" {
 			handoff = v.ThreadID + " " + v.Link
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%q\n", v.Host, v.Source, v.State, handoff, v.Title)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%q\n", terminalField(v.Host), terminalField(v.Source), terminalField(v.State), terminalField(handoff), v.Title)
 	}
 	if len(report.Work) == 0 {
 		answered, incomplete := false, false
@@ -281,7 +282,7 @@ func (g *globalFlags) fleetActivity(cmd *cobra.Command, _ map[string]any, raw js
 	}
 	fmt.Fprintln(w, "HOST\tSTATUS\tREX\tT3")
 	for _, p := range report.Peers {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", p.Host, memberState(p.ListEntry), p.Rex.State, p.T3.State)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", terminalField(p.Host), memberState(p.ListEntry), terminalField(p.Rex.State), terminalField(p.T3.State))
 	}
 	return w.Flush()
 }
@@ -296,13 +297,13 @@ func (g *globalFlags) fleetDrift(cmd *cobra.Command, _ map[string]any, raw json.
 	}
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 	for _, m := range d.Peers {
-		fmt.Fprintf(w, "%s  %s  mise=%s\n", m.Host, memberState(m.ListEntry), m.Mise.State)
+		fmt.Fprintf(w, "%s  %s  mise=%s\n", terminalField(m.Host), memberState(m.ListEntry), terminalField(m.Mise.State))
 		for _, c := range m.Comparisons {
 			verdict := c.Verdict
 			if c.Common != "" {
 				verdict += " from " + c.Common
 			}
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", c.Part, c.Field, orDash(c.Value), verdict)
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", terminalField(c.Part), terminalField(c.Field), terminalField(orDash(c.Value)), terminalField(verdict))
 		}
 		printFleetTools(w, m.Tools)
 	}
@@ -311,6 +312,6 @@ func (g *globalFlags) fleetDrift(cmd *cobra.Command, _ map[string]any, raw json.
 
 func printFleetTools(w io.Writer, tools []fleet.Tool) {
 	for _, t := range tools {
-		fmt.Fprintf(w, "  %s\trequest %s\tinstalled %s\tallowed update %s\n", t.Name, t.Requested, cmp.Or(t.Current, "missing"), orDash(t.Allowed))
+		fmt.Fprintf(w, "  %s\trequest %s\tinstalled %s\tallowed update %s\n", terminalField(t.Name), terminalField(t.Requested), terminalField(cmp.Or(t.Current, "missing")), terminalField(orDash(t.Allowed)))
 	}
 }

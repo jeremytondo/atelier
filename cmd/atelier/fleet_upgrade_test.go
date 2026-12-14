@@ -631,3 +631,13 @@ func TestFleetUpgradeQuotedCoordinator(t *testing.T) {
 		t.Fatal(code, out, stderr)
 	}
 }
+
+func TestFleetJobGuidanceRejectsControlCharacters(t *testing.T) {
+	var out strings.Builder
+	peer := fleet.ListEntry{Host: "dev", HostID: "host\x1b[2J", Endpoint: "http://dev:8443"}
+	row := fleet.Outcome{Target: fleet.Target{ListEntry: peer, Reason: "error\tline\n"}, State: "unknown", JobID: "job_\x1b[2J"}
+	(&globalFlags{}).printFleetOutcomes(&out, fleet.Upgrade{Targets: []fleet.Outcome{row}})
+	if strings.ContainsAny(out.String(), "\x1b\t") || strings.Contains(out.String(), "atelier -S") || !strings.Contains(out.String(), `error\x09line\x0a`) {
+		t.Fatalf("unsafe guidance %q", out.String())
+	}
+}

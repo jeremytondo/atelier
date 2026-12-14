@@ -431,6 +431,11 @@ func printLogs(w io.Writer, asJSON bool, lines []job.LogLine) error {
 	return nil
 }
 
+// terminalField also escapes tabs so an untrusted value stays in one cell.
+func terminalField(s string) string {
+	return strings.ReplaceAll(escapeControls(s), "\t", `\x09`)
+}
+
 // escapeControls writes control characters in s, but tab, as \xNN.
 func escapeControls(s string) string {
 	isControl := func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f || r >= 0x80 && r <= 0x9f }

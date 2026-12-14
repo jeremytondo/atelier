@@ -83,3 +83,20 @@ func TestFleetActivityEmptyCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestFleetActivityEscapesHandoff(t *testing.T) {
+	local, peer := fleetServer(t)
+	rpc.Register(peer.Registry(), rpc.Spec{Name: "t3.threads", Safety: rpc.ReadOnly, Summary: "fixture"}, func(context.Context, t3api.ThreadsParams) (t3api.Threads, error) {
+		return t3api.Threads{Threads: []t3api.Thread{{ID: "waiting\trow", Link: "link\x1b[2J\n", Status: "waiting"}}}, nil
+	})
+	args := []string{"-S", "unix://" + local.Socket, "fleet", "activity", "hosts=ws1"}
+	out, stderr, code := cli(t, "", args...)
+	if code != 0 || strings.ContainsRune(out, '\x1b') || !strings.Contains(out, `waiting\x09row link\x1b[2J\x0a`) {
+		t.Fatalf("%d %q %s", code, out, stderr)
+	}
+	raw, _, code := cli(t, "", append(args, "--json")...)
+	var a fleet.Activity
+	if code != 0 || json.Unmarshal([]byte(raw), &a) != nil || len(a.Work) != 1 || a.Work[0].Link != "link\x1b[2J\n" {
+		t.Fatalf("structured handoff changed: %q", raw)
+	}
+}

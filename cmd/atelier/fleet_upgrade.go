@@ -64,8 +64,12 @@ func (g *globalFlags) fleetPreview(cmd *cobra.Command, _ map[string]any, raw jso
 	}
 	w := cmd.OutOrStdout()
 	for _, t := range p.Targets {
-		fmt.Fprintf(w, "%s  host_id=%s  %s  eligible=%t  %s\n", t.Host, orDash(t.HostID), memberState(t.ListEntry), t.Eligible, t.Reason)
+		fmt.Fprintf(w, "%s  host_id=%s  %s  eligible=%t  %s\n", terminalField(t.Host), terminalField(orDash(t.HostID)), memberState(t.ListEntry), t.Eligible, terminalField(t.Reason))
 		printFleetTools(w, t.Tools)
+	}
+	if terminalField(p.PreviewID) != p.PreviewID || terminalField(g.targetName()) != g.targetName() {
+		fmt.Fprintf(w, "Preview only. Expires %s. Check the coordinator and preview ID with --json before confirming.\n", p.ExpiresAt.Format(time.RFC3339))
+		return nil
 	}
 	fmt.Fprintf(w, "Preview only. Expires %s. Confirm once on this coordinator with\natelier -S %s fleet tools upgrade confirm=%s\n", p.ExpiresAt.Format(time.RFC3339), shellArg(g.targetName()), shellArg(p.PreviewID))
 	return nil
@@ -101,7 +105,7 @@ func (g *globalFlags) fleetRecover(cmd *cobra.Command, params map[string]any, ra
 			return err
 		}
 	} else {
-		fmt.Fprintln(cmd.OutOrStdout(), "Coordinator job", r.JobID)
+		fmt.Fprintln(cmd.OutOrStdout(), "Coordinator job", terminalField(r.JobID))
 		g.printFleetOutcomes(cmd.OutOrStdout(), r.Upgrade)
 	}
 	if state := r.Upgrade.State(); state != job.Succeeded {
@@ -111,9 +115,9 @@ func (g *globalFlags) fleetRecover(cmd *cobra.Command, params map[string]any, ra
 }
 
 func (g *globalFlags) printFleetOutcomes(w io.Writer, u fleet.Upgrade) {
-	fmt.Fprintln(w, "Preview", u.PreviewID)
+	fmt.Fprintln(w, "Preview", terminalField(u.PreviewID))
 	for _, t := range u.Targets {
-		fmt.Fprintf(w, "%s  host_id=%s  %s  %s\n", t.Host, orDash(t.HostID), t.State, t.Reason)
+		fmt.Fprintf(w, "%s  host_id=%s  %s  %s\n", terminalField(t.Host), terminalField(orDash(t.HostID)), terminalField(t.State), terminalField(t.Reason))
 		if t.JobID != "" {
 			if target := g.fleetJobTarget(t); target != "" {
 				fmt.Fprintf(w, "  Verify host_id on the original host before checking atelier -S %s job get job_id=%s and atelier -S %s tools status\n", target, shellArg(t.JobID), target)
@@ -132,7 +136,13 @@ func (g *globalFlags) printFleetOutcomes(w io.Writer, u fleet.Upgrade) {
 // A short name such as "local" could address a different machine. A
 // coordinator's Unix socket is only meaningful on that same machine.
 func (g *globalFlags) fleetJobTarget(t fleet.Outcome) string {
+	if terminalField(t.JobID) != t.JobID || terminalField(t.Endpoint) != t.Endpoint {
+		return ""
+	}
 	if t.Self {
+		if terminalField(g.targetName()) != g.targetName() {
+			return ""
+		}
 		return shellArg(g.targetName())
 	}
 	u, err := url.Parse(t.Endpoint)
