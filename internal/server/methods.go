@@ -45,11 +45,11 @@ type Whoami struct {
 
 // Pong is server.ping's result.
 type Pong struct {
+	Pong           bool   `json:"pong" doc:"Always true."`
+	InstanceID     string `json:"instance_id" doc:"ID of this server process, to tell whether it restarted."`
 	APIRevision    int    `json:"api_revision"`
 	APIMinRevision int    `json:"api_min_revision"`
 	HostID         string `json:"host_id" doc:"Stable identity, without probing live capabilities."`
-	Pong           bool   `json:"pong" doc:"Always true."`
-	InstanceID     string `json:"instance_id" doc:"ID of this server process, to tell whether it restarted."`
 }
 
 // you is the caller of the call in ctx.

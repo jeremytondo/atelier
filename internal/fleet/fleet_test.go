@@ -24,8 +24,10 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/fleet"
+	"github.com/jeremytondo/atelier/internal/integrations/mise"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/miseapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/serviceapi"
@@ -1526,5 +1528,46 @@ func TestSleepWithoutDiscoveryIdentityDropsObservations(t *testing.T) {
 	h.src.set(nil, p)
 	if s := h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.Status == fleet.Offline }); s.HostID != "" || s.LastSeen != nil || s.HostStatus != nil {
 		t.Fatal(s)
+	}
+}
+
+// A different discovery node can expose a cloned Atelier identity. Even
+// an unselected clone appearing after preview must prevent dispatch.
+func TestClonedHostBeforeConfirmation(t *testing.T) {
+	ws := testserver.Start(t)
+	var sends atomic.Int32
+	rpc.Register(ws.Registry(), rpc.Spec{Name: "mise.status", Summary: "fixture", Safety: rpc.ReadOnly}, func(_ context.Context, p miseapi.Params) (miseapi.Status, error) {
+		if !slices.Equal(p.Tools, []string{"node@20"}) || p.Bump {
+			return miseapi.Status{}, rpc.NewError(rpc.CodeBadRequest, "unexpected selection")
+		}
+		return miseapi.Status{Tools: []mise.Version{{Name: "node", Current: "20.0", Requested: "20"}}, Outdated: []miseapi.Tool{{Name: "node", Current: "20.0", Requested: "20", Latest: "20.1"}}}, nil
+	})
+	job.RegisterStart[miseapi.Result](ws.Registry(), rpc.Spec{Name: "mise.upgrade", Summary: "fixture", Safety: rpc.Mutating}, func(context.Context, miseapi.UpgradeParams) (job.Snapshot, error) {
+		sends.Add(1)
+		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "unexpected change")
+	})
+	original := peerOf("ws1", ws)
+	original.NodeID = "nFirst"
+	h := newHarness(t, original)
+	h.waitPeer("ws1", online)
+	raw, err := h.call("fleet.tools.preview", map[string]any{"hosts": []string{"ws1"}, "tools": []string{"node@20"}})
+	var plan fleet.Preview
+	if err != nil || json.Unmarshal(raw, &plan) != nil || len(plan.Targets) != 1 || !plan.Targets[0].Eligible {
+		t.Fatal(err, string(raw))
+	}
+	clone := peerOf("clone", ws)
+	clone.NodeID = "nClone"
+	h.src.set(nil, original, clone)
+	h.waitPeer("clone", online)
+	raw, err = h.call("fleet.tools.upgrade", fleet.Confirm{Confirm: plan.PreviewID})
+	var start job.Snapshot
+	if err != nil || json.Unmarshal(raw, &start) != nil {
+		t.Fatal(err, string(raw))
+	}
+	raw, err = h.call("job.wait", job.WaitParams{JobID: start.JobID, Timeout: "2s"})
+	var done job.Waited
+	var result fleet.Upgrade
+	if err != nil || json.Unmarshal(raw, &done) != nil || json.Unmarshal(done.Result, &result) != nil || len(result.Targets) != 1 || result.Targets[0].Reason != "ambiguous_identity" || result.Targets[0].State != "skipped" || sends.Load() != 0 {
+		t.Fatal(err, string(raw), sends.Load())
 	}
 }
