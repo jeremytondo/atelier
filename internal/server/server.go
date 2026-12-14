@@ -513,8 +513,9 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := s.callerRegistry(r.Context()).Handle(r.Context(), body)
 	if s.grantRevoked(r.Context()) {
-		writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "fleet grant changed"))
-		return
+		// Dispatch may have accepted a change. A 403 would falsely tell
+		// clients the request was refused before dispatch.
+		panic(http.ErrAbortHandler)
 	}
 	if resp == nil {
 		w.WriteHeader(http.StatusNoContent)

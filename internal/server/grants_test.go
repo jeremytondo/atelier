@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	atelier "github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
@@ -165,5 +167,46 @@ func TestNotificationGrantRespectsLocalProvider(t *testing.T) {
 	}
 	if _, r := ts.serve.call(t, "mac.notify", map[string]string{"title": "x"}, headers); r.Error == nil || len(p.reqs) != 0 {
 		t.Fatalf("forwarded local-only call: %+v", r)
+	}
+}
+
+func TestNotificationRevokedDuringDelivery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.json")
+	if err := os.WriteFile(path, []byte(`{"vm_node_id":"nMAC","vm_tag":"tag:dev-vm","allow_notify":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ts := newTestServer(t, func(cfg *Config, _ *Server) {
+		if cfg != nil {
+			cfg.FleetPolicyPath = path
+		}
+	})
+	vm := peer(9, "tagged-devices")
+	vm.Node.Tags = []string{"tag:dev-vm"}
+	ts.who.Store(&vm)
+	p := registerMac(t, ts)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	target, err := atelier.Resolve(ctx, "http://"+ts.serve.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := atelier.New(target)
+	defer c.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Call(ctx, "mac.notify", []byte(`{"title":"sent"}`))
+		done <- err
+	}()
+	req := p.next()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	p.answer(req, "result", `{"delivered":true}`)
+	var lost *atelier.LostReply
+	if err := <-done; !errors.As(err, &lost) || ctx.Err() != nil {
+		t.Fatalf("dispatched notification: %v", err)
+	}
+	if _, err := c.Call(ctx, "mac.notify", []byte(`{"title":"denied"}`)); err == nil || errors.As(err, &lost) || rpc.AsError(err).Data.Code != rpc.CodeRefused || len(p.reqs) != 0 {
+		t.Fatalf("before dispatch: %v", err)
 	}
 }

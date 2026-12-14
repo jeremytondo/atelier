@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +17,10 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/fleet"
+	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/miseapi"
+	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
@@ -417,5 +422,64 @@ func TestFleetCrashRecovery(t *testing.T) {
 	response := peerPOST(t, host, "fleet.tools.recover", params)
 	if json.Unmarshal(response.Result, &recovered) != nil || recovered.Targets[0].State != "succeeded" || recovered.Targets[1].State != "acceptance_unknown" || sends.Load() != 2 {
 		t.Fatal(string(response.Result), response.Error, sends.Load())
+	}
+}
+
+// The VM accepts a job, then removes its manager grant before returning
+// the job ID. Neither a refusal nor the private reply may reach the client.
+func TestFleetGrantWithdrawnAfterAcceptance(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.json")
+	if err := os.WriteFile(path, []byte(`{"vm_node_id":"vm","vm_tag":"tag:dev","manager_node_id":"mac","manager_user_id":1,"manager_login":"me"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	vm := testserver.StartWith(t, testserver.Options{
+		FleetPolicyPath: path, Hostname: "dev",
+		Tailscale: func(context.Context) (tailscale.Status, error) {
+			return tailscale.Status{BackendState: "Running", Self: &tailscale.Node{ID: "vm", Tags: []string{"tag:dev"}}}, nil
+		},
+		WhoIs: func(context.Context, netip.Addr) (tailscale.WhoIs, error) {
+			return tailscale.WhoIs{Node: &tailscale.WhoIsNode{StableID: "mac", User: 1}, UserProfile: &tailscale.UserProfile{ID: 1, LoginName: "me"}}, nil
+		},
+	})
+	home := serveTools(t, vm)
+	bin := filepath.Join(home, ".local", "bin", "mise")
+	script, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scriptText := strings.ReplaceAll(string(script), `,"go":{"current":"1.26","requested":"latest","latest":"1.27"}`, "")
+	if err := os.WriteFile(bin, []byte(scriptText), 0700); err != nil {
+		t.Fatal(err)
+	}
+	vm.Registry().Remove("mise.upgrade")
+	var sends atomic.Int32
+	job.RegisterStart[miseapi.Result](vm.Registry(), rpc.Spec{Name: "mise.upgrade", Summary: "Fixture change", Safety: rpc.Mutating}, func(ctx context.Context, p miseapi.UpgradeParams) (job.Snapshot, error) {
+		if p.Guard == "" || len(p.Tools) != 1 || p.Tools[0] != "node" {
+			return job.Snapshot{}, errors.New("wrong selection")
+		}
+		sends.Add(1)
+		s, err := vm.Jobs().Start("mise.upgrade", func(context.Context, *job.Job) (any, error) { return nil, nil })
+		if e := os.Remove(path); e != nil {
+			t.Error(e)
+		}
+		return s, err
+	})
+	local := fleetCoordinator(t, "", func(context.Context) ([]fleet.Peer, error) {
+		return []fleet.Peer{{Host: "dev", NodeID: "vm", Target: "http://" + vm.Tailnet}}, nil
+	})
+	host := "unix://" + local.Socket
+	var p fleet.Preview
+	r := peerPOST(t, host, "fleet.tools.preview", `{"hosts":["dev"],"tools":["node"]}`)
+	if json.Unmarshal(r.Result, &p) != nil || len(p.Targets) != 1 || !p.Targets[0].Eligible || len(p.Targets[0].Tools) != 1 {
+		t.Fatal(string(r.Result), r.Error)
+	}
+	out, stderr, code := cli(t, "", "-S", host, "fleet", "tools", "upgrade", "confirm="+p.PreviewID, "--json")
+	var s job.Snapshot
+	var u fleet.Upgrade
+	if json.Unmarshal([]byte(out), &s) != nil || json.Unmarshal(s.Result, &u) != nil || len(u.Targets) != 1 || u.Targets[0].State != "acceptance_unknown" || u.Targets[0].JobID != "" || code != jobExit(job.Unknown) {
+		t.Fatalf("got %d %s %s", code, out, stderr)
+	}
+	if _, _, code = cli(t, "", "-S", host, "fleet", "tools", "recover", "job_id="+s.JobID); code != jobExit(job.Unknown) || sends.Load() != 1 || len(vm.Jobs().List("")) != 1 {
+		t.Fatal(code, sends.Load())
 	}
 }

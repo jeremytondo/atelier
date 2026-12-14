@@ -33,6 +33,7 @@ type Server struct {
 
 // Options adjust a test server. The zero value is Start's.
 type Options struct {
+	FleetPolicyPath string
 	// Configure registers test APIs before startup recovery.
 	Configure func(*server.Server)
 	// Dir is where the sockets and host_id go: a new temporary directory if
@@ -94,8 +95,9 @@ func StartWith(t testing.TB, opts Options) *Server {
 	}
 	ts := &Server{Dir: dir, Socket: filepath.Join(dir, "server.sock")}
 	s, err := server.New(server.Config{
-		SocketPath:  ts.Socket,
-		TailnetPort: "0",
+		FleetPolicyPath: opts.FleetPolicyPath,
+		SocketPath:      ts.Socket,
+		TailnetPort:     "0",
 		TailnetAddrs: func(context.Context) ([]netip.Addr, error) {
 			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 		},
