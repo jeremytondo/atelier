@@ -1,5 +1,5 @@
 {
-  "api_revision": 8,
-  "api_min_revision": 8,
+  "api_revision": 9,
+  "api_min_revision": 9,
   "access": ["admitted", "local_only"]
 }

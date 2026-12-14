@@ -212,6 +212,9 @@ func New(cfg Config) (*Server, error) {
 // InstanceID changes with each new server, including within one boot.
 func (s *Server) InstanceID() string { return s.instanceID }
 
+// Hostname returns the local hostname before host.status has finished probing.
+func (s *Server) Hostname() string { return s.host.Hostname() }
+
 // Registry is the server's method registry, for adding methods before Start.
 func (s *Server) Registry() *rpc.Registry { return s.reg }
 

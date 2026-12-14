@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -13,11 +15,13 @@ import (
 
 // ListEntry is one member in fleet.list: this machine or a peer.
 type ListEntry struct {
+	HostID     string     `json:"host_id,omitempty" doc:"Last verified Atelier identity. Absent until known."`
+	Stale      bool       `json:"discovery_stale,omitempty" doc:"Discovery failed. Cached observations cannot prove membership."`
 	Host       string     `json:"host" doc:"The member's short name, such as ws1."`
 	DNSName    string     `json:"dns_name,omitempty" doc:"The member's MagicDNS name."`
 	Self       bool       `json:"self,omitempty" doc:"true for this machine, the one this server runs on; absent for its peers."`
 	Endpoint   string     `json:"endpoint" doc:"Where this server reaches the member: local for this machine."`
-	Status     State      `json:"status" doc:"online, connecting or unreachable. This machine is always online."`
+	Status     State      `json:"status" doc:"online, connecting, offline (asleep), unreachable (server failed), ambiguous or unknown (requested name absent)."`
 	InstanceID string     `json:"instance_id,omitempty" doc:"The member server's instance_id, once reached."`
 	LastSeen   *time.Time `json:"last_seen,omitempty" doc:"When the peer last answered or sent an event; for this machine, when its snapshot last changed."`
 	LastError  string     `json:"last_error,omitempty" doc:"Why the peer is unreachable."`
@@ -30,7 +34,7 @@ type List struct {
 
 // StatusParams is fleet.status's params.
 type StatusParams struct {
-	Host string `json:"host,omitempty" doc:"Only this member, by its short name, such as ws1."`
+	Hosts []string `json:"hosts,omitempty" doc:"Distinct short names. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail."`
 }
 
 // Status is fleet.status's result.
@@ -48,41 +52,44 @@ type CallParams struct {
 func (f *manager) register(r *rpc.Registry) {
 	exampleTime := time.Date(2026, 12, 2, 20, 0, 0, 0, time.UTC)
 	entry := ListEntry{
-		Host: "ws1", DNSName: "ws1.tailnet.ts.net", Endpoint: "http://ws1.tailnet.ts.net:8443", Status: Online,
+		HostID: "4362a220-5d8e-4b6a-9f0e-0c1d2e3f4a5b", Host: "ws1", DNSName: "ws1.tailnet.ts.net", Endpoint: "http://ws1.tailnet.ts.net:8443", Status: Online,
 		InstanceID: "daabe9a9-6f1c-4c3e-9a51-2f0d7f1e8b42", LastSeen: &exampleTime,
 	}
 	selfTime := exampleTime.Add(-5 * time.Minute)
 	selfEntry := ListEntry{
-		Host: "mini", DNSName: "mini.tailnet.ts.net", Self: true, Endpoint: "local", Status: Online,
+		HostID: "9e8d7c6b-5a49-4382-a716-f5e4d3c2b1a0", Host: "mini", DNSName: "mini.tailnet.ts.net", Self: true, Endpoint: "local", Status: Online,
 		InstanceID: "5b0c7e21-93d4-4f6a-8b2e-1c3d4e5f6a7b", LastSeen: &selfTime,
 	}
 	example := Snapshot{
-		ListEntry: entry, HostID: "4362a220-5d8e-4b6a-9f0e-0c1d2e3f4a5b",
+		ListEntry:   entry,
 		APIRevision: server.APIRevision, Capabilities: []string{"server", "help", "host", "events", "job", "os", "fleet"}, AtelierVersion: "v0.4.0",
 		Commit: "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90", Dirty: new(false),
 	}
 	selfExample := Snapshot{
-		ListEntry: selfEntry, HostID: "9e8d7c6b-5a49-4382-a716-f5e4d3c2b1a0",
+		ListEntry:   selfEntry,
 		APIRevision: server.APIRevision, Capabilities: []string{"server", "help", "host", "events", "job", "launchd", "fleet"}, AtelierVersion: "v0.4.0",
 		Commit: "3cf51890a1b2c3d4e5f60718293a4b5c6d7e8f90", Dirty: new(false),
 	}
 	eventsNote := "Changes to the cache are published as events: fleet.peer.added, fleet.peer.updated and fleet.peer.removed carry the member's full snapshot, as fleet.status returns it; fleet.peer.restarted carries {host, previous_instance_id, instance_id} when a peer's instance_id changes, before the fleet.peer.updated with its new snapshot; fleet.ready is published once, with no data, when fleet.* goes live. Subscribe to fleet.* over GET /ws."
-	selfNote := "This machine is a member too, flagged self, with endpoint local, and always online. Once fleet.* is live, its snapshot is read from this server's own server.status, host.status and service.list, and published as fleet.peer.added, after fleet.ready, even with no peers; until then fleet.list and fleet.status don't list it. It's kept current from the events this server publishes, as a peer's is from the events it sends, and its host.status is read again every heartbeat; each change is published as fleet.peer.updated. Its host is its MagicDNS name's first label, as Tailscale tells this server and its peers, else its hostname: if that changes, as when Tailscale comes up after the server, it's published as fleet.peer.removed under its old name and fleet.peer.added under its new one. A peer that has its hostname is listed, and called, in its place until Tailscale names it. It's never removed otherwise while the server runs, and fleet.peer.restarted is never published for it: a restart of this server ends every subscriber's connection."
+	selfNote := "This machine is flagged self and starts connecting until its first local read. If its hostname conflicts with a discovered peer, its display name gains an @ prefix. Renames and replacements publish removal and addition. Offline members retain observations while their discovery identity is unchanged. discovery_stale marks peers after a failed poll."
 
 	rpc.Register(r, rpc.Spec{
 		Name:        "fleet.list",
 		Summary:     "List the fleet's members, this machine and its peers, and whether this server is connected to each.",
-		Description: fmt.Sprintf("The members are this machine, flagged self, and its peers: the other Atelier servers on the tailnet that this machine's owner owns, online Linux and macOS machines, untagged and not shared in. Peers are found through Tailscale every %.0f seconds.", interval.Seconds()),
+		Description: fmt.Sprintf("The members are this machine, flagged self, and its peers: the other Atelier servers on the tailnet that this machine's owner owns, known Linux and macOS machines, untagged and not shared in. Peers are found through Tailscale every %.0f seconds.", interval.Seconds()),
 		Notes: []string{
 			"Answered from memory, without contacting the peers.",
 			fmt.Sprintf("status is online when this server is connected to the peer and following its events, connecting before the first attempt ends, and unreachable after a failed one, with last_error saying why. Unreachable peers are retried with exponential backoff, up to %.0f seconds apart.", maxBackoff.Seconds()),
-			"This machine is always online, with endpoint local, and listed once it's first read, just after fleet.* goes live; its last_seen is when its snapshot last changed.",
+			selfNote,
 		},
 		Examples:   []rpc.Example{{Title: "List the fleet", Params: struct{}{}, Result: List{Peers: []ListEntry{selfEntry, entry}}}},
 		Safety:     rpc.ReadOnly,
 		Capability: capability,
-	}, func(context.Context, struct{}) (List, error) {
-		snaps, _ := f.snapshots("")
+	}, func(_ context.Context, p StatusParams) (List, error) {
+		snaps, err := f.selectMembers(p.Hosts)
+		if err != nil {
+			return List{}, err
+		}
 		list := List{Peers: make([]ListEntry, 0, len(snaps))}
 		for _, s := range snaps {
 			list.Peers = append(list.Peers, s.ListEntry)
@@ -92,7 +99,7 @@ func (f *manager) register(r *rpc.Registry) {
 
 	rpc.Register(r, rpc.Spec{
 		Name:        "fleet.status",
-		Summary:     "Snapshot every member of the fleet, this machine and its peers, or one member, from this server's warm cache.",
+		Summary:     "Snapshot every member of the fleet, this machine and its peers, or selected members, from this server's warm cache.",
 		Description: "Each member's identity (host_id, instance_id), API revision, build metadata (atelier_version, commit, dirty), capabilities, host.status, services' versions and last event, kept current from the events it publishes and served from memory.",
 		Notes: []string{
 			eventsNote,
@@ -104,14 +111,14 @@ func (f *manager) register(r *rpc.Registry) {
 		},
 		Examples: []rpc.Example{
 			{Title: "The whole fleet", Params: StatusParams{}, Result: Status{Peers: []Snapshot{selfExample, example}}},
-			{Title: "One peer", Params: StatusParams{Host: "ws1"}, Result: Status{Peers: []Snapshot{example}}},
+			{Title: "One peer", Params: StatusParams{Hosts: []string{"ws1"}}, Result: Status{Peers: []Snapshot{example}}},
 		},
 		Safety:     rpc.ReadOnly,
 		Capability: capability,
 	}, func(_ context.Context, p StatusParams) (Status, error) {
-		snaps, ok := f.snapshots(p.Host)
-		if !ok {
-			return Status{}, rpc.Errorf(rpc.CodeNotFound, "no member %q in the fleet; see fleet.list", p.Host).WithField("host")
+		snaps, err := f.selectMembers(p.Hosts)
+		if err != nil {
+			return Status{}, err
 		}
 		return Status{Peers: snaps}, nil
 	})
@@ -150,4 +157,47 @@ func (f *manager) register(r *rpc.Registry) {
 		}
 		return f.call(ctx, p.Host, p.Method, p.Params)
 	})
+}
+
+// CommandMethods provides offline CLI help and schema checks.
+func CommandMethods() map[string]rpc.MethodDefinition {
+	r := rpc.New(nil)
+	new(manager).register(r)
+	defs := map[string]rpc.MethodDefinition{}
+	for _, m := range r.StaticCatalog().Methods {
+		if strings.HasPrefix(m.Name, "fleet.") {
+			defs[m.Name] = m
+		}
+	}
+	return defs
+}
+
+func (f *manager) selectMembers(names []string) ([]Snapshot, error) {
+	all, _ := f.snapshots("")
+	if names == nil {
+		return all, nil
+	}
+	if len(names) == 0 {
+		return nil, rpc.NewError(rpc.CodeBadRequest, "hosts cannot be empty").WithField("hosts")
+	}
+	byName := map[string]Snapshot{}
+	for _, s := range all {
+		byName[s.Host] = s
+	}
+	names = slices.Sorted(slices.Values(names))
+	selected := make([]Snapshot, 0, len(names))
+	for i, name := range names {
+		if name == "" || strings.TrimSpace(name) != name || i > 0 && names[i-1] == name {
+			return nil, rpc.NewError(rpc.CodeBadRequest, "hosts must be distinct nonempty names").WithField("hosts")
+		}
+		s, found := byName[name]
+		if !found {
+			s = Snapshot{ListEntry: ListEntry{Host: name, Status: Unknown}}
+		}
+		if s.Status == Ambiguous {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "ambiguous fleet name %q", name).WithField("hosts")
+		}
+		selected = append(selected, s)
+	}
+	return selected, nil
 }

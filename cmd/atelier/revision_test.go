@@ -44,10 +44,10 @@ func TestChangeRevision(t *testing.T) {
 	}{
 		{"missing", nil},
 		{"old", []string{"7"}},
-		{"future", []string{"9"}},
-		{"duplicate", []string{"8", "7"}},
-		{"malformed", []string{"8, 7"}},
-		{"current", []string{"8"}},
+		{"future", []string{"10"}},
+		{"duplicate", []string{"9", "7"}},
+		{"malformed", []string{"9, 7"}},
+		{"current", []string{"9"}},
 	} {
 		for _, transport := range []string{"post", "websocket"} {
 			t.Run(tc.name+"/"+transport, func(t *testing.T) {
@@ -152,6 +152,12 @@ func TestChangeRevisionOldServer(t *testing.T) {
 	peer := startServer(t)
 	run := compiledCLI(t, peer.Socket)
 	t.Setenv("HOME", t.TempDir())
+	var live struct {
+		HostID string `json:"host_id"`
+	}
+	if err := json.Unmarshal(peerPOST(t, "unix://"+peer.Socket, "server.status", "{}").Result, &live); err != nil {
+		t.Fatal(err)
+	}
 	var sent atomic.Int32
 	old := recoveryProxy(t, peer, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
 		switch method {
@@ -161,7 +167,7 @@ func TestChangeRevisionOldServer(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"api_revision":7,"api_min_revision":7,"host_id":"old","instance_id":"original"}}`, req.ID)
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"api_revision":7,"api_min_revision":7,"host_id":%q,"instance_id":"original"}}`, req.ID, live.HostID)
 		case "mise.upgrade", "fleet.call":
 			sent.Add(1)
 			http.Error(w, "unexpected dispatch", 500)
@@ -175,7 +181,7 @@ func TestChangeRevisionOldServer(t *testing.T) {
 	}})
 	relay := "unix://" + local.Socket
 	testutil.WaitFor(t, 5*time.Second, func() bool {
-		r := peerPOST(t, relay, "fleet.status", `{"host":"ws1"}`)
+		r := peerPOST(t, relay, "fleet.status", `{"hosts":["ws1"]}`)
 		return strings.Contains(string(r.Result), `"status":"online"`)
 	})
 	for _, args := range [][]string{

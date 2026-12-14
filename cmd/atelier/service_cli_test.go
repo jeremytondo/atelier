@@ -183,7 +183,7 @@ func TestServicePreflight(t *testing.T) {
 			if err := json.Unmarshal(def, &doc); err != nil {
 				t.Fatal(err)
 			}
-			status := `{"api_revision":8,"api_min_revision":8,"host_id":"target"}`
+			status := `{"api_revision":9,"api_min_revision":9,"host_id":"target"}`
 			if tc.change == nil {
 				status = `{"api_revision":7,"api_min_revision":7}`
 			} else {

@@ -111,7 +111,10 @@ type Peer struct {
 	Target string
 	// Self marks this machine's own entry, never followed: a Source may
 	// list it to say what its peers call it, by Host and DNSName.
-	Self bool
+	Self      bool
+	NodeID    string
+	Offline   bool
+	ambiguous bool
 }
 
 // Source finds the peers to follow, and may list this machine too, marked
@@ -119,7 +122,7 @@ type Peer struct {
 type Source func(ctx context.Context) ([]Peer, error)
 
 // tailscaleSource finds the peers on the tailnet that read reports: the
-// online Linux and macOS machines owned by the user who owns this one,
+// known Linux and macOS machines owned by the user who owns this one,
 // reached at their tailnet listeners, on socket.TailnetPort; and this
 // machine, by the MagicDNS name they know it by.
 func tailscaleSource(read func(context.Context) (tailscale.Status, error)) Source {
@@ -156,7 +159,7 @@ func peersOf(st tailscale.Status) []Peer {
 		if name == "" {
 			continue
 		}
-		peers = append(peers, Peer{Host: name, DNSName: dns, Target: "http://" + dns + ":" + socket.TailnetPort})
+		peers = append(peers, Peer{Host: name, DNSName: dns, NodeID: n.ID, Offline: !n.Online, Target: "http://" + dns + ":" + socket.TailnetPort})
 	}
 	return peers
 }
@@ -174,6 +177,9 @@ type State string
 const (
 	// Connecting: found, and not yet reached.
 	Connecting State = "connecting"
+	Offline    State = "offline"
+	Unknown    State = "unknown"
+	Ambiguous  State = "ambiguous"
 	// Online: connected, its snapshot hydrated and its events followed.
 	Online State = "online"
 	// Unreachable: the last attempt to reach it failed; last_error says
@@ -192,7 +198,7 @@ type Event struct {
 // and more.
 type Snapshot struct {
 	ListEntry
-	HostID         string       `json:"host_id,omitempty" doc:"The peer's stable host_id, once reached."`
+
 	APIRevision    int          `json:"api_revision,omitempty" doc:"The API revision the peer speaks."`
 	Capabilities   []string     `json:"capabilities,omitempty" doc:"The peer's capabilities, as its server.status lists them for this server."`
 	AtelierVersion string       `json:"atelier_version,omitempty"`
@@ -235,6 +241,7 @@ type manager struct {
 	// selfName is what the Source last said this machine is called, by
 	// its entry marked Self; empty when it said nothing.
 	selfName Peer
+
 	// retrySelfServices is set while this server's service.list failed in
 	// a way that may pass, so the heartbeat asks again if no services are
 	// known.
@@ -249,7 +256,8 @@ type caller func(ctx context.Context, method string, params json.RawMessage) (js
 
 // localServer is this server, as the fleet reads and follows it.
 type localServer struct {
-	call caller
+	hostname string
+	call     caller
 	// watch follows the events this server publishes; see server.Watch.
 	watch func(ctx context.Context, filters []string) <-chan rpc.Event
 }
@@ -259,6 +267,7 @@ type peer struct {
 	client *client.Client
 	cancel context.CancelFunc
 	target string
+	source Peer
 	snap   Snapshot
 	// retryServices is set while the peer's service.list failed in a way
 	// that may pass, so the heartbeat asks again; guarded by the manager's
@@ -274,7 +283,7 @@ func Register(srv *server.Server, cfg Config) {
 		cfg.Source = tailscaleSource(tailscale.ReadStatus)
 	}
 	f := newManager(cfg.Source, srv.Publish, srv.Logger())
-	f.local = &localServer{call: srv.Registry().Call, watch: srv.Watch}
+	f.local = &localServer{hostname: srv.Hostname(), call: srv.Registry().Call, watch: srv.Watch}
 	srv.AddCapability(capability, func(context.Context) bool { return f.discovered.Load() })
 	f.register(srv.Registry())
 	srv.Go(f.run)
@@ -308,22 +317,18 @@ func (f *manager) run(ctx context.Context) {
 				f.log.Warn("fleet: can't discover peers", "err", err)
 			}
 			lastErr = err.Error()
-		default:
-			lastErr = ""
-			// Live before sync publishes, so no one sees a peer's events
-			// while fleet.* still answers not_supported.
-			first := f.discovered.CompareAndSwap(false, true)
-			if first {
-				if err := f.publish(TopicReady, struct{}{}); err != nil {
-					f.log.Warn("fleet: publishing an event", "topic", TopicReady, "err", err)
+			f.mu.Lock()
+			for _, p := range f.peers {
+				if !p.snap.Stale {
+					p.snap.Stale = true
+					f.publishLocked(TopicUpdated, p.snap)
 				}
 			}
+			f.mu.Unlock()
+		default:
+			lastErr = ""
+			first := !f.discovered.Load()
 			f.sync(ctx, peers)
-			// This machine is followed only once its fleet is, and
-			// published once it's first read, after fleet.ready. It's
-			// followed after the first sync, so the peers found are known
-			// before it's first shown: one with its hostname wins at once,
-			// rather than after this machine was briefly listed in its place.
 			if first && f.local != nil {
 				f.followers.Go(func() { f.followSelf(ctx) })
 			}
@@ -348,46 +353,76 @@ func (f *manager) sync(ctx context.Context, found []Peer) {
 		case p.Self:
 			self = p
 		case p.Host != "":
+			if _, exists := want[p.Host]; exists {
+				p = Peer{Host: p.Host, ambiguous: true}
+			}
 			want[p.Host] = p
 		}
 	}
 	// This machine is never its own peer. Only the Source's entry for it
 	// excludes one: a peer that just has its hostname stays.
-	if self.Host != "" {
-		delete(want, self.Host)
+	if _, clash := want[self.Host]; clash {
+		want[self.Host] = Peer{Host: self.Host, ambiguous: true}
 	}
 	// Resolve the new peers' targets before locking, so reads of the cache
 	// never wait on it.
 	resolved := map[string]resolution{}
 	f.mu.RLock()
 	for name, w := range want {
-		if p, ok := f.peers[name]; !ok || p.target != w.Target {
+		if p, ok := f.peers[name]; !ok || p.source != w {
 			resolved[name] = resolution{}
 		}
 	}
 	f.mu.RUnlock()
 	for name := range resolved {
 		rctx, cancel := context.WithTimeout(ctx, callTimeout)
-		target, err := client.Resolve(rctx, want[name].Target)
+		var target client.Target
+		var err error
+		if !want[name].Offline && !want[name].ambiguous {
+			target, err = client.Resolve(rctx, want[name].Target)
+		}
 		cancel()
 		resolved[name] = resolution{target, err}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.discovered.CompareAndSwap(false, true) {
+		f.publishLocked(TopicReady, struct{}{})
+	}
 	shown := f.selfShownLocked()
-	f.selfName = Peer{Host: self.Host, DNSName: self.DNSName}
+	f.selfName = self
+	if f.local != nil && f.self == nil {
+		f.self = &Snapshot{ListEntry: ListEntry{Self: true, Host: localName(&host.Status{Hostname: f.local.hostname}), Endpoint: "local", Status: Connecting}}
+	}
+	retained := map[string]Snapshot{}
 	for name, p := range f.peers {
-		if w, ok := want[name]; !ok || w.Target != p.target {
-			f.removeLocked(name, p)
+		w, ok := want[name]
+		if !ok || p.source != w {
+			same := ok && !w.ambiguous && !p.source.ambiguous && w.NodeID == p.source.NodeID && w.Target == p.target && w.DNSName == p.source.DNSName
+			if same {
+				retained[name] = p.snap
+				delete(f.peers, name)
+				if p.cancel != nil {
+					p.cancel()
+				}
+			} else {
+				f.removeLocked(name, p)
+			}
+		} else if p.snap.Stale {
+			p.snap.Stale = false
+			f.publishLocked(TopicUpdated, p.snap)
+		}
+	}
+	renamed := f.self != nil && f.nameSelfLocked()
+	// Publish a self rename away from a conflicting name before adding the new holder.
+	if shown != nil {
+		if _, collision := resolved[shown.Host]; collision {
+			f.publishLocked(TopicRemoved, *shown)
+			shown = nil
 		}
 	}
 	for name, r := range resolved {
-		f.addLocked(ctx, want[name], r)
-	}
-	renamed := f.self != nil && f.nameSelfLocked()
-	if renamed {
-		now := time.Now().UTC()
-		f.self.LastSeen = &now
+		f.addLocked(ctx, want[name], r, retained[name])
 	}
 	f.showSelfLocked(shown, renamed)
 }
@@ -398,14 +433,32 @@ type resolution struct {
 	err    error
 }
 
-func (f *manager) addLocked(ctx context.Context, w Peer, r resolution) {
-	p := &peer{target: w.Target, snap: Snapshot{ListEntry: ListEntry{Host: w.Host, DNSName: w.DNSName, Endpoint: w.Target, Status: Connecting}}}
+func (f *manager) addLocked(ctx context.Context, w Peer, r resolution, previous Snapshot) {
+	p := &peer{source: w, target: w.Target, snap: Snapshot{ListEntry: ListEntry{Host: w.Host, DNSName: w.DNSName, Endpoint: w.Target, Status: Connecting}}}
+	topic := TopicAdded
+	if previous.Host != "" {
+		topic = TopicUpdated
+		p.snap = previous
+		p.snap.Status = Connecting
+		p.snap.LastError = ""
+		p.snap.Stale = false
+	}
+	if w.Offline || w.ambiguous {
+		p.snap.Status = Offline
+		if w.ambiguous {
+			p.snap.Status = Ambiguous
+			p.snap.LastError = "multiple members share this name"
+		}
+		f.peers[w.Host] = p
+		f.publishLocked(topic, p.snap)
+		return
+	}
 	target, err := r.target, r.err
 	if err != nil {
 		// A target that can't resolve won't later; there's nothing to retry.
 		p.snap.Status, p.snap.LastError = Unreachable, err.Error()
 		f.peers[w.Host] = p
-		f.publishLocked(TopicAdded, p.snap)
+		f.publishLocked(topic, p.snap)
 		return
 	}
 	p.client = client.New(target)
@@ -415,7 +468,7 @@ func (f *manager) addLocked(ctx context.Context, w Peer, r resolution) {
 	p.cancel = cancel
 	f.peers[w.Host] = p
 	f.log.Info("fleet: following a peer", "host", w.Host, "endpoint", target.Endpoint)
-	f.publishLocked(TopicAdded, p.snap)
+	f.publishLocked(topic, p.snap)
 	f.followers.Go(func() { f.follow(pctx, p) })
 }
 
@@ -501,6 +554,9 @@ func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err erro
 	hs, err := callAs[host.Status](setup, p.client.Call, "host.status")
 	if err != nil {
 		return false, err
+	}
+	if st.HostID == "" || hs.HostID != st.HostID {
+		return false, errors.New("inconsistent host identity")
 	}
 	// A peer without service.* or its versions, as an older one, still
 	// comes online.
@@ -672,6 +728,12 @@ func (f *manager) online(p *peer, st server.Status, hs *host.Status, services []
 		return
 	}
 	s := &p.snap
+	replaced := s.HostID != "" && s.HostID != st.HostID
+	if replaced {
+		f.publishLocked(TopicRemoved, *s)
+		s.LastEvent = nil
+		s.InstanceID = ""
+	}
 	previous := s.InstanceID
 	if s.Status != Online {
 		f.log.Info("fleet: peer online", "host", s.Host, "instance_id", st.InstanceID)
@@ -687,7 +749,11 @@ func (f *manager) online(p *peer, st server.Status, hs *host.Status, services []
 	if previous != "" && previous != st.InstanceID {
 		f.publishLocked(TopicRestarted, Restarted{Host: s.Host, PreviousInstanceID: previous, InstanceID: st.InstanceID})
 	}
-	f.publishLocked(TopicUpdated, *s)
+	if replaced {
+		f.publishLocked(TopicAdded, *s)
+	} else {
+		f.publishLocked(TopicUpdated, *s)
+	}
 }
 
 // unreachable records why p couldn't be reached, publishing only when that
@@ -872,7 +938,8 @@ func (f *manager) readSelf(ctx context.Context, whole bool) {
 		return
 	}
 	f.updateSelf(hs, func(s *Snapshot) bool {
-		changed := s.HostID != st.HostID || s.InstanceID != st.InstanceID
+		changed := s.Status != Online || s.HostID != st.HostID || s.InstanceID != st.InstanceID
+		s.Status = Online
 		s.HostID, s.InstanceID = st.HostID, st.InstanceID
 		changed = refreshed(s, st, nil) || changed
 		if asked {
@@ -908,19 +975,15 @@ func (f *manager) updateSelf(hs *host.Status, change func(s *Snapshot) bool) {
 	f.showSelfLocked(shown, changed)
 }
 
-// selfShownLocked is this machine's snapshot as it's listed, or nil when
-// it isn't: before it's first read, and while a peer has its name and the
-// Source didn't give it. A name taken from host.status alone, such as its
-// hostname, never hides a peer the Source lists, nor makes fleet.call run
-// here what was meant for that peer.
+// A fallback hostname must never displace a discovered peer.
 func (f *manager) selfShownLocked() *Snapshot {
 	if f.self == nil {
 		return nil
 	}
-	if _, clash := f.peers[f.self.Host]; clash && f.selfName.Host == "" {
-		return nil
-	}
 	s := f.self.clone()
+	for f.peers[s.Host] != nil {
+		s.Host = "@" + s.Host
+	}
 	return &s
 }
 
@@ -1049,6 +1112,8 @@ func (f *manager) call(ctx context.Context, host, method string, params json.Raw
 	switch {
 	case !ok:
 		return nil, rpc.Errorf(rpc.CodeNotFound, "no member %q in the fleet; see fleet.list", host).WithField("host")
+	case snap.Status == Ambiguous || snap.Stale:
+		return nil, rpc.NewError(rpc.CodeRefused, "ambiguous or stale fleet membership")
 	case snap.Status != Online:
 		msg := fmt.Sprintf("peer %s is %s", host, snap.Status)
 		if snap.LastError != "" {

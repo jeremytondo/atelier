@@ -72,7 +72,7 @@ import Testing
     let menu = FleetItems.item(fleet).submenu
     #expect(
       lines(menu) == [
-        "mini | connecting", "vm3 | restarting", "ws1 | online", "ws2 | offline",
+        "mini | connecting", "vm3 | restarting", "ws1 | online", "ws2 | unreachable",
       ])
     #expect(menu?.items.allSatisfy { $0.toolTip == nil && $0.submenu != nil } == true)
     // The dots show, though macOS 27 hides menu items' images by default.
@@ -94,7 +94,7 @@ import Testing
     let unreachable = try #require(rows[3].submenu)
     let shown = lines(unreachable)
     #expect(shown.count == 5)
-    #expect(shown[0] == "State: offline")
+    #expect(shown[0] == "State: unreachable")
     #expect(shown[1].hasPrefix("Last seen "))
     #expect(shown[2] == "Last error | connection refused")
     #expect(unreachable.items[2].toolTip == "connection refused")
@@ -143,7 +143,7 @@ import Testing
     let away = FleetPeer(host: "ws3", state: .unreachable, services: peer.services)
     let awayRow = try #require(
       FleetItems.item(FleetModel(phase: .live, peers: [away])).submenu?.items.first)
-    #expect(awayRow.badge?.stringValue == "offline")
+    #expect(awayRow.badge?.stringValue == "unreachable")
     #expect(!lines(awayRow.submenu).contains { $0.hasSuffix("needs repair") })
   }
 
@@ -161,7 +161,7 @@ import Testing
       ])
     #expect(summary(fleet) == "Fleet | 2 of 3 online")
     let menu = FleetItems.item(fleet).submenu
-    #expect(lines(menu) == ["mini (this Mac) | online", "air | offline", "ws1 | online"])
+    #expect(lines(menu) == ["mini (this Mac) | online", "air | unreachable", "ws1 | online"])
     #expect(menu?.items.first?.image != nil)
     #expect(
       lines(menu?.items.first?.submenu) == [

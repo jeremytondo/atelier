@@ -67,7 +67,7 @@ func TestFleetCommands(t *testing.T) {
 		t.Errorf("fleet list --json = %s", stdout)
 	}
 
-	stdout, stderr, code = cli(t, "", "-S", host, "fleet", "status", "ws1", "--json")
+	stdout, stderr, code = cli(t, "", "-S", host, "fleet", "status", "hosts=ws1", "--json")
 	var st fleet.Status
 	if code != 0 {
 		t.Fatalf("fleet status --json: exit %d: %s", code, stderr)
@@ -82,12 +82,12 @@ func TestFleetCommands(t *testing.T) {
 		t.Errorf("fleet status = %d %q", code, stdout)
 	}
 	// This machine, asked for alone, is marked too.
-	stdout, _, code = cli(t, "", "-S", host, "fleet", "status", "mini")
+	stdout, _, code = cli(t, "", "-S", host, "fleet", "status", "hosts=mini")
 	if rows := strings.Split(stdout, "\n"); code != 0 || len(rows) < 3 || !strings.HasPrefix(rows[1], "mini (this machine)") || strings.Contains(stdout, "ws1") {
 		t.Errorf("fleet status mini = %d %q", code, stdout)
 	}
-	if _, stderr, code = cli(t, "", "-S", host, "fleet", "status", "nope"); code != exitCode(rpc.CodeNotFound) {
-		t.Errorf("fleet status nope = %d %q, want not_found", code, stderr)
+	if _, stderr, code = cli(t, "", "-S", host, "fleet", "status", "hosts=nope"); code != 0 {
+		t.Errorf("fleet status nope = %d %q, want an unknown row", code, stderr)
 	}
 
 	stdout, stderr, code = cli(t, "", "-S", host, "fleet", "call", "ws1", "server.whoami")

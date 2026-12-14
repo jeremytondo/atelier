@@ -1,6 +1,7 @@
 {
   "peers": [
     {
+      "host_id": "00000000-0000-4000-8000-000000000002",
       "host": "mac",
       "dns_name": "mac.example.ts.net",
       "self": true,
@@ -8,8 +9,7 @@
       "status": "online",
       "instance_id": "00000000-0000-4000-8000-000000000001",
       "last_seen": "2026-12-02T20:00:00.123456789Z",
-      "host_id": "00000000-0000-4000-8000-000000000002",
-      "api_revision": 8,
+      "api_revision": 9,
       "capabilities": [
         "server",
         "help",
@@ -37,14 +37,14 @@
       }
     },
     {
+      "host_id": "00000000-0000-4000-8000-000000000004",
       "host": "ws1",
       "dns_name": "ws1.example.ts.net",
       "endpoint": "unix:///run/ws1/server.sock",
       "status": "online",
       "instance_id": "00000000-0000-4000-8000-000000000003",
       "last_seen": "2026-12-02T20:00:01.123456789Z",
-      "host_id": "00000000-0000-4000-8000-000000000004",
-      "api_revision": 8,
+      "api_revision": 9,
       "capabilities": [
         "server",
         "help",

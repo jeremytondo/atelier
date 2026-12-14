@@ -24,14 +24,14 @@
       "seq": 2,
       "time": "2026-12-02T20:00:05.123456789Z",
       "data": {
+        "host_id": "00000000-0000-4000-8000-000000000006",
         "host": "ws3",
         "dns_name": "ws3.example.ts.net",
         "endpoint": "unix:///run/ws3/server.sock",
         "status": "online",
         "instance_id": "00000000-0000-4000-8000-000000000005",
         "last_seen": "2026-12-02T20:00:04.123456789Z",
-        "host_id": "00000000-0000-4000-8000-000000000006",
-        "api_revision": 8,
+        "api_revision": 9,
         "capabilities": [
           "server",
           "help",
@@ -82,14 +82,14 @@
       "seq": 4,
       "time": "2026-12-02T20:00:09.123456789Z",
       "data": {
+        "host_id": "00000000-0000-4000-8000-000000000004",
         "host": "ws1",
         "dns_name": "ws1.example.ts.net",
         "endpoint": "unix:///run/ws1/server.sock",
         "status": "online",
         "instance_id": "00000000-0000-4000-8000-000000000007",
         "last_seen": "2026-12-02T20:00:07.123456789Z",
-        "host_id": "00000000-0000-4000-8000-000000000004",
-        "api_revision": 8,
+        "api_revision": 9,
         "capabilities": [
           "server",
           "help",
@@ -187,6 +187,7 @@
       "seq": 6,
       "time": "2026-12-02T20:00:13.123456789Z",
       "data": {
+        "host_id": "00000000-0000-4000-8000-000000000002",
         "host": "mac",
         "dns_name": "mac.example.ts.net",
         "self": true,
@@ -194,8 +195,7 @@
         "status": "online",
         "instance_id": "00000000-0000-4000-8000-000000000001",
         "last_seen": "2026-12-02T20:00:11.123456789Z",
-        "host_id": "00000000-0000-4000-8000-000000000002",
-        "api_revision": 8,
+        "api_revision": 9,
         "capabilities": [
           "server",
           "help",

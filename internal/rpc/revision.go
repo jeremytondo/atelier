@@ -7,11 +7,11 @@ import (
 )
 
 // APIRevision grows when the API gains something clients may depend on.
-// APIMinRevision grows when a contract changes or goes away. Revision 8
-// replaces the old job identifiers, events and result contract.
+// APIMinRevision grows when a contract changes or goes away. Revision 9
+// replaces the single fleet.status filter with a shared hosts array.
 const (
-	APIRevision    = 8
-	APIMinRevision = 8
+	APIRevision    = 9
+	APIMinRevision = 9
 	RevisionHeader = "Atelier-API-Revision"
 )
 

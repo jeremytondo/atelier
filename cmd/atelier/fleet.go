@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/fleet"
+	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/serviceapi"
 )
 
@@ -31,60 +33,39 @@ These commands use the selected server's view of the fleet. To call a peer
 directly, use atelier -S <peer> api call.`,
 		RunE: g.group,
 	}
-	cmd.AddCommand(newFleetListCmd(g), newFleetStatusCmd(g), newFleetCallCmd(g))
+	methods := fleet.CommandMethods()
+	cmd.AddCommand(g.fleetListCmd(methods["fleet.list"]), g.fleetStatusCmd(methods["fleet.status"]), newFleetCallCmd(g))
 	return cmd
 }
 
-func newFleetListCmd(g *globalFlags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "list [--json]",
-		Short: "List the fleet's members and whether the server is connected to each",
-		Long: `Calls fleet.list. The server's own machine comes first, marked
-(this machine), or (server) when -S names another machine's.
-
---json prints {"peers": [...]} as the API returns it, with the server's own
-machine flagged "self": true.`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			list, printed, err := callOrPrint[fleet.List](g, cmd, "fleet.list", nil)
-			if printed || err != nil {
+func (g *globalFlags) fleetListCmd(def rpc.MethodDefinition) *cobra.Command {
+	return methodCommand{Method: def, Detail: "Read from memory. Repeat hosts= for a subset. Offline means asleep. Unreachable means the server did not answer. Stale discovery cannot prove membership.", Example: "  atelier fleet list hosts=mini hosts=ws1 --json",
+		Result: func(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
+			if g.json {
+				return printJSON(cmd.OutOrStdout(), raw)
+			}
+			var list fleet.List
+			if err := json.Unmarshal(raw, &list); err != nil {
 				return err
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			fmt.Fprintln(tw, "HOST\tSTATUS\tLAST SEEN\tENDPOINT\tERROR")
 			slices.SortStableFunc(list.Peers, func(a, b fleet.ListEntry) int { return selfFirst(a.Self, b.Self) })
 			for _, p := range list.Peers {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", memberName(p, g.remote()), p.Status, seen(p.LastSeen), p.Endpoint, p.LastError)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", memberName(p, g.remote()), memberState(p), seen(p.LastSeen), p.Endpoint, p.LastError)
 			}
 			return tw.Flush()
-		},
-	}
+		}}.command(g)
 }
 
-func newFleetStatusCmd(g *globalFlags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "status [HOST] [--json]",
-		Short: "Show the fleet's cached snapshots, this machine's and every peer's, or one member's",
-		Long: `Calls fleet.status, which the server answers from memory. The server's own
-machine comes first, marked (this machine), or (server) when -S names
-another machine's. A second table shows each machine's versions: the
-Atelier server, its Atelier OS image, Rex and T3, each with the channel it
-follows, and what its services need (restart, repair or update), as each
-machine's own service.list says. A version or channel that differs from the
-rest of the fleet's, among the machines online, is marked ≠: the goal is
-every machine on the same version of each, on the same channel.
-
---json prints {"peers": [...]} as the API returns it, with each machine's
-identity, capabilities, host.status, services' versions and last event, and
-the server's own machine flagged "self": true.`,
-		Args: cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			var p fleet.StatusParams
-			if len(args) == 1 {
-				p.Host = args[0]
+func (g *globalFlags) fleetStatusCmd(def rpc.MethodDefinition) *cobra.Command {
+	return methodCommand{Method: def, Detail: "Read from memory. Repeat hosts= for a subset. Offline means asleep. Unreachable means the server did not answer. Stale discovery cannot prove membership.", Example: "  atelier fleet status hosts=mini hosts=ws1 --json",
+		Result: func(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
+			if g.json {
+				return printJSON(cmd.OutOrStdout(), raw)
 			}
-			st, printed, err := callOrPrint[fleet.Status](g, cmd, "fleet.status", p)
-			if printed || err != nil {
+			var st fleet.Status
+			if err := json.Unmarshal(raw, &st); err != nil {
 				return err
 			}
 			machines := st.Peers
@@ -103,14 +84,13 @@ the server's own machine flagged "self": true.`,
 				if s.LastEvent != nil {
 					event = s.LastEvent.Topic
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", memberName(s.ListEntry, g.remote()), s.Status, role, osName, s.AtelierVersion, api, seen(s.LastSeen), event)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", memberName(s.ListEntry, g.remote()), memberState(s.ListEntry), role, osName, s.AtelierVersion, api, seen(s.LastSeen), event)
 			}
 			if err := tw.Flush(); err != nil {
 				return err
 			}
 			return printVersions(cmd.OutOrStdout(), machines, g.remote())
-		},
-	}
+		}}.command(g)
 }
 
 func newFleetCallCmd(g *globalFlags) *cobra.Command {
@@ -239,7 +219,7 @@ func drift(machines []fleet.Snapshot) map[string]map[string]bool {
 	for _, name := range versionParts {
 		versions, channels := map[string]string{}, map[string]string{}
 		for _, s := range machines {
-			if s.Status != fleet.Online {
+			if s.Status != fleet.Online || s.Stale {
 				continue
 			}
 			p := partsOf(s)[name]
@@ -323,7 +303,7 @@ func printVersions(w io.Writer, machines []fleet.Snapshot, remote bool) error {
 		// none are shown.
 		var needs []string
 		for _, sv := range s.Services {
-			if s.Status != fleet.Online {
+			if s.Status != fleet.Online || s.Stale {
 				break
 			}
 			for _, need := range serviceapi.Needs(sv.Versions, sv.Verdict) {
@@ -341,4 +321,15 @@ func printVersions(w io.Writer, machines []fleet.Snapshot, remote bool) error {
 		return err
 	}
 	return nil
+}
+
+func memberState(p fleet.ListEntry) string {
+	state := string(p.Status)
+	if p.Stale {
+		state += " (discovery stale)"
+	}
+	if p.HostID == "" {
+		state += " (identity unknown)"
+	}
+	return state
 }

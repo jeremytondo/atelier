@@ -3,7 +3,7 @@
 > Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.
 > Do not edit by hand — run `mise run core:surface` to update.
 
-API revision: `8` (min supported: `8`) · Namespaces: `13` · Methods: `57`
+API revision: `9` (min supported: `9`) · Namespaces: `13` · Methods: `57`
 
 ## Namespace overview
 
@@ -64,8 +64,8 @@ atelier                                                                        T
     wait job_id=STRING [timeout=STRING] [--json]                               Wait for a job to end, up to a timeout, and describe it.
     logs job_id=STRING [-f] [--json]                                           Print a job's log, or follow it until the job ends
   fleet                                                                        See and call the fleet: this machine and the tailnet's other Atelier servers
-    list [--json]                                                              List the fleet's members and whether the server is connected to each
-    status [HOST] [--json]                                                     Show the fleet's cached snapshots, this machine's and every peer's, or one member's
+    list [hosts=STRING...] [--json]                                            List the fleet's members, this machine and its peers, and whether this server is connected to each.
+    status [hosts=STRING...] [--json]                                          Snapshot every member of the fleet, this machine and its peers, or selected members, from this server's warm cache.
     call HOST METHOD [JSON | @FILE | -] [--json]                               Call any method on a member of the fleet, through the server
   service                                                                      Show, restart, repair and read the logs of the user services Atelier manages
     list [--json]                                                              List the user services Atelier manages (atelier, rex, t3), their state in systemd or launchd, and their versions.
@@ -124,7 +124,7 @@ atelier                                                                        T
 
 Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-S <host>`). All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. `job` denotes an async `job.Snapshot` (wait with `job.wait` or `atelier job wait`). Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.
 
-Independent clients must check `server.status` and send `Atelier-API-Revision: 8` on each `POST /rpc` or the `GET /ws` handshake for `mise.upgrade`, `os.reboot`, `os.rollback`, `os.switch`, `os.update`, `service.repair`, `service.restart`, including through `fleet.call`. The CLI supplies this header. Missing or incompatible declarations return `not_supported` before dispatch. Reads and discovery remain available. Discovery marks affected methods with `unavailable_reason=incompatible_revision`.
+Independent clients must check `server.status` and send `Atelier-API-Revision: 9` on each `POST /rpc` or the `GET /ws` handshake for `mise.upgrade`, `os.reboot`, `os.rollback`, `os.switch`, `os.update`, `service.repair`, `service.restart`, including through `fleet.call`. The CLI supplies this header. Missing or incompatible declarations return `not_supported` before dispatch. Reads and discovery remain available. Discovery marks affected methods with `unavailable_reason=incompatible_revision`.
 
 The CLI retries only job reads on the same host, for up to 2m per outage or 15m for OS commands requesting a reboot, within the original wait. Log followers allow 2m per outage. A lost change reply can leave acceptance unknown, including through `fleet.call`. Check the destination's history and current state before any further change. See [job recovery](jobs.md) and [revision 7 migration](setup.md#upgrade-a-revision-7-server).
 
@@ -157,8 +157,8 @@ Capability: `fleet` · CLI: `atelier fleet`
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
 | `fleet.call` | `mutating` | `{host: str, method: str, params?: any}` → `any` | Call any method on a member of the fleet: a peer, through this server's connection to it, or this machine. |
-| `fleet.list` | `read_only` | `{}` → `{peers[]}` | List the fleet's members, this machine and its peers, and whether this server is connected to each. |
-| `fleet.status` | `read_only` | `{host?: str}` → `{peers[]}` | Snapshot every member of the fleet, this machine and its peers, or one member, from this server's warm cache. |
+| `fleet.list` | `read_only` | `{hosts?: str[]}` → `{peers[]}` | List the fleet's members, this machine and its peers, and whether this server is connected to each. |
+| `fleet.status` | `read_only` | `{hosts?: str[]}` → `{peers[]}` | Snapshot every member of the fleet, this machine and its peers, or selected members, from this server's warm cache. |
 
 ### `help.*`
 

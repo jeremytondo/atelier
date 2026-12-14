@@ -73,7 +73,7 @@ func TestOwnedPeers(t *testing.T) {
 	for _, n := range status.OwnedPeers() {
 		got = append(got, n.DNSName+" "+n.OS)
 	}
-	want := []string{"mac.example.ts.net. macOS", "vm1.example.ts.net. linux"}
+	want := []string{"mac.example.ts.net. macOS", "off.example.ts.net. linux", "vm1.example.ts.net. linux"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("OwnedPeers() = %q, want %q", got, want)
 	}
