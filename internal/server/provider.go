@@ -513,7 +513,7 @@ func (s *Server) forward(ctx context.Context, p *provider, m *rpc.Method, params
 	}
 	defer func() { <-p.slots }()
 
-	if who, ok := ctx.Value(connWhoKey{}).(*connWho); ok && who.verdict.policy.VMNode != "" && who.verdict.policy != s.Policy() {
+	if s.grantRevoked(ctx) {
 		return nil, rpc.NewError(rpc.CodeRefused, "fleet grant changed")
 	}
 	id := "fwd_" + strconv.FormatUint(s.fwdSeq.Add(1), 10)

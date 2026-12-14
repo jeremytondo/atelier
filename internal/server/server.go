@@ -479,6 +479,10 @@ func (s *Server) routes() http.Handler {
 		io.WriteString(w, s.callerRegistry(r.Context()).Markdown(r.Context()))
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if call, _ := CallFromContext(r.Context()); call.Caller.Admission == TailscaleNotify {
+			writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "notification access only"))
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -502,7 +506,16 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, rpc.Errorf(rpc.CodeBadRequest, "reading the request: %v", err))
 		return
 	}
+	// A grant can change while reading a request or waiting for a result.
+	if s.grantRevoked(r.Context()) {
+		writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "fleet grant changed"))
+		return
+	}
 	resp := s.callerRegistry(r.Context()).Handle(r.Context(), body)
+	if s.grantRevoked(r.Context()) {
+		writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "fleet grant changed"))
+		return
+	}
 	if resp == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return

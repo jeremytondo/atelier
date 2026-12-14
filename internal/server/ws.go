@@ -114,13 +114,13 @@ func (c *wsConn) trySend(msg []byte) bool {
 
 // writeLoop sends queued messages until the connection ends, ending it if a
 // write fails.
-func (c *wsConn) writeLoop() {
+func (c *wsConn) writeLoop(s *Server) {
 	for {
 		select {
 		case <-c.ctx.Done():
 			return
 		case msg := <-c.out:
-			if who, ok := c.ctx.Value(connWhoKey{}).(*connWho); ok && who.verdict.policy.VMNode != "" && who.verdict.policy != who.server.Policy() {
+			if s.grantRevoked(c.ctx) {
 				c.cancel()
 				return
 			}
@@ -212,7 +212,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		case <-connCtx.Done():
 		}
 	})
-	loops.Go(c.writeLoop)
+	loops.Go(func() { c.writeLoop(s) })
 
 	var calls sync.WaitGroup
 	err = s.readLoop(callCtx, c, &calls)
@@ -306,12 +306,9 @@ func (s *Server) readLoop(callCtx context.Context, c *wsConn, calls *sync.WaitGr
 			defer func() { <-sem }()
 			wc := &wsCallState{conn: c}
 			ctx := context.WithValue(callCtx, wsCallKey{}, wc)
-			if who, ok := ctx.Value(connWhoKey{}).(*connWho); ok && who.verdict.policy.VMNode != "" {
-				v := s.identify(ctx, who.local, who.remote)
-				if v.err != nil || v.nodeID != who.verdict.nodeID || v.caller.Admission != who.verdict.caller.Admission {
-					c.cancel()
-					return
-				}
+			if s.grantInvalid(ctx) {
+				c.cancel()
+				return
 			}
 			resp := s.callerRegistry(ctx).Handle(ctx, data)
 			var msg []byte

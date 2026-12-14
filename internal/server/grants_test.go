@@ -39,8 +39,6 @@ func TestNotificationGrant(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"vm_node_id":"nMAC","vm_tag":"tag:dev-vm","allow_notify":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	// The first denial was on a different, ungranted connection.
-	ts.serve.http.CloseIdleConnections()
 	if _, r := ts.serve.call(t, "mac.notify", map[string]string{"title": "x"}, headers); r.Error == nil {
 		t.Fatal(r)
 	}
@@ -57,6 +55,9 @@ func TestNotificationGrant(t *testing.T) {
 		if r := wsCall(t, conn, fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q}`, method)); r.Error == nil {
 			t.Fatal(method)
 		}
+	}
+	if res, _ := ts.serve.do(t, http.MethodGet, "/healthz", nil, headers); res.StatusCode != 403 {
+		t.Fatalf("VM can probe unrelated route: %d", res.StatusCode)
 	}
 	for _, url := range []string{"/api/help", "/llms.txt"} {
 		_, body := ts.serve.do(t, http.MethodGet, url, nil, headers)
@@ -81,6 +82,17 @@ func TestNotificationGrant(t *testing.T) {
 	p.answer(req, "result", `{"delivered":true}`)
 	if r := wait(t, done); string(r.Result) != `{"delivered":true}` {
 		t.Fatal(r)
+	}
+	// Keep the HTTP connection but withdraw the authenticated tag.
+	other := peer(9, "tagged-devices")
+	other.Node.Tags = []string{"tag:other"}
+	ts.who.Store(&other)
+	if code, _ := ts.serve.call(t, "help.all", nil, headers); code != 403 {
+		t.Fatalf("retagged VM still admitted over HTTP: %d", code)
+	}
+	ts.who.Store(&vm)
+	if code, _ := ts.serve.call(t, "help.all", nil, headers); code != 200 {
+		t.Fatal(code)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
@@ -127,5 +139,31 @@ func TestVMManager(t *testing.T) {
 	ts.who.Store(&other)
 	if code, _ := ts.serve.call(t, "fixture.change", nil, nil); code != 403 || changes.Load() != 1 {
 		t.Fatal(code, changes.Load())
+	}
+}
+
+func TestNotificationGrantRespectsLocalProvider(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.json")
+	if err := os.WriteFile(path, []byte(`{"vm_node_id":"nMAC","vm_tag":"tag:dev-vm","allow_notify":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ts := newTestServer(t, func(cfg *Config, _ *Server) {
+		if cfg != nil {
+			cfg.FleetPolicyPath = path
+		}
+	})
+	vm := peer(9, "tagged-devices")
+	vm.Node.Tags = []string{"tag:dev-vm"}
+	ts.who.Store(&vm)
+	p := dialProvider(t, ts.socket, nil)
+	if r := p.register(strings.Replace(macParams, `"access":"admitted"`, `"access":"local_only"`, 1)); r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	headers := http.Header{rpc.RevisionHeader: {fmt.Sprint(APIRevision)}}
+	if code, r := ts.serve.call(t, "help.all", nil, headers); code != 200 || r.Error != nil || strings.Contains(string(r.Result), "mac.notify") {
+		t.Fatalf("local-only notification discovery: %d %+v", code, r)
+	}
+	if _, r := ts.serve.call(t, "mac.notify", map[string]string{"title": "x"}, headers); r.Error == nil || len(p.reqs) != 0 {
+		t.Fatalf("forwarded local-only call: %+v", r)
 	}
 }

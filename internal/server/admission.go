@@ -144,7 +144,6 @@ type connWhoKey struct{}
 // request and kept for the connection's life: a TCP connection's peer never
 // changes.
 type connWho struct {
-	server        *Server
 	local, remote net.Addr
 	once          sync.Once
 	verdict       verdict
@@ -167,11 +166,25 @@ func tailnetConnContext(ctx context.Context, c net.Conn) context.Context {
 	return context.WithValue(ctx, connWhoKey{}, &connWho{local: c.LocalAddr(), remote: c.RemoteAddr()})
 }
 
-// admitOwner admits a request on the tailnet listener if its connection
-// comes from another machine of the tailnet user who owns this one, and it
-// names this machine as its Host. It reads who the caller is from
-// Tailscale, by the connection's address, and never from the request's
-// headers.
+// A grant is bound to the original authenticated peer and policy, even
+// on a long-lived connection. Recheck both on each new request.
+func (s *Server) grantInvalid(ctx context.Context) bool {
+	who, ok := ctx.Value(connWhoKey{}).(*connWho)
+	if !ok || who.verdict.policy.VMNode == "" {
+		return false
+	}
+	v := s.identify(ctx, who.local, who.remote)
+	return v.err != nil || v.nodeID != who.verdict.nodeID || v.caller.Admission != who.verdict.caller.Admission || v.policy != who.verdict.policy
+}
+
+// Check the policy again before forwarding or delivering queued messages.
+func (s *Server) grantRevoked(ctx context.Context) bool {
+	who, ok := ctx.Value(connWhoKey{}).(*connWho)
+	return ok && who.verdict.policy.VMNode != "" && who.verdict.policy != s.Policy()
+}
+
+// admitOwner admits personal peers and explicitly granted connections
+// by Tailscale identity. Headers never establish a caller's identity.
 func (s *Server) admitOwner(l Listener, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		who, ok := r.Context().Value(connWhoKey{}).(*connWho)
@@ -184,19 +197,20 @@ func (s *Server) admitOwner(l Listener, next http.Handler) http.Handler {
 			return
 		}
 		// The request's context ends if the caller goes away meanwhile.
-		who.once.Do(func() { who.server = s; who.verdict = s.identify(r.Context(), who.local, who.remote) })
+		first := false
+		who.once.Do(func() {
+			first = true
+			who.verdict = s.identify(r.Context(), who.local, who.remote)
+		})
 		v := who.verdict
-		if v.policy.VMNode != "" && s.Policy() != v.policy {
+		if !first && s.grantInvalid(r.Context()) {
 			w.Header().Set("Connection", "close")
 			writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "fleet grant changed"))
 			return
 		}
 		if v.err != nil {
-			if v.status != http.StatusForbidden {
-				// The refusal may pass: let the next request try again on a
-				// new connection.
-				w.Header().Set("Connection", "close")
-			}
+			// A subsequent request may have a new grant.
+			w.Header().Set("Connection", "close")
 			writeError(w, v.status, v.err)
 			return
 		}
@@ -248,12 +262,8 @@ func (s *Server) checkTailnetRequest(r *http.Request, local net.Addr) (int, *rpc
 	return 0, nil
 }
 
-// identify asks Tailscale who is at remote, a tailnet connection's address,
-// and admits only another machine of this machine's owner: never this
-// machine itself, which any local process or sandboxed app can reach at its
-// own tailnet address (local callers use server.sock, whose peer
-// credentials tell users apart), a tagged machine, which no user owns, or
-// one shared in from another tailnet.
+// identify refuses self and shared nodes. Tagged nodes in either
+// direction require a matching receiver-side grant.
 func (s *Server) identify(ctx context.Context, local, remote net.Addr) verdict {
 	refuse := func(msg string, args ...any) verdict {
 		return verdict{status: http.StatusForbidden, err: rpc.Errorf(rpc.CodeRefused, msg, args...)}
