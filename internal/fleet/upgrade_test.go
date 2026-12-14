@@ -77,3 +77,22 @@ func TestPreviewExpiryAndEviction(t *testing.T) {
 		t.Fatal("preview did not expire")
 	}
 }
+
+func TestUpgradeState(t *testing.T) {
+	u := Upgrade{Targets: []Outcome{{State: "unchanged"}, {State: "succeeded"}}}
+	if got := u.State(); got != job.Succeeded {
+		t.Fatal(got)
+	}
+	for _, state := range []string{"failed", "canceled", "unsent", "skipped"} {
+		u.Targets[0].State = state
+		if got := u.State(); got != job.Failed {
+			t.Fatal(state, got)
+		}
+	}
+	for _, state := range []string{"accepted", "acceptance_unknown", "wait_interrupted", "unknown"} {
+		u.Targets[1].State = state
+		if got := u.State(); got != job.Unknown {
+			t.Fatal(state, got)
+		}
+	}
+}

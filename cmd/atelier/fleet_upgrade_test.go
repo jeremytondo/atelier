@@ -541,3 +541,44 @@ func TestFleetNamedClone(t *testing.T) {
 		t.Fatal(string(r.Result), r.Error)
 	}
 }
+
+func TestFleetJobGuidanceUsesSavedEndpoint(t *testing.T) {
+	local := testserver.Start(t)
+	dst := "unix://" + local.Socket
+	for _, tc := range []struct {
+		name, endpoint string
+		self           bool
+		want           string
+	}{
+		{"peer_named_local", "http://local.example.ts.net:8443", false, "http://local.example.ts.net:8443"},
+		{"self", "local", true, dst},
+		{"unknown", "", false, ""},
+		{"reserved", "local", false, ""},
+		{"malformed", "http://", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := fleet.ListEntry{Self: tc.self, Host: "local", Endpoint: tc.endpoint, HostID: "expected"}
+			outcome := fleet.Outcome{Target: fleet.Target{ListEntry: entry}, JobID: "job_peer", State: "succeeded"}
+			start, err := local.Jobs().Start("fleet.tools.upgrade", func(context.Context, *job.Job) (any, error) {
+				return fleet.Upgrade{PreviewID: "preview_id", Targets: []fleet.Outcome{outcome}}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s, err := local.Jobs().Await(t.Context(), start.JobID, 2*time.Second); err != nil || !s.Done() {
+				t.Fatal(s, err)
+			}
+			out, stderr, code := cli(t, "", "-S", dst, "job", "get", "job_id="+start.JobID)
+			if code != 0 || !strings.Contains(out, "job_peer") || strings.Contains(out, "atelier -S local ") {
+				t.Fatal(code, out, stderr)
+			}
+			if tc.want == "" {
+				if strings.Contains(out, "atelier -S") {
+					t.Fatal(out)
+				}
+			} else if !strings.Contains(out, "atelier -S "+tc.want+" job get job_id=job_peer") || !strings.Contains(out, "atelier -S "+tc.want+" tools status") {
+				t.Fatal(out)
+			}
+		})
+	}
+}

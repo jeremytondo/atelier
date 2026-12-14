@@ -48,6 +48,22 @@ type Upgrade struct {
 	Targets   []Outcome `json:"targets"`
 }
 
+// State summarizes the target records for both completion and recovery.
+// An unresolved target takes precedence over known failures or skips.
+func (u Upgrade) State() job.State {
+	state := job.Succeeded
+	for _, t := range u.Targets {
+		switch t.State {
+		case "succeeded", "unchanged":
+		case "unknown", "wait_interrupted", "acceptance_unknown", "accepted":
+			return job.Unknown
+		default:
+			state = job.Failed
+		}
+	}
+	return state
+}
+
 // Targets have already dropped diagnostics and subprocess output.
 func (u Upgrade) HistoryResult() any { return u }
 
@@ -91,7 +107,10 @@ func (f *manager) registerUpgrades(r *rpc.Registry) {
 		Notes:    []string{"Read-only. Confirm once on this coordinator with fleet.tools.upgrade. Up to 64 pending previews are kept in memory for ten minutes."},
 		Examples: []rpc.Example{{Title: "Preview two hosts", Params: ToolsParams{StatusParams: StatusParams{Hosts: []string{"mini", "ws1"}}, Tools: []string{"node"}}}}}, f.preview)
 	job.RegisterStart[Upgrade](r, rpc.Spec{Name: upgradeMethod, Summary: "Confirm one fleet tool upgrade and return the local coordinator job.", LocalOnly: true, Capability: capability, Safety: rpc.Mutating,
-		Notes:    []string{"Only preview-eligible targets can receive a guarded mise.upgrade. Use job.wait or job.get here. On interruption use fleet.tools.recover for read-only checks. Never infer acceptance from similar jobs."},
+		Notes: []string{
+			"Only preview-eligible targets can receive a guarded mise.upgrade. All rechecks and sends share a 30-second dispatch window. Missed targets remain unsent or skipped. A lost reply can leave acceptance_unknown. No changes are queued for later.",
+			"Use job.wait or job.get here. On interruption use fleet.tools.recover for read-only checks. Never infer acceptance from similar jobs.",
+		},
 		Examples: []rpc.Example{{Title: "Confirm a preview", Params: Confirm{Confirm: "preview_ABC"}}}}, f.confirm)
 	rpc.Register(r, rpc.Spec{Name: "fleet.tools.recover", Summary: "Recheck confirmed target jobs by their saved identities without dispatching changes.", LocalOnly: true, Safety: rpc.ReadOnly,
 		Notes:    []string{"Read-only view of a finished coordinator job. Does not overwrite the original record or retry unconfirmed changes. Missing target history leaves the outcome uncertain."},
@@ -251,7 +270,6 @@ func (f *manager) execute(ctx context.Context, o *job.Job, u Upgrade) (any, erro
 		f.observe(ctx, &t, true)
 		return save(i, t)
 	})
-	mixed, uncertain := false, false
 	for i := range u.Targets {
 		t := &u.Targets[i]
 		switch t.State {
@@ -259,19 +277,13 @@ func (f *manager) execute(ctx context.Context, o *job.Job, u Upgrade) (any, erro
 			if t.Reason == "" {
 				t.Reason = "dispatch_interrupted"
 			}
-			mixed = true
 		case "accepted":
 			t.State = "wait_interrupted"
 			t.Reason = "wait_interrupted"
-			uncertain = true
-		case "unknown", "acceptance_unknown", "wait_interrupted":
-			uncertain = true
-		case "succeeded", "unchanged":
-		default:
-			mixed = true
 		}
 	}
-	if uncertain {
+	state := u.State()
+	if state == job.Unknown {
 		return u, job.ErrUnverified
 	}
 	if err != nil {
@@ -280,7 +292,7 @@ func (f *manager) execute(ctx context.Context, o *job.Job, u Upgrade) (any, erro
 	if waitErr != nil {
 		return u, waitErr
 	}
-	if mixed {
+	if state == job.Failed {
 		return u, rpc.NewError(rpc.CodeUnavailable, "one or more fleet targets failed or were skipped. Check the target records")
 	}
 	return u, nil

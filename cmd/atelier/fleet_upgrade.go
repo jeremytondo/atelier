@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -96,17 +98,7 @@ func (g *globalFlags) fleetRecover(cmd *cobra.Command, params map[string]any, ra
 		fmt.Fprintln(cmd.OutOrStdout(), "Coordinator job", r.JobID)
 		g.printFleetOutcomes(cmd.OutOrStdout(), r.Upgrade)
 	}
-	state := job.Succeeded
-	for _, t := range r.Targets {
-		switch t.State {
-		case "succeeded", "unchanged":
-		case "unknown", "wait_interrupted", "acceptance_unknown", "accepted":
-			return exitError{jobExit(job.Unknown)}
-		default:
-			state = job.Failed
-		}
-	}
-	if state != job.Succeeded {
+	if state := r.Upgrade.State(); state != job.Succeeded {
 		return exitError{jobExit(state)}
 	}
 	return nil
@@ -117,11 +109,11 @@ func (g *globalFlags) printFleetOutcomes(w io.Writer, u fleet.Upgrade) {
 	for _, t := range u.Targets {
 		fmt.Fprintf(w, "%s  host_id=%s  %s  %s\n", t.Host, orDash(t.HostID), t.State, t.Reason)
 		if t.JobID != "" {
-			target := t.Host
-			if t.Self {
-				target = g.targetName()
+			if target := g.fleetJobTarget(t); target != "" {
+				fmt.Fprintf(w, "  Verify host_id on the original host before checking atelier -S %s job get job_id=%s and atelier -S %s tools status\n", target, shellArg(t.JobID), target)
+			} else {
+				fmt.Fprintf(w, "  Target job_id=%q. Verify the original endpoint and host_id before checking this job.\n", t.JobID)
 			}
-			fmt.Fprintf(w, "  Verify host_id on the original host before checking atelier -S %s job get job_id=%s and atelier -S %s tools status\n", target, t.JobID, target)
 		}
 		if t.Result != nil {
 			showUpgrade(w, *t.Result)
@@ -129,4 +121,36 @@ func (g *globalFlags) printFleetOutcomes(w io.Writer, u fleet.Upgrade) {
 			printFleetTools(w, t.Tools)
 		}
 	}
+}
+
+// A short name such as "local" could address a different machine. A
+// coordinator's Unix socket is only meaningful on that same machine.
+func (g *globalFlags) fleetJobTarget(t fleet.Outcome) string {
+	if t.Self {
+		return shellArg(g.targetName())
+	}
+	u, err := url.Parse(t.Endpoint)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	switch u.Scheme {
+	case "http", "https":
+		if u.Hostname() != "" {
+			return shellArg(t.Endpoint)
+		}
+	case "unix":
+		if !g.remote() && strings.HasPrefix(t.Endpoint, "unix:///") {
+			return shellArg(t.Endpoint)
+		}
+	}
+	return ""
+}
+
+var plainArg = regexp.MustCompile(`^[a-zA-Z0-9_@./:+%-]+$`)
+
+func shellArg(value string) string {
+	if plainArg.MatchString(value) {
+		return value
+	}
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
