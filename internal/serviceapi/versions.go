@@ -427,16 +427,15 @@ func (s *svc) unitBinary(unitPath string) string {
 	return ""
 }
 
-// linkedVersion is the version of the mise install bin runs through mise's
-// latest link, .../installs/<tool>/latest/..., read from where the link
-// points, or "" when bin doesn't run through one.
+// Read the link the unit actually uses. Core follows mise's global
+// selection. Older Core units and Rex use latest.
 func linkedVersion(bin string) string {
 	if !filepath.IsAbs(bin) {
 		return ""
 	}
 	parts := strings.Split(filepath.Clean(bin), string(filepath.Separator))
 	for i := 2; i < len(parts); i++ {
-		if parts[i] != "latest" || parts[i-2] != "installs" {
+		if parts[i-2] != "installs" || (parts[i] != "latest" && parts[i] != "global") {
 			continue
 		}
 		link := string(filepath.Separator) + filepath.Join(parts[:i+1]...)
@@ -606,9 +605,8 @@ func CoreVersion(v string) string {
 	return strings.TrimPrefix(v, "v")
 }
 
-// coreChannel is the core's channel from its version: a stamped release,
-// v0.5.0, is stable; a build the release workflow didn't stamp, devel-…,
-// as Atelier.app's dev build bundles, is dev.
+// coreChannel recognizes stamped releases (including dev prereleases)
+// and unstamped builds from a local checkout.
 func coreChannel(v string) string {
 	v = CoreVersion(v)
 	switch {

@@ -57,6 +57,14 @@ run = ['test -z "$(gofmt -l .)" || { gofmt -l .; echo "not gofmt-formatted" >&2;
 description = "Regenerate docs/surface.md from the current CLI and RPC registry"
 run = "go test ./cmd/atelier -run ^TestSurface$ -update"
 
+[tasks."core:release-test"]
+description = "Exercise stable and dev Core selection with mise and a local release feed on Linux x64"
+run = "python3 scripts/core-release-test.py"
+
+[tasks."core:release:dev"]
+description = "Publish a versioned Core development build from main"
+run = "gh workflow run core-release.yml --ref main -f bump=dev"
+
 [tasks."core:release:patch"]
 description = "Dispatch the Core release workflow to cut a patch release"
 run = "gh workflow run core-release.yml -f bump=patch"

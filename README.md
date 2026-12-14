@@ -28,3 +28,5 @@ Run [mise](https://mise.jdx.dev) tasks from anywhere in the repository. `mise ru
 See [Verifying machine control](docs/machine-control.md) for repeatable fixtures and the reversible workspace check.
 
 The core, Mac app and OS release independently from `main`. The [core release workflow](.github/workflows/core-release.yml) publishes binaries and checksums under `core/vX.Y.Z`. Keep that prefix and publish full releases with assets so mise can find them. Re-run a failed release to resume it without moving its tag.
+
+For a Core dev build, run `mise run core:release:dev` from `main`. It uses the same tests, four archives and checksums as stable, with the [Mac dev Core version](mac/docs/releases.md#releasing). Each build gets a distinct GitHub prerelease such as `core/dev/v0.5.1-dev.7+abcdef0` so mise can detect updates. A commit already tagged as stable has no separate dev version. See [Core release channels](docs/setup.md#core-release-channels) to opt in or return to stable.

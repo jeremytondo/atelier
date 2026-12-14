@@ -138,11 +138,10 @@ func StateDir(home string) string {
 	return filepath.Join(home, ".local", "state", "atelier")
 }
 
-// coreBinary is the core the workstation module installs, through its mise
-// latest link, which follows `mise upgrade`, so the service keeps running the
-// newest one.
+// Follow the version selected by the user's global mise configuration.
+// The latest link excludes prereleases even on a dev workstation.
 func coreBinary(home string) string {
-	return filepath.Join(home, ".local", "share", "mise", "installs", "github-jeremytondo-atelier", "latest", "atelier")
+	return filepath.Join(home, ".local", "share", "mise", "installs", "github-jeremytondo-atelier", "global", "atelier")
 }
 
 // homebrewBin is where mise's brew-cask: links the commands a cask brings,
