@@ -25,8 +25,8 @@ type Verification struct {
 	ObservedChannel  string    `json:"observed_channel,omitempty"`
 }
 
-// ErrUnverified means the old process cannot establish what happened.
-var ErrUnverified = errors.New("replacement has not been verified")
+// ErrUnverified marks a job whose outcome is unknown.
+var ErrUnverified = errors.New("job outcome could not be verified")
 
 // Verifier reads the machine once at startup. It may fill in observations
 // and return a safe result and a diagnostic. It must never repeat the action.

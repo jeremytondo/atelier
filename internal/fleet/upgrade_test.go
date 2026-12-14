@@ -26,7 +26,7 @@ func TestRecoverTimedOutQueue(t *testing.T) {
 			u.Targets = append(u.Targets, Outcome{Target: Target{ListEntry: entry}, JobID: "job_" + host, State: "accepted"})
 		}
 		for _, state := range []string{"unsent", "succeeded", "acceptance_unknown"} {
-			u.Targets = append(u.Targets, Outcome{State: state})
+			u.Targets = append(u.Targets, Outcome{Target: Target{Eligible: true}, State: state})
 		}
 		start, err := f.jobs.Start(upgradeMethod, func(context.Context, *job.Job) (any, error) { return u, nil })
 		if err != nil {
@@ -44,6 +44,9 @@ func TestRecoverTimedOutQueue(t *testing.T) {
 		}
 		for i, got := range result.Targets {
 			want := u.Targets[i]
+			if want.State == "unsent" {
+				want.Reason = "dispatch_interrupted"
+			}
 			if want.State == "accepted" {
 				want.State, want.Reason = "wait_interrupted", "timeout"
 			}

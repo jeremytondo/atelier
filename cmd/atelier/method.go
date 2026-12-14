@@ -300,6 +300,6 @@ func (g *globalFlags) accepted(cmd *cobra.Command, raw json.RawMessage) error {
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Accepted %s as job %s on %s. Follow with atelier -S %s job wait job_id=%s\n", s.Kind, s.JobID, g.targetName(), g.targetName(), s.JobID)
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Accepted %s as job %s on %s. Follow with atelier -S %s job wait job_id=%s\n", s.Kind, s.JobID, g.targetName(), shellArg(g.targetName()), shellArg(s.JobID))
 	return err
 }

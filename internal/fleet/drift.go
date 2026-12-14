@@ -195,6 +195,8 @@ func Compare(members []Snapshot) map[string][]Comparison {
 					c.Verdict = "only"
 				case len(counts) == 1:
 					c.Verdict = "same"
+				case tie && counts[c.Value] < top:
+					c.Verdict = "differs"
 				case tie:
 					c.Verdict = "tie"
 				case c.Value == mode:

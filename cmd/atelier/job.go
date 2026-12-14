@@ -180,7 +180,7 @@ func (g *globalFlags) jobEnded(cmd *cobra.Command, s job.Snapshot, running strin
 		return nil
 	}
 	if !g.json {
-		why := running + " on " + g.targetName() + ". Check atelier -S " + g.targetName() + " job wait job_id=" + s.JobID
+		why := running + " on " + g.targetName() + ". Check atelier -S " + shellArg(g.targetName()) + " job wait job_id=" + shellArg(s.JobID)
 		switch s.State {
 		case job.Failed, job.Unknown:
 			why = string(s.State)
@@ -282,7 +282,7 @@ func (g *globalFlags) logError(id string, err error) *rpc.Error {
 	}
 	cause := rpc.AsError(err)
 	target := g.targetName()
-	report := rpc.Errorf(cause.Data.Code, "cannot read logs for job %s on %s (%s). Check atelier -S %s job get job_id=%s", id, target, cause.Message, target, id)
+	report := rpc.Errorf(cause.Data.Code, "cannot read logs for job %s on %s (%s). Check atelier -S %s job get job_id=%s", id, target, cause.Message, shellArg(target), shellArg(id))
 	report.Data.JobID, report.Data.Target, report.Data.HostID = id, target, g.hostID
 	return report
 }

@@ -83,8 +83,8 @@ var (
 	// changed.
 	heartbeat = 30 * time.Second
 	// callTimeout bounds discovering, connecting, hydrating and each
-	// heartbeat, this machine's included. It doesn't bound fleet.call,
-	// which the caller's context does.
+	// heartbeat, this machine's included. For fleet.call it bounds only
+	// discovery. The forwarded method keeps the caller's deadline.
 	callTimeout = 10 * time.Second
 	// minBackoff and maxBackoff bound the wait before reconnecting to a
 	// peer, which doubles after each failure, with jitter.
@@ -1219,7 +1219,10 @@ func (f *manager) call(ctx context.Context, host, method string, params json.Raw
 		return nil, rpc.NewError(rpc.CodeUnavailable, msg)
 	}
 	if snap.NodeID != "" {
-		if gap := f.binding(ctx, snap.ListEntry); gap != "" {
+		discovery, cancel := context.WithTimeout(ctx, callTimeout)
+		gap := f.binding(discovery, snap.ListEntry)
+		cancel()
+		if gap != "" {
 			return nil, rpc.Errorf(rpc.CodeRefused, "cannot verify fleet membership: %s", gap)
 		}
 	}

@@ -488,6 +488,10 @@ func (f *manager) recover(ctx context.Context, p Recover) (Recovery, error) {
 	var pending []*Outcome
 	for i := range result.Targets {
 		t := &result.Targets[i]
+		// A crash can leave the initial checkpoint in place before dispatch.
+		if t.State == "unsent" && t.Eligible && t.Reason == "" {
+			t.Reason = "dispatch_interrupted"
+		}
 		if t.JobID != "" && (t.State == "accepted" || t.State == "wait_interrupted" || t.State == "unknown" && t.Result == nil) {
 			t.State, t.Reason = "wait_interrupted", "timeout"
 			pending = append(pending, t)

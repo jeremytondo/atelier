@@ -42,3 +42,19 @@ func TestFleetDriftIndependentPins(t *testing.T) {
 		t.Fatal(comparisons)
 	}
 }
+
+func TestFleetDriftTiedLeaders(t *testing.T) {
+	var members []fleet.Snapshot
+	for host, version := range map[string]string{"a": "v1", "b": "v1", "c": "v2", "d": "v2", "e": "v3"} {
+		members = append(members, fleet.Snapshot{ListEntry: fleet.ListEntry{Host: host, Status: fleet.Online}, AtelierVersion: version})
+	}
+	for host, fields := range fleet.Compare(members) {
+		want := "tie"
+		if host == "e" {
+			want = "differs"
+		}
+		if fields[0].Verdict != want || fields[0].Common != "" {
+			t.Errorf("%s: got %+v, want %s without a unique common version", host, fields[0], want)
+		}
+	}
+}

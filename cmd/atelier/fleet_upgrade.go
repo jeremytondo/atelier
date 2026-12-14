@@ -40,6 +40,12 @@ func (g *globalFlags) fleetToolsCmd(defs map[string]rpc.MethodDefinition) *cobra
 	}
 	complete := change.ValidArgsFunction
 	change.ValidArgsFunction = func(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
+		if noWait(cmd) || len(args) > 0 && strings.HasPrefix(args[0], "confirm=") {
+			return complete(cmd, args, prefix)
+		}
+		if len(args) > 0 {
+			return preview.ValidArgsFunction(cmd, args, prefix)
+		}
 		a, d := complete(cmd, args, prefix)
 		b, _ := preview.ValidArgsFunction(cmd, args, prefix)
 		return append(a, b...), d
@@ -61,7 +67,7 @@ func (g *globalFlags) fleetPreview(cmd *cobra.Command, _ map[string]any, raw jso
 		fmt.Fprintf(w, "%s  host_id=%s  %s  eligible=%t  %s\n", t.Host, orDash(t.HostID), memberState(t.ListEntry), t.Eligible, t.Reason)
 		printFleetTools(w, t.Tools)
 	}
-	fmt.Fprintf(w, "Preview only. Expires %s. Confirm once on this coordinator with\natelier -S %s fleet tools upgrade confirm=%s\n", p.ExpiresAt.Format(time.RFC3339), g.targetName(), p.PreviewID)
+	fmt.Fprintf(w, "Preview only. Expires %s. Confirm once on this coordinator with\natelier -S %s fleet tools upgrade confirm=%s\n", p.ExpiresAt.Format(time.RFC3339), shellArg(g.targetName()), shellArg(p.PreviewID))
 	return nil
 }
 

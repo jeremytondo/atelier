@@ -268,3 +268,19 @@ func TestManagedVMDiscovery(t *testing.T) {
 		t.Fatal(peers)
 	}
 }
+
+func TestRelayBoundsDiscovery(t *testing.T) {
+	checked := false
+	f := newManager(func(ctx context.Context) ([]Peer, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > callTimeout {
+			t.Error("relay discovery has no time limit")
+		}
+		checked = true
+		return nil, errors.New("discovery unavailable")
+	}, (&recorder{}).publish, discard)
+	f.peers["ws1"] = &peer{snap: Snapshot{ListEntry: ListEntry{Host: "ws1", NodeID: "n1", Status: Online}}}
+	if _, err := f.call(t.Context(), "ws1", "host.status", nil); err == nil || !checked {
+		t.Fatal("relay did not reject failed discovery", err)
+	}
+}

@@ -174,6 +174,9 @@ func TestFleetToolConfirmation(t *testing.T) {
 			if json.Unmarshal(s.Result, &u) != nil || len(u.Targets) != 2 || u.Targets[1].State != "skipped" || u.Targets[1].Reason != "offline" {
 				t.Fatal(string(s.Result))
 			}
+			if scenario == "drop" && (s.State != job.Unknown || s.Error == nil || s.Error.Message != "job outcome could not be verified") {
+				t.Fatalf("lost acceptance: %+v", s.Error)
+			}
 			got := u.Targets[0]
 			want := "succeeded"
 			count := 1
@@ -580,5 +583,51 @@ func TestFleetJobGuidanceUsesSavedEndpoint(t *testing.T) {
 				t.Fatal(out)
 			}
 		})
+	}
+}
+
+func TestFleetUpgradeCompletion(t *testing.T) {
+	t.Setenv("ATELIER_SERVER", "unix://"+t.TempDir()+"/missing.sock")
+	for _, tc := range []struct {
+		arg                string
+		selection, confirm bool
+	}{
+		{"", true, true},
+		{"hosts=mini", true, false},
+		{"tools=node", true, false},
+		{"confirm=preview_id", false, false},
+		{"--no-wait", false, true},
+	} {
+		args := []string{"__completeNoDesc", "fleet", "tools", "upgrade"}
+		if tc.arg != "" {
+			args = append(args, tc.arg)
+		}
+		out, stderr, code := cli(t, "", append(args, "")...)
+		if code != 0 || strings.Contains(out, "hosts=\n") != tc.selection || strings.Contains(out, "tools=\n") != tc.selection || strings.Contains(out, "confirm=\n") != tc.confirm {
+			t.Errorf("%v: exit %d stdout %q stderr %q", args, code, out, stderr)
+		}
+	}
+}
+
+func TestFleetUpgradeQuotedCoordinator(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := filepath.Join(testutil.SocketDir(t), "my fleet")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	local := fleetCoordinator(t, dir, func(context.Context) ([]fleet.Peer, error) {
+		return []fleet.Peer{{Host: "sleep", NodeID: "sleep", Offline: true}}, nil
+	})
+	target := "unix://" + local.Socket
+	args := []string{"-S", target, "fleet", "tools", "upgrade"}
+	out, stderr, code := cli(t, "", append(args, "hosts=sleep")...)
+	hint := "atelier -S '" + target + "' "
+	_, id, found := strings.Cut(out, hint+"fleet tools upgrade confirm=")
+	if code != 0 || !found {
+		t.Fatal(code, out, stderr)
+	}
+	out, stderr, code = cli(t, "", append(args, "confirm="+strings.TrimSpace(id), "--no-wait")...)
+	if code != 0 || !strings.Contains(out, hint+"job wait job_id=") {
+		t.Fatal(code, out, stderr)
 	}
 }

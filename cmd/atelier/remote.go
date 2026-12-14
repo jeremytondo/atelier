@@ -290,7 +290,7 @@ func (g *globalFlags) targetName() string { return cmp.Or(g.server, "local") }
 func (g *globalFlags) unknownAcceptance(method string, err error) *rpc.Error {
 	cause := rpc.AsError(err)
 	target, check := g.targetName(), job.StateCheck(method)
-	e := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. Check atelier -S %s job list and atelier -S %s %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, target, target, target, check, cause.Message)
+	e := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. Check atelier -S %s job list and atelier -S %s %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, target, shellArg(target), shellArg(target), check, cause.Message)
 	e.Data.Acceptance, e.Data.Target, e.Data.HostID, e.Data.StateCheck = "unknown", target, g.hostID, check
 	return e
 }

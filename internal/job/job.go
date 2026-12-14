@@ -427,7 +427,11 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 		o.snap.unknown(ended, interruptedReason)
 		o.snap.Result = raw
 	case err == ErrUnverified:
-		o.snap.unknown(ended, ErrUnverified.Error())
+		reason := ErrUnverified.Error()
+		if o.snap.Verification != nil {
+			reason = "replacement has not been verified"
+		}
+		o.snap.unknown(ended, reason)
 		o.snap.Result = raw
 	case err == nil:
 		o.snap.State, o.snap.Result = Succeeded, raw
