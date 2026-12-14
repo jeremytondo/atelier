@@ -375,8 +375,16 @@ func (f *manager) observe(ctx context.Context, t *Outcome, wait bool) {
 	var snap job.Snapshot
 	var c Coverage
 	if wait {
+		// Leave room for identity checks and the reply even when this
+		// worker starts late in the coordinator's shared wait window.
+		deadline, _ := ctx.Deadline()
+		remaining := time.Until(deadline) - 15*time.Second
+		if remaining <= 0 {
+			t.Reason = "timeout"
+			return
+		}
 		var reply job.Waited
-		c = f.read(ctx, m, "job.wait", job.WaitParams{JobID: t.JobID, Timeout: "15m"}, &reply)
+		c = f.read(ctx, m, "job.wait", job.WaitParams{JobID: t.JobID, Timeout: remaining.String()}, &reply)
 		snap = reply.Snapshot
 		if c.State == "ok" && reply.Done != snap.Done() {
 			c.State = "invalid_reply"
@@ -453,18 +461,28 @@ func (f *manager) recover(ctx context.Context, p Recover) (Recovery, error) {
 	if err != nil {
 		return Recovery{}, err
 	}
-	if s.Kind != upgradeMethod || !s.Done() {
+	if s.Kind != upgradeMethod {
+		return Recovery{}, rpc.Errorf(rpc.CodeBadRequest, "job %s is %s. Recovery requires a fleet.tools.upgrade coordinator job", s.JobID, s.Kind).WithField("job_id")
+	}
+	if !s.Done() {
 		return Recovery{}, rpc.NewError(rpc.CodeBadRequest, "use job.wait until this coordinator's fleet.tools.upgrade job ends")
 	}
 	var result Upgrade
 	if json.Unmarshal(s.Result, &result) != nil || result.Targets == nil {
 		return Recovery{}, rpc.NewError(rpc.CodeUnavailable, "no saved target records")
 	}
-	err = liveReads(ctx, len(result.Targets), func(ctx context.Context, i int) {
+	// Only modify the recovery view. Rows still queued at the deadline
+	// need an explicit reason just like reads interrupted in flight.
+	var pending []*Outcome
+	for i := range result.Targets {
 		t := &result.Targets[i]
 		if t.JobID != "" && (t.State == "accepted" || t.State == "wait_interrupted" || t.State == "unknown" && t.Result == nil) {
-			f.observe(ctx, t, false)
+			t.State, t.Reason = "wait_interrupted", "timeout"
+			pending = append(pending, t)
 		}
+	}
+	err = liveReads(ctx, len(pending), func(ctx context.Context, i int) {
+		f.observe(ctx, pending[i], false)
 	})
 	return Recovery{JobID: p.JobID, Upgrade: result}, err
 }

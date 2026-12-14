@@ -215,7 +215,7 @@ func (g *globalFlags) waitResult(cmd *cobra.Command, start job.Snapshot, wait ti
 	} else if s.State == job.Succeeded {
 		return show(s.Result)
 	} else if len(s.Result) > 0 {
-		if err := printJob(cmd.OutOrStdout(), s); err != nil {
+		if err := g.printJob(cmd.OutOrStdout(), s); err != nil {
 			return err
 		}
 	}

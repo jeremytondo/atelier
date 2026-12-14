@@ -408,6 +408,9 @@ func normalize(found []Peer) (Peer, map[string]Peer) {
 func (f *manager) binding(ctx context.Context, m ListEntry) string {
 	found, err := f.source(ctx)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "timeout"
+		}
 		return "discovery_stale"
 	}
 	self, peers := normalize(found)

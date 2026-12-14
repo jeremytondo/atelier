@@ -112,7 +112,7 @@ func (g *globalFlags) showJob(cmd *cobra.Command, params map[string]any, raw jso
 	if g.json {
 		return printJSON(cmd.OutOrStdout(), raw)
 	}
-	if err := printJob(cmd.OutOrStdout(), s); err != nil {
+	if err := g.printJob(cmd.OutOrStdout(), s); err != nil {
 		return err
 	}
 	if params["include_logs"] == true {
@@ -471,7 +471,7 @@ func decodeSnapshot(method string, data json.RawMessage) (job.Snapshot, error) {
 }
 
 // printJob describes a job for people.
-func printJob(w io.Writer, s job.Snapshot) error {
+func (g *globalFlags) printJob(w io.Writer, s job.Snapshot) error {
 	state := string(s.State)
 	if s.CancelRequested && s.State == job.Running {
 		state += " (cancel requested)"
@@ -517,7 +517,7 @@ func printJob(w io.Writer, s job.Snapshot) error {
 		if _, err := io.WriteString(w, columns(rows)); err != nil {
 			return err
 		}
-		printFleetOutcomes(w, u)
+		g.printFleetOutcomes(w, u)
 		return nil
 	}
 	if len(s.Result) > 0 {

@@ -1,0 +1,81 @@
+package fleet
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/rpc"
+)
+
+func TestRecoverTimedOutQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newManager(func(ctx context.Context) ([]Peer, error) { <-ctx.Done(); return nil, ctx.Err() }, (&recorder{}).publish, discard)
+		f.jobs = job.NewEngine(t.Context(), nil)
+		reg := rpc.NewWithConnection(nil, func(context.Context) rpc.Connection { return rpc.Connection{Local: true} })
+		f.register(reg)
+		u := Upgrade{PreviewID: "preview_fixture"}
+		for i := range 15 {
+			host := fmt.Sprintf("peer%d", i)
+			entry := ListEntry{Host: host, HostID: "h" + host, Status: Online, NodeID: "n" + host}
+			f.peers[host] = &peer{snap: Snapshot{ListEntry: entry}}
+			u.Targets = append(u.Targets, Outcome{Target: Target{ListEntry: entry}, JobID: "job_" + host, State: "accepted"})
+		}
+		for _, state := range []string{"unsent", "succeeded", "acceptance_unknown"} {
+			u.Targets = append(u.Targets, Outcome{State: state})
+		}
+		start, err := f.jobs.Start(upgradeMethod, func(context.Context, *job.Job) (any, error) { return u, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := f.jobs.Await(t.Context(), start.JobID, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params, _ := json.Marshal(Recover{JobID: start.JobID})
+		raw, err := reg.Call(t.Context(), "fleet.tools.recover", params)
+		var result Recovery
+		if err != nil || json.Unmarshal(raw, &result) != nil || len(result.Targets) != len(u.Targets) {
+			t.Fatal(err, string(raw))
+		}
+		for i, got := range result.Targets {
+			want := u.Targets[i]
+			if want.State == "accepted" {
+				want.State, want.Reason = "wait_interrupted", "timeout"
+			}
+			if got.State != want.State || got.Reason != want.Reason || got.JobID != want.JobID {
+				t.Errorf("target %d: %s %s", i, got.State, got.Reason)
+			}
+		}
+		if after, err := f.jobs.Get(start.JobID, false); err != nil || string(after.Result) != string(saved.Result) {
+			t.Fatal("history mutated", err)
+		}
+	})
+}
+
+func TestPreviewExpiryAndEviction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var store previewStore
+		for i := range 65 {
+			store.remember(Preview{PreviewID: fmt.Sprint(i), ExpiresAt: time.Now().Add(10 * time.Minute)})
+			time.Sleep(time.Second)
+		}
+		if _, ok := store.consume("0"); ok {
+			t.Fatal("oldest preview was retained")
+		}
+		if _, ok := store.consume("1"); !ok {
+			t.Fatal("newer preview lost")
+		}
+		if _, ok := store.consume("1"); ok {
+			t.Fatal("preview reused")
+		}
+		time.Sleep(10 * time.Minute)
+		if _, ok := store.consume("64"); ok {
+			t.Fatal("preview did not expire")
+		}
+	})
+}

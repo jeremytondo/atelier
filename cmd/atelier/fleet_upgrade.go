@@ -75,7 +75,7 @@ func (g *globalFlags) fleetUpgrade(cmd *cobra.Command, _ map[string]any, raw jso
 	if g.json {
 		err = g.printWait(cmd, result, s)
 	} else {
-		err = printJob(cmd.OutOrStdout(), s)
+		err = g.printJob(cmd.OutOrStdout(), s)
 	}
 	if err != nil {
 		return err
@@ -94,7 +94,7 @@ func (g *globalFlags) fleetRecover(cmd *cobra.Command, params map[string]any, ra
 		}
 	} else {
 		fmt.Fprintln(cmd.OutOrStdout(), "Coordinator job", r.JobID)
-		printFleetOutcomes(cmd.OutOrStdout(), r.Upgrade)
+		g.printFleetOutcomes(cmd.OutOrStdout(), r.Upgrade)
 	}
 	state := job.Succeeded
 	for _, t := range r.Targets {
@@ -112,14 +112,14 @@ func (g *globalFlags) fleetRecover(cmd *cobra.Command, params map[string]any, ra
 	return nil
 }
 
-func printFleetOutcomes(w io.Writer, u fleet.Upgrade) {
+func (g *globalFlags) printFleetOutcomes(w io.Writer, u fleet.Upgrade) {
 	fmt.Fprintln(w, "Preview", u.PreviewID)
 	for _, t := range u.Targets {
 		fmt.Fprintf(w, "%s  host_id=%s  %s  %s\n", t.Host, orDash(t.HostID), t.State, t.Reason)
 		if t.JobID != "" {
 			target := t.Host
 			if t.Self {
-				target = "local"
+				target = g.targetName()
 			}
 			fmt.Fprintf(w, "  Verify host_id on the original host before checking atelier -S %s job get job_id=%s and atelier -S %s tools status\n", target, t.JobID, target)
 		}
