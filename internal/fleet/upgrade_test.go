@@ -58,24 +58,22 @@ func TestRecoverTimedOutQueue(t *testing.T) {
 }
 
 func TestPreviewExpiryAndEviction(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var store previewStore
-		for i := range 65 {
-			store.remember(Preview{PreviewID: fmt.Sprint(i), ExpiresAt: time.Now().Add(10 * time.Minute)})
-			time.Sleep(time.Second)
-		}
-		if _, ok := store.consume("0"); ok {
-			t.Fatal("oldest preview was retained")
-		}
-		if _, ok := store.consume("1"); !ok {
-			t.Fatal("newer preview lost")
-		}
-		if _, ok := store.consume("1"); ok {
-			t.Fatal("preview reused")
-		}
-		time.Sleep(10 * time.Minute)
-		if _, ok := store.consume("64"); ok {
-			t.Fatal("preview did not expire")
-		}
-	})
+	var store previewStore
+	expiry := time.Now().Add(10 * time.Minute)
+	for i := range 65 {
+		store.remember(Preview{PreviewID: fmt.Sprint(i), ExpiresAt: expiry.Add(time.Duration(i) * time.Second)})
+	}
+	if _, ok := store.consume("0"); ok {
+		t.Fatal("oldest preview was retained")
+	}
+	if _, ok := store.consume("1"); !ok {
+		t.Fatal("newer preview lost")
+	}
+	if _, ok := store.consume("1"); ok {
+		t.Fatal("preview reused")
+	}
+	store.remember(Preview{PreviewID: "expired", ExpiresAt: time.Now().Add(-time.Minute)})
+	if _, ok := store.consume("expired"); ok {
+		t.Fatal("preview did not expire")
+	}
 }
