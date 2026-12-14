@@ -110,12 +110,6 @@ func (f *manager) preview(ctx context.Context, p ToolsParams) (Preview, error) {
 	// A read need not declare a revision. The coordinator will make
 	// guarded target calls using its own revision if later confirmed.
 	ctx = rpc.WithClientRevision(ctx, []string{strconv.Itoa(rpc.APIRevision)})
-	identities := map[string]int{}
-	for _, m := range members {
-		if m.HostID != "" {
-			identities[m.HostID]++
-		}
-	}
 	targets := make([]Target, len(members))
 	for i, m := range members {
 		entry := m.ListEntry
@@ -127,10 +121,6 @@ func (f *manager) preview(ctx context.Context, p ToolsParams) (Preview, error) {
 		t := &targets[i]
 		if _, gap := f.memberCaller(t.ListEntry); gap != "" {
 			t.Reason = gap
-			return
-		}
-		if identities[t.HostID] > 1 {
-			t.Reason = "ambiguous_identity"
 			return
 		}
 		if gap := f.fresh(ctx, t.ListEntry); gap != "" {
@@ -161,33 +151,27 @@ func (f *manager) preview(ctx context.Context, p ToolsParams) (Preview, error) {
 	return preview, nil
 }
 
-// A snapshot alone never proves present eligibility. Consult the current
-// discovery source and reject changed identities, ambiguous names and sleep.
+// A clone may be outside the selection, asleep or unreachable. Never
+// authorize a change or fetch a saved job by an ambiguous host ID.
+func (f *manager) unique(m ListEntry) bool {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if !m.Self && f.self != nil && f.self.HostID == m.HostID {
+		return false
+	}
+	for name, peer := range f.peers {
+		if (m.Self || name != m.Host) && peer.snap.HostID == m.HostID {
+			return false
+		}
+	}
+	return true
+}
+
 func (f *manager) fresh(ctx context.Context, m ListEntry) string {
-	if m.Self {
-		return ""
+	if !f.unique(m) {
+		return "ambiguous_identity"
 	}
-	peers, err := f.source(ctx)
-	if err != nil {
-		return "discovery_stale"
-	}
-	matches := 0
-	for _, p := range peers {
-		if p.Host != m.Host {
-			continue
-		}
-		matches++
-		if p.Self || p.NodeID != m.NodeID || p.Target != m.Endpoint || p.DNSName != m.DNSName {
-			return "membership_changed"
-		}
-		if p.Offline {
-			return "offline"
-		}
-	}
-	if matches != 1 {
-		return "membership_changed"
-	}
-	return ""
+	return f.binding(ctx, m)
 }
 
 func (f *manager) canUpgrade(ctx context.Context, m ListEntry) string {
@@ -320,6 +304,9 @@ func (f *manager) execute(ctx context.Context, o *job.Job, u Upgrade) (any, erro
 func (f *manager) dispatch(ctx context.Context, t *Outcome, before func() error) error {
 	skip := func(gap string) error { t.State, t.Reason = "skipped", gap; return nil }
 	m := t.ListEntry
+	if gap := f.fresh(ctx, m); gap != "" {
+		return skip(gap)
+	}
 	if gap := f.canUpgrade(ctx, m); gap != "" {
 		return skip(gap)
 	}
@@ -361,6 +348,9 @@ func (f *manager) dispatch(ctx context.Context, t *Outcome, before func() error)
 	}
 	if _, gap := f.memberCaller(m); gap != "" {
 		return skip(gap)
+	}
+	if !f.unique(m) {
+		return skip("ambiguous_identity")
 	}
 	raw, err := call(ctx, "mise.upgrade", params)
 	if err != nil {

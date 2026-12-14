@@ -57,9 +57,10 @@ func fleetPlan(t *testing.T, target string) fleet.Preview {
 
 func TestFleetToolConfirmation(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	for _, scenario := range []string{"mixed", "pin", "replacement", "drop", "interrupted", "during_dispatch", "partial", "expired", "unreachable", "late_pin"} {
+	for _, scenario := range []string{"mixed", "pin", "replacement", "drop", "interrupted", "during_dispatch", "partial", "expired", "unreachable", "late_pin", "duplicate_node", "self_conflict"} {
 		t.Run(scenario, func(t *testing.T) {
 			peer := testserver.StartWith(t, testserver.Options{Hostname: "dev"})
+			sleep := testserver.StartWith(t, testserver.Options{Hostname: "sleep"})
 			home := serveTools(t, peer)
 			var sends, reads atomic.Int32
 			var wake, replace, interrupt atomic.Bool
@@ -111,7 +112,16 @@ func TestFleetToolConfirmation(t *testing.T) {
 				if replace.Load() {
 					id = "replacement"
 				}
-				return []fleet.Peer{{Host: "dev", NodeID: id, Target: proxy.host}, {Host: "sleep", NodeID: "node-sleep", Offline: !wake.Load(), Target: "unix://" + peer.Socket}}, nil
+				members := []fleet.Peer{{Host: "dev", NodeID: id, Target: proxy.host}, {Host: "sleep", NodeID: "node-sleep", Offline: !wake.Load(), Target: "unix://" + sleep.Socket}}
+				if wake.Load() {
+					switch scenario {
+					case "duplicate_node":
+						members = append(members, fleet.Peer{Host: "copy", NodeID: id, Target: proxy.host})
+					case "self_conflict":
+						members = append(members, fleet.Peer{Host: "dev", Self: true})
+					}
+				}
+				return members, nil
 			}
 			local := fleetCoordinator(t, "", source)
 			host := "unix://" + local.Socket
@@ -168,7 +178,7 @@ func TestFleetToolConfirmation(t *testing.T) {
 			want := "succeeded"
 			count := 1
 			switch scenario {
-			case "pin", "replacement", "unreachable":
+			case "pin", "replacement", "unreachable", "duplicate_node", "self_conflict":
 				want = "skipped"
 				count = 0
 			case "drop", "during_dispatch":
@@ -178,7 +188,7 @@ func TestFleetToolConfirmation(t *testing.T) {
 			case "partial", "late_pin":
 				want = "failed"
 			}
-			if got.State != want || int(sends.Load()) != count || len(peer.Jobs().List("")) != count {
+			if len(sleep.Jobs().List("")) != 0 || got.State != want || int(sends.Load()) != count || len(peer.Jobs().List("")) != count {
 				t.Fatalf("want %s sends %d got %d %s", want, count, sends.Load(), s.Result)
 			}
 			if count == 1 && want != "acceptance_unknown" && got.JobID != peer.Jobs().List("")[0].JobID {
@@ -481,5 +491,19 @@ func TestFleetGrantWithdrawnAfterAcceptance(t *testing.T) {
 	}
 	if _, _, code = cli(t, "", "-S", host, "fleet", "tools", "recover", "job_id="+s.JobID); code != jobExit(job.Unknown) || sends.Load() != 1 || len(vm.Jobs().List("")) != 1 {
 		t.Fatal(code, sends.Load())
+	}
+}
+
+func TestFleetNamedClone(t *testing.T) {
+	peer := testserver.StartWith(t, testserver.Options{Hostname: "dev"})
+	serveTools(t, peer)
+	source := func(context.Context) ([]fleet.Peer, error) {
+		return []fleet.Peer{{Host: "dev", NodeID: "n1", Target: "unix://" + peer.Socket}, {Host: "clone", NodeID: "n2", Target: "unix://" + peer.Socket}}, nil
+	}
+	local := fleetCoordinator(t, "", source)
+	r := peerPOST(t, "unix://"+local.Socket, "fleet.tools.preview", `{"hosts":["dev"]}`)
+	var p fleet.Preview
+	if json.Unmarshal(r.Result, &p) != nil || len(p.Targets) != 1 || p.Targets[0].Eligible || p.Targets[0].Reason != "ambiguous_identity" {
+		t.Fatal(string(r.Result), r.Error)
 	}
 }

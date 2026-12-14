@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -1436,5 +1437,94 @@ func TestSleepingSubsetAndReplacement(t *testing.T) {
 	h.waitPeer("ws", func(s fleet.Snapshot) bool { return s.Status == fleet.Ambiguous })
 	if _, err := h.call("fleet.list", fleet.StatusParams{Hosts: []string{"ws"}}); err == nil {
 		t.Fatal("ambiguous name accepted")
+	}
+}
+
+// Hold the periodic poll back. A reconnect can see the new endpoint owner
+// before the cached membership knows anything about the reassignment.
+func TestReplacementBeforeDiscoveryPoll(t *testing.T) {
+	for _, change := range []string{"node", "unavailable", "same_node"} {
+		t.Run(change, func(t *testing.T) {
+			ws := testserver.Start(t)
+			p := peerOf("ws1", ws)
+			p.NodeID = "nOld"
+			tm := fast
+			tm.Interval = time.Hour
+			h := newHarnessWith(t, tm, p)
+			old := h.waitPeer("ws1", online)
+			ws.Stop(t)
+			h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.Status == fleet.Unreachable })
+			switch change {
+			case "node":
+				p.NodeID = "nNew"
+				h.src.set(nil, p)
+			case "unavailable":
+				h.src.set(errors.New("lost discovery"))
+			}
+			if err := os.Remove(filepath.Join(ws.Dir, "host_id")); err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			replacement := testserver.StartWith(t, testserver.Options{Dir: ws.Dir, Configure: func(s *server.Server) {
+				rpc.Register(s.Registry(), rpc.Spec{Name: "fixture.change", Summary: "fixture", Safety: rpc.Mutating}, func(context.Context, struct{}) (int32, error) { return calls.Add(1), nil })
+			}})
+			if change == "same_node" {
+				h.waitEvent(fleet.TopicRemoved, func(d json.RawMessage) bool { return snapshotOf(t, d).HostID == old.HostID })
+				h.waitEvent(fleet.TopicAdded, func(d json.RawMessage) bool {
+					s := snapshotOf(t, d)
+					return s.HostID == replacement.HostID() && s.NodeID == p.NodeID && s.LastEvent == nil
+				})
+				return
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			for {
+				ev, err := h.events.Next(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ev.Topic != fleet.TopicAdded && ev.Topic != fleet.TopicUpdated {
+					continue
+				}
+				s := snapshotOf(t, ev.Data)
+				if s.HostID == replacement.HostID() {
+					t.Fatalf("published replacement with old binding: %s", ev.Data)
+				}
+				if s.Host == "ws1" && s.Status == fleet.Unreachable && strings.Contains(s.LastError, "discovery") {
+					break
+				}
+			}
+			if _, err := h.call("fleet.call", fleet.CallParams{Host: "ws1", Method: "fixture.change"}); err == nil || calls.Load() != 0 {
+				t.Fatalf("replacement called: %v", err)
+			}
+			if got := h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.Status == fleet.Unreachable }); got.HostID != old.HostID {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestStaleRelay(t *testing.T) {
+	ws := testserver.Start(t)
+	p := peerOf("ws1", ws)
+	p.NodeID = "n1"
+	h := newHarness(t, p)
+	h.waitPeer("ws1", online)
+	h.src.set(errors.New("discovery failure"))
+	h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.Stale })
+	if _, err := h.call("fleet.call", fleet.CallParams{Host: "ws1", Method: "server.ping"}); codeOf(t, err) != rpc.CodeRefused {
+		t.Fatal(err)
+	}
+}
+
+func TestSleepWithoutDiscoveryIdentityDropsObservations(t *testing.T) {
+	ws := testserver.Start(t)
+	p := peerOf("ws1", ws)
+	h := newHarness(t, p)
+	h.waitPeer("ws1", online)
+	p.Offline = true
+	h.src.set(nil, p)
+	if s := h.waitPeer("ws1", func(s fleet.Snapshot) bool { return s.Status == fleet.Offline }); s.HostID != "" || s.LastSeen != nil || s.HostStatus != nil {
+		t.Fatal(s)
 	}
 }

@@ -162,7 +162,7 @@ func policySource(read func(context.Context) (tailscale.Status, error), policy f
 		if st.Self != nil {
 			dns := strings.TrimSuffix(st.Self.DNSName, ".")
 			if name, _, _ := strings.Cut(dns, "."); name != "" {
-				peers = append(peers, Peer{Host: name, DNSName: dns, Self: true})
+				peers = append(peers, Peer{Host: name, DNSName: dns, Self: true, NodeID: st.Self.ID})
 			}
 		}
 		return peers, nil
@@ -369,11 +369,10 @@ func (f *manager) run(ctx context.Context) {
 	}
 }
 
-// sync follows the peers found and stops following the ones gone, and
-// names this machine as the Source's entry marked Self does. Only run calls
-// it, and only it adds or removes peers, so f.peers doesn't change between
-// its reading and its locking.
-func (f *manager) sync(ctx context.Context, found []Peer) {
+// Normalize the entire discovery result, including aliases outside a
+// requested subset. Polls, reconnects and live checks must agree on which
+// names and node identities are unambiguous.
+func normalize(found []Peer) (Peer, map[string]Peer) {
 	var self Peer
 	want := map[string]Peer{}
 	nodeCounts := map[string]int{}
@@ -401,6 +400,39 @@ func (f *manager) sync(ctx context.Context, found []Peer) {
 	if _, clash := want[self.Host]; clash {
 		want[self.Host] = Peer{Host: self.Host, ambiguous: true}
 	}
+	return self, want
+}
+
+// binding verifies that a live endpoint still belongs to this discovery
+// entry. It never mutates the cache or holds the cache lock during I/O.
+func (f *manager) binding(ctx context.Context, m ListEntry) string {
+	found, err := f.source(ctx)
+	if err != nil {
+		return "discovery_stale"
+	}
+	self, peers := normalize(found)
+	p, ok := peers[m.Host]
+	if m.Self {
+		if ok || self.ambiguous || self.Host != "" && self.Host != m.Host {
+			return "membership_changed"
+		}
+		return ""
+	}
+	if !ok || p.ambiguous || p.NodeID != m.NodeID || p.Target != m.Endpoint || p.DNSName != m.DNSName {
+		return "membership_changed"
+	}
+	if p.Offline {
+		return "offline"
+	}
+	return ""
+}
+
+// sync follows the peers found and stops following the ones gone, and
+// names this machine as the Source's entry marked Self does. Only run calls
+// it, and only it adds or removes peers, so f.peers doesn't change between
+// its reading and its locking.
+func (f *manager) sync(ctx context.Context, found []Peer) {
+	self, want := normalize(found)
 	// Resolve the new peers' targets before locking, so reads of the cache
 	// never wait on it.
 	resolved := map[string]resolution{}
@@ -437,7 +469,7 @@ func (f *manager) sync(ctx context.Context, found []Peer) {
 	for name, p := range f.peers {
 		w, ok := want[name]
 		if !ok || p.source != w {
-			same := ok && !w.ambiguous && !p.source.ambiguous && w.NodeID == p.source.NodeID && w.Target == p.target && w.DNSName == p.source.DNSName
+			same := ok && !w.ambiguous && !p.source.ambiguous && w.NodeID != "" && w.NodeID == p.source.NodeID && w.Target == p.target && w.DNSName == p.source.DNSName
 			if same {
 				retained[name] = p.snap
 				delete(f.peers, name)
@@ -600,6 +632,17 @@ func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err erro
 	// A peer without service.* or its versions, as an older one, still
 	// comes online.
 	services, retry := servicesOf(setup, st, p.client.Call)
+	// The socket or DNS name can already lead to a replacement while
+	// the periodic poll still has the old node. Verify after hydration,
+	// before pairing any observations with the cached discovery ID.
+	if p.source.NodeID != "" {
+		f.mu.RLock()
+		entry := p.snap.ListEntry
+		f.mu.RUnlock()
+		if gap := f.binding(setup, entry); gap != "" {
+			return false, fmt.Errorf("discovery binding not verified: %s", gap)
+		}
+	}
 	cancelSetup()
 	f.online(p, st, &hs, services, retry)
 
@@ -1167,13 +1210,18 @@ func (f *manager) call(ctx context.Context, host, method string, params json.Raw
 		}
 		return nil, rpc.NewError(rpc.CodeUnavailable, msg)
 	}
-	if job.StartsChange(method) {
+	if snap.NodeID != "" {
+		if gap := f.binding(ctx, snap.ListEntry); gap != "" {
+			return nil, rpc.Errorf(rpc.CodeRefused, "cannot verify fleet membership: %s", gap)
+		}
+	}
+	if job.StartsChange(method) || snap.NodeID != "" {
 		raw, err := p.client.Call(ctx, "server.status", nil)
 		if err != nil {
 			return nil, err
 		}
 		var live server.Status
-		if json.Unmarshal(raw, &live) != nil || live.Compatibility() != "compatible" {
+		if json.Unmarshal(raw, &live) != nil || job.StartsChange(method) && live.Compatibility() != "compatible" {
 			return nil, rpc.Errorf(rpc.CodeNotSupported, "incompatible API revision on %s. Update before starting a job", host)
 		}
 		if live.HostID == "" || live.HostID != snap.HostID {
