@@ -507,8 +507,9 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A grant can change while reading a request or waiting for a result.
-	if s.grantRevoked(r.Context()) {
-		writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "fleet grant changed"))
+	if status, denied := s.recheckGrant(r.Context(), false); denied != nil {
+		w.Header().Set("Connection", "close")
+		writeError(w, status, denied)
 		return
 	}
 	resp := s.callerRegistry(r.Context()).Handle(r.Context(), body)

@@ -183,12 +183,6 @@ func (s *Server) recheckGrant(ctx context.Context, delivering bool) (int, *rpc.E
 	return 0, nil
 }
 
-// Check the policy again before forwarding or delivering queued messages.
-func (s *Server) grantRevoked(ctx context.Context) bool {
-	who, ok := ctx.Value(connWhoKey{}).(*connWho)
-	return ok && who.verdict.policy.VMNode != "" && who.verdict.policy != s.Policy()
-}
-
 // admitOwner admits personal peers and explicitly granted connections
 // by Tailscale identity. Headers never establish a caller's identity.
 func (s *Server) admitOwner(l Listener, next http.Handler) http.Handler {
@@ -209,7 +203,8 @@ func (s *Server) admitOwner(l Listener, next http.Handler) http.Handler {
 			who.verdict = s.identify(r.Context(), who.local, who.remote, false)
 		})
 		v := who.verdict
-		if !first && v.err == nil {
+		// POST /rpc rechecks after reading the body, just before dispatch.
+		if !first && v.err == nil && r.Method != http.MethodPost {
 			v.status, v.err = s.recheckGrant(r.Context(), false)
 		}
 		if v.err != nil {

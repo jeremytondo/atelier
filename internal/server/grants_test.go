@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -345,4 +347,47 @@ func TestManagerGrantRechecks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestManagerRetaggedWhileReadingRequest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.json")
+	if err := os.WriteFile(path, []byte(`{"vm_node_id":"nWS1","vm_tag":"tag:dev","manager_node_id":"nMAC","manager_login":"me@example.com","manager_user_id":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var sends atomic.Int32
+	ts := newTestServer(t, func(cfg *Config, s *Server) {
+		if cfg != nil {
+			cfg.FleetPolicyPath = path
+			cfg.Probes.Tailscale = func(ctx context.Context) (tailscale.Status, error) {
+				st, _ := fakeProbes().Tailscale(ctx)
+				st.Self.Tags = []string{"tag:dev"}
+				return st, nil
+			}
+			return
+		}
+		rpc.Register(s.reg, rpc.Spec{Name: "fixture.change", Summary: "fixture", Safety: rpc.Mutating}, func(context.Context, struct{}) (int32, error) { return sends.Add(1), nil })
+	})
+	conn, err := net.DialTimeout("tcp", ts.serve.addr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(3 * time.Second))
+	body := `{"jsonrpc":"2.0","id":1,"method":"fixture.change"}`
+	fmt.Fprintf(conn, "POST /rpc HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nExpect: 100-continue\r\n\r\n", ts.serve.addr, len(body))
+	reader := bufio.NewReader(conn)
+	first, err := http.ReadResponse(reader, nil)
+	if err != nil || first.StatusCode != 100 {
+		t.Fatal(first, err)
+	}
+	first.Body.Close()
+	other := peer(1, owner)
+	other.Node.Tags = []string{"tag:other"}
+	ts.who.Store(&other)
+	fmt.Fprint(conn, body)
+	response, err := http.ReadResponse(reader, nil)
+	if err != nil || response.StatusCode != 403 || sends.Load() != 0 {
+		t.Fatalf("response %v err %v changes %d", response, err, sends.Load())
+	}
+	response.Body.Close()
 }
