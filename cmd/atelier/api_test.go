@@ -263,10 +263,10 @@ func TestAPIListAndDescribe(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("api list: exit %d: %s", code, stderr)
 	}
-	var methods []methodSummary
-	oneLine(t, stdout, &methods)
-	found := map[string]methodSummary{}
-	for _, m := range methods {
+	var catalog rpc.Catalog
+	oneLine(t, stdout, &catalog)
+	found := map[string]rpc.MethodDoc{}
+	for _, m := range catalog.Methods {
 		found[m.Name] = m
 	}
 	if m := found["server.whoami"]; m.Safety != rpc.ReadOnly || !m.Available || m.Summary == "" {
@@ -319,14 +319,14 @@ func TestAPIDiscoveryByCaller(t *testing.T) {
 			}
 			return out
 		}
-		var methods []methodSummary
-		oneLine(t, runAPI("list", "--json"), &methods)
-		var doc methodSummary
+		var catalog rpc.Catalog
+		oneLine(t, runAPI("list", "--json"), &catalog)
+		var doc rpc.MethodDoc
 		oneLine(t, runAPI("describe", "provider.register", "--json"), &doc)
 		if doc.Name != "provider.register" || doc.Available || doc.UnavailableReason != tt.reason || doc.Access != "local_only" || strings.Join(doc.Transports, ",") != "websocket" || doc.Safety != rpc.Mutating {
 			t.Errorf("api describe via %s = %+v", tt.host, doc)
 		}
-		if !slices.ContainsFunc(methods, func(m methodSummary) bool { return cmp.Equal(m, doc) }) {
+		if !slices.ContainsFunc(catalog.Methods, func(m rpc.MethodDoc) bool { return cmp.Equal(m, doc) }) {
 			t.Errorf("api list via %s doesn't match api describe", tt.host)
 		}
 		if out := runAPI("describe", "provider.register"); !strings.Contains(out, "Available: false (`"+tt.reason+"`)") {
@@ -621,4 +621,48 @@ func TestExitCodeMapping(t *testing.T) {
 			t.Errorf("exitCode(%s) = %d, want %d", code, got, want)
 		}
 	}
+}
+
+func TestNotificationOnlyDiscovery(t *testing.T) {
+	grant := filepath.Join(t.TempDir(), "fleet.json")
+	mac := testserver.StartWith(t, testserver.Options{
+		FleetPolicyPath: grant,
+		Tailscale: func(context.Context) (tailscale.Status, error) {
+			return tailscale.Status{BackendState: "Running", Self: &tailscale.Node{ID: "mini", UserID: 1}, User: map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "owner"}}}, nil
+		},
+		WhoIs: func(context.Context, netip.Addr) (tailscale.WhoIs, error) {
+			return tailscale.WhoIs{Node: &tailscale.WhoIsNode{StableID: "vm", Tags: []string{"tag:dev"}, User: 9}, UserProfile: &tailscale.UserProfile{ID: 9, LoginName: "tagged-devices"}}, nil
+		},
+	})
+	run := compiledCLI(t, mac.Socket)
+	target := "http://" + mac.Tailnet
+	macScript(t, mac.Socket, []macCall{{method: "mac.notify", params: `{"title":"Done"}`, payload: `{"delivered":true}`}})
+	notify := func(exit int) {
+		t.Helper()
+		out, detail, code := run(t, "-S", target, "mac", "notify", "title=Done", "--json")
+		if code != exit || exit == 0 && !strings.Contains(out, `"delivered":true`) || exit != 0 && !strings.Contains(detail, `"code":"refused"`) {
+			t.Fatalf("notification: exit %d, %s %s", code, out, detail)
+		}
+	}
+	notify(5)
+	if err := os.WriteFile(grant, []byte(`{"vm_node_id":"vm","vm_tag":"tag:dev","allow_notify":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, detail, code := run(t, "-S", target, "status")
+	if code != 0 || !strings.Contains(out, "API revision  9") || !strings.Contains(out, "atelier -S "+target+" api list") || strings.Contains(out, "PID") || strings.Contains(out, "Started") {
+		t.Fatal(code, out, detail)
+	}
+	read := compiledReplies(t, run)
+	for method, args := range map[string][]string{"help.all": {"api", "list"}, "server.status": {"status"}} {
+		raw := peerPOST(t, target, method, "{}").Result
+		testutil.SameJSON(t, method, read(target, 0, args...).Result, string(raw))
+		if strings.Contains(string(raw), "host_id") || strings.Contains(string(raw), "job.list") || method == "help.all" && !strings.Contains(string(raw), "mac.notify") {
+			t.Fatalf("unexpected notification grant: %s", raw)
+		}
+	}
+	notify(0)
+	if err := os.Remove(grant); err != nil {
+		t.Fatal(err)
+	}
+	notify(5)
 }

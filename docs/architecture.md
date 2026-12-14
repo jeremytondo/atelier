@@ -67,6 +67,15 @@ The bundled core uses the same private helper for local recovery and for the rea
 
 Each launch checks the installed helper against that team's Developer ID and `com.elevenideas.Atelier.cli`. As in the app's update handoff, the core starts the helper suspended and checks the child PID against the same requirement before resuming it. A replacement during launch must pass in its own right. The core kills and reaps a refused child. This trusts releases signed by the same team across versions, including downgrades. It assumes the OS and the user's process control are trusted. A local actor able to signal or debug the suspended child is outside this boundary.
 
+## CLI migration on API revision 9
+
+These CLI changes use the existing revision 9 wire contract. Update scripts when replacing the CLI. Keep the same explicit server selection throughout a workflow.
+
+| Before | Now | Why |
+| --- | --- | --- |
+| `atelier -S mini api list --json` returned an array of summaries. A script needed `api describe` for each schema. | Read `.methods[]` in the same command's result. For example, use `jq '.methods[] | select(.available) | .name'`. | One `help.all` reply includes availability, schemas, examples and `error_codes[]`. Use `api describe METHOD` for a smaller single-method reply. |
+| On a notification-only VM, text `status` displayed PID 0 and an empty host ID. | `atelier -S mini status` shows the available revision range and points to `atelier -S mini api list`. | Missing identity stays unavailable. Verify the destination separately. |
+
 ## Migrating to API revision 9
 
 Upgrade the CLI, server and Mac app together. Revision 9 replaces the old fleet.status host filter with the hosts array shared by all fleet reads. Revision 8 introduced the `job` namespace and `job_id`. Older clients must upgrade before starting changes. Registration rejects the entire namespace if any method lacks a valid access declaration. Before registering on each new connection, Atelier.app checks revision compatibility and verifies that `help.method` for `provider.register` requires access and supports both values. Older servers must be restarted with the new core before Mac actions become available. The app cannot infer idleness from an unreadable job list. See [revision 7 migration](setup.md#upgrade-a-revision-7-server).

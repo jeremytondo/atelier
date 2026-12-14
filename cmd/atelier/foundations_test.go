@@ -176,15 +176,8 @@ func TestFoundations(t *testing.T) {
 		Summary string
 	}
 	var catalog struct{ Methods []summary }
-	var listed []summary
-	if err := json.Unmarshal(call("help.all", "{}").Result, &catalog); err != nil {
+	if err := json.Unmarshal(compare("help.all", "{}", "api", "list"), &catalog); err != nil {
 		t.Fatal(err)
-	}
-	if err := json.Unmarshal(cliReply(peer, 0, "api", "list").Result, &listed); err != nil {
-		t.Fatal(err)
-	}
-	if diff := cmp.Diff(catalog.Methods, listed); diff != "" {
-		t.Fatalf("discovery (-RPC +CLI):\n%s", diff)
 	}
 	const read = "mac.window.list"
 	var params string
@@ -203,7 +196,7 @@ func TestFoundations(t *testing.T) {
 		if err := json.Unmarshal(raw, &doc); err != nil {
 			t.Fatal(err)
 		}
-		if !cmp.Equal(doc.Dispatch, want) || !slices.ContainsFunc(listed, func(m summary) bool { return cmp.Equal(m, doc.summary) }) ||
+		if !cmp.Equal(doc.Dispatch, want) || !slices.ContainsFunc(catalog.Methods, func(m summary) bool { return cmp.Equal(m, doc.summary) }) ||
 			doc.Params.Type != "object" || doc.Result.Type != "object" {
 			t.Fatalf("want %+v in list and description, got %s", want, raw)
 		}

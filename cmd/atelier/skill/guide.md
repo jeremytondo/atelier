@@ -4,7 +4,7 @@ This guide comes from the `atelier` binary ({{version}}), so it always matches t
 
 ## Rules
 
-- Never guess a method's params. Run `atelier api describe <method>` first; unknown fields are rejected.
+- Check the method in `atelier api list --json` or run `atelier api describe <method>` on the selected server. Unknown fields are rejected.
 - Add `--json` to every command whose output you parse. Results go to standard output; errors go to standard error. Commands whose output is only plain text, such as `atelier skill show`, refuse `--json` with `bad_request` (exit 2).
 - Branch on the exit code or `error.data.code`, never on message text.
 - With `--json`, commands never prompt for input. `--timeout` (default `{{default_timeout}}`) bounds connecting and each call.
@@ -41,13 +41,16 @@ atelier whoami --server ws1 --json   # the same peer
 ## Discover and call the API
 
 ```sh
-atelier api list --json                                   # requirements and availability over POST /rpc
+atelier -S ws1 api list --json                            # help.all over POST /rpc
+atelier -S ws1 api describe service.restart --json        # help.method for one action
 atelier api describe host.status                          # params and result schemas, notes, examples
 atelier api call host.status                              # no params sends {}
 atelier api call help.method '{"method": "host.status"}'  # inline JSON params
 atelier api call help.method @params.json                 # params from a file
 echo '{"method": "host.status"}' | atelier api call help.method -   # params from standard input
 ```
+
+`api list --json` returns the complete `help.all` object. Inspect `methods[]` for `name`, `available`, `access`, `safety`, `params` and `result`. Use `error_codes[]` to interpret failures. Check the same target and transport you will use to act.
 
 `api call` prints the method's `result` as JSON: indented on a terminal, on a single line when piped. Params are always a JSON object with `snake_case` fields. On API revision 5 and newer, `available` reports whether you can dispatch over POST /rpc. Check `unavailable_reason` for `local_only` (use the server's own socket), `websocket_required` (use GET /ws or `atelier events` for subscriptions), `incompatible_revision` or `capability_unavailable`. Over a WebSocket, `help.all` and `help.method` evaluate that session. Safety describes effects. Runtime checks such as Mac Accessibility permission can still fail.
 
@@ -75,7 +78,7 @@ Activity, drift, preview and recovery each allow eight seconds across all live r
 
 Each snapshot's `services` is what that machine's `service.list` says of its services' versions (see Services), so `fleet status` shows every machine's Atelier server, OS, Rex and T3 versions and channels, what needs a restart, repair or update, and marks with `≠` a running version or channel that differs from the rest of the fleet. An offline machine's needs aren't shown, and it isn't compared. To repair a peer's T3: `atelier fleet call ws1 service.repair '{"name":"t3"}'`, then `fleet call ws1 job.wait` on its `job_id`.
 
-For a configured tagged VM, check `atelier fleet list hosts=dev --json` on the manager and `atelier -S dev api call host.status`. Check identity before a change. A manager grant gives the VM no return access. A Mac can independently allow that VM’s stable node ID and exact tag in `~/.config/atelier/fleet.json` (see docs/architecture.md). From the VM use `atelier -S mini api list`, then `atelier -S mini mac notify title=Done`. The restricted view exposes protocol revision, help and the live notification action alone.
+For a configured tagged VM, check `atelier fleet list hosts=dev --json` on the manager and `atelier -S dev api call host.status`. Check identity before a change. A manager grant gives the VM no return access. A Mac can independently allow that VM’s stable node ID and exact tag in `~/.config/atelier/fleet.json` (see docs/architecture.md). From the VM use `atelier -S mini api list`, then `atelier -S mini mac notify title=Done`. The restricted view exposes protocol revision, help and the live notification action alone. It cannot use `whoami`. Verify the endpoint independently. Check `delivered` and any `reason` in the reply. This grant requires a compatible revision header for `mac.notify` too.
 
 ### One-time fleet tool upgrade
 
