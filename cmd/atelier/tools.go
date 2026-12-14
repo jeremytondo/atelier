@@ -22,6 +22,9 @@ func newToolsCmd(g *globalFlags) *cobra.Command {
 		RunE:  g.group,
 	}
 	methods := miseapi.CommandMethods()
+	// Only the coordinator computes a guard from a retained preview.
+	// Keep this RPC precondition out of manual upgrades and completion.
+	delete(methods["mise.upgrade"].Params.Properties, "guard")
 	validate := func(params map[string]any) error {
 		var p miseapi.Params
 		values, _ := params["tools"].([]any)
@@ -95,13 +98,14 @@ func (g *globalFlags) toolsStatus(cmd *cobra.Command, params map[string]any, raw
 	return tw.Flush()
 }
 
+const toolsWait = 15 * time.Minute
+
 func (g *globalFlags) toolsUpgrade(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
 	start, err := decodeSnapshot("mise.upgrade", raw)
 	if err != nil || start.JobID == "" || start.Kind != "mise.upgrade" {
 		return rpc.NewError(rpc.CodeUnavailable, "invalid mise.upgrade reply. The upgrade may have started. Check job list on the same server")
 	}
-	const wait = 15 * time.Minute
-	raw, s, err := g.checkedWait(cmd, start, wait)
+	raw, s, err := g.checkedWait(cmd, start, toolsWait)
 	if err != nil {
 		return err
 	}
@@ -113,7 +117,7 @@ func (g *globalFlags) toolsUpgrade(cmd *cobra.Command, _ map[string]any, raw jso
 			(result.Outdated != nil || result.VerificationError != "")
 	}
 	if !valid {
-		return rpc.Errorf(rpc.CodeUnavailable, "invalid upgrade result. Check job get job_id=%s and tools status on the same server", start.JobID)
+		return rpc.Errorf(rpc.CodeUnavailable, "invalid upgrade result. %s and inspect tools status on the same server", g.waitHint(start))
 	}
 	if g.json {
 		if err := g.printWait(cmd, raw, s); err != nil {

@@ -188,8 +188,6 @@ func TestChangeRevisionOldServer(t *testing.T) {
 		{"-S", old.host, "api", "call", "mise.upgrade"},
 		{"-S", old.host, "tools", "upgrade"},
 		{"-S", old.host, "api", "call", "fleet.call", `{"host":"ws1","method":"mise.upgrade"}`},
-		{"-S", old.host, "fleet", "call", "ws1", "mise.upgrade"},
-		{"-S", relay, "fleet", "call", "ws1", "mise.upgrade"},
 		{"-S", relay, "api", "call", "fleet.call", `{"host":"ws1","method":"mise.upgrade"}`},
 	} {
 		out, stderr, code := run(t, args...)

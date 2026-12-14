@@ -188,18 +188,18 @@ esac
 	})
 
 	h := "unix://" + local.Socket
-	_, stderr, code := cli(t, "", "-S", h, "fleet", "call", "ws1", "service.repair", `{"name":"rex"}`)
+	_, stderr, code := cli(t, "", "-S", h, "api", "call", "fleet.call", `{"host":"ws1","method":"service.repair","params":{"name":"rex"}}`)
 	if code != exitCode(rpc.CodeRefused) {
 		t.Errorf("repairing ws1's rex = %d %s, want refused", code, stderr)
 	}
-	stdout, stderr, code := cli(t, "", "-S", h, "fleet", "call", "ws1", "service.repair", `{"name":"t3"}`)
+	stdout, stderr, code := cli(t, "", "-S", h, "api", "call", "fleet.call", `{"host":"ws1","method":"service.repair","params":{"name":"t3"}}`)
 	var started struct {
 		JobID string `json:"job_id"`
 	}
 	if code != 0 || json.Unmarshal([]byte(stdout), &started) != nil || started.JobID == "" {
-		t.Fatalf("fleet call ws1 service.repair = %d %q %q", code, stdout, stderr)
+		t.Fatalf("relayed service.repair = %d %q %q", code, stdout, stderr)
 	}
-	stdout, stderr, code = cli(t, "", "-S", h, "--timeout", "30s", "fleet", "call", "ws1", "job.wait", `{"job_id":"`+started.JobID+`","timeout":"20s"}`)
+	stdout, stderr, code = cli(t, "", "-S", h, "--timeout", "30s", "api", "call", "fleet.call", `{"host":"ws1","method":"job.wait","params":{"job_id":"`+started.JobID+`","timeout":"20s"}}`)
 	if code != 0 || !strings.Contains(stdout, `"state":"succeeded"`) || !strings.Contains(stdout, `"repaired":true`) {
 		t.Fatalf("job.wait = %d %q %q", code, stdout, stderr)
 	}

@@ -26,6 +26,9 @@ func (m methodCommand) parse(args []string, follow bool) (map[string]any, error)
 		}
 		field := s.Properties[key]
 		if field == nil {
+			if m.Method.Name == "fleet.tools.upgrade" && (key == "hosts" || key == "tools") {
+				return nil, rpc.NewError(rpc.CodeBadRequest, "select hosts and tools with fleet tools preview, then use fleet tools upgrade confirm=PREVIEW_ID").WithField(key)
+			}
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "unknown field %q for %s", key, m.Method.Name).WithField(key)
 		}
 		array := field.Type == "array"

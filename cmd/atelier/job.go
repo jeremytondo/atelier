@@ -46,21 +46,21 @@ Similar jobs or missing history cannot identify a request. Do not replay it.`,
 		case "job.list":
 			m.Result = g.listJobs
 		case "job.wait":
-			m.Detail = "The CLI defaults to 10m. Use timeout=0s to check once. Exit codes\n" + jobExitTable(true)
+			m.Detail = "Use the job_id on its original server. --timeout covers connection and reply overhead in addition to the requested wait. Exit codes\n" + jobExitTable(true)
 			m.Dispatch = func(cmd *cobra.Command, params map[string]any, data json.RawMessage) error {
-				wait := 10 * time.Minute
-				if value, ok := params["timeout"].(string); ok {
-					var err error
-					wait, err = time.ParseDuration(value)
-					if err != nil || wait < 0 || wait > job.MaxWait {
-						return rpc.NewError(rpc.CodeBadRequest, "timeout must be a duration from 0s to 24h").WithField("timeout")
-					}
-				}
 				id := params["job_id"].(string)
+				p := job.WaitParams{JobID: id}
+				if value, ok := params["timeout"].(string); ok {
+					p.Timeout = &value
+				}
+				wait, err := p.Duration()
+				if err != nil {
+					return err
+				}
 				if err := g.checkMethod(cmd, m, params, data); err != nil {
 					switch rpc.AsError(err).Data.Code {
 					case rpc.CodeTimeout, rpc.CodeUnavailable:
-						return g.waitError(job.Snapshot{JobID: id}, err)
+						return g.waitError(job.Snapshot{JobID: id}, wait, err)
 					}
 					return err
 				}
@@ -93,7 +93,7 @@ func (g *globalFlags) listJobs(cmd *cobra.Command, _ map[string]any, raw json.Ra
 	tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "JOB_ID\tKIND\tSTATE\tSTARTED")
 	for _, s := range list.Jobs {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.JobID, s.Kind, s.State, s.StartedAt.Local().Format(time.RFC3339))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", terminalField(s.JobID), terminalField(s.Kind), terminalField(string(s.State)), s.StartedAt.Local().Format(time.RFC3339))
 	}
 	return tw.Flush()
 }
@@ -125,7 +125,7 @@ func (g *globalFlags) showJob(cmd *cobra.Command, params map[string]any, raw jso
 // readWait only accepts a consistent outcome for the requested operation.
 // A standalone job wait has no starting snapshot to supply the kind.
 func (g *globalFlags) readWait(cmd *cobra.Command, start job.Snapshot, wait time.Duration) (json.RawMessage, job.Snapshot, error) {
-	raw, s, err := g.callSnapshot(cmd, wait, "job.wait", job.WaitParams{JobID: start.JobID, Timeout: wait.String()})
+	raw, s, err := g.callSnapshot(cmd, wait, "job.wait", job.WaitParams{JobID: start.JobID, Timeout: new(wait.String())})
 	if err != nil {
 		return nil, job.Snapshot{}, err
 	}
@@ -143,7 +143,7 @@ func (g *globalFlags) readWait(cmd *cobra.Command, start job.Snapshot, wait time
 }
 
 // waitJob waits up to wait for job id to end, through job.wait, then prints the
-// job as JSON and exits with the status for how it ended.
+// job and exits with the status for how it ended.
 func (g *globalFlags) waitJob(cmd *cobra.Command, id string, wait time.Duration) error {
 	result, s, err := g.checkedWait(cmd, job.Snapshot{JobID: id}, wait)
 	if err != nil {
@@ -180,17 +180,17 @@ func (g *globalFlags) jobEnded(cmd *cobra.Command, s job.Snapshot, running strin
 		return nil
 	}
 	if !g.json {
-		why := running + " on " + g.targetName() + ". Check atelier -S " + shellArg(g.targetName()) + " job wait job_id=" + shellArg(s.JobID)
+		why := running + " on " + terminalField(g.targetName()) + ". " + g.waitHint(s)
 		switch s.State {
 		case job.Failed, job.Unknown:
 			why = string(s.State)
 			if s.Error != nil {
-				why += fmt.Sprintf(": %s: %s", s.Error.Code, s.Error.Message)
+				why += fmt.Sprintf(": %s: %s", terminalField(string(s.Error.Code)), terminalField(s.Error.Message))
 			}
 		case job.Canceled:
 			why = "was canceled"
 		}
-		fmt.Fprintf(cmd.ErrOrStderr(), "atelier: job %s %s\n", s.JobID, why)
+		fmt.Fprintf(cmd.ErrOrStderr(), "atelier: job %s %s\n", terminalField(s.JobID), why)
 	}
 	return exitError{code}
 }
@@ -216,8 +216,11 @@ stream is stdout, stderr or info.
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, ok := strings.CutPrefix(args[0], "job_id=")
-			if !ok || id == "" {
+			if !ok {
 				return rpc.NewError(rpc.CodeBadRequest, "expected job_id=STRING")
+			}
+			if err := job.ValidateID(id); err != nil {
+				return err
 			}
 			if err := g.checkRevision(cmd, "job.get"); err != nil {
 				return g.logError(id, err)
@@ -231,7 +234,7 @@ stream is stdout, stderr or info.
 				if s.JobID != id || s.HostID != g.hostID {
 					err = rpc.NewError(rpc.CodeRefused, "different job or host")
 				} else if s.LogsUnavailable {
-					err = missingLogs(id)
+					err = missingLogs()
 				}
 			}
 			if err != nil {
@@ -275,14 +278,17 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string, mode logMode) (e
 // and the original failure code so a caller can still inspect the result.
 func (g *globalFlags) logError(id string, err error) *rpc.Error {
 	if errors.Is(err, context.Canceled) {
-		return g.waitError(job.Snapshot{JobID: id}, err)
+		return g.waitError(job.Snapshot{JobID: id}, 0, err)
 	}
 	if errors.Is(err, io.EOF) {
 		err = rpc.NewError(rpc.CodeUnavailable, "the server closed the stream")
 	}
 	cause := rpc.AsError(err)
 	target := g.targetName()
-	report := rpc.Errorf(cause.Data.Code, "cannot read logs for job %s on %s (%s). Check atelier -S %s job get job_id=%s", id, target, cause.Message, shellArg(target), shellArg(id))
+	report := rpc.Errorf(cause.Data.Code, "cannot read logs for job %s on %s (%s).", id, target, cause.Message)
+	if terminalField(id) == id && terminalField(target) == target {
+		report.Message += " Check atelier -S " + shellArg(target) + " job get job_id=" + shellArg(id)
+	}
 	report.Data.JobID, report.Data.Target, report.Data.HostID = id, target, g.hostID
 	return report
 }
@@ -313,7 +319,7 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer, m
 						return err
 					}
 				} else {
-					fmt.Fprintf(cmd.ErrOrStderr(), "atelier: job %s has a gap in its log. Lines %d–%d unavailable.\n", id, last+1, l.LineNo-1)
+					fmt.Fprintf(cmd.ErrOrStderr(), "atelier: job %s has a gap in its log. Lines %d–%d unavailable.\n", terminalField(id), last+1, l.LineNo-1)
 				}
 			}
 			if err := printLogs(out, g.json, []job.LogLine{l}); err != nil {
@@ -355,7 +361,7 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer, m
 					final = &s
 					return true, nil
 				}
-				return false, missingLogs(id)
+				return false, missingLogs()
 			}
 			if err := show(s.Logs); err != nil {
 				return false, err
@@ -482,14 +488,15 @@ func (g *globalFlags) printJob(w io.Writer, s job.Snapshot) error {
 		state += " (cancel requested)"
 	}
 	rows := [][2]string{
-		{"Job ID", s.JobID},
-		{"Kind", s.Kind},
+		{"Job ID", terminalField(s.JobID)},
+		{"Host ID", terminalField(s.HostID)},
+		{"Kind", terminalField(s.Kind)},
 		{"State", state},
 		{"Started", s.StartedAt.Local().Format(time.RFC3339)},
 	}
 	if s.Verification != nil {
 		b, _ := json.Marshal(s.Verification)
-		rows = append(rows, [2]string{"Verification", string(b)})
+		rows = append(rows, [2]string{"Verification", terminalField(string(b))})
 	}
 	if s.EndedAt != nil {
 		ended := s.EndedAt.Local().Format(time.RFC3339)
@@ -504,7 +511,7 @@ func (g *globalFlags) printJob(w io.Writer, s job.Snapshot) error {
 		if p.Percent != nil {
 			progress = strings.TrimSpace(fmt.Sprintf("%s (%.0f%%)", progress, *p.Percent))
 		}
-		rows = append(rows, [2]string{"Progress", progress})
+		rows = append(rows, [2]string{"Progress", terminalField(progress)})
 	}
 	if s.LogsUnavailable {
 		rows = append(rows, [2]string{"Log lines", "unavailable after restart"})
@@ -512,7 +519,7 @@ func (g *globalFlags) printJob(w io.Writer, s job.Snapshot) error {
 		rows = append(rows, [2]string{"Log lines", fmt.Sprint(s.LogLines)})
 	}
 	if s.Error != nil {
-		rows = append(rows, [2]string{"Error", fmt.Sprintf("%s: %s", s.Error.Code, s.Error.Message)})
+		rows = append(rows, [2]string{"Error", fmt.Sprintf("%s: %s", terminalField(string(s.Error.Code)), terminalField(s.Error.Message))})
 	}
 	if s.Kind == "fleet.tools.upgrade" && len(s.Result) > 0 {
 		var u fleet.Upgrade
@@ -526,12 +533,12 @@ func (g *globalFlags) printJob(w io.Writer, s job.Snapshot) error {
 		return nil
 	}
 	if len(s.Result) > 0 {
-		rows = append(rows, [2]string{"Result", string(s.Result)})
+		rows = append(rows, [2]string{"Result", terminalField(string(s.Result))})
 	}
 	_, err := io.WriteString(w, columns(rows))
 	return err
 }
 
-func missingLogs(id string) error {
-	return rpc.Errorf(rpc.CodeUnavailable, "logs for job %s are unavailable after restart. Use job get job_id=%s", id, id)
+func missingLogs() error {
+	return rpc.NewError(rpc.CodeUnavailable, "logs are unavailable after restart")
 }

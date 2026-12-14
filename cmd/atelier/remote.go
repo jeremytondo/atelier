@@ -290,7 +290,11 @@ func (g *globalFlags) targetName() string { return cmp.Or(g.server, "local") }
 func (g *globalFlags) unknownAcceptance(method string, err error) *rpc.Error {
 	cause := rpc.AsError(err)
 	target, check := g.targetName(), job.StateCheck(method)
-	e := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. Check atelier -S %s job list and atelier -S %s %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, target, shellArg(target), shellArg(target), check, cause.Message)
+	hint := "Check job list and " + check + " on the original server using the original selector."
+	if terminalField(target) == target {
+		hint = fmt.Sprintf("Check atelier -S %s job list and atelier -S %s %s.", shellArg(target), shellArg(target), check)
+	}
+	e := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. %s Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, target, hint, cause.Message)
 	e.Data.Acceptance, e.Data.Target, e.Data.HostID, e.Data.StateCheck = "unknown", target, g.hostID, check
 	return e
 }
@@ -425,7 +429,7 @@ func (g *globalFlags) fail(cmd *cobra.Command, err error) error {
 		}{e})
 		fmt.Fprintf(stderr, "%s\n", data)
 	} else {
-		fmt.Fprintf(stderr, "atelier: %s: %s\n", e.Data.Code, e.Message)
+		fmt.Fprintf(stderr, "atelier: %s: %s\n", terminalField(string(e.Data.Code)), terminalField(e.Message))
 	}
 	return exitError{exitCode(e.Data.Code)}
 }

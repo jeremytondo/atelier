@@ -324,9 +324,6 @@ func CommandMethods() map[string]rpc.MethodDefinition {
 }
 
 func (s *svc) register(reg *rpc.Registry) {
-	started := func(kind string) job.Snapshot {
-		return job.Snapshot{JobID: "job_01JE2Y5Q3M8V7K4N6R9T0W1X2Z", Kind: kind, State: job.Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)}
-	}
 	since := time.Date(2026, 11, 29, 12, 55, 24, 0, time.UTC)
 	rex := Service{Name: Rex, Manager: "systemd", Unit: "rex.service", State: "active", Active: true, Detail: "running, enabled", PID: 13257, Since: since,
 		Versions: Versions{Running: "1.0.2-snapshot.2714", Installed: "1.0.2.3099+3f2a1c9", NeedsRestart: new(true), Behind: new(false), Channel: "snapshot", CheckedAt: since}}
@@ -377,14 +374,14 @@ func (s *svc) register(reg *rpc.Registry) {
 		Notes: []string{
 			"Only t3 has a repair: any other managed service is refused, and a name outside the table is not_found.",
 			"The t3 that's run is the one the Next line names only when it's an executable t3 directly in $T3CODE_HOME/runtime/versions/<version>/ (~/.t3 by default); anything else it names is never run, and ~/.local/bin/t3, T3's launcher, runs instead, as the hook falls back to it. The job's log says when that happens.",
-			"Returns the job at once, running. job.wait for it (or atelier service repair name=t3). " +
+			"Returns the job at once, running. Use job.wait or atelier job wait job_id=<job_id> timeout=3m on the same server. " +
 				`It ends with {"name":"t3","repaired":true,"command":"…/t3 service install","verdict":{"status":"installed",…}}; when T3 says the service is installed already, nothing runs and repaired is false. ` +
 				"A service that isn't installed fails with not_found, and isn't installed; one T3 still says needs repair afterwards fails.",
 			"It doesn't run alongside a restart of t3: either fails with unavailable while the other runs. Once t3 service install runs, job.cancel can't stop it.",
 			"From another machine, run it with fleet.call, or atelier -S <peer> service repair name=t3.",
 		},
 		Examples: []rpc.Example{
-			{Title: "Repair t3", Params: RepairParams{Name: T3}, Result: started("service.repair")},
+			{Title: "Repair t3", Params: RepairParams{Name: T3}, Result: job.ExampleStart("service.repair")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: s.manager,
@@ -397,7 +394,7 @@ func (s *svc) register(reg *rpc.Registry) {
 			"A service that isn't installed fails with not_found, and isn't started.",
 		Notes: []string{
 			names,
-			"Returns the job at once, running. job.wait for it (or atelier job wait job_id=<job_id>). " +
+			"Returns the job at once, running. Use job.wait or atelier job wait job_id=<job_id> timeout=2m on the same server. " +
 				`It ends with the service's state once restarted as its result, such as {"name":"rex","manager":"systemd","unit":"rex.service","state":"active","active":true,"pid":13301}.`,
 			"One restart of a service runs at a time: another fails with unavailable, naming the running job.",
 			"Restarting atelier is refused when atelier's service doesn't run this server (its pid isn't this server's), and fails with unavailable, naming them, while other jobs run, since the restart would cut them short; force restarts it anyway. service.logs jobs don't count.",
@@ -406,9 +403,9 @@ func (s *svc) register(reg *rpc.Registry) {
 				"If this server is still running 30 seconds after asking, it doesn't run as the atelier service, and the job fails.",
 		},
 		Examples: []rpc.Example{
-			{Title: "Restart rex", Params: RestartParams{Name: Rex}, Result: started("service.restart")},
-			{Title: "Restart this server", Params: RestartParams{Name: Atelier}, Result: started("service.restart")},
-			{Title: "Restart this server, cutting running jobs short", Params: RestartParams{Name: Atelier, Force: true}, Result: started("service.restart")},
+			{Title: "Restart rex", Params: RestartParams{Name: Rex}, Result: job.ExampleStart("service.restart")},
+			{Title: "Restart this server", Params: RestartParams{Name: Atelier}, Result: job.ExampleStart("service.restart")},
+			{Title: "Restart this server, cutting running jobs short", Params: RestartParams{Name: Atelier, Force: true}, Result: job.ExampleStart("service.restart")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: s.manager,
@@ -428,8 +425,8 @@ func (s *svc) register(reg *rpc.Registry) {
 			"A job keeps its latest 2000 lines; earlier ones only reached job.log subscribers.",
 		},
 		Examples: []rpc.Example{
-			{Title: "The last 50 lines", Params: LogsParams{Name: Rex, Lines: new(50)}, Result: started("service.logs")},
-			{Title: "Follow t3's log", Params: LogsParams{Name: T3, Follow: true}, Result: started("service.logs")},
+			{Title: "The last 50 lines", Params: LogsParams{Name: Rex, Lines: new(50)}, Result: job.ExampleStart("service.logs")},
+			{Title: "Follow t3's log", Params: LogsParams{Name: T3, Follow: true}, Result: job.ExampleStart("service.logs")},
 		},
 		Safety:     rpc.ReadOnly,
 		Capability: s.manager,

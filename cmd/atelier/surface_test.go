@@ -31,7 +31,7 @@ const surfacePath = "../../docs/surface.md"
 // the registered server namespaces plus the Mac provider.
 var namespaceCLI = map[string]string{
 	"events":   "`atelier events` (`/ws`)",
-	"fleet":    "`atelier fleet`",
+	"fleet":    "`atelier fleet`, `atelier api call fleet.call` for the local relay",
 	"help":     "`atelier api list`, `atelier api describe`",
 	"host":     "`atelier version`, `atelier api call`",
 	"mac":      "`atelier mac` (connected Atelier.app)",
@@ -127,6 +127,11 @@ func TestSurfaceInvariants(t *testing.T) {
 			t.Errorf("%s: job acceptance, registration and revision checks disagree", m.Name)
 		}
 		if starts {
+			for _, ex := range m.Examples {
+				if !job.ValidAcceptance(ex.Result, m.Name, "") {
+					t.Errorf("%s: invalid job acceptance example %s", m.Name, ex.Result)
+				}
+			}
 			path := strings.Split(strings.Replace(m.Name, "mise.", "tools.", 1), ".")
 			cmd, rest, err := root.Find(path)
 			if err != nil || len(rest) != 0 || cmd.Flags().Lookup("no-wait") == nil {
@@ -329,9 +334,9 @@ func renderSurface(t *testing.T) string {
 		}
 	}
 	fmt.Fprintf(&b, "Independent clients must check `server.status` and send `%s: %d` on each `POST /rpc` or the `GET /ws` handshake for %s, including through `fleet.call`. The CLI supplies this header. Missing or incompatible declarations return `not_supported` before dispatch. Reads and discovery remain available. Discovery marks affected methods with `unavailable_reason=incompatible_revision`.\n\n", rpc.RevisionHeader, rpc.APIRevision, formatCodeList(changes))
-	b.WriteString("The CLI retries only job reads on the same host, for up to 2m per outage or 15m for OS commands requesting a reboot, within the original wait. Log followers allow 2m per outage. A lost change reply can leave acceptance unknown, including through `fleet.call`. Check the destination's history and current state before any further change. See [job recovery](jobs.md) and [revision 7 migration](setup.md#upgrade-a-revision-7-server).\n\n")
+	b.WriteString("`atelier job wait` and `job.wait` default to 30s. Use `timeout=0s` to check once. CLI text includes the job and host IDs. With `--json` the CLI returns the RPC result, including `done=false` on expiry (exit 10). The CLI retries only job reads on the same host, for up to 2m per outage or 15m for OS commands requesting a reboot, within the original wait. Log followers allow 2m per outage. A lost change reply can leave acceptance unknown, including through `fleet.call`. Check the destination's history and current state before any further change. See [job recovery](jobs.md) and [revision 7 migration](setup.md#upgrade-a-revision-7-server).\n\n")
 	b.WriteString("This reference lists requirements. `admitted` includes local callers and admitted peers. `local_only` requires `server.sock`. Safety describes effects and grants no access. ")
-	b.WriteString("Check live availability with `atelier api list` or `GET /api/help` for `post` (POST /rpc), or call `help.all` on a `websocket` (GET /ws) for that session. ")
+	b.WriteString("`atelier api list --json` returns the full `help.all` object with `methods[]` and `error_codes[]`. A notification-only VM sees only the revision range, help and a connected admitted `mac.notify`, which also requires the revision header for that grant. Check live availability with `atelier api list` or `GET /api/help` for `post` (POST /rpc), or call `help.all` on a `websocket` (GET /ws) for that session. ")
 	b.WriteString("Dispatch checks access, transport and live capability again. Runtime checks such as Mac Accessibility permission can still fail.\n")
 
 	b.WriteString("\n| Method | Access | Transports |\n")

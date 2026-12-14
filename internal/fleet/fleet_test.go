@@ -1564,7 +1564,7 @@ func TestClonedHostBeforeConfirmation(t *testing.T) {
 	if err != nil || json.Unmarshal(raw, &start) != nil {
 		t.Fatal(err, string(raw))
 	}
-	raw, err = h.call("job.wait", job.WaitParams{JobID: start.JobID, Timeout: "2s"})
+	raw, err = h.call("job.wait", job.WaitParams{JobID: start.JobID, Timeout: new("2s")})
 	var done job.Waited
 	var result fleet.Upgrade
 	if err != nil || json.Unmarshal(raw, &done) != nil || json.Unmarshal(done.Result, &result) != nil || len(result.Targets) != 1 || result.Targets[0].Reason != "ambiguous_identity" || result.Targets[0].State != "skipped" || sends.Load() != 0 {

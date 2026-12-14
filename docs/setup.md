@@ -111,6 +111,8 @@ Atelier sends the token only to a literal loopback address after checking T3's e
 
 ## Recovery and troubleshooting
 
+When upgrading the CLI, check the [revision 9 command and output changes](architecture.md#cli-migration-on-api-revision-9) before running scripts.
+
 ### Interrupted setup or missing tools
 
 Repeat the Mac installer or run `atelier-setup` on Linux. On Atelier OS the next interactive login also retries an incomplete first run. Once the core is available, `atelier -S local setup` reapplies the adopted dotfiles and repairs services, restarting them only if their definitions changed.

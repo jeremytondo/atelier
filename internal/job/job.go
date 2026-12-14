@@ -561,9 +561,20 @@ func (o *Job) snapshot(withLogs bool) Snapshot {
 	return s
 }
 
+// ValidateID rejects a missing value before a client connects or a server reads history.
+func ValidateID(id string) error {
+	if id == "" {
+		return rpc.NewError(rpc.CodeBadRequest, "job_id cannot be empty").WithField("job_id")
+	}
+	return nil
+}
+
 // find returns the job with id, after forgetting the finished jobs past the
 // bounds, so every method agrees on which jobs are kept.
 func (e *Engine) find(id string) (*Job, error) {
+	if err := ValidateID(id); err != nil {
+		return nil, err
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.prune(false)

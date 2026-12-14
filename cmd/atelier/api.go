@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -30,6 +29,16 @@ func newStatusCmd(g *globalFlags) *cobra.Command {
 			if printed || err != nil {
 				return err
 			}
+			revision := fmt.Sprintf("%d (oldest supported %d)", s.APIRevision, s.APIMinRevision)
+			if s.HostID == "" && s.APIRevision > 0 {
+				// The notification grant exposes only the revision range.
+				hint := "Check api list on the same server for permitted methods."
+				if target := g.targetName(); terminalField(target) == target {
+					hint = fmt.Sprintf("Check atelier -S %s api list for permitted methods.", shellArg(target))
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "API revision  %s\nHost identity unavailable. %s\n", revision, hint)
+				return err
+			}
 			rows := [][2]string{
 				{"Atelier server", s.AtelierVersion},
 			}
@@ -37,7 +46,7 @@ func newStatusCmd(g *globalFlags) *cobra.Command {
 				rows = append(rows, [2]string{"Commit", formatCommit(s.Commit, s.Dirty)})
 			}
 			rows = append(rows,
-				[2]string{"API revision", fmt.Sprintf("%d (oldest supported %d)", s.APIRevision, s.APIMinRevision)},
+				[2]string{"API revision", revision},
 				[2]string{"Host ID", s.HostID},
 				[2]string{"Instance ID", s.InstanceID},
 				[2]string{"PID", fmt.Sprint(s.PID)},
@@ -123,39 +132,18 @@ func (g *globalFlags) group(cmd *cobra.Command, args []string) error {
 	return cmd.Help()
 }
 
-// methodSummary is one line of api list --json.
-type methodSummary struct {
-	Name              string     `json:"name"`
-	Summary           string     `json:"summary"`
-	Safety            rpc.Safety `json:"safety"`
-	Capability        string     `json:"capability,omitempty"`
-	Access            string     `json:"access,omitempty"`
-	Transports        []string   `json:"transports,omitempty"`
-	Available         bool       `json:"available"`
-	UnavailableReason string     `json:"unavailable_reason,omitempty"`
-}
-
 func newAPIListCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list [--json]",
 		Short: "List the methods the server offers",
 		Long: `Lists the methods from help.all and whether you can dispatch them over
-POST /rpc. Use atelier events for subscriptions. --json prints an array
-of summaries. Run atelier api call help.all for the full catalog with schemas.`,
+POST /rpc. Use atelier events for subscriptions. --json returns help.all
+with methods (including schemas and examples) and error_codes.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			result, err := g.call(cmd, "help.all", nil)
-			if err != nil {
+			catalog, printed, err := callOrPrint[rpc.Catalog](g, cmd, "help.all", nil)
+			if printed || err != nil {
 				return err
-			}
-			var catalog struct {
-				Methods []methodSummary `json:"methods"`
-			}
-			if err := json.Unmarshal(result, &catalog); err != nil {
-				return rpc.Errorf(rpc.CodeInternal, "decoding help.all: %v", err)
-			}
-			if g.json {
-				return printValue(cmd.OutOrStdout(), catalog.Methods)
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			fmt.Fprintln(tw, "METHOD\tSAFETY\tACCESS\tTRANSPORTS\tCAPABILITY\tPOST /rpc\tSUMMARY")
@@ -204,7 +192,7 @@ read from standard input with -. Without params, it sends {}.
 
 The result is printed as JSON: indented on a terminal, on one line when piped.
 A failed call prints the error on standard error and exits with the code its
-error.data.code maps to; see atelier skill show.`,
+error.data.code maps to. See atelier -S local skill show.`,
 		Example: `  atelier api call server.ping
   atelier api call help.method '{"method": "host.status"}'
   atelier api call help.method @params.json

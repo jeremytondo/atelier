@@ -90,42 +90,22 @@ func TestFleetCommands(t *testing.T) {
 		t.Errorf("fleet status nope = %d %q, want an unknown row", code, stderr)
 	}
 
-	stdout, stderr, code = cli(t, "", "-S", host, "fleet", "call", "ws1", "server.whoami")
-	var who struct {
-		Host string `json:"host"`
+	for _, member := range []string{"ws1", "mini"} {
+		out, detail, exit := cli(t, "", "-S", host, "api", "call", "fleet.call", `{"host":"`+member+`","method":"server.whoami"}`)
+		var who struct{ Host string }
+		if exit != 0 || json.Unmarshal([]byte(out), &who) != nil || who.Host != member {
+			t.Errorf("relay to %s: %d %s %s", member, exit, out, detail)
+		}
 	}
-	if code != 0 {
-		t.Fatalf("fleet call: exit %d: %s", code, stderr)
+	// Retired syntax cannot reach the relay, even for an otherwise valid change.
+	out, detail, exit := cli(t, "", "-S", "unix://"+t.TempDir()+"/missing.sock", "--json", "fleet", "call", "ws1", "service.restart", `{"name":"rex"}`)
+	if exit != exitCode(rpc.CodeBadRequest) || out != "" || !strings.Contains(detail, "fleet --help") {
+		t.Errorf("retired relay shortcut: %d %s %s", exit, out, detail)
 	}
-	oneLine(t, stdout, &who)
-	if who.Host != "ws1" {
-		t.Errorf("fleet call ws1 server.whoami = %s", stdout)
-	}
-	// Called through the fleet, this machine answers as atelier api call
-	// would.
-	stdout, stderr, code = cli(t, "", "-S", host, "fleet", "call", "mini", "server.whoami")
-	if code != 0 {
-		t.Fatalf("fleet call mini: exit %d: %s", code, stderr)
-	}
-	oneLine(t, stdout, &who)
-	if who.Host != "mini" {
-		t.Errorf("fleet call mini server.whoami = %s", stdout)
-	}
-	if _, stderr, code = cli(t, "", "-S", host, "fleet", "call", "mini", "fleet.call", `{"host":"ws1","method":"server.ping"}`); code != exitCode(rpc.CodeRefused) {
-		t.Errorf("fleet call mini fleet.call = %d %q, want refused", code, stderr)
-	}
-	stdout, _, code = cli(t, `{"method": "server.ping"}`, "-S", host, "fleet", "call", "ws1", "help.method", "-")
-	if code != 0 || !strings.Contains(stdout, `"name":"server.ping"`) {
-		t.Errorf("fleet call with params on stdin = %d %q", code, stdout)
-	}
-
 	// The peer's error exits with its code.
-	_, stderr, code = cli(t, "", "-S", host, "--json", "fleet", "call", "ws1", "server.ping", `{"x": 1}`)
+	_, stderr, code = cli(t, `{"host":"ws1","method":"server.ping","params":{"x":1}}`, "-S", host, "--json", "api", "call", "fleet.call", "-")
 	if code != exitCode(rpc.CodeBadRequest) || !strings.Contains(stderr, `"field":"x"`) {
-		t.Errorf("fleet call with a bad param = %d %q", code, stderr)
-	}
-	if _, _, code = cli(t, "", "-S", host, "fleet", "call", "ws1"); code != exitCode(rpc.CodeBadRequest) {
-		t.Errorf("fleet call without a method = %d, want bad_request", code)
+		t.Errorf("relay with a bad param = %d %q", code, stderr)
 	}
 }
 

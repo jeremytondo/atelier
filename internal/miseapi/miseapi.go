@@ -213,16 +213,12 @@ func (s *service) register(reg *rpc.Registry) {
 			"job.cancel stops mise, which may leave a tool half-installed until the next upgrade.",
 		},
 		Examples: []rpc.Example{
-			{Title: "Every tool", Params: Params{}, Result: started()},
-			{Title: "Two tools, past their configured ranges", Params: Params{Tools: []string{"node", "go"}, Bump: true}, Result: started()},
+			{Title: "Every tool", Params: Params{}, Result: job.ExampleStart("mise.upgrade")},
+			{Title: "Two tools, past their configured ranges", Params: Params{Tools: []string{"node", "go"}, Bump: true}, Result: job.ExampleStart("mise.upgrade")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: capability,
 	}, s.upgrade)
-}
-
-func started() job.Snapshot {
-	return job.Snapshot{JobID: "job_01JE2Y5Q3M8V7K4N6R9T0W1X2Z", Kind: "mise.upgrade", State: job.Running, StartedAt: time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)}
 }
 
 // Validate refuses a tool that isn't a tool's name, so nothing a caller
@@ -284,11 +280,14 @@ func (s *service) status(ctx context.Context, p Params) (Status, error) {
 // time, since they'd change the same tools.
 type UpgradeParams struct {
 	Params
-	Guard string `json:"guard,omitempty" doc:"Optional fleet precondition binding the host, instance, selected requests, installed and allowed versions. Cannot be combined with bump."`
+	Guard *string `json:"guard,omitempty" doc:"Nonempty precondition supplied by the fleet coordinator binding the host, instance, selected requests, installed and allowed versions. Cannot be combined with bump."`
 }
 
 func (s *service) upgrade(_ context.Context, p UpgradeParams) (job.Snapshot, error) {
-	if p.Guard != "" && (p.Bump || !strings.HasPrefix(p.Guard, s.hostID+"/"+s.instanceID+"/")) {
+	if p.Guard != nil && *p.Guard == "" {
+		return job.Snapshot{}, rpc.NewError(rpc.CodeBadRequest, "guard cannot be empty. Omit guard for an ordinary upgrade").WithField("guard")
+	}
+	if p.Guard != nil && (p.Bump || !strings.HasPrefix(*p.Guard, s.hostID+"/"+s.instanceID+"/")) {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "upgrade guard does not match this target or mode")
 	}
 	if err := p.Validate(); err != nil {

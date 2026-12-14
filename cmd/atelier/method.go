@@ -38,6 +38,9 @@ type methodCommand struct {
 func (m methodCommand) command(g *globalFlags) *cobra.Command {
 	def := m.Method
 	use, help := m.arguments()
+	if def.Access == "local_only" {
+		m.Detail = "Local only. Use the selected machine's socket (-S local on that machine). " + m.Detail
+	}
 	var follow bool
 	if job.StartsChange(def.Name) {
 		use += " [--no-wait]"
@@ -63,6 +66,11 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 			}
 			if err := def.Params.ValidateParams(data); err != nil {
 				return err
+			}
+			if id, ok := params["job_id"].(string); ok {
+				if err := job.ValidateID(id); err != nil {
+					return err
+				}
 			}
 			if m.Validate != nil {
 				if err := m.Validate(params); err != nil {
@@ -300,6 +308,6 @@ func (g *globalFlags) accepted(cmd *cobra.Command, raw json.RawMessage) error {
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Accepted %s as job %s on %s. Follow with atelier -S %s job wait job_id=%s\n", s.Kind, s.JobID, g.targetName(), shellArg(g.targetName()), shellArg(s.JobID))
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Accepted %s as job %s on %s (host_id=%s). %s\n", terminalField(s.Kind), terminalField(s.JobID), terminalField(g.targetName()), terminalField(s.HostID), g.waitHint(s))
 	return err
 }
