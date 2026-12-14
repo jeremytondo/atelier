@@ -343,7 +343,7 @@ func (f *manager) dispatch(ctx context.Context, t *Outcome, before func() error)
 			expected.Outdated = append(expected.Outdated, miseapi.Tool{Name: v.Name, Latest: v.Allowed})
 		}
 	}
-	params, _ := json.Marshal(miseapi.UpgradeParams{Params: miseapi.Params{Tools: names}, Guard: miseapi.Guard(m.HostID, m.InstanceID, expected)})
+	params, _ := json.Marshal(miseapi.UpgradeParams{Params: miseapi.Params{Tools: names}, Guard: new(miseapi.Guard(m.HostID, m.InstanceID, expected))})
 	// A crash from this durable boundary until a validated reply leaves
 	// acceptance unknown. Never infer it from job.list or replay the POST.
 	t.State = "acceptance_unknown"

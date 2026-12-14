@@ -284,11 +284,14 @@ func (s *service) status(ctx context.Context, p Params) (Status, error) {
 // time, since they'd change the same tools.
 type UpgradeParams struct {
 	Params
-	Guard string `json:"guard,omitempty" doc:"Optional fleet precondition binding the host, instance, selected requests, installed and allowed versions. Cannot be combined with bump."`
+	Guard *string `json:"guard,omitempty" doc:"Nonempty precondition supplied by the fleet coordinator binding the host, instance, selected requests, installed and allowed versions. Cannot be combined with bump."`
 }
 
 func (s *service) upgrade(_ context.Context, p UpgradeParams) (job.Snapshot, error) {
-	if p.Guard != "" && (p.Bump || !strings.HasPrefix(p.Guard, s.hostID+"/"+s.instanceID+"/")) {
+	if p.Guard != nil && *p.Guard == "" {
+		return job.Snapshot{}, rpc.NewError(rpc.CodeBadRequest, "guard cannot be empty. Omit guard for an ordinary upgrade").WithField("guard")
+	}
+	if p.Guard != nil && (p.Bump || !strings.HasPrefix(*p.Guard, s.hostID+"/"+s.instanceID+"/")) {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "upgrade guard does not match this target or mode")
 	}
 	if err := p.Validate(); err != nil {

@@ -47,7 +47,7 @@ func fleetCoordinator(t *testing.T, dir string, source fleet.Source) *testserver
 
 func fleetPlan(t *testing.T, target string) fleet.Preview {
 	t.Helper()
-	out, err, code := cli(t, "", "-S", target, "fleet", "tools", "upgrade", "hosts=dev", "hosts=sleep", "tools=node", "tools=go", "--json")
+	out, err, code := cli(t, "", "-S", target, "fleet", "tools", "preview", "hosts=dev", "hosts=sleep", "tools=node", "tools=go", "--json")
 	var p fleet.Preview
 	if code != 0 || json.Unmarshal([]byte(out), &p) != nil || p.PreviewID == "" || len(p.Targets) != 2 || !p.Targets[0].Eligible || p.Targets[1].Eligible || p.Targets[1].Reason != "offline" {
 		t.Fatalf("preview %d %s %s", code, out, err)
@@ -348,7 +348,7 @@ func TestFleetInterruptedCLI(t *testing.T) {
 		t.Fatal(out, err, code)
 	}
 	// A second preview of those tools accounts for two current hosts.
-	text, errText, code := cli(t, "", "-S", host, "fleet", "tools", "upgrade", "hosts=dev", "hosts=mini")
+	text, errText, code := cli(t, "", "-S", host, "fleet", "tools", "preview", "hosts=dev", "hosts=mini")
 	if code != 0 || strings.Count(text, "eligible=false  current") != 2 || !strings.Contains(text, "confirm=preview_") {
 		t.Fatal(text, errText)
 	}
@@ -501,7 +501,7 @@ func TestFleetGrantWithdrawnAfterAcceptance(t *testing.T) {
 	vm.Registry().Remove("mise.upgrade")
 	var sends atomic.Int32
 	job.RegisterStart[miseapi.Result](vm.Registry(), rpc.Spec{Name: "mise.upgrade", Summary: "Fixture change", Safety: rpc.Mutating}, func(ctx context.Context, p miseapi.UpgradeParams) (job.Snapshot, error) {
-		if p.Guard == "" || len(p.Tools) != 1 || p.Tools[0] != "node" {
+		if p.Guard == nil || *p.Guard == "" || len(p.Tools) != 1 || p.Tools[0] != "node" {
 			return job.Snapshot{}, errors.New("wrong selection")
 		}
 		sends.Add(1)
@@ -586,19 +586,20 @@ func TestFleetJobGuidanceUsesSavedEndpoint(t *testing.T) {
 	}
 }
 
-func TestFleetUpgradeCompletion(t *testing.T) {
+func TestFleetUpgradeCommands(t *testing.T) {
 	t.Setenv("ATELIER_SERVER", "unix://"+t.TempDir()+"/missing.sock")
 	for _, tc := range []struct {
-		arg                string
+		action, arg        string
 		selection, confirm bool
 	}{
-		{"", true, true},
-		{"hosts=mini", true, false},
-		{"tools=node", true, false},
-		{"confirm=preview_id", false, false},
-		{"--no-wait", false, true},
+		{"preview", "", true, false},
+		{"preview", "hosts=mini", true, false},
+		{"preview", "tools=node", true, false},
+		{"upgrade", "", false, true},
+		{"upgrade", "confirm=preview_id", false, false},
+		{"upgrade", "--no-wait", false, true},
 	} {
-		args := []string{"__completeNoDesc", "fleet", "tools", "upgrade"}
+		args := []string{"__completeNoDesc", "fleet", "tools", tc.action}
 		if tc.arg != "" {
 			args = append(args, tc.arg)
 		}
@@ -606,6 +607,44 @@ func TestFleetUpgradeCompletion(t *testing.T) {
 		if code != 0 || strings.Contains(out, "hosts=\n") != tc.selection || strings.Contains(out, "tools=\n") != tc.selection || strings.Contains(out, "confirm=\n") != tc.confirm {
 			t.Errorf("%v: exit %d stdout %q stderr %q", args, code, out, stderr)
 		}
+	}
+	for _, action := range []string{"preview", "upgrade", "recover"} {
+		out, stderr, code := cli(t, "", "fleet", "tools", action, "--help")
+		if code != 0 || !strings.Contains(out, "Calls fleet.tools."+action+".") || !strings.Contains(out, "Local only") || strings.Contains(out, "--no-wait") != (action == "upgrade") {
+			t.Errorf("%s: exit %d stdout %q stderr %q", action, code, out, stderr)
+		}
+	}
+	for _, bad := range []string{"upgrade", "upgrade hosts=mini", "upgrade tools=node", "upgrade hosts=mini confirm=preview_ABC", "preview confirm=preview_ABC", "preview --no-wait", "recover job_01J"} {
+		out, detail, code := cli(t, "", append([]string{"--json", "fleet", "tools"}, strings.Fields(bad)...)...)
+		if code != 2 || out != "" || !strings.Contains(detail, `"code":"bad_request"`) {
+			t.Errorf("%s should fail before connecting: %d %s %s", bad, code, out, detail)
+		}
+	}
+}
+
+func TestManualUpgradeHasNoFleetGuard(t *testing.T) {
+	ts := startServer(t)
+	serveTools(t, ts)
+	t.Setenv("ATELIER_SOCKET", ts.Socket)
+	for _, args := range [][]string{{"tools", "upgrade", "--help"}, {"__completeNoDesc", "tools", "upgrade", ""}} {
+		out, detail, code := cli(t, "", args...)
+		if code != 0 || strings.Contains(out, "guard=") || !strings.Contains(out, "tools=") {
+			t.Fatal(args, code, out, detail)
+		}
+	}
+	out, detail, code := cli(t, "", "tools", "upgrade", "guard=", "--json")
+	if code != 2 || out != "" || !strings.Contains(detail, `"field":"guard"`) || len(ts.Jobs().List("")) != 0 {
+		t.Fatal(code, out, detail)
+	}
+	for _, params := range []string{`{"guard":""}`, `{"guard":null}`} {
+		r := peerPOST(t, "unix://"+ts.Socket, "mise.upgrade", params)
+		if r.Error == nil || r.Error.Data.Code != "bad_request" || r.Error.Data.Field != "guard" || len(ts.Jobs().List("")) != 0 {
+			t.Fatalf("unsafe guard accepted: %s %s %v", params, r.Result, r.Error)
+		}
+	}
+	raw := peerPOST(t, "unix://"+ts.Socket, "help.method", `{"method":"mise.upgrade"}`)
+	if !strings.Contains(string(raw.Result), `"guard":`) {
+		t.Fatal("guard lost from RPC", string(raw.Result))
 	}
 }
 
@@ -619,14 +658,14 @@ func TestFleetUpgradeQuotedCoordinator(t *testing.T) {
 		return []fleet.Peer{{Host: "sleep", NodeID: "sleep", Offline: true}}, nil
 	})
 	target := "unix://" + local.Socket
-	args := []string{"-S", target, "fleet", "tools", "upgrade"}
-	out, stderr, code := cli(t, "", append(args, "hosts=sleep")...)
+	args := []string{"-S", target, "fleet", "tools"}
+	out, stderr, code := cli(t, "", append(args, "preview", "hosts=sleep")...)
 	hint := "atelier -S '" + target + "' "
 	_, id, found := strings.Cut(out, hint+"fleet tools upgrade confirm=")
 	if code != 0 || !found {
 		t.Fatal(code, out, stderr)
 	}
-	out, stderr, code = cli(t, "", append(args, "confirm="+strings.TrimSpace(id), "--no-wait")...)
+	out, stderr, code = cli(t, "", append(args, "upgrade", "confirm="+strings.TrimSpace(id), "--no-wait")...)
 	if code != 0 || !strings.Contains(out, hint+"job wait job_id=") {
 		t.Fatal(code, out, stderr)
 	}

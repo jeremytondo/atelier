@@ -50,13 +50,9 @@ func addMacLiveCommands(parent *cobra.Command, g *globalFlags) {
 		if def.Name == "" {
 			panic("missing mac." + name + " registration")
 		}
-		detail := def.Description
-		if def.Access == "local_only" {
-			detail += "\n\nLocal only. Run on this Mac with -S local."
-		}
 		cmd.AddCommand(methodCommand{
 			Method: def, Missing: g.missingMacMethod,
-			Detail: detail, Example: "  atelier " + example,
+			Detail: def.Description, Example: "  atelier " + example,
 			Result: func(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
 				return printMacResult(cmd.OutOrStdout(), name, raw, g.json)
 			},

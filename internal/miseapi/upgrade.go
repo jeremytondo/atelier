@@ -123,7 +123,7 @@ func (s *service) run(ctx context.Context, o *job.Job, path string, upgrade Upgr
 	if err != nil {
 		return nil, err
 	}
-	if upgrade.Guard != "" && upgrade.Guard != Guard(s.hostID, s.instanceID, before) {
+	if upgrade.Guard != nil && *upgrade.Guard != Guard(s.hostID, s.instanceID, before) {
 		return nil, rpc.NewError(rpc.CodeRefused, "global requests, installations or available upgrades changed before dispatch")
 	}
 	if len(before.Outdated) == 0 {

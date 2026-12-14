@@ -38,6 +38,9 @@ type methodCommand struct {
 func (m methodCommand) command(g *globalFlags) *cobra.Command {
 	def := m.Method
 	use, help := m.arguments()
+	if def.Access == "local_only" {
+		m.Detail = "Local only. Use the selected machine's socket (-S local on that machine). " + m.Detail
+	}
 	var follow bool
 	if job.StartsChange(def.Name) {
 		use += " [--no-wait]"

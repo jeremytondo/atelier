@@ -75,6 +75,8 @@ These CLI changes use the existing revision 9 wire contract. Update scripts when
 | --- | --- | --- |
 | `atelier -S mini api list --json` returned an array of summaries. A script needed `api describe` for each schema. | Read `.methods[]` in the same command's result. For example, use `jq '.methods[] | select(.available) | .name'`. | One `help.all` reply includes availability, schemas, examples and `error_codes[]`. Use `api describe METHOD` for a smaller single-method reply. |
 | On a notification-only VM, text `status` displayed PID 0 and an empty host ID. | `atelier -S mini status` shows the available revision range and points to `atelier -S mini api list`. | Missing identity stays unavailable. Verify the destination separately. |
+| `atelier fleet tools upgrade hosts=dev tools=node` previewed, while `upgrade confirm=ID` changed machines. | Run `atelier -S local fleet tools preview hosts=dev tools=node`, review the selection, then use `atelier -S local fleet tools upgrade confirm=ID` once. | Each command now matches one RPC and completes only its own parameters. An omitted confirmation fails before contacting a server. |
+| `atelier tools upgrade guard=` could silently run an unguarded upgrade. | Use `atelier tools upgrade tools=node` for an ordinary change. For a guarded selection start with `fleet tools preview`. | Only the coordinator computes the `mise.upgrade` guard. Manual commands reject it before dispatch. An explicit empty RPC guard fails with `bad_request` before job creation. |
 
 ## Migrating to API revision 9
 

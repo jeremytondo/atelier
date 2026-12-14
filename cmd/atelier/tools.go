@@ -22,6 +22,9 @@ func newToolsCmd(g *globalFlags) *cobra.Command {
 		RunE:  g.group,
 	}
 	methods := miseapi.CommandMethods()
+	// Only the coordinator computes a guard from a retained preview.
+	// Keep this RPC precondition out of manual upgrades and completion.
+	delete(methods["mise.upgrade"].Params.Properties, "guard")
 	validate := func(params map[string]any) error {
 		var p miseapi.Params
 		values, _ := params["tools"].([]any)
