@@ -129,7 +129,7 @@ func (f *manager) register(r *rpc.Registry) {
 
 	rpc.Register(r, rpc.Spec{
 		Name:        "fleet.call",
-		Summary:     "Call any method on a member of the fleet: a peer, through this server's connection to it, or this machine.",
+		Summary:     "Relay an RPC to a named fleet member through the local server.",
 		Description: "Forwards the call to the peer's tailnet listener, which checks the caller's authenticated identity, and returns the peer's result, or its error unchanged. For this machine, the member flagged self, the method runs on this server, as atelier api call would run it, so every member of fleet.list is called the same way.",
 		Notes: []string{
 			"Only local callers on server.sock may use it: over the tailnet listener it's refused, so a peer can't relay calls through this server to the rest of the fleet. Forwarding fleet.call itself is refused too, this machine included.",
@@ -142,7 +142,7 @@ func (f *manager) register(r *rpc.Registry) {
 		},
 		Examples: []rpc.Example{
 			{Title: "Ask ws1 its host.status", Params: CallParams{Host: "ws1", Method: "host.status"}},
-			{Title: "Update ws1's OS without rebooting", Params: CallParams{Host: "ws1", Method: "os.update", Params: json.RawMessage(`{"reboot":false}`)}, Result: json.RawMessage(`{"job_id":"job_01J","state":"running"}`)},
+			{Title: "Update ws1's OS without rebooting", Params: CallParams{Host: "ws1", Method: "os.update", Params: json.RawMessage(`{"reboot":false}`)}},
 		},
 		Safety:     rpc.Mutating,
 		LocalOnly:  true,

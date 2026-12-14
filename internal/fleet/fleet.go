@@ -1285,7 +1285,7 @@ func UnknownAcceptance(host, method, hostID string, err error) *rpc.Error {
 	if method == "mise.upgrade" {
 		read = "mise.status"
 	}
-	report := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. On the same relay, check fleet call %s job.list and fleet call %s %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, host, host, host, read, cause.Message)
+	report := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. On the same relay, use fleet.call with host %q to check job.list and %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, host, host, read, cause.Message)
 	report.Data.Acceptance, report.Data.Target, report.Data.HostID, report.Data.StateCheck = "unknown", host, hostID, check
 	return report
 }

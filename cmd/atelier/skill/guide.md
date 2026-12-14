@@ -56,29 +56,31 @@ echo '{"method": "host.status"}' | atelier api call help.method -   # params fro
 
 ## The whole fleet
 
-The fleet is the selected server’s host and its peers on the tailnet. The server keeps a live snapshot of each member. The examples below assume a local server.
+The fleet is the selected server’s host and its peers on the tailnet. The server keeps a live snapshot of each member. Use the local socket for activity, drift, tool previews, confirmation, recovery and relay calls. You can read list and status on an admitted peer.
 
 ```sh
-atelier fleet list --json                    # members, and whether the server is connected: online, connecting, offline or unreachable
-atelier fleet activity hosts=ws1 hosts=mini --json # waiting work first. Inspect peers[].rex.state and peers[].t3.state.
-atelier fleet drift hosts=mini hosts=ws1 tools=node --json # check peers[].mise.state and tools
-atelier fleet status --json                  # every member's cached snapshot: host_id, instance_id, capabilities, host_status, services, last_event
-atelier fleet status hosts=ws1 hosts=mini --json    # only these members
-atelier fleet call ws1 host.status           # run any method on a member through the local server, as api call does
-atelier fleet call ws1 os.update '{"reboot": false}'
+atelier -S local fleet list --json                    # members, and whether the server is connected: online, connecting, offline or unreachable
+atelier -S local fleet activity hosts=ws1 hosts=mini --json # waiting work first. Inspect peers[].rex.state and peers[].t3.state.
+atelier -S local fleet drift hosts=mini hosts=ws1 tools=node --json # check peers[].mise.state and tools
+atelier -S local fleet status --json                  # every member's cached snapshot: host_id, instance_id, capabilities, host_status, services, last_event
+atelier -S local fleet status hosts=ws1 hosts=mini --json    # only these members
+atelier -S ws1 whoami --json                 # compare host_id with the selected row
+atelier -S ws1 api call host.status --json   # read the verified peer directly
 ```
 
-Open a returned T3 `link` in T3 Code. To focus a Rex terminal explicitly, use `atelier fleet call ws1 rex.focus '{"session":"session:…","block":"block:…"}'` with the exact host and IDs from `work`. Activity never moves focus. A source marked `truncated` or anything other than `ok` has incomplete coverage.
+Open a returned T3 `link` in T3 Code. To focus a Rex terminal explicitly, use `atelier -S local api call fleet.call '{"host":"ws1","method":"rex.focus","params":{"session":"session:…","block":"block:…"}}'` with the exact host and IDs from `work`. Activity never moves focus. A source marked `truncated` or anything other than `ok` has incomplete coverage.
 
-Copy the exact, case-sensitive `host` from `fleet list --json`. Use repeated `hosts=` on fleet reads, or a `hosts` array in RPC. Omit for all. Each unknown name has an `unknown` row. When discovery fails, even an unknown name carries `discovery_stale`. Check again after discovery recovers. Duplicate, ambiguous and empty selections fail. The boolean `self: true` marks the selected server, listed once at endpoint `local`. Select it by its displayed `host` too. `offline` means discovery reports sleep, `unreachable` means the server did not answer. Missing `host_id` means unknown identity. Treat offline or `discovery_stale` snapshots as historical even if `last_seen` is recent. Subscribe with `atelier events --topic 'fleet.*' --json` before loading `fleet status`. Apply added, updated and removed snapshots in order. A replacement starts fresh. Only local callers can use `fleet call`. It refuses stale and ambiguous membership.
+Copy the exact, case-sensitive `host` from `fleet list --json`. Use repeated `hosts=` on fleet reads, or a `hosts` array in RPC. Omit for all. Each unknown name has an `unknown` row. When discovery fails, even an unknown name carries `discovery_stale`. Check again after discovery recovers. Duplicate, ambiguous and empty selections fail. The boolean `self: true` marks the selected server, listed once at endpoint `local`. Select it by its displayed `host` too. `offline` means discovery reports sleep, `unreachable` means the server did not answer. Missing `host_id` means unknown identity. Treat offline or `discovery_stale` snapshots as historical even if `last_seen` is recent. Subscribe with `atelier events --topic 'fleet.*' --json` before loading `fleet status`. Apply added, updated and removed snapshots in order. A replacement starts fresh. For one machine, use its verified endpoint with `-S`. Keep `-S local` for self on the local coordinator.
+
+If a workflow requires the coordinator to verify fleet membership and relay the call, use `atelier -S local api call fleet.call '{"host":"ws1","method":"host.status"}'`. Only local callers can relay. Stale and ambiguous membership are refused. Relayed job submissions return on acceptance.
 
 `fleet drift` compares cached online running versions and channels separately. A tie marks every observed value with ≠. Only the joint leaders show `tie`. Less frequent values show `differs` with no single common version. Missing or stale observations do not count. The most frequent value is descriptive. Live global mise reads show each configured request, installed version and optional allowed upgrade. Different pins can both be current. No change is made.
 
 Activity, drift, preview and recovery each allow eight seconds across all live reads. A cold mise read may need up to 15 seconds. Check each row even on exit 0. Timed-out preview targets receive no upgrade. A fresh preview can check them again.
 
-Each snapshot's `services` is what that machine's `service.list` says of its services' versions (see Services), so `fleet status` shows every machine's Atelier server, OS, Rex and T3 versions and channels, what needs a restart, repair or update, and marks with `≠` a running version or channel that differs from the rest of the fleet. An offline machine's needs aren't shown, and it isn't compared. To repair a peer's T3: `atelier fleet call ws1 service.repair '{"name":"t3"}'`, then `fleet call ws1 job.wait` on its `job_id`.
+Each snapshot's `services` is what that machine's `service.list` says of its services' versions (see Services), so `fleet status` shows every machine's Atelier server, OS, Rex and T3 versions and channels, what needs a restart, repair or update, and marks with `≠` a running version or channel that differs from the rest of the fleet. An offline machine's needs aren't shown, and it isn't compared. With approval, `atelier -S ws1 service repair name=t3` waits for the repair on the verified peer.
 
-For a configured tagged VM, check `atelier fleet list hosts=dev --json` on the manager and `atelier -S dev api call host.status`. Check identity before a change. A manager grant gives the VM no return access. A Mac can independently allow that VM’s stable node ID and exact tag in `~/.config/atelier/fleet.json` (see docs/architecture.md). From the VM use `atelier -S mini api list`, then `atelier -S mini mac notify title=Done`. The restricted view exposes protocol revision, help and the live notification action alone. It cannot use `whoami`. Verify the endpoint independently. Check `delivered` and any `reason` in the reply. This grant requires a compatible revision header for `mac.notify` too.
+For a configured tagged VM, check `atelier -S local fleet list hosts=dev --json` on the manager and `atelier -S dev api call host.status`. Check identity before a change. A manager grant gives the VM no return access. A Mac can independently allow that VM’s stable node ID and exact tag in `~/.config/atelier/fleet.json` (see docs/architecture.md). From the VM use `atelier -S mini api list`, then `atelier -S mini mac notify title=Done`. The restricted view exposes protocol revision, help and the live notification action alone. It cannot use `whoami`. Verify the endpoint independently. Check `delivered` and any `reason` in the reply. This grant requires a compatible revision header for `mac.notify` too.
 
 ### One-time fleet tool upgrade
 
@@ -213,7 +215,7 @@ atelier -S ws1 job logs job_id="$id" -f --json
 
 Check `kind`, `state`, `result`, `verification` and `error` together. Even failed or canceled jobs can have partial effects. A wait returns `done=false` on expiry. A connection failure or interruption during a wait puts `job_id` and `target` in `error.data` on stderr. If the job is missing, check the target and current state. Missing history cannot prove the change never ran.
 
-**Lost first reply.** With `error.data.acceptance="unknown"`, there is no confirmed job ID. Run `atelier -S ws1 job list --json` and the relevant read on that same host (`service list`, `os status` or `tools status`). For a relayed change, keep the same relay and destination, for example `atelier -S local fleet call ws1 job.list` and `atelier -S local fleet call ws1 os.status`. A missing peer ID stays unknown even if you know the relay ID. Report what is known and what is uncertain. Similar entries cannot identify the request. Never guess an ID, retry the change automatically or fall back to local.
+**Lost first reply.** With `error.data.acceptance="unknown"`, there is no confirmed job ID. Run `atelier -S ws1 job list --json` and the relevant read on that same host (`service list`, `os status` or `tools status`). For a relayed change, keep the same relay and destination, for example `atelier -S local api call fleet.call '{"host":"ws1","method":"job.list"}'` and `atelier -S local api call fleet.call '{"host":"ws1","method":"os.status"}'`. A missing peer ID stays unknown even if you know the relay ID. Report what is known and what is uncertain. Similar entries cannot identify the request. Never guess an ID, retry the change automatically or fall back to local.
 
 **Verification.** A plain reboot needs a new Linux boot ID. The replacement checks evidence by `verification.verify_by`, 15m after the reboot checkpoint or 2m after a managed server restart checkpoint. A later unrelated boot cannot establish success. For a staged deployment, compare the full expected and observed image digests and the requested channel. Matching version labels are insufficient. A managed Atelier restart needs a new instance on the same host and confirmation from its service manager. If evidence is missing, report `unknown`. Check the current state independently before deciding what to do next.
 

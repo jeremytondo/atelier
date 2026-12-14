@@ -610,23 +610,19 @@ func TestRecoveryFleetFirstReply(t *testing.T) {
 				r := peerPOST(t, host, "fleet.status", `{"hosts":["ws1"]}`)
 				return strings.Contains(string(r.Result), `"status":"online"`)
 			})
-			for i, args := range [][]string{
-				{"fleet", "call", "ws1", "service.restart", `{"name":"rex"}`},
-				{"api", "call", "fleet.call", `{"host":"ws1","method":"service.restart","params":{"name":"rex"}}`},
-			} {
-				out, stderr, code := cli(t, "", append([]string{"-S", host, "--json"}, args...)...)
-				list := peer.Jobs().List("")
-				if code != 7 || out != "" || relays.Load() != int32(i+1) || mutations.Load() != relays.Load() || len(list) != i+1 {
-					t.Fatalf("%v %d %s %s effects %d", args, code, out, stderr, len(list))
-				}
-				for _, part := range []string{`"acceptance":"unknown"`, `"target":"ws1"`, `"state_check":"service list"`, "fleet call ws1 job.list", "fleet call ws1 service.list"} {
-					if !strings.Contains(stderr, part) {
-						t.Fatal(stderr)
-					}
-				}
-				if hop == "peer" && !strings.Contains(stderr, `"host_id":"`+list[0].HostID+`"`) || hop == "relay" && strings.Contains(stderr, `"host_id":`) {
+			args := []string{"-S", host, "--json", "api", "call", "fleet.call", `{"host":"ws1","method":"service.restart","params":{"name":"rex"}}`}
+			out, stderr, code := cli(t, "", args...)
+			list := peer.Jobs().List("")
+			if code != 7 || out != "" || relays.Load() != 1 || mutations.Load() != 1 || len(list) != 1 {
+				t.Fatalf("%v %d %s %s effects %d", args, code, out, stderr, len(list))
+			}
+			for _, part := range []string{`"acceptance":"unknown"`, `"target":"ws1"`, `"state_check":"service list"`, "fleet.call", "job.list", "service.list"} {
+				if !strings.Contains(stderr, part) {
 					t.Fatal(stderr)
 				}
+			}
+			if hop == "peer" && !strings.Contains(stderr, `"host_id":"`+list[0].HostID+`"`) || hop == "relay" && strings.Contains(stderr, `"host_id":`) {
+				t.Fatal(stderr)
 			}
 		})
 	}
@@ -705,7 +701,7 @@ func testFleetShutdown(t *testing.T, hold string) {
 	var out, stderr strings.Builder
 	done := make(chan error, 1)
 	go func() {
-		args := []string{"-S", host, "--json", "fleet", "call", "ws1", "service.restart", `{"name":"rex"}`}
+		args := []string{"-S", host, "--json", "api", "call", "fleet.call", `{"host":"ws1","method":"service.restart","params":{"name":"rex"}}`}
 		done <- run(ctx, args, strings.NewReader(""), &out, &stderr)
 	}()
 	select {
@@ -734,7 +730,7 @@ func testFleetShutdown(t *testing.T, hold string) {
 	if requests.Load() != 1 || len(jobs) != 1 {
 		t.Fatalf("after acceptance: %d requests, %d jobs", requests.Load(), len(jobs))
 	}
-	if data.Acceptance != "unknown" || data.Target != "ws1" || data.HostID == "" || data.HostID != jobs[0].HostID || data.StateCheck != "service list" || !strings.Contains(reply.Error.Message, "fleet call ws1 job.list") || !strings.Contains(reply.Error.Message, "fleet call ws1 service.list") {
+	if data.Acceptance != "unknown" || data.Target != "ws1" || data.HostID == "" || data.HostID != jobs[0].HostID || data.StateCheck != "service list" || !strings.Contains(reply.Error.Message, "job.list") || !strings.Contains(reply.Error.Message, "service.list") {
 		t.Fatal(stderr.String())
 	}
 }

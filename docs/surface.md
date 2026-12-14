@@ -10,7 +10,7 @@ API revision: `9` (min supported: `9`) · Namespaces: `13` · Methods: `62`
 | Namespace | Methods | Capability | CLI surface |
 | --- | --- | --- | --- |
 | [`events.*`](#events) | 2 | `events` | `atelier events` (`/ws`) |
-| [`fleet.*`](#fleet) | 8 | `fleet`, none | `atelier fleet` |
+| [`fleet.*`](#fleet) | 8 | `fleet`, none | `atelier fleet`, `atelier api call fleet.call` for the local relay |
 | [`help.*`](#help) | 2 | none | `atelier api list`, `atelier api describe` |
 | [`host.*`](#host) | 2 | `mac_version`, none | `atelier version`, `atelier api call` |
 | [`job.*`](#job) | 4 | `job` | `atelier job` |
@@ -63,7 +63,7 @@ atelier                                                                        T
     list [state=running|succeeded|failed|canceled|unknown] [--json]            List the jobs this server is running or has recently finished.
     wait job_id=STRING [timeout=STRING] [--json]                               Wait for a job to end, up to a timeout, and describe it.
     logs job_id=STRING [-f] [--json]                                           Print a job's log, or follow it until the job ends
-  fleet                                                                        See and call the fleet: this machine and the tailnet's other Atelier servers
+  fleet                                                                        Inspect the fleet and coordinate one-time tool upgrades
     tools                                                                      Preview, confirm and check global mise upgrades through the local server
       preview [hosts=STRING...] [tools=STRING...] [--json]                     Preview a one-time upgrade of selected global tools within each host's own requests.
       upgrade confirm=STRING [--no-wait] [--json]                              Confirm one fleet tool upgrade and return the local coordinator job.
@@ -72,7 +72,6 @@ atelier                                                                        T
     drift [hosts=STRING...] [tools=STRING...] [--json]                         Explain version and channel differences and each host's allowed global mise updates.
     list [hosts=STRING...] [--json]                                            List the fleet's members, this machine and its peers, and whether this server is connected to each.
     status [hosts=STRING...] [--json]                                          Snapshot every member of the fleet, this machine and its peers, or selected members, from this server's warm cache.
-    call HOST METHOD [JSON | @FILE | -] [--json]                               Call any method on a member of the fleet, through the server
   service                                                                      Show, restart, repair and read the logs of the user services Atelier manages
     list [--json]                                                              List the user services Atelier manages (atelier, rex, t3), their state in systemd or launchd, and their versions.
     restart name=atelier|rex|t3 [force=true|false] [--no-wait] [--json]        Restart one of the user services Atelier manages (atelier, rex or t3), as a job.
@@ -163,12 +162,12 @@ Capability: `events` · CLI: `atelier events` (`/ws`)
 
 ### `fleet.*`
 
-Capability: `fleet`, none · CLI: `atelier fleet`
+Capability: `fleet`, none · CLI: `atelier fleet`, `atelier api call fleet.call` for the local relay
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
 | `fleet.activity` | `read_only` | `{hosts?: str[]}` → `{peers[], work[]}` | Find waiting T3 threads and blocked or errored Rex agents before other active work. |
-| `fleet.call` | `mutating` | `{host: str, method: str, params?: any}` → `any` | Call any method on a member of the fleet: a peer, through this server's connection to it, or this machine. |
+| `fleet.call` | `mutating` | `{host: str, method: str, params?: any}` → `any` | Relay an RPC to a named fleet member through the local server. |
 | `fleet.drift` | `read_only` | `{hosts?: str[], tools?: str[]}` → `{peers[]}` | Explain version and channel differences and each host's allowed global mise updates. |
 | `fleet.list` | `read_only` | `{hosts?: str[]}` → `{peers[]}` | List the fleet's members, this machine and its peers, and whether this server is connected to each. |
 | `fleet.status` | `read_only` | `{hosts?: str[]}` → `{peers[]}` | Snapshot every member of the fleet, this machine and its peers, or selected members, from this server's warm cache. |

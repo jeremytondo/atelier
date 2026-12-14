@@ -21,27 +21,29 @@ import (
 func newFleetCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "fleet",
-		Short: "See and call the fleet: this machine and the tailnet's other Atelier servers",
-		Long: `The server's fleet is its own machine and its peers: the other Atelier
-servers on personal machines or a configured development VM. It caches each
-member. list shows the members and whether the server is connected to them,
-status shows their cached snapshots, and call runs any method on one of
-them. The server's own machine comes first, marked (this machine), or
-(server) when -S names another machine's server.
+		Short: "Inspect the fleet and coordinate one-time tool upgrades",
+		Long: `Use list and status for the selected server's cached membership and
+snapshots. The self flag marks that server. Use exact, case-sensitive
+names from fleet list for hosts=. Omit hosts to select every member.
 
-Use exact, case-sensitive names from fleet list. The self flag marks the
-selected server. Live activity, drift, preview and recovery reads share an
-eight-second budget per report. Check coverage even on exit 0.
+Activity, drift and tools require the coordinator's own socket. Use
+-S local on that machine. Check coverage even on exit 0. Live reads
+have eight seconds per report.
 
-These commands use the selected server's view of the fleet. To call a peer
-directly, use atelier -S <peer> api call.`,
+To work on one peer, verify its endpoint and host_id with -S before
+acting. For explicit relay through the local coordinator, see
+atelier -S local api describe fleet.call.`,
+		Example: `  atelier -S local fleet list
+  atelier -S ws1 whoami
+  atelier -S ws1 api describe service.restart
+  atelier -S local fleet tools preview hosts=ws1 hosts=mini tools=node`,
 		RunE: g.group,
 	}
 	methods := fleet.CommandMethods()
 	cmd.AddCommand(g.fleetToolsCmd(methods))
 	cmd.AddCommand(methodCommand{Method: methods["fleet.activity"], Detail: "Check coverage for each source below the work. Open link in T3 or explicitly call rex.focus on the named host with session and block. This read never changes focus.", Example: "  atelier fleet activity hosts=ws1 hosts=mini", Result: g.fleetActivity}.command(g))
 	cmd.AddCommand(methodCommand{Method: methods["fleet.drift"], Detail: "Compare cached running versions and channels. Ties mark all known values. Missing and stale values never vote. Read global mise upgrades live within each machine's own requests.", Example: "  atelier fleet drift hosts=mini hosts=ws1 tools=node", Result: g.fleetDrift}.command(g))
-	cmd.AddCommand(g.fleetListCmd(methods["fleet.list"]), g.fleetStatusCmd(methods["fleet.status"]), newFleetCallCmd(g))
+	cmd.AddCommand(g.fleetListCmd(methods["fleet.list"]), g.fleetStatusCmd(methods["fleet.status"]))
 	return cmd
 }
 
@@ -98,39 +100,6 @@ func (g *globalFlags) fleetStatusCmd(def rpc.MethodDefinition) *cobra.Command {
 			}
 			return printVersions(cmd.OutOrStdout(), machines, g.remote())
 		}}.command(g)
-}
-
-func newFleetCallCmd(g *globalFlags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "call HOST METHOD [JSON | @FILE | -] [--json]",
-		Short: "Call any method on a member of the fleet, through the server",
-		Long: `Calls fleet.call, which forwards METHOD to HOST with params given inline as a
-JSON object, read from @FILE, or read from standard input with -. Without
-params, it sends {}. For the server's own machine, the server runs METHOD
-itself, so every member fleet list shows is called the same way.
-
-The member's result is printed as JSON, as atelier api call prints it, and
-its errors exit with the code their error.data.code maps to. Only a local
-server forwards: over Tailscale, fleet.call is refused.`,
-		Example: `  atelier fleet call ws1 host.status
-  atelier fleet call ws1 os.update '{"reboot": false}'
-  atelier fleet call ws1 job.wait '{"job_id": "job_01J...", "timeout": "15m"}' --timeout 16m`,
-		Args: cobra.RangeArgs(2, 3),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			params, err := readParams(args[2:], cmd.InOrStdin())
-			if err != nil {
-				return err
-			}
-			if err := g.checkRevision(cmd, "fleet.call"); err != nil {
-				return err
-			}
-			result, err := g.call(cmd, "fleet.call", fleet.CallParams{Host: args[0], Method: args[1], Params: params})
-			if err != nil {
-				return err
-			}
-			return printJSON(cmd.OutOrStdout(), result)
-		},
-	}
 }
 
 // selfFirst orders the server's own machine, the member whose self is

@@ -31,7 +31,7 @@ const surfacePath = "../../docs/surface.md"
 // the registered server namespaces plus the Mac provider.
 var namespaceCLI = map[string]string{
 	"events":   "`atelier events` (`/ws`)",
-	"fleet":    "`atelier fleet`",
+	"fleet":    "`atelier fleet`, `atelier api call fleet.call` for the local relay",
 	"help":     "`atelier api list`, `atelier api describe`",
 	"host":     "`atelier version`, `atelier api call`",
 	"mac":      "`atelier mac` (connected Atelier.app)",

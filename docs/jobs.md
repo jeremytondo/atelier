@@ -23,7 +23,7 @@ The CLI and server were built from the same API revision 8 checkout with Go 1.26
 | Missing digest | Exit 11 and unknown with a reason | One update, one apply |
 | Interrupt after acceptance | CLI retains the job ID and target. A fresh wait, RPC and the completion event agree. | One update, one apply, no cancellation |
 | Lost first reply with similar entries | Both text and JSON report uncertain acceptance | One request per run, zero effects before acceptance or one afterward |
-| Lost peer or relay reply | Both fleet and generic CLI calls identify the destination. Only a verified peer ID is reported. | One change per call |
+| Lost peer or relay reply | `api call fleet.call` identifies the destination. Only a verified peer ID is reported. | One change per call |
 | Relay stops during the peer identity check | Exit 7 without an uncertain acceptance warning | Zero changes |
 | Relay stops after peer acceptance | Exit 7 with unknown acceptance, peer ID and readback commands for that peer | One restart |
 | Server stops during a change | The wait after reconnect and any delivered completion event report `unknown`. The replacement retains safe partial results. | No replay |
