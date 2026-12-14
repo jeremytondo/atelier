@@ -133,10 +133,12 @@ func (s *Server) admitPeer(l Listener, uid int, next http.Handler) http.Handler 
 // connection's address.
 const identifyTimeout = 5 * time.Second
 
-// maxIdentifying is how many tailnet connections are identified at once,
-// each with a `tailscale whois`; a connection beyond them is turned away
-// to try again.
+// maxIdentifying bounds concurrent identity probes across all connections.
 const maxIdentifying = 8
+
+// Established WebSocket calls can wait briefly for a probe slot when a
+// burst fills the pool. This only bounds queueing, not the probe itself.
+const wsIdentityWait = 500 * time.Millisecond
 
 type connWhoKey struct{}
 
@@ -269,6 +271,30 @@ func (s *Server) checkTailnetRequest(r *http.Request, local net.Addr) (int, *rpc
 	return 0, nil
 }
 
+// New connections and HTTP dispatch never queue. WebSocket dispatch
+// gets a short wait, while protected deliveries retain the full deadline.
+func (s *Server) acquireIdentitySlot(ctx context.Context, delivering bool) bool {
+	if !delivering {
+		select {
+		case s.identifying <- struct{}{}:
+			return true
+		default:
+		}
+		if wsCallFromContext(ctx) == nil {
+			return false
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, wsIdentityWait)
+		defer cancel()
+	}
+	select {
+	case s.identifying <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // identify refuses self and shared nodes. Tagged nodes in either
 // direction require a matching receiver-side grant.
 func (s *Server) identify(ctx context.Context, local, remote net.Addr, delivering bool) verdict {
@@ -294,20 +320,8 @@ func (s *Server) identify(ctx context.Context, local, remote net.Addr, deliverin
 	}
 	ctx, cancel := context.WithTimeout(ctx, identifyTimeout)
 	defer cancel()
-	// Bound identity probes globally. Already dispatched results and
-	// subscriptions may wait for capacity instead of losing the reply.
-	if delivering {
-		select {
-		case s.identifying <- struct{}{}:
-		case <-ctx.Done():
-			return unavailable("identity check timed out")
-		}
-	} else {
-		select {
-		case s.identifying <- struct{}{}:
-		default:
-			return unavailable("the server is busy identifying other tailnet callers; try again")
-		}
+	if !s.acquireIdentitySlot(ctx, delivering) {
+		return unavailable("the server is busy identifying other tailnet callers; try again")
 	}
 	defer func() { <-s.identifying }()
 	tailnet, err := s.host.ReadTailnet(ctx)

@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -248,5 +251,80 @@ func TestLocalCallsSkipTailnetValidation(t *testing.T) {
 	defer cancel()
 	if _, data, err := conn.Read(ctx); err != nil || !strings.Contains(string(data), "test.local") || probes.Load() != 0 {
 		t.Fatal(string(data), err, probes.Load())
+	}
+}
+
+// Hold the first wave of probes until the server has read every request.
+// The WebSocket control ping behind them gives us a barrier without sleeps.
+func TestOwnerWebSocketBurst(t *testing.T) {
+	full, release := make(chan struct{}), make(chan struct{})
+	var probes, active atomic.Int32
+	ts := newTestServer(t, func(cfg *Config, _ *Server) {
+		if cfg == nil {
+			return
+		}
+		cfg.WhoIs = func(ctx context.Context, _ netip.Addr) (tailscale.WhoIs, error) {
+			if n := active.Add(1); n > maxIdentifying {
+				t.Errorf("%d simultaneous identity probes", n)
+			}
+			defer active.Add(-1)
+			n := probes.Add(1)
+			if n > 1 { // Allow the handshake.
+				if n == 1+maxIdentifying {
+					close(full)
+				}
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return tailscale.WhoIs{}, ctx.Err()
+				}
+			}
+			return peer(1, owner), nil
+		}
+	})
+	conn, _, err := wsDial(t, ts.serve, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for id := range wsMaxCalls {
+		data := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"server.ping"}`, id)
+		if err := conn.Write(ctx, websocket.MessageText, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-full:
+	case <-ctx.Done():
+		t.Fatal("identity probes did not fill the available slots")
+	}
+	barrier := make(chan error, 1)
+	go func() {
+		barrier <- conn.Ping(ctx)
+		close(release)
+	}()
+	seen := map[string]bool{}
+	for range wsMaxCalls {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r rpc.Response
+		if err := json.Unmarshal(data, &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Error != nil || !result[Pong](t, r).Pong || seen[string(r.ID)] {
+			t.Errorf("unexpected reply %s", data)
+		}
+		seen[string(r.ID)] = true
+	}
+	if err := <-barrier; err != nil {
+		t.Fatal(err)
+	}
+	// A fresh check for both dispatch and delivery, plus the handshake.
+	if got := probes.Load(); got != 1+2*wsMaxCalls {
+		t.Errorf("got %d identity probes, want %d", got, 1+2*wsMaxCalls)
 	}
 }
