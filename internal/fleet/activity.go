@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/fanout"
+	"github.com/jeremytondo/atelier/internal/integrations/t3"
 	"github.com/jeremytondo/atelier/internal/rexapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
@@ -168,7 +169,7 @@ func (f *manager) activity(ctx context.Context, p StatusParams) (Activity, error
 				m.T3.State = "truncated"
 				continue
 			}
-			if !slices.Contains([]string{"waiting", "preparing", "queued", "starting", "running"}, t.Status) {
+			if !slices.Contains(t3.ActiveStatuses, t.Status) {
 				continue
 			}
 			work[i] = append(work[i], Work{Host: m.Host, Source: "t3", State: t.Status, Title: t.Title, ThreadID: t.ID, Link: t.Link})

@@ -279,7 +279,7 @@ Capability: none · CLI: `atelier status`, `atelier whoami`
 
 | Method | Safety | Params → Result | Summary |
 | --- | --- | --- | --- |
-| `server.ping` | `read_only` | `{}` → `{instance_id, pong}` | Check the server answers. |
+| `server.ping` | `read_only` | `{}` → `{api_min_revision, api_revision, host_id, instance_id, pong}` | Check identity and API compatibility without probing capabilities. |
 | `server.status` | `read_only` | `{}` → `{api_min_revision, api_revision, atelier_version, capabilities[], dirty, host_id, instance_id, listeners[], pid, started_at, you{}, commit?}` | Describe this server: versions, identity, capabilities, listeners and who you are. |
 | `server.whoami` | `read_only` | `{}` → `{capabilities[], host, host_id, role, you{}}` | Orient yourself: which machine this is, its role and capabilities, and who you are. |
 

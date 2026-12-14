@@ -64,3 +64,22 @@ func TestFleetActivityHandoff(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestFleetActivityEmptyCoverage(t *testing.T) {
+	local, peer := fleetServer(t)
+	rpc.Register(local.Registry(), rpc.Spec{Name: "rex.sessions", Safety: rpc.ReadOnly, Summary: "fixture"}, func(context.Context, struct{}) (rexapi.Sessions, error) {
+		return rexapi.Sessions{Sessions: []rexapi.Session{}}, nil
+	})
+	rpc.Register(local.Registry(), rpc.Spec{Name: "t3.threads", Safety: rpc.ReadOnly, Summary: "fixture"}, func(context.Context, t3api.ThreadsParams) (t3api.Threads, error) {
+		return t3api.Threads{Threads: []t3api.Thread{}}, nil
+	})
+	rpc.Register(peer.Registry(), rpc.Spec{Name: "t3.threads", Safety: rpc.ReadOnly, Summary: "fixture"}, func(context.Context, t3api.ThreadsParams) (t3api.Threads, error) {
+		return t3api.Threads{Threads: []t3api.Thread{}, Truncated: true}, nil
+	})
+	for _, tc := range []struct{ host, want string }{{"mini", "No active work."}, {"ws1", "Coverage is incomplete"}, {"air", "No activity sources answered"}} {
+		out, err, code := cli(t, "", "-S", "unix://"+local.Socket, "fleet", "activity", "hosts="+tc.host)
+		if code != 0 || !strings.Contains(out, tc.want) {
+			t.Errorf("%s: %d %s %s", tc.host, code, out, err)
+		}
+	}
+}

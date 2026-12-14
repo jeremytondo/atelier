@@ -72,7 +72,7 @@ shortcut = "ctrl+option+p"
 
 When it starts, the one running `Atelier.app` connects to the [Atelier server](../docs/architecture.md#topology-and-ownership) on the same Mac, at `server.sock`'s `GET /ws`, and registers the `mac` namespace with `provider.register`. The socket is `~/Library/Application Support/Atelier/server.sock`, or `$ATELIER_SOCKET` when the app is started with it set. The server then lists the `mac` capability and the methods below, and forwards each call to one, from this Mac or a tailnet peer, to the app, which runs it and answers.
 
-**Who can call them.** The app registers only over `server.sock` after checking for API revision 9 and the required access declaration on that connection. Update both builds and restart an older server if Mac commands are unavailable. Local callers and tailnet peers admitted by the server's `tailscale_owner` boundary can call methods with `admitted` access. The server restricts `local_only` actions to its own socket. See [the trust model](../docs/architecture.md#transport--trust).
+**Who can call them.** The app registers only over `server.sock` after checking for API revision 9 and the required access declaration on that connection. Update both builds and restart an older server if Mac commands are unavailable. Local callers and personal peers admitted as `tailscale_owner` can call methods with `admitted` access. A restricted VM needs a separate grant on this Mac, which exposes only the live admitted `mac.notify` action and its limited discovery. Managing that VM gives it no return access. The server restricts `local_only` actions to its own socket. See [the trust model](../docs/architecture.md#transport--trust).
 
 | Method | Safety | What it does |
 | -- | -- | -- |

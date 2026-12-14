@@ -22,7 +22,7 @@ func (g *globalFlags) fleetToolsCmd(defs map[string]rpc.MethodDefinition) *cobra
 	change := methodCommand{Method: defs["fleet.tools.upgrade"], Detail: "Waits up to 16m. Reopen with job get or job wait on this coordinator. Use fleet tools recover job_id=... to recheck known target jobs without replaying changes.", Result: g.fleetUpgrade}.command(g)
 	change.Use = "upgrade [" + strings.TrimSuffix(strings.TrimPrefix(preview.Use, "preview "), " [--json]") + " | confirm=STRING [--no-wait]] [--json]"
 	change.Short = "Preview global upgrades, then confirm that exact preview once"
-	change.Long = "By default this calls fleet.tools.preview and makes no changes. Repeat hosts= and tools= to select a subset. Omit both to preview all. Check every target and reason. Supply confirm= alone within ten minutes.\n\n" + preview.Long + "\n\n" + change.Long
+	change.Long = "By default this calls fleet.tools.preview and makes no changes. Repeat hosts= and tools= to select a subset. Omit both to preview all. Check every target and reason. A preview has eight seconds for live reads. A cold mise read may take longer. Timed-out hosts are skipped. Supply confirm= alone within ten minutes. A completed wait exits 8 for mixed results or failures and 11 for uncertainty.\n\n" + preview.Long + "\n\n" + change.Long
 	change.Example = "  atelier fleet tools upgrade hosts=mini hosts=dev tools=node\n  atelier fleet tools upgrade confirm=preview_ABC --no-wait"
 	run := change.RunE
 	change.RunE = func(cmd *cobra.Command, args []string) error {
@@ -42,7 +42,7 @@ func (g *globalFlags) fleetToolsCmd(defs map[string]rpc.MethodDefinition) *cobra
 		b, _ := preview.ValidArgsFunction(cmd, args, prefix)
 		return append(a, b...), d
 	}
-	group.AddCommand(change, methodCommand{Method: defs["fleet.tools.recover"], Detail: "Inspect saved targets and retry only reads for interrupted waits. Check host_id before following a target job. This never resumes dispatch.", Example: "  atelier fleet tools recover job_id=job_01J", Result: g.fleetRecover}.command(g))
+	group.AddCommand(change, methodCommand{Method: defs["fleet.tools.recover"], Detail: "Inspect saved targets and retry only reads for interrupted waits. Check host_id before following a target job. This never resumes dispatch. Exits 8 for failures or skips and 11 for uncertainty.", Example: "  atelier fleet tools recover job_id=job_01J", Result: g.fleetRecover}.command(g))
 	return group
 }
 

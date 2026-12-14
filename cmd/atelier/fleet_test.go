@@ -176,9 +176,11 @@ func TestFleetCacheRejectsOldServer(t *testing.T) {
 	local.Registry().Remove("server.ping")
 	rpc.Register(local.Registry(), rpc.Spec{Name: "server.ping", Summary: "old ping", Safety: rpc.ReadOnly}, func(context.Context, struct{}) (struct {
 		Pong bool `json:"pong"`
-	}, error) { return struct {
-		Pong bool `json:"pong"`
-	}{true}, nil })
+	}, error) {
+		return struct {
+			Pong bool `json:"pong"`
+		}{true}, nil
+	})
 	for _, verb := range []string{"list", "status"} {
 		out, stderr, code := cli(t, "", "-S", "unix://"+local.Socket, "fleet", verb, "hosts=ws1")
 		if code != exitCode(rpc.CodeNotSupported) || out != "" || !strings.Contains(stderr, "compatible API") {

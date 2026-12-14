@@ -35,7 +35,7 @@ type List struct {
 
 // StatusParams is fleet.status's params.
 type StatusParams struct {
-	Hosts []string `json:"hosts,omitempty" doc:"Distinct short names. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail."`
+	Hosts []string `json:"hosts,omitempty" doc:"Distinct case-sensitive names from fleet.list. Use the displayed host even for self. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail."`
 }
 
 // Status is fleet.status's result.
@@ -133,7 +133,7 @@ func (f *manager) register(r *rpc.Registry) {
 		Description: "Forwards the call to the peer's tailnet listener, which checks the caller's authenticated identity, and returns the peer's result, or its error unchanged. For this machine, the member flagged self, the method runs on this server, as atelier api call would run it, so every member of fleet.list is called the same way.",
 		Notes: []string{
 			"Only local callers on server.sock may use it: over the tailnet listener it's refused, so a peer can't relay calls through this server to the rest of the fleet. Forwarding fleet.call itself is refused too, this machine included.",
-			"It fails with not_found for a host that isn't in the fleet, and unavailable for a peer that isn't online; see fleet.list.",
+			"An absent host returns not_found. Ambiguous or stale membership returns refused. A peer that is not online returns unavailable. Check fleet.list.",
 			"The member checks its own capabilities, so a method it lacks fails there with not_supported.",
 			"Only the caller's own timeout bounds the call, so a forwarded job.wait can wait as long as it asks to. events.subscribe doesn't forward: use atelier -S <peer> events, or this server's fleet.peer.updated events.",
 			"When forwarding a job change to this server or a peer, the original caller must declare its revision. " + rpc.RevisionNote,

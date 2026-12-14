@@ -241,7 +241,7 @@ func TestMissingMac(t *testing.T) {
 		role string
 		rev  int
 		hint string
-	}{{"mac", 9, "Open the app"}, {"workstation", 9, "requires a Mac"}, {"mac", 6, "revision"}} {
+	}{{"mac", 9, "Open the app"}, {"workstation", 9, "requires a Mac"}, {"mac", 6, "revision"}, {"restricted", 9, "mac.window.focus is unavailable to this caller"}} {
 		var actions atomic.Int32
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
@@ -257,6 +257,10 @@ func TestMissingMac(t *testing.T) {
 			case "server.status":
 				response = fmt.Sprintf(`"result":{"api_revision":%d,"api_min_revision":%d}`, tc.rev, tc.rev)
 			case "server.whoami":
+				if tc.role == "restricted" {
+					response = `"error":{"code":-32601,"message":"unknown method server.whoami","data":{"code":"not_found"}}`
+					break
+				}
 				response = fmt.Sprintf(`"result":{"host":"mini","role":%q}`, tc.role)
 			case "help.method":
 				response = `"error":{"code":-32601,"message":"missing","data":{"code":"not_found"}}`

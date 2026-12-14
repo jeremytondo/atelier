@@ -29,6 +29,10 @@ status shows their cached snapshots, and call runs any method on one of
 them. The server's own machine comes first, marked (this machine), or
 (server) when -S names another machine's server.
 
+Use exact, case-sensitive names from fleet list. The self flag marks the
+selected server. Live activity, drift, preview and recovery reads share an
+eight-second budget per report. Check coverage even on exit 0.
+
 These commands use the selected server's view of the fleet. To call a peer
 directly, use atelier -S <peer> api call.`,
 		RunE: g.group,
@@ -42,7 +46,7 @@ directly, use atelier -S <peer> api call.`,
 }
 
 func (g *globalFlags) fleetListCmd(def rpc.MethodDefinition) *cobra.Command {
-	return methodCommand{Method: def, Detail: "Read from memory. Repeat hosts= for a subset. Offline means asleep. Unreachable means the server did not answer. Stale discovery cannot prove membership.", Example: "  atelier fleet list hosts=mini hosts=ws1 --json",
+	return methodCommand{Method: def, Detail: "Read from memory. Repeat hosts= with exact, case-sensitive names from fleet list. The self flag marks the selected server. Offline means asleep. Unreachable means the server did not answer. Stale discovery cannot prove membership.", Example: "  atelier fleet list hosts=mini hosts=ws1 --json",
 		Result: func(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
 			if g.json {
 				return printJSON(cmd.OutOrStdout(), raw)
@@ -62,7 +66,7 @@ func (g *globalFlags) fleetListCmd(def rpc.MethodDefinition) *cobra.Command {
 }
 
 func (g *globalFlags) fleetStatusCmd(def rpc.MethodDefinition) *cobra.Command {
-	return methodCommand{Method: def, Detail: "Read from memory. Repeat hosts= for a subset. Offline means asleep. Unreachable means the server did not answer. Stale discovery cannot prove membership.", Example: "  atelier fleet status hosts=mini hosts=ws1 --json",
+	return methodCommand{Method: def, Detail: "Read from memory. Repeat hosts= with exact, case-sensitive names from fleet list. The self flag marks the selected server. Offline means asleep. Unreachable means the server did not answer. Stale discovery cannot prove membership.", Example: "  atelier fleet status hosts=mini hosts=ws1 --json",
 		Result: func(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
 			if g.json {
 				return printJSON(cmd.OutOrStdout(), raw)
@@ -259,7 +263,21 @@ func (g *globalFlags) fleetActivity(cmd *cobra.Command, _ map[string]any, raw js
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%q\n", v.Host, v.Source, v.State, handoff, v.Title)
 	}
 	if len(report.Work) == 0 {
-		fmt.Fprintln(w, "No active work in the returned results.")
+		answered, incomplete := false, false
+		for _, m := range report.Peers {
+			for _, c := range []fleet.Coverage{m.Rex, m.T3} {
+				answered = answered || c.State == "ok" || c.State == "truncated"
+				incomplete = incomplete || c.State != "ok"
+			}
+		}
+		switch {
+		case !answered:
+			fmt.Fprintln(w, "No activity sources answered. Check coverage below.")
+		case incomplete:
+			fmt.Fprintln(w, "Coverage is incomplete. No active work was reported by the sources that answered.")
+		default:
+			fmt.Fprintln(w, "No active work.")
+		}
 	}
 	fmt.Fprintln(w, "HOST\tSTATUS\tREX\tT3")
 	for _, p := range report.Peers {
