@@ -79,7 +79,7 @@ On the local server run `atelier -S local fleet tools preview hosts=dev hosts=sl
 
 After the coordinator job ends, use `atelier -S local fleet tools recover job_id=COORDINATOR_ID` for read-only follow-up after an interruption. An accepted target has its own job ID. Use the saved endpoint for a peer and the same coordinator selector for self. Verify the recorded host ID against `atelier -S TARGET status --json` before inspecting `atelier -S TARGET job get job_id=TARGET_ID` and `atelier -S TARGET tools status`. An expired record or a lost acceptance reply cannot identify a change through a similar job. Never repeat a dispatch as recovery.
 
-The revision 9 Linux fixtures use private sockets, temporary homes, fake mise and a proxy that can interrupt replies. Run `go test -count=1 -race ./cmd/atelier -run 'TestFleet(ActivityHandoff|DriftIndependentPins|ToolConfirmation|SubsetAfterInterrupt|InterruptedCLI|CrashRecovery)'` with the repository toolchain. These counts concern simulated changes only.
+The revision 9 Linux fixtures use private sockets, temporary homes, fake mise and a proxy that can interrupt replies. Run `go test -count=1 -race ./cmd/atelier -run 'TestFleet(ActivityHandoff|DriftIndependentPins|Guide|ToolConfirmation|SubsetAfterInterrupt|InterruptedCLI|CrashRecovery)'` with the repository toolchain. These counts concern simulated changes only.
 
 | Fixture | Observed effect |
 | --- | --- |

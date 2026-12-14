@@ -74,7 +74,7 @@ Copy the exact, case-sensitive `host` from `fleet list --json`. Use repeated `ho
 
 If a workflow requires the coordinator to verify fleet membership and relay the call, use `atelier -S local api call fleet.call '{"host":"ws1","method":"host.status"}'`. Only local callers can relay. Stale and ambiguous membership are refused. Relayed job submissions return on acceptance.
 
-`fleet drift` compares cached online running versions and channels separately. A tie marks every observed value with ≠. Only the joint leaders show `tie`. Less frequent values show `differs` with no single common version. Missing or stale observations do not count. The most frequent value is descriptive. Live global mise reads show each configured request, installed version and optional allowed upgrade. Different pins can both be current. No change is made.
+`fleet drift` compares cached online running versions and channels separately. In the `fleet status` table a tie marks every observed value with ≠. Only the joint leaders show `tie`. Less frequent values show `differs` with no single common version. Missing or stale observations do not count. The most frequent value is descriptive. Live global mise reads show each configured request, installed version and optional allowed upgrade. Different pins can both be current. No change is made.
 
 Activity, drift, preview and recovery each allow eight seconds across all live reads. A cold mise read may need up to 15 seconds. Check each row even on exit 0. Timed-out preview targets receive no upgrade. A fresh preview can check them again.
 
@@ -87,16 +87,17 @@ For a configured tagged VM, check `atelier -S local fleet list hosts=dev --json`
 Use the local coordinator. Start with a read-only preview. A named subset uses repeated `hosts=` and `tools=` keys, or arrays in RPC. Omit both for the whole fleet and all global mise requests.
 
 ```sh
-atelier -S local fleet tools preview hosts=mini hosts=dev tools=node --json
+atelier -S local fleet tools preview hosts=dev hosts=sleep tools=node tools=go --json
 atelier -S local api describe fleet.tools.upgrade
 # After approval, replace the example ID with the exact returned preview_id.
 atelier -S local fleet tools upgrade confirm=preview_ABC --no-wait --json
+# Replace job_01J below with the accepted coordinator job_id.
 atelier -S local job wait job_id=job_01J timeout=16m --json
 atelier -S local job get job_id=job_01J --json
 atelier -S local fleet tools recover job_id=job_01J --json
 ```
 
-Check each target's `host_id`, eligibility, reason, installed version, request and allowed update. Confirm once within ten minutes on the same coordinator. Without `--no-wait` the CLI waits. A completed fleet upgrade or recovery exits 0 for success including unchanged tools, 8 for failures or skipped targets and 11 for uncertainty. Independent clients call `fleet.tools.preview`, then `fleet.tools.upgrade` with only `{"confirm":"preview_ABC"}` and the current revision header. All checks and sends after confirmation share a 30-second dispatch window. Missed targets remain `unsent` or `skipped`. A request already in flight may have unknown acceptance. The coordinator never queues a later send. A preview cannot promote a skipped target. There is no bump or rollback.
+Check each target's `host_id`, eligibility, reason, installed version, request and allowed update. If only dev is eligible and sleep is offline, expect a skipped row for sleep and exit 8 from the wait even when dev succeeds. Confirm once within ten minutes on the same coordinator. Without `--no-wait` the CLI waits. A completed fleet upgrade or recovery exits 0 for success including unchanged tools, 8 for failures or skipped targets and 11 for uncertainty. Independent clients call `fleet.tools.preview`, then `fleet.tools.upgrade` with only `{"confirm":"preview_ABC"}` and the current revision header. All checks and sends after confirmation share a 30-second dispatch window. Missed targets remain `unsent` or `skipped`. A request already in flight may have unknown acceptance. The coordinator never queues a later send. A preview cannot promote a skipped target. There is no bump or rollback.
 
 Keep the coordinator's `job_id`. A failed or unknown job may include verified changes. Check every `result.targets` row. `unsent` means no target acceptance, `acceptance_unknown` means the target may have started and no target job ID is confirmed. Never infer one from similar history or replay. After the coordinator job ends, for `accepted` or `wait_interrupted`, use `fleet.tools.recover` with the coordinator job ID to retry only known job reads. For a peer, use the saved `endpoint` as `TARGET`. For self, keep the coordinator selector. Compare `atelier -S TARGET status --json` with the recorded host ID before using `atelier -S TARGET job get job_id=TARGET_ID --json` and `atelier -S TARGET tools status --json`. Never substitute a short name for a missing endpoint. Stop on missing history or different identity. A sleeping machine gets no deferred change.
 
@@ -203,7 +204,7 @@ atelier events --topic 'fleet.*' --topic job.event --json
 
 Start with `atelier -S ws1 status --json`. Save the target and its stable `host_id`. Check that `api_min_revision <= 9 <= api_revision` and inspect the method on that server before changing anything. Independent clients starting changes must send `Atelier-API-Revision: 9` on each POST or the WebSocket handshake, including when calling through `fleet.call`. The CLI supplies this header automatically. RPC and `api call` return a running job on acceptance. The service, OS and tools commands wait by default. Use `--no-wait --json` to save the accepted `job_id` immediately. Acceptance says nothing about completion.
 
-The CLI waits up to 2m for a service restart, 3m for repair, 15m for tools or a plain reboot and 24h for other OS changes. A separate `job wait` and RPC `job.wait` both default to 30s. Pass `timeout=10m` for a longer wait. The range is 0s (check once) to 24h. The CLI adds `--timeout` for connection and reply overhead. With `--json` the wait returns the RPC result, including `done`, `host_id` and `job_id`. Save your selector separately. After a disconnect, the CLI retries reads on the same host for up to 2m per outage, or 15m during an OS command requesting a reboot. The original wait deadline still applies. An immediate dropped read after a status probe uses the same budget. A timeout or interruption leaves the work alone.
+The CLI waits up to 2m for a service restart, 3m for repair, 15m for single-machine tools or a plain reboot, 16m for a fleet upgrade and 24h for other OS changes. A separate `job wait` and RPC `job.wait` both default to 30s. Pass `timeout=10m` for a longer wait. The range is 0s (check once) to 24h. The CLI adds `--timeout` for connection and reply overhead. With `--json` the wait returns the RPC result, including `done`, `host_id` and `job_id`. Save your selector separately. After a disconnect, the CLI retries reads on the same host for up to 2m per outage, or 15m during an OS command requesting a reboot. The original wait deadline still applies. An immediate dropped read after a status probe uses the same budget. A timeout or interruption leaves the work alone.
 
 **Known ID.** Recheck `host_id` on the original target. Stop if it differs. Use the saved ID even after the server's `instance_id` changes. For example, with the actual ID in `$id`:
 

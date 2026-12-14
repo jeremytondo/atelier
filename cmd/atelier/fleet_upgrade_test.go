@@ -791,3 +791,59 @@ func TestFleetJobGuidanceRejectsControlCharacters(t *testing.T) {
 		t.Fatalf("unsafe guidance %q", out.String())
 	}
 }
+
+// Execute the bundled walkthrough verbatim except for the two IDs that
+// the reader copies from preceding replies. Never run guide text in a shell.
+func TestFleetGuide(t *testing.T) {
+	dev := testserver.StartWith(t, testserver.Options{Hostname: "dev"})
+	serveTools(t, dev)
+	local := fleetCoordinator(t, "", func(context.Context) ([]fleet.Peer, error) {
+		return []fleet.Peer{{Host: "dev", NodeID: "nDev", Target: "unix://" + dev.Socket}, {Host: "sleep", NodeID: "nSleep", Offline: true}}, nil
+	})
+	run := compiledCLI(t, local.Socket, "ATELIER_SERVER=unix:///missing.sock")
+	guide, detail, exit := run(t, "-S", "local", "skill", "show")
+	if exit != 0 {
+		t.Fatal(detail)
+	}
+	var preview fleet.Preview
+	var accepted job.Snapshot
+	example := func(command string, exit int) string {
+		t.Helper()
+		line := "atelier -S local " + command
+		_, remaining, found := strings.Cut(guide, "\n"+line+"\n")
+		if !found {
+			t.Fatalf("missing or out of order in guide: %s", line)
+		}
+		guide = "\n" + remaining
+		line = strings.NewReplacer("preview_ABC", preview.PreviewID, "job_01J", accepted.JobID).Replace(line)
+		out, detail, code := run(t, strings.Fields(line)[1:]...)
+		if code != exit || detail != "" {
+			t.Fatal(line, code, out, detail)
+		}
+		return out
+	}
+	oneLine(t, example("fleet tools preview hosts=dev hosts=sleep tools=node tools=go --json", 0), &preview)
+	if preview.PreviewID == "" || len(preview.Targets) != 2 || !preview.Targets[0].Eligible || preview.Targets[1].Reason != "offline" {
+		t.Fatal(preview)
+	}
+	doc := example("api describe fleet.tools.upgrade", 0)
+	if !strings.Contains(doc, "Available: true") {
+		t.Fatal(doc)
+	}
+	oneLine(t, example("fleet tools upgrade confirm=preview_ABC --no-wait --json", 0), &accepted)
+	if accepted.JobID == "" || accepted.State != job.Running || accepted.HostID == "" {
+		t.Fatal(accepted)
+	}
+	for _, out := range []string{example("job wait job_id=job_01J timeout=16m --json", 8), example("job get job_id=job_01J --json", 0)} {
+		var s job.Snapshot
+		oneLine(t, out, &s)
+		if s.HostID != accepted.HostID || s.JobID != accepted.JobID || s.State != job.Failed {
+			t.Fatal(out)
+		}
+	}
+	var view fleet.Recovery
+	oneLine(t, example("fleet tools recover job_id=job_01J --json", 8), &view)
+	if view.JobID != accepted.JobID || view.PreviewID != preview.PreviewID || len(view.Targets) != 2 || view.Targets[0].State != "succeeded" || view.Targets[1].State != "skipped" || len(dev.Jobs().List("")) != 1 {
+		t.Fatal(view)
+	}
+}
