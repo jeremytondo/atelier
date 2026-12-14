@@ -234,7 +234,7 @@ stream is stdout, stderr or info.
 				if s.JobID != id || s.HostID != g.hostID {
 					err = rpc.NewError(rpc.CodeRefused, "different job or host")
 				} else if s.LogsUnavailable {
-					err = missingLogs(id)
+					err = missingLogs()
 				}
 			}
 			if err != nil {
@@ -285,7 +285,10 @@ func (g *globalFlags) logError(id string, err error) *rpc.Error {
 	}
 	cause := rpc.AsError(err)
 	target := g.targetName()
-	report := rpc.Errorf(cause.Data.Code, "cannot read logs for job %s on %s (%s). Check atelier -S %s job get job_id=%s", id, target, cause.Message, shellArg(target), shellArg(id))
+	report := rpc.Errorf(cause.Data.Code, "cannot read logs for job %s on %s (%s).", id, target, cause.Message)
+	if terminalField(id) == id && terminalField(target) == target {
+		report.Message += " Check atelier -S " + shellArg(target) + " job get job_id=" + shellArg(id)
+	}
 	report.Data.JobID, report.Data.Target, report.Data.HostID = id, target, g.hostID
 	return report
 }
@@ -316,7 +319,7 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer, m
 						return err
 					}
 				} else {
-					fmt.Fprintf(cmd.ErrOrStderr(), "atelier: job %s has a gap in its log. Lines %d–%d unavailable.\n", id, last+1, l.LineNo-1)
+					fmt.Fprintf(cmd.ErrOrStderr(), "atelier: job %s has a gap in its log. Lines %d–%d unavailable.\n", terminalField(id), last+1, l.LineNo-1)
 				}
 			}
 			if err := printLogs(out, g.json, []job.LogLine{l}); err != nil {
@@ -358,7 +361,7 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer, m
 					final = &s
 					return true, nil
 				}
-				return false, missingLogs(id)
+				return false, missingLogs()
 			}
 			if err := show(s.Logs); err != nil {
 				return false, err
@@ -536,6 +539,6 @@ func (g *globalFlags) printJob(w io.Writer, s job.Snapshot) error {
 	return err
 }
 
-func missingLogs(id string) error {
-	return rpc.Errorf(rpc.CodeUnavailable, "logs for job %s are unavailable after restart. Use job get job_id=%s", id, id)
+func missingLogs() error {
+	return rpc.NewError(rpc.CodeUnavailable, "logs are unavailable after restart")
 }

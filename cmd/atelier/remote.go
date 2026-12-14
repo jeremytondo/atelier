@@ -425,7 +425,7 @@ func (g *globalFlags) fail(cmd *cobra.Command, err error) error {
 		}{e})
 		fmt.Fprintf(stderr, "%s\n", data)
 	} else {
-		fmt.Fprintf(stderr, "atelier: %s: %s\n", e.Data.Code, e.Message)
+		fmt.Fprintf(stderr, "atelier: %s: %s\n", terminalField(string(e.Data.Code)), terminalField(e.Message))
 	}
 	return exitError{exitCode(e.Data.Code)}
 }

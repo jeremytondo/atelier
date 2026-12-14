@@ -644,3 +644,27 @@ func TestJobTextEscapesControls(t *testing.T) {
 		t.Fatalf("unsafe job output %q", out.String())
 	}
 }
+
+func TestTerminalErrorsAndLogHints(t *testing.T) {
+	ts, _ := jobServer(t)
+	host := "unix://" + ts.Socket
+	const message = "tool\x1b[31m error\a"
+	rpc.Register(ts.Registry(), rpc.Spec{Name: "test.error", Summary: "Fail a read", Safety: rpc.ReadOnly},
+		func(context.Context, struct{}) (struct{}, error) {
+			return struct{}{}, rpc.NewError(rpc.CodeUnavailable, message)
+		})
+	_, detail, code := cli(t, "", "-S", host, "api", "call", "test.error")
+	if code != 7 || !strings.Contains(detail, `tool\x1b[31m error\x07`) {
+		t.Errorf("text error: %d %q", code, detail)
+	}
+	_, detail, code = cli(t, "", "-S", host, "api", "call", "test.error", "--json")
+	var reply peerReply
+	oneLine(t, detail, &reply)
+	if code != 7 || reply.Error == nil || reply.Error.Message != message {
+		t.Errorf("JSON error: %d %q", code, detail)
+	}
+	_, detail, code = cli(t, "", "-S", host, "job", "logs", "job_id=job_\x1b[31m")
+	if code != 3 || strings.Contains(detail, "\x1b") || strings.Contains(detail, "atelier -S") {
+		t.Errorf("unsafe log error: %d %q", code, detail)
+	}
+}

@@ -116,7 +116,7 @@ func (g *globalFlags) toolsUpgrade(cmd *cobra.Command, _ map[string]any, raw jso
 			(result.Outdated != nil || result.VerificationError != "")
 	}
 	if !valid {
-		return rpc.Errorf(rpc.CodeUnavailable, "invalid upgrade result. Check job get job_id=%s and tools status on the same server", start.JobID)
+		return rpc.Errorf(rpc.CodeUnavailable, "invalid upgrade result. %s and inspect tools status on the same server", g.waitHint(start))
 	}
 	if g.json {
 		if err := g.printWait(cmd, raw, s); err != nil {

@@ -135,7 +135,7 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 			return err
 		}
 	} else {
-		fmt.Fprintf(out, "Started %s as job %s on %s.\n", method, s.JobID, target)
+		fmt.Fprintf(out, "Started %s as job %s on %s.\n", method, terminalField(s.JobID), terminalField(target))
 		original := cmd.Context()
 		ctx, cancel := context.WithTimeout(original, wait)
 		cmd.SetContext(ctx)
@@ -184,7 +184,11 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 			return rpc.Errorf(rpc.CodeInternal, "decoding %s result: %v", method, err)
 		}
 		if r.Rebooting {
-			_, err := fmt.Fprintf(out, "Reboot requested on %s (job %s). Check what booted with atelier -S %s os status.\n", target, s.JobID, target)
+			hint := "Verify the original server before checking what booted."
+			if terminalField(target) == target {
+				hint = "Check what booted with atelier -S " + shellArg(target) + " os status."
+			}
+			_, err := fmt.Fprintf(out, "Reboot requested on %s (job %s). %s\n", terminalField(target), terminalField(s.JobID), hint)
 			return err
 		}
 		fmt.Fprintln(out)
