@@ -603,7 +603,7 @@ func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err erro
 	cancelSetup()
 	f.online(p, st, &hs, services, retry)
 
-	beating.Go(func() { f.heartbeat(sctx, cancel, p, stream, st.InstanceID) })
+	beating.Go(func() { f.heartbeat(sctx, cancel, p, stream, st.HostID, st.InstanceID) })
 	for {
 		ev, err := stream.Next(sctx)
 		if err != nil {
@@ -621,10 +621,14 @@ func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err erro
 		var hs *host.Status
 		if strings.HasPrefix(ev.Topic, "host.") {
 			cctx, cancelCall := context.WithTimeout(sctx, callTimeout)
-			if st, err := callAs[host.Status](cctx, p.client.Call, "host.status"); err == nil {
-				hs = &st
-			}
+			current, err := callAs[host.Status](cctx, p.client.Call, "host.status")
 			cancelCall()
+			if err == nil {
+				if current.HostID != st.HostID {
+					return true, errors.New("the peer changed identity")
+				}
+				hs = &current
+			}
 		}
 		f.event(p, ev, hs)
 	}
@@ -634,7 +638,7 @@ func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err erro
 // heartbeat, ending the session if either goes unanswered or p restarted,
 // and publishing the peer's snapshot if its API revision or capabilities
 // changed.
-func (f *manager) heartbeat(ctx context.Context, end context.CancelCauseFunc, p *peer, stream *client.Stream, instanceID string) {
+func (f *manager) heartbeat(ctx context.Context, end context.CancelCauseFunc, p *peer, stream *client.Stream, hostID, instanceID string) {
 	ticker := time.NewTicker(heartbeat)
 	defer ticker.Stop()
 	for {
@@ -659,6 +663,9 @@ func (f *manager) heartbeat(ctx context.Context, end context.CancelCauseFunc, p 
 			return
 		case err != nil:
 			end(fmt.Errorf("the peer stopped answering: %w", err))
+			return
+		case st.HostID != hostID:
+			end(errors.New("the peer changed identity"))
 			return
 		case st.InstanceID != instanceID:
 			end(errors.New("the peer restarted"))
