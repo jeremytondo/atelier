@@ -157,3 +157,32 @@ func TestMemberName(t *testing.T) {
 		}
 	}
 }
+
+func TestCompiledFleetCache(t *testing.T) {
+	local, _ := fleetServer(t)
+	run := compiledCLI(t, local.Socket)
+	local.AddCapability("unrelated", func(ctx context.Context) bool { <-ctx.Done(); return false })
+	for _, verb := range []string{"list", "status"} {
+		out, stderr, code := run(t, "--timeout=1s", "fleet", verb, "hosts=ws1", "--json")
+		var result fleet.List
+		if code != 0 || json.Unmarshal([]byte(out), &result) != nil || len(result.Peers) != 1 || result.Peers[0].Host != "ws1" {
+			t.Errorf("%s got %d %s %s", verb, code, out, stderr)
+		}
+	}
+}
+
+func TestFleetCacheRejectsOldServer(t *testing.T) {
+	local, _ := fleetServer(t)
+	local.Registry().Remove("server.ping")
+	rpc.Register(local.Registry(), rpc.Spec{Name: "server.ping", Summary: "old ping", Safety: rpc.ReadOnly}, func(context.Context, struct{}) (struct {
+		Pong bool `json:"pong"`
+	}, error) { return struct {
+		Pong bool `json:"pong"`
+	}{true}, nil })
+	for _, verb := range []string{"list", "status"} {
+		out, stderr, code := cli(t, "", "-S", "unix://"+local.Socket, "fleet", verb, "hosts=ws1")
+		if code != exitCode(rpc.CodeNotSupported) || out != "" || !strings.Contains(stderr, "compatible API") {
+			t.Fatal(verb, code, out, stderr)
+		}
+	}
+}

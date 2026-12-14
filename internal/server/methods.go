@@ -45,8 +45,11 @@ type Whoami struct {
 
 // Pong is server.ping's result.
 type Pong struct {
-	Pong       bool   `json:"pong" doc:"Always true."`
-	InstanceID string `json:"instance_id" doc:"ID of this server process, to tell whether it restarted."`
+	APIRevision    int    `json:"api_revision"`
+	APIMinRevision int    `json:"api_min_revision"`
+	HostID         string `json:"host_id" doc:"Stable identity, without probing live capabilities."`
+	Pong           bool   `json:"pong" doc:"Always true."`
+	InstanceID     string `json:"instance_id" doc:"ID of this server process, to tell whether it restarted."`
 }
 
 // you is the caller of the call in ctx.
@@ -108,11 +111,11 @@ func (s *Server) register() {
 
 	rpc.Register(s.reg, rpc.Spec{
 		Name:     "server.ping",
-		Summary:  "Check the server answers.",
-		Examples: []rpc.Example{{Title: "Ping", Params: struct{}{}, Result: Pong{Pong: true, InstanceID: "daabe9a9-6f1c-4c3e-9a51-2f0d7f1e8b42"}}},
+		Summary:  "Check identity and API compatibility without probing capabilities.",
+		Examples: []rpc.Example{{Title: "Ping", Params: struct{}{}, Result: Pong{Pong: true, APIRevision: APIRevision, APIMinRevision: APIMinRevision, HostID: "4362a220-5d8e-4b6a-9f0e-0c1d2e3f4a5b", InstanceID: "daabe9a9-6f1c-4c3e-9a51-2f0d7f1e8b42"}}},
 		Safety:   rpc.ReadOnly,
 	}, func(context.Context, struct{}) (Pong, error) {
-		return Pong{Pong: true, InstanceID: s.instanceID}, nil
+		return Pong{Pong: true, APIRevision: APIRevision, APIMinRevision: APIMinRevision, HostID: s.host.ID, InstanceID: s.instanceID}, nil
 	})
 }
 

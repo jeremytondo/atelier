@@ -258,7 +258,17 @@ func (g *globalFlags) cancelJob(cmd *cobra.Command, id string) {
 
 func (g *globalFlags) checkRevision(cmd *cobra.Command, method string) error {
 	var status server.Status
-	if err := g.callInto(cmd, "server.status", &status); err != nil {
+	if method == "fleet.list" || method == "fleet.status" {
+		// These reads must stay independent of live capability probes.
+		var pong server.Pong
+		if err := g.callInto(cmd, "server.ping", &pong); err != nil {
+			return err
+		}
+		if !pong.Pong {
+			return rpc.NewError(rpc.CodeUnavailable, "invalid server.ping response")
+		}
+		status.APIRevision, status.APIMinRevision = pong.APIRevision, pong.APIMinRevision
+	} else if err := g.callInto(cmd, "server.status", &status); err != nil {
 		return err
 	}
 	if status.Compatibility() != "compatible" {

@@ -15,7 +15,6 @@ import (
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/miseapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
-	"github.com/jeremytondo/atelier/internal/server"
 )
 
 const upgradeMethod = "fleet.tools.upgrade"
@@ -175,20 +174,6 @@ func (f *manager) fresh(ctx context.Context, m ListEntry) string {
 }
 
 func (f *manager) canUpgrade(ctx context.Context, m ListEntry) string {
-	call, gap := f.memberCaller(m)
-	if gap != "" {
-		return gap
-	}
-	st, err := callAs[server.Status](ctx, call, "server.status")
-	if err != nil {
-		return string(rpc.AsError(err).Data.Code)
-	}
-	if st.Compatibility() != "compatible" {
-		return "incompatible_revision"
-	}
-	if st.HostID != m.HostID || st.InstanceID == "" || st.InstanceID != m.InstanceID {
-		return "identity_changed"
-	}
 	var doc rpc.MethodDoc
 	c := f.read(ctx, m, "help.method", rpc.HelpMethodParams{Method: "mise.upgrade"}, &doc)
 	if c.State != "ok" {

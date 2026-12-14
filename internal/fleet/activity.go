@@ -66,9 +66,12 @@ func (f *manager) read(ctx context.Context, m ListEntry, method string, params a
 		return Coverage{gap}
 	}
 	ctx = server.WithoutWS(ctx)
-	st, err := callAs[server.Status](ctx, call, "server.status")
+	st, err := callAs[server.Pong](ctx, call, "server.ping")
 	if err != nil {
 		return Coverage{string(rpc.AsError(err).Data.Code)}
+	}
+	if !st.Pong || (server.Status{APIRevision: st.APIRevision, APIMinRevision: st.APIMinRevision}).Compatibility() != "compatible" {
+		return Coverage{"incompatible_revision"}
 	}
 	if st.HostID != m.HostID || st.InstanceID != m.InstanceID {
 		return Coverage{"identity_changed"}
@@ -83,11 +86,11 @@ func (f *manager) read(ctx context.Context, m ListEntry, method string, params a
 	}
 	if !m.Self {
 		// A successful HTTP reply may have followed a DNS reassignment.
-		after, err := callAs[server.Status](ctx, call, "server.status")
+		after, err := callAs[server.Pong](ctx, call, "server.ping")
 		if err != nil {
 			return Coverage{string(rpc.AsError(err).Data.Code)}
 		}
-		if after.HostID != m.HostID || after.InstanceID != m.InstanceID {
+		if !after.Pong || after.HostID != m.HostID || after.InstanceID != m.InstanceID {
 			return Coverage{"identity_changed"}
 		}
 	}
