@@ -85,6 +85,22 @@ import Testing
     #endif
   }
 
+  @Test func offlineAndStalePeersDoNotCountAsOnline() {
+    let services = [FleetService(name: "rex", needsRestart: true)]
+    let fleet = FleetModel(
+      phase: .live,
+      peers: [
+        FleetPeer(host: "air", state: .offline, services: services),
+        FleetPeer(host: "dev", state: .stale, services: services),
+        FleetPeer(host: "mini", state: .online),
+      ])
+    #expect(summary(fleet) == "Fleet | 1 of 3 online")
+    #expect(
+      lines(FleetItems.item(fleet).submenu) == [
+        "air | offline", "dev | discovery stale", "mini | online",
+      ])
+  }
+
   @Test func details() throws {
     let rows = try #require(FleetItems.item(fleet).submenu?.items)
     #expect(
