@@ -463,10 +463,14 @@ actor LeaderSession {
     // A slow read must not overwrite the answer to a later one.
     guard self.opening?.generation == opening.generation, self.opening?.refreshes == refresh
     else { return }
-    // Of several shortcuts for one command, the first as they read.
+    // Show the shortcut with the fewest modifiers, breaking ties as they read.
     let shortcuts = Dictionary(grouping: configuration.global, by: \.value)
-      .compactMapValues {
-        $0.map { KeyGrammar.pieces($0.key) }.min { $0.joined() < $1.joined() }
+      .compactMapValues { bindings -> [String]? in
+        let choices = bindings.map { KeyGrammar.pieces($0.key) }
+        return choices.min { lhs, rhs in
+          if lhs.count != rhs.count { return lhs.count < rhs.count }
+          return lhs.joined() < rhs.joined()
+        }
       }
     self.opening?.entries = menu.entries.compactMap { entry -> LeaderEntry? in
       switch entry {

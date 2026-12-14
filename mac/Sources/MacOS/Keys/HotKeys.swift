@@ -2,9 +2,9 @@ import Carbon.HIToolbox
 import Synchronization
 
 /// Atelier's global keyboard shortcuts, registered with macOS through Carbon.
-/// A registered chord reaches Atelier before any app and no app sees it; a
-/// chord already taken by another app is refused, and nothing is done to
-/// make it available. Chords with Fn cannot be registered this way.
+/// macOS can still deliver an Option-only shortcut as text to a secure
+/// field. Registration alone does not guarantee delivery to Atelier.
+/// Chords with Fn cannot be registered this way.
 ///
 /// Carbon repeats the pressed event while a key is held; a chord counts once
 /// per press, until its release. One instance serves the whole process and

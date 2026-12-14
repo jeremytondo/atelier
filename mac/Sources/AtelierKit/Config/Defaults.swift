@@ -30,6 +30,8 @@ enum Defaults {
       let key = number % 10
       return [
         ("option+\(key)", "spaces select \(number)"),
+        // Secure Input can reserve Option-number for entering a character.
+        ("ctrl+option+\(key)", "spaces select \(number)"),
         ("option+shift+\(key)", "spaces move to \(number)"),
         ("cmd+option+\(key)", "windows select \(number)"),
         ("cmd+option+shift+\(key)", "windows move to \(number)"),
