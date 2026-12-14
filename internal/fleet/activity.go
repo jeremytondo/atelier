@@ -104,6 +104,21 @@ func (f *manager) read(ctx context.Context, m ListEntry, method string, params a
 	return Coverage{"ok"}
 }
 
+// Record known gaps before the read budget starts. Only members that
+// need a live read can time out while queued.
+func (f *manager) prepareReads(members []Snapshot, initRow func(int, ListEntry, string)) []int {
+	var pending []int
+	for i, s := range members {
+		_, gap := f.memberCaller(s.ListEntry)
+		if gap == "" {
+			pending = append(pending, i)
+			gap = "timeout"
+		}
+		initRow(i, s.ListEntry, gap)
+	}
+	return pending
+}
+
 // Finish before the default CLI timeout, including when more hosts are
 // selected than can run concurrently. Unstarted reads remain explicit gaps.
 func liveReads(ctx context.Context, n int, read func(context.Context, int)) error {
@@ -120,11 +135,11 @@ func (f *manager) activity(ctx context.Context, p StatusParams) (Activity, error
 	}
 	result := Activity{Peers: make([]ActivityMember, len(members)), Work: []Work{}}
 	work := make([][]Work, len(members)*2)
-	for i, s := range members {
-		result.Peers[i] = ActivityMember{ListEntry: s.ListEntry, Rex: Coverage{"timeout"}, T3: Coverage{"timeout"}}
-	}
-	err = liveReads(ctx, len(work), func(ctx context.Context, i int) {
-		m := &result.Peers[i/2]
+	pending := f.prepareReads(members, func(i int, entry ListEntry, gap string) {
+		result.Peers[i] = ActivityMember{ListEntry: entry, Rex: Coverage{gap}, T3: Coverage{gap}}
+	})
+	err = liveReads(ctx, 2*len(pending), func(ctx context.Context, i int) {
+		m := &result.Peers[pending[i/2]]
 		if i%2 == 0 {
 			var sessions rexapi.Sessions
 			m.Rex = f.read(ctx, m.ListEntry, "rex.sessions", struct{}{}, &sessions)

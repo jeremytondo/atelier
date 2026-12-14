@@ -99,3 +99,70 @@ func TestUpgradeState(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoverWithoutFreshHostID(t *testing.T) {
+	f := newManager(func(context.Context) ([]Peer, error) {
+		t.Fatal("unexpected discovery for an unavailable target")
+		return nil, nil
+	}, (&recorder{}).publish, discard)
+	saved := ListEntry{Host: "dev", HostID: "original", NodeID: "vm", Endpoint: "http://dev", Status: Online}
+	for _, tc := range []struct {
+		status       State
+		stale        bool
+		hostID, want string
+	}{
+		{Offline, false, "", "offline"},
+		{Unreachable, false, "", "unreachable"},
+		{Connecting, false, "", "connecting"},
+		{Offline, true, "", "discovery_stale"},
+		{Offline, false, "other", "membership_changed"},
+		{Online, false, "", "unknown_identity"},
+	} {
+		now := saved
+		now.Status, now.Stale, now.HostID = tc.status, tc.stale, tc.hostID
+		f.peers["dev"] = &peer{snap: Snapshot{ListEntry: now}}
+		out := Outcome{Target: Target{ListEntry: saved}, State: "accepted", JobID: "job_original"}
+		f.observe(t.Context(), &out, false)
+		if out.State != "wait_interrupted" || out.Reason != tc.want || out.JobID != "job_original" {
+			t.Errorf("want %s, got %+v", tc.want, out)
+		}
+	}
+}
+
+func TestPreviewKeepsKnownGapsWhenQueueTimesOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newManager(func(ctx context.Context) ([]Peer, error) { <-ctx.Done(); return nil, ctx.Err() }, (&recorder{}).publish, discard)
+		for i := range 12 {
+			host := fmt.Sprintf("busy%d", i)
+			f.peers[host] = &peer{snap: Snapshot{ListEntry: ListEntry{Host: host, HostID: host, Status: Online}}}
+		}
+		f.peers["sleep"] = &peer{snap: Snapshot{ListEntry: ListEntry{Host: "sleep", Status: Offline}}}
+		p, err := f.preview(t.Context(), ToolsParams{})
+		if err != nil || len(p.Targets) != 13 || p.Targets[12].Reason != "offline" || p.Targets[0].Reason != "timeout" {
+			t.Fatal(err, p.Targets)
+		}
+	})
+}
+
+func TestFailedDispatchCheckpoint(t *testing.T) {
+	// An engine without private history rejects every checkpoint.
+	e := job.NewEngine(t.Context(), nil)
+	start, err := e.Start(upgradeMethod, func(_ context.Context, o *job.Job) (any, error) {
+		u := Upgrade{Targets: []Outcome{{State: "unsent"}}}
+		attempt := Outcome{State: "acceptance_unknown"}
+		if u.checkpoint(o, 0, attempt) == nil || u.Targets[0].State != "unsent" {
+			t.Error("failed pre-dispatch write leaked an unknown acceptance")
+		}
+		u.Targets[0] = attempt
+		if u.checkpoint(o, 0, Outcome{State: "accepted", JobID: "job_1"}) == nil || u.Targets[0].JobID != "job_1" {
+			t.Error("failed post-dispatch write lost accepted job")
+		}
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Await(t.Context(), start.JobID, time.Second); err != nil {
+		t.Fatal(err)
+	}
+}

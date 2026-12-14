@@ -109,11 +109,11 @@ func (f *manager) drift(ctx context.Context, p ToolsParams) (Drift, error) {
 	}
 	comparisons := Compare(members)
 	d := Drift{Peers: make([]DriftMember, len(members))}
-	for i, s := range members {
-		d.Peers[i] = DriftMember{ListEntry: s.ListEntry, Comparisons: comparisons[s.Host], Mise: Coverage{"timeout"}, Tools: []Tool{}}
-	}
-	err = liveReads(ctx, len(members), func(ctx context.Context, i int) {
-		row := &d.Peers[i]
+	pending := f.prepareReads(members, func(i int, entry ListEntry, gap string) {
+		d.Peers[i] = DriftMember{ListEntry: entry, Comparisons: comparisons[entry.Host], Mise: Coverage{gap}, Tools: []Tool{}}
+	})
+	err = liveReads(ctx, len(pending), func(ctx context.Context, i int) {
+		row := &d.Peers[pending[i]]
 		row.Tools, row.Mise = f.tools(ctx, row.ListEntry, p.Tools)
 	})
 	return d, err

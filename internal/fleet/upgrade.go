@@ -129,14 +129,13 @@ func (f *manager) preview(ctx context.Context, p ToolsParams) (Preview, error) {
 	// guarded target calls using its own revision if later confirmed.
 	ctx = rpc.WithClientRevision(ctx, []string{strconv.Itoa(rpc.APIRevision)})
 	targets := make([]Target, len(members))
-	for i, m := range members {
-		entry := m.ListEntry
+	pending := f.prepareReads(members, func(i int, entry ListEntry, gap string) {
 		// Never persist transport diagnostics, even on skipped rows.
 		entry.LastError = ""
-		targets[i] = Target{ListEntry: entry, Tools: []Tool{}, Reason: "timeout"}
-	}
-	err = liveReads(ctx, len(targets), func(ctx context.Context, i int) {
-		t := &targets[i]
+		targets[i] = Target{ListEntry: entry, Tools: []Tool{}, Reason: gap}
+	})
+	err = liveReads(ctx, len(pending), func(ctx context.Context, i int) {
+		t := &targets[pending[i]]
 		if _, gap := f.memberCaller(t.ListEntry); gap != "" {
 			t.Reason = gap
 			return
@@ -232,6 +231,19 @@ func (f *manager) confirm(_ context.Context, p Confirm) (job.Snapshot, error) {
 	})
 }
 
+// The caller serializes all checkpoint writes. If the write before a send
+// fails, restore the unsent row before another worker can persist it.
+// A later failed write must never erase evidence of an actual dispatch.
+func (u Upgrade) checkpoint(o *job.Job, i int, t Outcome) error {
+	previous := u.Targets[i]
+	u.Targets[i] = t
+	err := o.Checkpoint(u)
+	if err != nil && previous.State == "unsent" && t.State == "acceptance_unknown" {
+		u.Targets[i] = previous
+	}
+	return err
+}
+
 func (f *manager) execute(ctx context.Context, o *job.Job, u Upgrade) (any, error) {
 	// Keep the dispatch window short. A slow host cannot defer changes to
 	// others until after their eligibility has gone stale.
@@ -241,8 +253,7 @@ func (f *manager) execute(ctx context.Context, o *job.Job, u Upgrade) (any, erro
 	save := func(i int, t Outcome) error {
 		mu.Lock()
 		defer mu.Unlock()
-		u.Targets[i] = t
-		return o.Checkpoint(u)
+		return u.checkpoint(o, i, t)
 	}
 	initial := slices.Clone(u.Targets)
 	err := fanout.Each(dispatch, 8, len(initial), func(ctx context.Context, i int) error {
@@ -377,7 +388,12 @@ func (f *manager) observe(ctx context.Context, t *Outcome, wait bool) {
 		return
 	}
 	m := current.ListEntry
-	if m.HostID != t.HostID || m.NodeID != t.NodeID || m.Self != t.Self || m.Endpoint != t.Endpoint {
+	if m.NodeID != t.NodeID || m.Self != t.Self || m.Endpoint != t.Endpoint || (m.HostID != "" && m.HostID != t.HostID) {
+		return
+	}
+	// Before hydration, a missing host ID does not prove replacement.
+	if _, gap := f.memberCaller(m); gap != "" {
+		t.Reason = gap
 		return
 	}
 	if gap := f.fresh(ctx, m); gap != "" {
