@@ -23,7 +23,7 @@ func newFleetCmd(g *globalFlags) *cobra.Command {
 		Use:   "fleet",
 		Short: "See and call the fleet: this machine and the tailnet's other Atelier servers",
 		Long: `The server's fleet is its own machine and its peers: the other Atelier
-servers on the tailnet that its owner owns. It keeps a live snapshot of each
+servers on personal machines or a configured development VM. It caches each
 member. list shows the members and whether the server is connected to them,
 status shows their cached snapshots, and call runs any method on one of
 them. The server's own machine comes first, marked (this machine), or
@@ -34,6 +34,7 @@ directly, use atelier -S <peer> api call.`,
 		RunE: g.group,
 	}
 	methods := fleet.CommandMethods()
+	cmd.AddCommand(g.fleetToolsCmd(methods))
 	cmd.AddCommand(methodCommand{Method: methods["fleet.activity"], Detail: "Check coverage for each source below the work. Open link in T3 or explicitly call rex.focus on the named host with session and block. This read never changes focus.", Example: "  atelier fleet activity hosts=ws1 hosts=mini", Result: g.fleetActivity}.command(g))
 	cmd.AddCommand(methodCommand{Method: methods["fleet.drift"], Detail: "Compare cached running versions and channels. Ties mark all known values. Missing and stale values never vote. Read global mise upgrades live within each machine's own requests.", Example: "  atelier fleet drift hosts=mini hosts=ws1 tools=node", Result: g.fleetDrift}.command(g))
 	cmd.AddCommand(g.fleetListCmd(methods["fleet.list"]), g.fleetStatusCmd(methods["fleet.status"]), newFleetCallCmd(g))
@@ -51,10 +52,10 @@ func (g *globalFlags) fleetListCmd(def rpc.MethodDefinition) *cobra.Command {
 				return err
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "HOST\tSTATUS\tLAST SEEN\tENDPOINT\tERROR")
+			fmt.Fprintln(tw, "HOST\tSTATUS\tHOST ID\tLAST SEEN\tENDPOINT\tERROR")
 			slices.SortStableFunc(list.Peers, func(a, b fleet.ListEntry) int { return selfFirst(a.Self, b.Self) })
 			for _, p := range list.Peers {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", memberName(p, g.remote()), memberState(p), seen(p.LastSeen), p.Endpoint, p.LastError)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", memberName(p, g.remote()), memberState(p), orDash(p.HostID), seen(p.LastSeen), p.Endpoint, p.LastError)
 			}
 			return tw.Flush()
 		}}.command(g)
@@ -73,7 +74,7 @@ func (g *globalFlags) fleetStatusCmd(def rpc.MethodDefinition) *cobra.Command {
 			machines := st.Peers
 			slices.SortStableFunc(machines, func(a, b fleet.Snapshot) int { return selfFirst(a.Self, b.Self) })
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "HOST\tSTATUS\tROLE\tOS\tSERVER\tAPI\tLAST SEEN\tLAST EVENT")
+			fmt.Fprintln(tw, "HOST\tSTATUS\tHOST ID\tROLE\tOS\tSERVER\tAPI\tLAST SEEN\tLAST EVENT")
 			for _, s := range machines {
 				role, osName := "", ""
 				if s.HostStatus != nil {
@@ -86,7 +87,7 @@ func (g *globalFlags) fleetStatusCmd(def rpc.MethodDefinition) *cobra.Command {
 				if s.LastEvent != nil {
 					event = s.LastEvent.Topic
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", memberName(s.ListEntry, g.remote()), memberState(s.ListEntry), role, osName, s.AtelierVersion, api, seen(s.LastSeen), event)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", memberName(s.ListEntry, g.remote()), memberState(s.ListEntry), orDash(s.HostID), role, osName, s.AtelierVersion, api, seen(s.LastSeen), event)
 			}
 			if err := tw.Flush(); err != nil {
 				return err

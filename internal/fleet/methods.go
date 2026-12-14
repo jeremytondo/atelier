@@ -15,6 +15,7 @@ import (
 
 // ListEntry is one member in fleet.list: this machine or a peer.
 type ListEntry struct {
+	NodeID     string     `json:"node_id,omitempty" doc:"Stable discovery node ID when known."`
 	HostID     string     `json:"host_id,omitempty" doc:"Last verified Atelier identity. Absent until known."`
 	Stale      bool       `json:"discovery_stale,omitempty" doc:"Discovery failed. Cached observations cannot prove membership."`
 	Host       string     `json:"host" doc:"The member's short name, such as ws1."`
@@ -50,6 +51,7 @@ type CallParams struct {
 }
 
 func (f *manager) register(r *rpc.Registry) {
+	f.registerUpgrades(r)
 	rpc.Register(r, rpc.Spec{Name: "fleet.activity", Summary: "Find waiting T3 threads and blocked or errored Rex agents before other active work.", Description: "Local coordinator only. Check each source state for missing or truncated coverage. Open a T3 link or explicitly call rex.focus with session and block on the named host. Reading never focuses anything.", LocalOnly: true, Safety: rpc.ReadOnly, Capability: capability, Examples: []rpc.Example{{Title: "Two machines", Params: StatusParams{Hosts: []string{"mini", "ws1"}}}}}, f.activity)
 	rpc.Register(r, rpc.Spec{Name: "fleet.drift", Summary: "Explain version and channel differences and each host's allowed global mise updates.", Description: "Compares cached live members as fleet.status does. Ties mark all known values. Reads mise.status independently. A difference never sets a desired version.", LocalOnly: true, Safety: rpc.ReadOnly, Capability: capability, Examples: []rpc.Example{{Title: "Compare Node on selected hosts", Params: ToolsParams{StatusParams: StatusParams{Hosts: []string{"ws1", "mini"}}, Tools: []string{"node"}}}}}, f.drift)
 	exampleTime := time.Date(2026, 12, 2, 20, 0, 0, 0, time.UTC)
@@ -78,7 +80,7 @@ func (f *manager) register(r *rpc.Registry) {
 	rpc.Register(r, rpc.Spec{
 		Name:        "fleet.list",
 		Summary:     "List the fleet's members, this machine and its peers, and whether this server is connected to each.",
-		Description: fmt.Sprintf("The members are this machine, flagged self, and its peers: the other Atelier servers on the tailnet that this machine's owner owns, known Linux and macOS machines, untagged and not shared in. Peers are found through Tailscale every %.0f seconds.", interval.Seconds()),
+		Description: fmt.Sprintf("The members are this machine, flagged self, and its peers: known personal Linux and macOS machines and an explicitly configured development VM. Peers are found through Tailscale every %.0f seconds.", interval.Seconds()),
 		Notes: []string{
 			"Answered from memory, without contacting the peers.",
 			fmt.Sprintf("status is online when this server is connected to the peer and following its events, connecting before the first attempt ends, and unreachable after a failed one, with last_error saying why. Unreachable peers are retried with exponential backoff, up to %.0f seconds apart.", maxBackoff.Seconds()),
@@ -128,7 +130,7 @@ func (f *manager) register(r *rpc.Registry) {
 	rpc.Register(r, rpc.Spec{
 		Name:        "fleet.call",
 		Summary:     "Call any method on a member of the fleet: a peer, through this server's connection to it, or this machine.",
-		Description: "Forwards the call to the peer's tailnet listener, which admits this server as the tailnet owner's, and returns the peer's result, or its error unchanged. For this machine, the member flagged self, the method runs on this server, as atelier api call would run it, so every member of fleet.list is called the same way.",
+		Description: "Forwards the call to the peer's tailnet listener, which checks the caller's authenticated identity, and returns the peer's result, or its error unchanged. For this machine, the member flagged self, the method runs on this server, as atelier api call would run it, so every member of fleet.list is called the same way.",
 		Notes: []string{
 			"Only local callers on server.sock may use it: over the tailnet listener it's refused, so a peer can't relay calls through this server to the rest of the fleet. Forwarding fleet.call itself is refused too, this machine included.",
 			"It fails with not_found for a host that isn't in the fleet, and unavailable for a peer that isn't online; see fleet.list.",

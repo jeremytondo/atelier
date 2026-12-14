@@ -72,3 +72,23 @@ The boot fixtures also exercise rollback, process restart without reboot, an alr
 
 5. On the VM console, independently reread the kernel boot ID and bootc status. Check that the boot ID changed and compare `status.booted.image.imageDigest` and the image reference with the intended deployment. A new server process or the right version label alone cannot confirm the boot. Report mismatches and missing evidence without submitting another change. For a staging-only or no-op result, check the reported state without initiating a reboot.
 6. Keep only sanitized build and outcome evidence. Stop the VM using the retained handle and remove the test-owned disk and temporary home. Keep lost-reply and wrong-boot injection in the fixtures.
+
+## Fleet upgrades
+
+On the local server run `atelier fleet tools upgrade hosts=dev hosts=sleep tools=node --json`. Review each target and allowed version in the preview. Confirm once with `atelier fleet tools upgrade confirm=PREVIEW_ID`. Use `--no-wait --json` to retain the coordinator job ID immediately. An interrupted CLI wait leaves the server job running. Inspect `job get job_id=COORDINATOR_ID` on the original coordinator. The same record is returned through RPC. Read all target results even on exit 8 (failed or mixed) or 11 (unknown).
+
+Use `atelier fleet tools recover job_id=COORDINATOR_ID` for read-only follow-up after an interruption. An accepted target has its own job ID. Verify the recorded host ID against `atelier -S dev status --json` before inspecting `atelier -S dev job get job_id=TARGET_ID` and `atelier -S dev tools status`. An expired record or a lost acceptance reply cannot identify a change through a similar job. Never repeat a dispatch as recovery.
+
+The revision 9 Linux fixtures use private sockets, temporary homes, fake mise and a proxy that can interrupt replies. Run `go test -race ./cmd/atelier -run 'TestFleet(ToolConfirmation|InterruptedCLI|CrashRecovery)'` with the repository toolchain. These counts concern simulated changes only.
+
+| Fixture | Observed effect |
+| --- | --- |
+| CLI interrupted while waiting on two hosts pinned to Node 20 and 22 | One fake upgrade per eligible host. Fresh tool reads report no pending upgrades. |
+| Repeated confirmation, sleeping host wakes, pin changes, replacement, unreachable peer | Zero repeat sends and zero sends to ineligible or changed hosts. |
+| Acceptance lost or coordinator stopped during dispatch | One send. No inferred job ID or retry. |
+| Coordinator stopped while waiting | One send. Reopen the confirmed ID on the same host by reading its job. |
+| Test coordinator process stopped abruptly with two requests in flight | Two sends. One saved target job ID recovered, one acceptance remained unknown. |
+| Pin changed at the target after dispatch | One guarded job, zero installs. |
+| Partial install or expired history | One send. Preserve effects or report the missing job. |
+
+The test stops only its retained CLI and coordinator processes and server handles. These fixtures do not establish delivery on a real network or effects on personal machines.

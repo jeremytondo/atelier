@@ -13,6 +13,14 @@ Every machine runs the same Go server for its user. The Mac is a control center 
 
 By default each server keeps its own in-memory view of the fleet. Persistent WebSockets carry peer events so dashboards can read a snapshot without waiting on every machine. An offline peer's snapshot can be stale. The server reads its own state in process for the local member (`self`). Servers exclude other servers' `fleet.*` events to prevent loops and `job.log` to keep job output off the fleet stream.
 
+Use the same `hosts` array on list, status, activity, drift and upgrade preview. Omission selects all. An absent name gets an unknown row. An ambiguous name cannot select a destination. Discovery keeps sleeping machines and reports stale membership after a failed poll. A replacement does not inherit the previous machine's observations. Only the local coordinator aggregates work or live tool status.
+
+### One-time tool changes
+
+`fleet.tools.preview` retains at most 64 immutable previews for ten minutes in the coordinator process. `fleet.tools.upgrade` consumes one ID and durably records the entire selection before dispatch. It rechecks discovery, identity, compatibility, permissions and global tool state. A guard binds the requests, installed versions and allowed upgrades to the target host and instance. The target verifies that guard again in its exclusive mise job before invoking mise. No selected request is overridden.
+
+The coordinator checkpoints unknown acceptance before each send, then a confirmed target job ID and observed structured effects as they arrive. Reopen the same job after a disconnect. A restart never resumes dispatch. `fleet.tools.recover` uses saved host identities and job IDs for fresh reads of unresolved jobs. It leaves the original history intact. See the [fixture walkthrough](jobs.md#fleet-upgrades).
+
 ## Transport & trust
 
 The same JSON-RPC registry serves both listeners. Admission depends on the connection.
@@ -65,7 +73,7 @@ Upgrade the CLI, server and Mac app together. Revision 9 replaces the old fleet.
 
 `server.status` reports both `api_revision` and `api_min_revision` as 9. Revision 6 changed managed tool selection and upgrade results. Servers advertising `mac_version` provide `host.mac_version` for the installed and running Mac builds, including pending updates. The native helper keeps permissions, configuration details and lifecycle actions local. The minimum is the oldest contract this server promises to honor. It does not gate connections. Clients can still talk to older peers using each peer's reported revision and capabilities.
 
-Independent clients should check `server.status` and select a supported revision they implement. Send exactly one `Atelier-API-Revision: 9` header on each `POST /rpc` or the `GET /ws` handshake to start a job with `service.restart`, `service.repair`, `mise.upgrade`, `os.update`, `os.switch`, `os.rollback` or `os.reboot`. The WebSocket declaration covers that session. The CLI supplies the header automatically. A missing, malformed, repeated or unsupported revision returns `not_supported` before dispatch. The header declares compatibility and grants no permissions.
+Independent clients should check `server.status` and select a supported revision they implement. Send exactly one `Atelier-API-Revision: 9` header on each `POST /rpc` or the `GET /ws` handshake to start a job with `fleet.tools.upgrade`, `service.restart`, `service.repair`, `mise.upgrade`, `os.update`, `os.switch`, `os.rollback` or `os.reboot`. The WebSocket declaration covers that session. The CLI supplies the header automatically. A missing, malformed, repeated or unsupported revision returns `not_supported` before dispatch. The header declares compatibility and grants no permissions.
 
 Reads and discovery remain available without a declaration. Send the same header on `GET /api/help` or `GET /llms.txt` to see availability for that revision. Otherwise affected methods report `unavailable_reason=incompatible_revision`. For a change through `fleet.call`, the local server checks the original caller before invoking itself or contacting a peer. It also checks the peer's revision and identity before sending a change under its own revision.
 

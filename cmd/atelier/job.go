@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jeremytondo/atelier/internal/client"
+	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
@@ -507,6 +508,17 @@ func printJob(w io.Writer, s job.Snapshot) error {
 	}
 	if s.Error != nil {
 		rows = append(rows, [2]string{"Error", fmt.Sprintf("%s: %s", s.Error.Code, s.Error.Message)})
+	}
+	if s.Kind == "fleet.tools.upgrade" && len(s.Result) > 0 {
+		var u fleet.Upgrade
+		if json.Unmarshal(s.Result, &u) != nil || u.Targets == nil {
+			return rpc.NewError(rpc.CodeUnavailable, "invalid fleet result")
+		}
+		if _, err := io.WriteString(w, columns(rows)); err != nil {
+			return err
+		}
+		printFleetOutcomes(w, u)
+		return nil
 	}
 	if len(s.Result) > 0 {
 		rows = append(rows, [2]string{"Result", string(s.Result)})

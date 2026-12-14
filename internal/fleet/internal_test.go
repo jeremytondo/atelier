@@ -180,11 +180,11 @@ func TestTailscaleSource(t *testing.T) {
 		Self:         &tailscale.Node{DNSName: "mac.example.ts.net.", UserID: 1},
 		User:         map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "me@example.com"}},
 		Peer: map[string]*tailscale.Node{
-			"a": {DNSName: "ws1.example.ts.net.", OS: "linux", UserID: 1, Online: true},
-			"b": {DNSName: "mini.example.ts.net.", OS: "macOS", UserID: 1, Online: true},
+			"a": {ID: "nws1", DNSName: "ws1.example.ts.net.", OS: "linux", UserID: 1, Online: true},
+			"b": {ID: "nmini", DNSName: "mini.example.ts.net.", OS: "macOS", UserID: 1, Online: true},
 			"c": {DNSName: "phone.example.ts.net.", OS: "iOS", UserID: 1, Online: true},
 			"d": {DNSName: "ci.example.ts.net.", OS: "linux", UserID: 1, Online: true, Tags: []string{"tag:ci"}},
-			"e": {DNSName: "off.example.ts.net.", OS: "linux", UserID: 1},
+			"e": {ID: "noff", DNSName: "off.example.ts.net.", OS: "linux", UserID: 1},
 			"f": {DNSName: "", OS: "linux", UserID: 1, Online: true},
 		},
 	}
@@ -193,9 +193,9 @@ func TestTailscaleSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Peer{
-		{Host: "mini", DNSName: "mini.example.ts.net", Target: "http://mini.example.ts.net:8443"},
-		{Host: "off", DNSName: "off.example.ts.net", Target: "http://off.example.ts.net:8443", Offline: true},
-		{Host: "ws1", DNSName: "ws1.example.ts.net", Target: "http://ws1.example.ts.net:8443"},
+		{NodeID: "nmini", Host: "mini", DNSName: "mini.example.ts.net", Target: "http://mini.example.ts.net:8443"},
+		{NodeID: "noff", Host: "off", DNSName: "off.example.ts.net", Target: "http://off.example.ts.net:8443", Offline: true},
+		{NodeID: "nws1", Host: "ws1", DNSName: "ws1.example.ts.net", Target: "http://ws1.example.ts.net:8443"},
 		{Host: "mac", DNSName: "mac.example.ts.net", Self: true},
 	}
 	if !slices.Equal(peers, want) {

@@ -215,6 +215,9 @@ func New(cfg Config) (*Server, error) {
 // InstanceID changes with each new server, including within one boot.
 func (s *Server) InstanceID() string { return s.instanceID }
 
+// HostID is the persistent identity pinned by coordinated changes.
+func (s *Server) HostID() string { return s.host.ID }
+
 // Hostname returns the local hostname before host.status has finished probing.
 func (s *Server) Hostname() string { return s.host.Hostname() }
 

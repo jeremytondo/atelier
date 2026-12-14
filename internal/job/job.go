@@ -245,6 +245,20 @@ func errShuttingDown() error {
 // snapshot at once. It fails with unavailable once the server is shutting
 // down.
 func (e *Engine) Start(kind string, fn Func) (Snapshot, error) {
+	return e.StartRecorded(kind, nil, fn)
+}
+
+// StartRecorded commits the full initial record with acceptance, before
+// the worker is started. An interrupted coordinator never loses unsent rows.
+func (e *Engine) StartRecorded(kind string, initial HistoricalResult, fn Func) (Snapshot, error) {
+	var record json.RawMessage
+	if initial != nil {
+		data, err := json.Marshal(initial.HistoryResult())
+		if err != nil {
+			return Snapshot{}, err
+		}
+		record = data
+	}
 	e.mu.Lock()
 	if e.closed || e.ctx.Err() != nil {
 		e.mu.Unlock()
@@ -253,7 +267,7 @@ func (e *Engine) Start(kind string, fn Func) (Snapshot, error) {
 	ctx, cancel := context.WithCancel(e.ctx)
 	now := e.now().UTC()
 	o := &Job{e: e, cancel: cancel, stopped: ctx.Done(), done: make(chan struct{}),
-		snap: Snapshot{JobID: newID(now), Kind: kind, State: Running, StartedAt: now}}
+		historical: record, snap: Snapshot{JobID: newID(now), Kind: kind, State: Running, StartedAt: now, Result: record}}
 	if e.history != nil {
 		o.snap.HostID = e.history.hostID
 	}
@@ -402,6 +416,9 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 		o.mu.Unlock()
 		o.cancel()
 		return
+	}
+	if raw == nil && o.snap.Result != nil {
+		raw = o.snap.Result
 	}
 	ended := o.e.now().UTC()
 	o.snap.EndedAt = &ended

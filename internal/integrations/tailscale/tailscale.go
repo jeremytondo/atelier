@@ -128,7 +128,7 @@ func (s Status) Owner() (UserProfile, bool) {
 		return UserProfile{}, false
 	}
 	owner, ok := s.User[strconv.FormatInt(s.Self.UserID, 10)]
-	if !ok || owner.LoginName == "" || owner.LoginName == "tagged-devices" {
+	if !ok || owner.ID <= 0 || owner.ID != s.Self.UserID || owner.LoginName == "" || owner.LoginName == "tagged-devices" {
 		return UserProfile{}, false
 	}
 	return owner, true

@@ -54,7 +54,7 @@ func (f *manager) memberCaller(m ListEntry) (caller, string) {
 	if m.Self && f.self != nil && f.self.HostID == m.HostID {
 		return f.local.call, ""
 	}
-	if p := f.peers[m.Host]; !m.Self && p != nil && !p.snap.Stale && p.snap.Status == Online && p.snap.HostID == m.HostID && p.snap.InstanceID == m.InstanceID && p.snap.Endpoint == m.Endpoint {
+	if p := f.peers[m.Host]; !m.Self && p != nil && !p.snap.Stale && p.snap.Status == Online && p.snap.NodeID == m.NodeID && p.snap.HostID == m.HostID && p.snap.InstanceID == m.InstanceID && p.snap.Endpoint == m.Endpoint {
 		return p.client.Call, ""
 	}
 	return nil, "membership_changed"
@@ -80,6 +80,16 @@ func (f *manager) read(ctx context.Context, m ListEntry, method string, params a
 	raw, err := call(ctx, method, data)
 	if err != nil {
 		return Coverage{string(rpc.AsError(err).Data.Code)}
+	}
+	if !m.Self {
+		// A successful HTTP reply may have followed a DNS reassignment.
+		after, err := callAs[server.Status](ctx, call, "server.status")
+		if err != nil {
+			return Coverage{string(rpc.AsError(err).Data.Code)}
+		}
+		if after.HostID != m.HostID || after.InstanceID != m.InstanceID {
+			return Coverage{"identity_changed"}
+		}
 	}
 	if _, gap = f.memberCaller(m); gap != "" {
 		return Coverage{gap}

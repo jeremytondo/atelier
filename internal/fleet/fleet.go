@@ -172,7 +172,7 @@ func policySource(read func(context.Context) (tailscale.Status, error), policy f
 func peersOf(st tailscale.Status) []Peer {
 	peers := []Peer{}
 	for _, n := range st.OwnedPeers() {
-		if n.OS != "linux" && n.OS != "macOS" {
+		if n.OS != "linux" && n.OS != "macOS" || n.ID != "" && n.ID == st.Self.ID {
 			continue
 		}
 		dns := strings.TrimSuffix(n.DNSName, ".")
@@ -180,7 +180,11 @@ func peersOf(st tailscale.Status) []Peer {
 		if name == "" {
 			continue
 		}
-		peers = append(peers, Peer{Host: name, DNSName: dns, NodeID: n.ID, Offline: !n.Online, Target: "http://" + dns + ":" + socket.TailnetPort})
+		p := Peer{Host: name, DNSName: dns, NodeID: n.ID, Offline: !n.Online, Target: "http://" + dns + ":" + socket.TailnetPort}
+		if n.ID == "" {
+			p.ambiguous = true
+		}
+		peers = append(peers, p)
 	}
 	return peers
 }
@@ -241,6 +245,7 @@ type Restarted struct {
 
 // manager follows a server's peers, and this machine.
 type manager struct {
+	jobs    *job.Engine
 	source  Source
 	log     *slog.Logger
 	publish func(topic string, data any) error
@@ -269,6 +274,7 @@ type manager struct {
 	retrySelfServices bool
 	// followers are the peers' goroutines, and this machine's.
 	followers sync.WaitGroup
+	previews  previewStore
 }
 
 // caller calls a method on a server: a peer's client.Call, or this
@@ -304,6 +310,7 @@ func Register(srv *server.Server, cfg Config) {
 		cfg.Source = policySource(tailscale.ReadStatus, srv.Policy)
 	}
 	f := newManager(cfg.Source, srv.Publish, srv.Logger())
+	f.jobs = srv.Jobs()
 	f.local = &localServer{hostname: srv.Hostname(), call: srv.Registry().Call, watch: srv.Watch}
 	srv.AddCapability(capability, func(context.Context) bool { return f.discovered.Load() })
 	f.register(srv.Registry())
@@ -369,7 +376,16 @@ func (f *manager) run(ctx context.Context) {
 func (f *manager) sync(ctx context.Context, found []Peer) {
 	var self Peer
 	want := map[string]Peer{}
+	nodeCounts := map[string]int{}
 	for _, p := range found {
+		if p.NodeID != "" {
+			nodeCounts[p.NodeID]++
+		}
+	}
+	for _, p := range found {
+		if nodeCounts[p.NodeID] > 1 {
+			p.ambiguous = true
+		}
 		switch {
 		case p.Self:
 			self = p
@@ -399,7 +415,9 @@ func (f *manager) sync(ctx context.Context, found []Peer) {
 		rctx, cancel := context.WithTimeout(ctx, callTimeout)
 		var target client.Target
 		var err error
-		if !want[name].Offline && !want[name].ambiguous {
+		if want[name].Target == "" {
+			err = errors.New("missing peer endpoint")
+		} else if !want[name].Offline && !want[name].ambiguous {
 			target, err = client.Resolve(rctx, want[name].Target)
 		}
 		cancel()
@@ -455,7 +473,7 @@ type resolution struct {
 }
 
 func (f *manager) addLocked(ctx context.Context, w Peer, r resolution, previous Snapshot) {
-	p := &peer{source: w, target: w.Target, snap: Snapshot{ListEntry: ListEntry{Host: w.Host, DNSName: w.DNSName, Endpoint: w.Target, Status: Connecting}}}
+	p := &peer{source: w, target: w.Target, snap: Snapshot{ListEntry: ListEntry{Host: w.Host, NodeID: w.NodeID, DNSName: w.DNSName, Endpoint: w.Target, Status: Connecting}}}
 	topic := TopicAdded
 	if previous.Host != "" {
 		topic = TopicUpdated
@@ -468,7 +486,7 @@ func (f *manager) addLocked(ctx context.Context, w Peer, r resolution, previous 
 		p.snap.Status = Offline
 		if w.ambiguous {
 			p.snap.Status = Ambiguous
-			p.snap.LastError = "multiple members share this name"
+			p.snap.LastError = "missing or ambiguous discovery identity"
 		}
 		f.peers[w.Host] = p
 		f.publishLocked(topic, p.snap)

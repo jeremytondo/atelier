@@ -75,6 +75,24 @@ Each snapshot's `services` is what that machine's `service.list` says of its ser
 
 For a configured tagged VM, check `atelier fleet list hosts=dev --json` on the manager and `atelier -S dev api call host.status`. Check identity before a change. A manager grant gives the VM no return access. A Mac can independently allow that VM’s stable node ID and exact tag in `~/.config/atelier/fleet.json` (see docs/architecture.md). From the VM use `atelier -S mini api list`, then `atelier -S mini mac notify title=Done`. The restricted view exposes protocol revision, help and the live notification action alone.
 
+### One-time fleet tool upgrade
+
+Use the local coordinator. Start with a read-only preview. A named subset uses repeated `hosts=` and `tools=` keys, or arrays in RPC. Omit both for the whole fleet and all global mise requests.
+
+```sh
+atelier -S local fleet tools upgrade hosts=mini hosts=dev tools=node --json
+atelier -S local api describe fleet.tools.upgrade
+# After approval, replace the example ID with the exact returned preview_id.
+atelier -S local fleet tools upgrade confirm=preview_ABC --no-wait --json
+atelier -S local job wait job_id=job_01J timeout=16m --json
+atelier -S local job get job_id=job_01J --json
+atelier -S local fleet tools recover job_id=job_01J --json
+```
+
+Check each target's `host_id`, eligibility, reason, installed version, request and allowed update. Confirm once within ten minutes on the same coordinator. Without `--no-wait` the CLI waits. Independent clients call `fleet.tools.preview`, then `fleet.tools.upgrade` with only `{"confirm":"preview_ABC"}` and the current revision header. A preview cannot promote a skipped target. There is no bump or rollback.
+
+Keep the coordinator's `job_id`. A failed or unknown job may include verified changes. Check every `result.targets` row. `unsent` means no target acceptance, `acceptance_unknown` means the target may have started and no target job ID is confirmed. Never infer one from similar history or replay. For `accepted` or `wait_interrupted`, use `fleet.tools.recover` with the coordinator job ID to retry only known job reads. Compare `atelier -S dev status --json` with the recorded host ID before using `atelier -S dev job get job_id=TARGET_ID --json` and `atelier -S dev tools status --json`. Stop on missing history or different identity. A sleeping machine gets no deferred change.
+
 ## Atelier OS
 
 Use the same commands for a local or remote machine with the `os` capability. Both use the selected server's `os.*` methods. The server runs `sudo -n` and returns `refused` if it lacks privileges.

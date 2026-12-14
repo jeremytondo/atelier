@@ -1,0 +1,132 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/jeremytondo/atelier/internal/fleet"
+	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/rpc"
+)
+
+// The upgrade command previews by default. A confirmation accepts only
+// the returned token, never a new selection alongside it.
+func (g *globalFlags) fleetToolsCmd(defs map[string]rpc.MethodDefinition) *cobra.Command {
+	group := &cobra.Command{Use: "tools", Short: "Preview and confirm global mise upgrades through the local server", RunE: g.group}
+	preview := methodCommand{Method: defs["fleet.tools.preview"], Result: g.fleetPreview}.command(g)
+	change := methodCommand{Method: defs["fleet.tools.upgrade"], Detail: "Waits up to 16m. Reopen with job get or job wait on this coordinator. Use fleet tools recover job_id=... to recheck known target jobs without replaying changes.", Result: g.fleetUpgrade}.command(g)
+	change.Use = "upgrade [" + strings.TrimSuffix(strings.TrimPrefix(preview.Use, "preview "), " [--json]") + " | confirm=STRING [--no-wait]] [--json]"
+	change.Short = "Preview global upgrades, then confirm that exact preview once"
+	change.Long = "By default this calls fleet.tools.preview and makes no changes. Repeat hosts= and tools= to select a subset. Omit both to preview all. Check every target and reason. Supply confirm= alone within ten minutes.\n\n" + preview.Long + "\n\n" + change.Long
+	change.Example = "  atelier fleet tools upgrade hosts=mini hosts=dev tools=node\n  atelier fleet tools upgrade confirm=preview_ABC --no-wait"
+	run := change.RunE
+	change.RunE = func(cmd *cobra.Command, args []string) error {
+		for _, a := range args {
+			if strings.HasPrefix(a, "confirm=") {
+				return run(cmd, args)
+			}
+		}
+		if noWait(cmd) {
+			return rpc.NewError(rpc.CodeBadRequest, "--no-wait requires confirm=PREVIEW_ID")
+		}
+		return preview.RunE(cmd, args)
+	}
+	complete := change.ValidArgsFunction
+	change.ValidArgsFunction = func(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
+		a, d := complete(cmd, args, prefix)
+		b, _ := preview.ValidArgsFunction(cmd, args, prefix)
+		return append(a, b...), d
+	}
+	group.AddCommand(change, methodCommand{Method: defs["fleet.tools.recover"], Detail: "Inspect saved targets and retry only reads for interrupted waits. Check host_id before following a target job. This never resumes dispatch.", Example: "  atelier fleet tools recover job_id=job_01J", Result: g.fleetRecover}.command(g))
+	return group
+}
+
+func (g *globalFlags) fleetPreview(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
+	var p fleet.Preview
+	if json.Unmarshal(raw, &p) != nil || p.PreviewID == "" || len(p.Targets) == 0 {
+		return rpc.NewError(rpc.CodeUnavailable, "invalid fleet preview")
+	}
+	if g.json {
+		return printJSON(cmd.OutOrStdout(), raw)
+	}
+	w := cmd.OutOrStdout()
+	for _, t := range p.Targets {
+		fmt.Fprintf(w, "%s  host_id=%s  %s  eligible=%t  %s\n", t.Host, orDash(t.HostID), memberState(t.ListEntry), t.Eligible, t.Reason)
+		printFleetTools(w, t.Tools)
+	}
+	fmt.Fprintf(w, "Preview only. Expires %s. Confirm once on this coordinator with\natelier -S %s fleet tools upgrade confirm=%s\n", p.ExpiresAt.Format(time.RFC3339), g.targetName(), p.PreviewID)
+	return nil
+}
+
+func (g *globalFlags) fleetUpgrade(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
+	start, err := startedJob("fleet.tools.upgrade", raw)
+	if err != nil {
+		return err
+	}
+	result, s, err := g.checkedWait(cmd, start, 16*time.Minute)
+	if err != nil {
+		return err
+	}
+	if g.json {
+		err = g.printWait(cmd, result, s)
+	} else {
+		err = printJob(cmd.OutOrStdout(), s)
+	}
+	if err != nil {
+		return err
+	}
+	return g.jobEnded(cmd, s, "is still running after 16m")
+}
+
+func (g *globalFlags) fleetRecover(cmd *cobra.Command, params map[string]any, raw json.RawMessage) error {
+	var r fleet.Recovery
+	if json.Unmarshal(raw, &r) != nil || r.JobID != params["job_id"] || r.Targets == nil {
+		return rpc.NewError(rpc.CodeUnavailable, "invalid fleet job recovery")
+	}
+	if g.json {
+		if err := printJSON(cmd.OutOrStdout(), raw); err != nil {
+			return err
+		}
+	} else {
+		fmt.Fprintln(cmd.OutOrStdout(), "Coordinator job", r.JobID)
+		printFleetOutcomes(cmd.OutOrStdout(), r.Upgrade)
+	}
+	state := job.Succeeded
+	for _, t := range r.Targets {
+		switch t.State {
+		case "succeeded", "unchanged":
+		case "unknown", "wait_interrupted", "acceptance_unknown", "accepted":
+			return exitError{jobExit(job.Unknown)}
+		default:
+			state = job.Failed
+		}
+	}
+	if state != job.Succeeded {
+		return exitError{jobExit(state)}
+	}
+	return nil
+}
+
+func printFleetOutcomes(w io.Writer, u fleet.Upgrade) {
+	fmt.Fprintln(w, "Preview", u.PreviewID)
+	for _, t := range u.Targets {
+		fmt.Fprintf(w, "%s  host_id=%s  %s  %s\n", t.Host, orDash(t.HostID), t.State, t.Reason)
+		if t.JobID != "" {
+			target := t.Host
+			if t.Self {
+				target = "local"
+			}
+			fmt.Fprintf(w, "  Verify host_id on the original host before checking atelier -S %s job get job_id=%s and atelier -S %s tools status\n", target, t.JobID, target)
+		}
+		if t.Result != nil {
+			showUpgrade(w, *t.Result)
+		} else {
+			printFleetTools(w, t.Tools)
+		}
+	}
+}

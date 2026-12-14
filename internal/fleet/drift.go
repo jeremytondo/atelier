@@ -57,10 +57,28 @@ func (f *manager) tools(ctx context.Context, m ListEntry, selectors []string) ([
 		}
 		updates[t.Name] = t
 	}
+	selected := map[string]bool{}
+	for _, selector := range selectors {
+		selected[selector] = false
+	}
 	seen := map[string]bool{}
 	for _, v := range status.Tools {
 		if seen[v.Name] || !mise.ValidTool(v.Name) || v.Requested == "" {
 			return []Tool{}, invalid
+		}
+		if len(selected) > 0 {
+			exact := v.Name + "@" + v.Requested
+			_, byName := selected[v.Name]
+			_, byRequest := selected[exact]
+			if !byName && !byRequest {
+				return []Tool{}, invalid
+			}
+			if byName {
+				selected[v.Name] = true
+			}
+			if byRequest {
+				selected[exact] = true
+			}
 		}
 		seen[v.Name] = true
 		u, ok := updates[v.Name]
@@ -69,6 +87,11 @@ func (f *manager) tools(ctx context.Context, m ListEntry, selectors []string) ([
 		}
 		delete(updates, v.Name)
 		tools = append(tools, Tool{Version: v, Allowed: u.Latest})
+	}
+	for _, matched := range selected {
+		if !matched {
+			return []Tool{}, invalid
+		}
 	}
 	if len(updates) > 0 {
 		return []Tool{}, invalid
