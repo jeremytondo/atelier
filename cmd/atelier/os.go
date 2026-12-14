@@ -153,13 +153,13 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 				return err
 			}
 		case streamErr != nil:
-			return g.waitError(s, streamErr)
+			return g.waitError(s, wait, streamErr)
 		default:
-			return g.waitError(s, context.Canceled)
+			return g.waitError(s, wait, context.Canceled)
 		}
 	}
 	if final.JobID != s.JobID || final.Kind != method {
-		return g.waitError(s, rpc.NewError(rpc.CodeUnavailable, "the server returned a different job"))
+		return g.waitError(s, wait, rpc.NewError(rpc.CodeUnavailable, "the server returned a different job"))
 	}
 	if final.Error != nil && final.Error.Code == rpc.CodeRefused && client.IsLocal(g.server) {
 		final.Error.Message += ". " + directHint

@@ -668,3 +668,25 @@ func TestNotificationOnlyDiscovery(t *testing.T) {
 	}
 	notify(5)
 }
+
+func TestRestrictedStatusUnsafeSelector(t *testing.T) {
+	socket := filepath.Join(testutil.SocketDir(t), "restricted\x1b.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req rpc.Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Method != "server.status" {
+			t.Errorf("unexpected request %q: %v", req.Method, err)
+			return
+		}
+		json.NewEncoder(w).Encode(rpc.Response{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(`{"api_revision":9,"api_min_revision":9}`)})
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+	out, detail, code := cli(t, "", "-S", "unix://"+socket, "status")
+	if code != 0 || strings.Contains(out, "\x1b") || strings.Contains(out, "atelier -S") || !strings.Contains(out, "api list") {
+		t.Fatalf("restricted status: %d %q %q", code, out, detail)
+	}
+}

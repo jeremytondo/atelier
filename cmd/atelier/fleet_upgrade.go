@@ -65,12 +65,14 @@ func (g *globalFlags) fleetPreview(cmd *cobra.Command, _ map[string]any, raw jso
 	return nil
 }
 
+const fleetUpgradeWait = 16 * time.Minute
+
 func (g *globalFlags) fleetUpgrade(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
 	start, err := startedJob("fleet.tools.upgrade", raw)
 	if err != nil {
 		return err
 	}
-	result, s, err := g.checkedWait(cmd, start, 16*time.Minute)
+	result, s, err := g.checkedWait(cmd, start, fleetUpgradeWait)
 	if err != nil {
 		return err
 	}

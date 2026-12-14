@@ -98,13 +98,14 @@ func (g *globalFlags) toolsStatus(cmd *cobra.Command, params map[string]any, raw
 	return tw.Flush()
 }
 
+const toolsWait = 15 * time.Minute
+
 func (g *globalFlags) toolsUpgrade(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
 	start, err := decodeSnapshot("mise.upgrade", raw)
 	if err != nil || start.JobID == "" || start.Kind != "mise.upgrade" {
 		return rpc.NewError(rpc.CodeUnavailable, "invalid mise.upgrade reply. The upgrade may have started. Check job list on the same server")
 	}
-	const wait = 15 * time.Minute
-	raw, s, err := g.checkedWait(cmd, start, wait)
+	raw, s, err := g.checkedWait(cmd, start, toolsWait)
 	if err != nil {
 		return err
 	}

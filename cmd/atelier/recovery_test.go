@@ -199,6 +199,21 @@ func TestRecoveryFirstReply(t *testing.T) {
 			t.Logf("after acceptance %t JSON %t. One request, %d new effects, %d similar records", after, asJSON, want-before, want)
 		}
 	}
+	// Escaping a control in a copyable selector would point to a different socket.
+	proxy := recoveryProxy(t, ts, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
+		if method == "service.restart" {
+			panic(http.ErrAbortHandler)
+		}
+		next.ServeHTTP(w, r)
+	})
+	path := filepath.Join(testutil.SocketDir(t), "test\t.sock")
+	if err := os.Symlink(strings.TrimPrefix(proxy.host, "unix://"), path); err != nil {
+		t.Fatal(err)
+	}
+	_, detail, code := run(t, "-S", "unix://"+path, "service", "restart", "name=rex")
+	if code != 7 || !strings.Contains(detail, "acceptance unknown") || strings.Contains(detail, "atelier -S") || strings.Contains(detail, "\t") {
+		t.Fatalf("unsafe recovery hint: %d %q", code, detail)
+	}
 }
 
 func TestRecoveryInterrupt(t *testing.T) {

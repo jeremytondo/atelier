@@ -255,7 +255,7 @@ func TestJobWaitConnectTimeout(t *testing.T) {
 	// Connecting gets --timeout, not timeout on top of it.
 	start := time.Now()
 	stdout, stderr, code := cli(t, "", "-S", "https://"+ln.Addr().String(), "--timeout", "200ms", "job", "wait", "job_id=job_x", "timeout=1m")
-	if code != 6 || stdout != "" || !strings.Contains(stderr, "didn't answer in time") {
+	if code != 6 || stdout != "" || !strings.Contains(stderr, "didn't answer in time") || !strings.Contains(stderr, "job wait job_id=job_x timeout=1m") {
 		t.Errorf("exit %d, stdout %q, stderr %q; want 6, a timeout", code, stdout, stderr)
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
@@ -666,5 +666,20 @@ func TestTerminalErrorsAndLogHints(t *testing.T) {
 	_, detail, code = cli(t, "", "-S", host, "job", "logs", "job_id=job_\x1b[31m")
 	if code != 3 || strings.Contains(detail, "\x1b") || strings.Contains(detail, "atelier -S") {
 		t.Errorf("unsafe log error: %d %q", code, detail)
+	}
+}
+
+func TestLostWaitPreservesJSON(t *testing.T) {
+	host := "unix://" + testutil.SocketDir(t) + "/missing\t.sock"
+	const id = "job_\x1b[31m"
+	_, detail, code := cli(t, "", "-S", host, "job", "wait", "job_id="+id, "--json")
+	var reply peerReply
+	oneLine(t, detail, &reply)
+	if code != 7 || reply.Error == nil || !strings.Contains(reply.Error.Message, host) || !strings.Contains(reply.Error.Message, id) || strings.Contains(reply.Error.Message, "atelier -S") {
+		t.Fatalf("lost wait JSON: %d %q", code, detail)
+	}
+	_, detail, code = cli(t, "", "-S", host, "job", "wait", "job_id="+id)
+	if code != 7 || strings.ContainsAny(detail, "\t\x1b") || strings.Contains(detail, "atelier -S") {
+		t.Fatalf("lost wait text: %d %q", code, detail)
 	}
 }

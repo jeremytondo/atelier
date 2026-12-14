@@ -374,7 +374,7 @@ func (s *svc) register(reg *rpc.Registry) {
 		Notes: []string{
 			"Only t3 has a repair: any other managed service is refused, and a name outside the table is not_found.",
 			"The t3 that's run is the one the Next line names only when it's an executable t3 directly in $T3CODE_HOME/runtime/versions/<version>/ (~/.t3 by default); anything else it names is never run, and ~/.local/bin/t3, T3's launcher, runs instead, as the hook falls back to it. The job's log says when that happens.",
-			"Returns the job at once, running. job.wait for it (or atelier service repair name=t3). " +
+			"Returns the job at once, running. Use job.wait or atelier job wait job_id=<job_id> timeout=3m on the same server. " +
 				`It ends with {"name":"t3","repaired":true,"command":"…/t3 service install","verdict":{"status":"installed",…}}; when T3 says the service is installed already, nothing runs and repaired is false. ` +
 				"A service that isn't installed fails with not_found, and isn't installed; one T3 still says needs repair afterwards fails.",
 			"It doesn't run alongside a restart of t3: either fails with unavailable while the other runs. Once t3 service install runs, job.cancel can't stop it.",
@@ -394,7 +394,7 @@ func (s *svc) register(reg *rpc.Registry) {
 			"A service that isn't installed fails with not_found, and isn't started.",
 		Notes: []string{
 			names,
-			"Returns the job at once, running. job.wait for it (or atelier job wait job_id=<job_id>). " +
+			"Returns the job at once, running. Use job.wait or atelier job wait job_id=<job_id> timeout=2m on the same server. " +
 				`It ends with the service's state once restarted as its result, such as {"name":"rex","manager":"systemd","unit":"rex.service","state":"active","active":true,"pid":13301}.`,
 			"One restart of a service runs at a time: another fails with unavailable, naming the running job.",
 			"Restarting atelier is refused when atelier's service doesn't run this server (its pid isn't this server's), and fails with unavailable, naming them, while other jobs run, since the restart would cut them short; force restarts it anyway. service.logs jobs don't count.",

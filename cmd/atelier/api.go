@@ -32,7 +32,11 @@ func newStatusCmd(g *globalFlags) *cobra.Command {
 			revision := fmt.Sprintf("%d (oldest supported %d)", s.APIRevision, s.APIMinRevision)
 			if s.HostID == "" && s.APIRevision > 0 {
 				// The notification grant exposes only the revision range.
-				_, err = fmt.Fprintf(cmd.OutOrStdout(), "API revision  %s\nHost identity unavailable. Check atelier -S %s api list for permitted methods.\n", revision, shellArg(g.targetName()))
+				hint := "Check api list on the same server for permitted methods."
+				if target := g.targetName(); terminalField(target) == target {
+					hint = fmt.Sprintf("Check atelier -S %s api list for permitted methods.", shellArg(target))
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "API revision  %s\nHost identity unavailable. %s\n", revision, hint)
 				return err
 			}
 			rows := [][2]string{

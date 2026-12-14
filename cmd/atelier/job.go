@@ -60,7 +60,7 @@ Similar jobs or missing history cannot identify a request. Do not replay it.`,
 				if err := g.checkMethod(cmd, m, params, data); err != nil {
 					switch rpc.AsError(err).Data.Code {
 					case rpc.CodeTimeout, rpc.CodeUnavailable:
-						return g.waitError(job.Snapshot{JobID: id}, err)
+						return g.waitError(job.Snapshot{JobID: id}, wait, err)
 					}
 					return err
 				}
@@ -278,7 +278,7 @@ func (g *globalFlags) followLogs(cmd *cobra.Command, id string, mode logMode) (e
 // and the original failure code so a caller can still inspect the result.
 func (g *globalFlags) logError(id string, err error) *rpc.Error {
 	if errors.Is(err, context.Canceled) {
-		return g.waitError(job.Snapshot{JobID: id}, err)
+		return g.waitError(job.Snapshot{JobID: id}, 0, err)
 	}
 	if errors.Is(err, io.EOF) {
 		err = rpc.NewError(rpc.CodeUnavailable, "the server closed the stream")

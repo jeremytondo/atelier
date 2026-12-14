@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -107,7 +108,7 @@ func (g *globalFlags) checkedWait(cmd *cobra.Command, start job.Snapshot, wait t
 		if !r.until.IsZero() {
 			remaining := time.Until(r.until)
 			if remaining <= 0 {
-				return nil, job.Snapshot{}, g.waitError(start, rpc.NewError(rpc.CodeTimeout, "reconnecting to the job timed out"))
+				return nil, job.Snapshot{}, g.waitError(start, wait, rpc.NewError(rpc.CodeTimeout, "reconnecting to the job timed out"))
 			}
 			if reader.timeout == 0 || reader.timeout > remaining {
 				reader.timeout = remaining
@@ -124,49 +125,66 @@ func (g *globalFlags) checkedWait(cmd *cobra.Command, start job.Snapshot, wait t
 			since = time.Time{}
 		}
 		if err = r.resume(cmd, g, reconnectCtx, "job.wait", since, err); err != nil {
-			return nil, job.Snapshot{}, g.waitError(start, err)
+			return nil, job.Snapshot{}, g.waitError(start, wait, err)
 		}
 	}
 }
 
-// A standalone wait may have no known kind. Only suggest a longer
-// deadline when we know which change the server accepted.
+// Use the change command's deadline when the job kind is known.
 func (g *globalFlags) waitHint(s job.Snapshot) string {
 	target := g.targetName()
 	if terminalField(s.JobID) != s.JobID || terminalField(target) != target {
 		return "Check the original server and job ID with --json before waiting."
 	}
 	hint := "Check atelier -S " + shellArg(target) + " job wait job_id=" + shellArg(s.JobID)
+	var wait time.Duration
 	switch s.Kind {
 	case "service.restart":
-		return hint + " timeout=2m"
+		wait = restartWait
 	case "service.repair":
-		return hint + " timeout=3m"
-	case "mise.upgrade", "os.reboot":
-		return hint + " timeout=15m"
+		wait = repairWait
+	case "mise.upgrade":
+		wait = toolsWait
+	case "os.reboot":
+		wait = rebootWait
 	case "fleet.tools.upgrade":
-		return hint + " timeout=16m"
+		wait = fleetUpgradeWait
 	case "os.update", "os.rollback", "os.switch":
-		return hint + " timeout=24h"
+		wait = osWait
+	default:
+		return hint
 	}
-	return hint
+	return hint + waitTimeout(wait)
 }
 
-func (g *globalFlags) waitError(start job.Snapshot, err error) *rpc.Error {
+func waitTimeout(wait time.Duration) string {
+	if wait%time.Hour == 0 {
+		return fmt.Sprintf(" timeout=%dh", wait/time.Hour)
+	}
+	if wait%time.Minute == 0 {
+		return fmt.Sprintf(" timeout=%dm", wait/time.Minute)
+	}
+	return " timeout=" + wait.String()
+}
+
+func (g *globalFlags) waitError(start job.Snapshot, wait time.Duration, err error) *rpc.Error {
 	if errors.Is(err, io.EOF) {
 		err = rpc.NewError(rpc.CodeUnavailable, "the server closed the stream")
 	}
 	target, check := g.targetName(), job.StateCheck(start.Kind)
 	hint := g.waitHint(start)
 	if terminalField(target) == target && terminalField(start.JobID) == start.JobID {
+		if start.Kind == "" && wait > 0 {
+			hint += waitTimeout(wait)
+		}
 		hint += " or atelier -S " + shellArg(target) + " " + check
 	}
 	var report *rpc.Error
 	if errors.Is(err, context.Canceled) {
-		report = rpc.Errorf(rpc.CodeUnavailable, "interrupted wait for job %s on %s. The CLI left the job alone. %s", terminalField(start.JobID), terminalField(target), hint)
+		report = rpc.Errorf(rpc.CodeUnavailable, "interrupted wait for job %s on %s. The CLI left the job alone. %s", start.JobID, target, hint)
 	} else {
 		e := rpc.AsError(err)
-		report = rpc.Errorf(e.Data.Code, "lost job %s on %s (%s). The outcome is unknown. %s", terminalField(start.JobID), terminalField(target), terminalField(e.Message), hint)
+		report = rpc.Errorf(e.Data.Code, "lost job %s on %s (%s). The outcome is unknown. %s", start.JobID, target, e.Message, hint)
 	}
 	report.Data.JobID, report.Data.Target, report.Data.HostID, report.Data.StateCheck = start.JobID, target, g.hostID, check
 	return report
