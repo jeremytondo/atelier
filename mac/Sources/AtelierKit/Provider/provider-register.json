@@ -15,10 +15,12 @@
             "description": "The notification's title. It must not be empty."
           },
           "subtitle": {
-            "type": "string"
+            "type": "string",
+            "description": "Subtitle below the notification title."
           },
           "body": {
-            "type": "string"
+            "type": "string",
+            "description": "Notification text."
           }
         },
         "required": [

@@ -17,15 +17,18 @@ import (
 	"github.com/jeremytondo/atelier/internal/server"
 )
 
+const serverStatusMethod = "server.status"
+
 func newStatusCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "status [-S SERVER] [--json]",
-		Short: "Describe the server: versions, identity, capabilities and listeners",
+		Annotations: map[string]string{rpcMethod: serverStatusMethod},
+		Use:         "status [-S SERVER] [--json]",
+		Short:       "Describe the server: versions, identity, capabilities and listeners",
 		Long: `Calls server.status on the selected Atelier server.
 --json prints the result as the API returns it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s, printed, err := callOrPrint[server.Status](g, cmd, "server.status", nil)
+			s, printed, err := callOrPrint[server.Status](g, cmd, serverStatusMethod, nil)
 			if printed || err != nil {
 				return err
 			}
@@ -68,15 +71,17 @@ func newStatusCmd(g *globalFlags) *cobra.Command {
 }
 
 func newWhoamiCmd(g *globalFlags) *cobra.Command {
+	const method = "server.whoami"
 	return &cobra.Command{
-		Use:   "whoami [-S SERVER] [--json]",
-		Short: "Show which machine you're talking to, its role, and who you are",
+		Annotations: map[string]string{rpcMethod: method},
+		Use:         "whoami [-S SERVER] [--json]",
+		Short:       "Show which machine you're talking to, its role, and who you are",
 		Long: `Calls server.whoami: the machine's hostname, host_id, role and capabilities,
 and how the server admitted you. Run it first, to be sure you're on the
 machine you meant.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			w, printed, err := callOrPrint[server.Whoami](g, cmd, "server.whoami", nil)
+			w, printed, err := callOrPrint[server.Whoami](g, cmd, method, nil)
 			if printed || err != nil {
 				return err
 			}
@@ -133,15 +138,17 @@ func (g *globalFlags) group(cmd *cobra.Command, args []string) error {
 }
 
 func newAPIListCmd(g *globalFlags) *cobra.Command {
+	const method = "help.all"
 	return &cobra.Command{
-		Use:   "list [--json]",
-		Short: "List the methods the server offers",
+		Annotations: map[string]string{rpcMethod: method},
+		Use:         "list [--json]",
+		Short:       "List the methods the server offers",
 		Long: `Lists the methods from help.all and whether you can dispatch them over
 POST /rpc. Use atelier events for subscriptions. --json returns help.all
 with methods (including schemas and examples) and error_codes.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			catalog, printed, err := callOrPrint[rpc.Catalog](g, cmd, "help.all", nil)
+			catalog, printed, err := callOrPrint[rpc.Catalog](g, cmd, method, nil)
 			if printed || err != nil {
 				return err
 			}
@@ -166,14 +173,16 @@ with methods (including schemas and examples) and error_codes.`,
 }
 
 func newAPIDescribeCmd(g *globalFlags) *cobra.Command {
+	const method = "help.method"
 	return &cobra.Command{
-		Use:   "describe METHOD [--json]",
-		Short: "Describe a method: its params and result schemas, notes and examples",
+		Annotations: map[string]string{rpcMethod: method},
+		Use:         "describe METHOD [--json]",
+		Short:       "Describe a method: its params and result schemas, notes and examples",
 		Long: `Calls help.method for POST /rpc. Availability covers dispatch only. Runtime
 permissions may still be needed. --json prints the full API description.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			doc, printed, err := callOrPrint[rpc.MethodDoc](g, cmd, "help.method", rpc.HelpMethodParams{Method: args[0]})
+			doc, printed, err := callOrPrint[rpc.MethodDoc](g, cmd, method, rpc.HelpMethodParams{Method: args[0]})
 			if printed || err != nil {
 				return err
 			}
@@ -185,8 +194,9 @@ permissions may still be needed. --json prints the full API description.`,
 
 func newAPICallCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "call METHOD [JSON | @FILE | -] [--json]",
-		Short: "Call any method and print its result as JSON",
+		Annotations: map[string]string{rpcTransport: "post"},
+		Use:         "call METHOD [JSON | @FILE | -] [--json]",
+		Short:       "Call any method and print its result as JSON",
 		Long: `Calls METHOD with params given inline as a JSON object, read from @FILE, or
 read from standard input with -. Without params, it sends {}.
 
@@ -220,8 +230,9 @@ error.data.code maps to. See atelier -S local skill show.`,
 func newEventsCmd(g *globalFlags) *cobra.Command {
 	var topics []string
 	cmd := &cobra.Command{
-		Use:   "events [--topic FILTER]... [--json]",
-		Short: "Stream live events from the server until interrupted",
+		Annotations: map[string]string{rpcMethod: client.SubscribeMethod},
+		Use:         "events [--topic FILTER]... [--json]",
+		Short:       "Stream live events from the server until interrupted",
 		Long: `Subscribes to events whose topics match the filters, all of them by default,
 and prints each as it arrives until interrupted or the server closes the
 stream. A filter is a topic such as job.event, a prefix such as fleet.*, or *.

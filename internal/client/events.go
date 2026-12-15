@@ -14,6 +14,9 @@ import (
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
+// SubscribeMethod opens the event stream used by Subscribe.
+const SubscribeMethod = "events.subscribe"
+
 // Stream is an events.subscribe subscription on its own GET /ws connection.
 type Stream struct {
 	// SubscriptionID names the subscription in its events.
@@ -46,7 +49,7 @@ func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error
 	params, _ := json.Marshal(struct {
 		Topics []string `json:"topics"`
 	}{topics})
-	req, _ := json.Marshal(rpc.Request{JSONRPC: "2.0", ID: id, Method: "events.subscribe", Params: params})
+	req, _ := json.Marshal(rpc.Request{JSONRPC: "2.0", ID: id, Method: SubscribeMethod, Params: params})
 	if err := conn.Write(ctx, websocket.MessageText, req); err != nil {
 		conn.CloseNow()
 		return nil, c.transportError(ctx, err, false)

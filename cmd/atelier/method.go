@@ -35,10 +35,12 @@ type methodCommand struct {
 	Dispatch func(*cobra.Command, map[string]any, json.RawMessage) error
 }
 
-// Keep the CLI's argument list alongside the wire method for the generated
-// reference. Some parameters are private to the coordinator or use a flag.
+// Commands declare the methods they expose (space-separated), or the
+// transport for a generic call. The first method supplies the CLI arguments.
+// Some wire parameters are private to the coordinator or use a flag.
 const (
 	rpcMethod    = "rpc-method"
+	rpcTransport = "rpc-transport"
 	rpcArguments = "rpc-arguments"
 )
 

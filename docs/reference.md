@@ -2,40 +2,26 @@
 
 # Atelier reference
 
-**[CLI commands](cli.md)** · Find a command, check its flags or copy an example. See [global flags](cli.md#global-flags) and [exit codes](cli.md#exit-codes).
+[CLI commands](cli.md) · [Global flags](cli.md#global-flags) · [Exit codes](cli.md#exit-codes)
 
-**[RPC methods](api.md)** · Build a client, check [access and transport](api.md#access-and-transport) or look up an [error code](api.md#error-codes).
+[RPC methods](api.md) · [API revision](api.md#api-revision) · [Error codes](api.md#error-codes)
 
-## Inspect a machine
+## 63 methods in 13 namespaces
 
-These commands check the local server, list its jobs and show the schema and examples for one method. Replace `local` with a peer name to inspect that server.
-
-```sh
-atelier -S local status
-atelier -S local job list
-atelier -S local api describe job.get
-```
-
-For walkthroughs, see [machine setup](setup.md) and [job recovery](jobs.md). See [architecture and trust](architecture.md) for how machines connect.
-
-## Find a command or method
-
-This checkout defines 63 methods across 13 namespaces. Run `atelier api list` to see what the selected server offers.
-
-| RPC namespace | Methods | CLI entry point |
+| RPC namespace | Methods | CLI entry points |
 | --- | ---: | --- |
-| [`events.*`](api.md#events) | 2 | [`atelier events`](cli.md#atelier-events) over `/ws` |
-| [`fleet.*`](api.md#fleet) | 8 | [`atelier fleet`](cli.md#atelier-fleet) or [`atelier api call`](cli.md#atelier-api-call) for the local relay `fleet.call` |
-| [`help.*`](api.md#help) | 2 | [`atelier api list`](cli.md#atelier-api-list) and [`atelier api describe`](cli.md#atelier-api-describe) |
-| [`host.*`](api.md#host) | 2 | [`atelier version`](cli.md#atelier-version) and [`atelier api call`](cli.md#atelier-api-call) |
-| [`job.*`](api.md#job) | 4 | [`atelier job`](cli.md#atelier-job) |
-| [`mac.*`](api.md#mac) | 22 | [`atelier mac`](cli.md#atelier-mac) with Atelier.app connected |
+| [`events.*`](api.md#events) | 2 | [`atelier events`](cli.md#atelier-events) |
+| [`fleet.*`](api.md#fleet) | 8 | [`atelier fleet`](cli.md#atelier-fleet), [`atelier api call`](cli.md#atelier-api-call) |
+| [`help.*`](api.md#help) | 2 | [`atelier api list`](cli.md#atelier-api-list), [`atelier api describe`](cli.md#atelier-api-describe) |
+| [`host.*`](api.md#host) | 2 | [`atelier version`](cli.md#atelier-version) |
+| [`job.*`](api.md#job) | 4 | [`atelier job`](cli.md#atelier-job), [`atelier job logs`](cli.md#atelier-job-logs) |
+| [`mac.*`](api.md#mac) | 22 | [`atelier mac`](cli.md#atelier-mac) |
 | [`mise.*`](api.md#mise) | 2 | [`atelier tools`](cli.md#atelier-tools) |
-| [`os.*`](api.md#os) | 5 | [`atelier os`](cli.md#atelier-os) or `--direct` for local bootc recovery |
-| [`provider.*`](api.md#provider) | 2 | Local `/ws` only, for providers such as Atelier.app |
+| [`os.*`](api.md#os) | 5 | [`atelier os`](cli.md#atelier-os) |
+| [`provider.*`](api.md#provider) | 2 | — |
 | [`rex.*`](api.md#rex) | 3 | [`atelier api call`](cli.md#atelier-api-call) |
-| [`server.*`](api.md#server) | 3 | [`atelier status`](cli.md#atelier-status) and [`atelier whoami`](cli.md#atelier-whoami) |
-| [`service.*`](api.md#service) | 5 | [`atelier service`](cli.md#atelier-service) and [`atelier update`](cli.md#atelier-update) |
+| [`server.*`](api.md#server) | 3 | [`atelier api call`](cli.md#atelier-api-call), [`atelier version`](cli.md#atelier-version), [`atelier status`](cli.md#atelier-status), [`atelier whoami`](cli.md#atelier-whoami) |
+| [`service.*`](api.md#service) | 5 | [`atelier service`](cli.md#atelier-service), [`atelier fleet`](cli.md#atelier-fleet), [`atelier update`](cli.md#atelier-update) |
 | [`t3.*`](api.md#t3) | 3 | [`atelier api call`](cli.md#atelier-api-call) |
 
-Generated from the CLI, the server registry and the Mac provider registration. Run `mise run core:surface` to refresh all three pages.
+[Setup](setup.md) · [Architecture and trust](architecture.md) · [Job recovery](jobs.md)

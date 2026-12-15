@@ -2,46 +2,25 @@
 
 # Atelier RPC API
 
-[Reference](reference.md) · [CLI commands](cli.md) · [Protocol](#protocol) · [Error codes](#error-codes)
+[Reference](reference.md) · [CLI commands](cli.md) · [API revision](#api-revision) · [Error codes](#error-codes)
 
 **Namespaces** [`events`](#events) · [`fleet`](#fleet) · [`help`](#help) · [`host`](#host) · [`job`](#job) · [`mac`](#mac) · [`mise`](#mise) · [`os`](#os) · [`provider`](#provider) · [`rex`](#rex) · [`server`](#server) · [`service`](#service) · [`t3`](#t3)
 
-## Protocol
+## API revision
 
-This checkout supports API revision `9` (minimum `9`). Check `server.status` on the target before making changes.
+`Atelier-API-Revision: 9` · Minimum `9`
 
-Send JSON-RPC 2.0 requests with `snake_case` fields and an object for `params`. Unknown parameters return `bad_request`.
+**Revision required** [`fleet.tools.upgrade`](api.md#fleettoolsupgrade), [`mise.upgrade`](api.md#miseupgrade), [`os.reboot`](api.md#osreboot), [`os.rollback`](api.md#osrollback), [`os.switch`](api.md#osswitch), [`os.update`](api.md#osupdate), [`service.repair`](api.md#servicerepair), [`service.restart`](api.md#servicerestart), [`service.update`](api.md#serviceupdate)
 
-```json
-{"jsonrpc":"2.0","id":1,"method":"job.list","params":{"state":"running"}}
-```
+Check server.status first. Send Atelier-API-Revision: 9 on POST /rpc or the GET /ws handshake. An absent or incompatible client revision fails with not_supported before any change.
 
-For full JSON Schemas and examples, run `atelier api describe job.list` with the method you need, or fetch `GET /llms.txt`.
+[Transport and trust](architecture.md#transport--trust) · [Jobs and recovery](architecture.md#jobs-and-recovery)
 
-### Access and transport
+## Job snapshot
 
-Connect through `server.sock` locally or `http://<host>.<tailnet>.ts.net:8443` over WireGuard (`-S <host>` in the CLI). See [transport and trust](architecture.md#transport--trust).
+**Result** `job_id`, `kind`, `started_at`, `state`
 
-- **Transport** · `post` uses `POST /rpc`. `websocket` uses `GET /ws`.
-- **Access** · `admitted` includes local callers and admitted peers. `local_only` requires `server.sock`.
-- **Safety** · `read_only` and `mutating` describe effects. Neither grants access.
-- **Capability** · The selected server must provide the listed capability. Runtime checks such as Mac Accessibility permission can still fail.
-
-Check live availability with `atelier api list` or `GET /api/help` for POST, or call `help.all` on a WebSocket for that session. `atelier api list --json` returns the full `help.all` object with `methods[]` and `error_codes[]`. Dispatch rechecks access, transport and capability.
-
-### Revision header
-
-For methods marked **Revision required**, send `Atelier-API-Revision: 9` on each `POST /rpc` or on the `GET /ws` handshake, including changes through `fleet.call`. The CLI supplies it automatically.
-
-Missing or incompatible declarations return `not_supported` before dispatch. Reads and discovery remain available. Discovery marks affected methods with `unavailable_reason=incompatible_revision`. See [revision 7 migration](setup.md#upgrade-a-revision-7-server).
-
-A notification-only VM sees only the revision range, help and a connected, admitted `mac.notify`. That grant also requires the header to send a notification.
-
-### Job results
-
-A job snapshot includes the `job_id`, `host_id`, kind and state. Use [`job.wait`](#jobwait) or [`atelier job wait`](cli.md#atelier-job-wait) on the same host. Both default to 30s. Pass `timeout=0s` to check once.
-
-If a change reply is lost, acceptance may be unknown even through `fleet.call`. Check the destination’s history and current state before another change. See [job recovery](jobs.md).
+**Optional fields** `cancel_requested`, `ended_at`, `error{}`, `host_id`, `log_lines`, `logs[]`, `logs_unavailable`, `progress{}`, `result`, `verification{}`
 
 ## `events`
 
@@ -76,8 +55,6 @@ End a subscription this connection made.
 **Example params** `{"subscription_id":"sub_9f2c41d07a3be8156c0d42aa"}`
 
 **Result** `unsubscribed`
-
-**CLI** [`atelier events`](cli.md#atelier-events)
 
 ## `fleet`
 
@@ -115,6 +92,8 @@ Relay an RPC to a named fleet member through the local server.
 **Example params** `{"host":"ws1","method":"host.status"}`
 
 **Result** `any`
+
+**CLI** [`atelier api call`](cli.md#atelier-api-call)
 
 ### `fleet.drift`
 
@@ -200,7 +179,7 @@ Recheck confirmed target jobs by their saved identities without dispatching chan
 
 Confirm one fleet tool upgrade and return the local coordinator job.
 
-`mutating` · `local_only` · `post`, `websocket` · **Capability** `fleet` · [**Revision required**](#revision-header)
+`mutating` · `local_only` · `post`, `websocket` · **Capability** `fleet` · [**Revision required**](#api-revision)
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
@@ -208,7 +187,7 @@ Confirm one fleet tool upgrade and return the local coordinator job.
 
 **Example params** `{"confirm":"preview_ABC"}`
 
-**Result** [Job snapshot](#job-results)
+**Result** [Job snapshot](#job-snapshot)
 
 **CLI** [`atelier fleet tools upgrade`](cli.md#atelier-fleet-tools-upgrade)
 
@@ -294,7 +273,7 @@ Ask a job to stop.
 
 **Example params** `{"job_id":"job_01JE2Y5Q3M8V7K4N6R9T0W1X2Z"}`
 
-**Result** [Job snapshot](#job-results)
+**Result** [Job snapshot](#job-snapshot)
 
 **CLI** [`atelier job cancel`](cli.md#atelier-job-cancel)
 
@@ -311,7 +290,7 @@ Describe a job: its state, progress, result or error, and optionally its log.
 
 **Example params** `{"job_id":"job_01JE2Y5Q3M8V7K4N6R9T0W1X2Z"}`
 
-**Result** [Job snapshot](#job-results)
+**Result** [Job snapshot](#job-snapshot)
 
 **CLI** [`atelier job get`](cli.md#atelier-job-get), [`atelier job logs`](cli.md#atelier-job-logs)
 
@@ -344,7 +323,9 @@ Wait for a job to end, up to a timeout, and describe it.
 
 **Example params** `{"job_id":"job_01JE2Y5Q3M8V7K4N6R9T0W1X2Z","timeout":"15m"}`
 
-**Result** [Job snapshot](#job-results) with `done` indicating whether the job has ended.
+**Result** `done`, `job_id`, `kind`, `started_at`, `state`
+
+**Optional fields** `cancel_requested`, `ended_at`, `error{}`, `host_id`, `log_lines`, `logs[]`, `logs_unavailable`, `progress{}`, `result`, `verification{}`
 
 **CLI** [`atelier job wait`](cli.md#atelier-job-wait)
 
@@ -715,7 +696,7 @@ Show global mise tools and available upgrades.
 
 Upgrade global mise tools and verify the installed versions.
 
-`mutating` · `admitted` · `post`, `websocket` · **Capability** `mise` · [**Revision required**](#revision-header)
+`mutating` · `admitted` · `post`, `websocket` · **Capability** `mise` · [**Revision required**](#api-revision)
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
@@ -725,7 +706,7 @@ Upgrade global mise tools and verify the installed versions.
 
 **Example params** `{"tools":["node","go"],"bump":true}`
 
-**Result** [Job snapshot](#job-results)
+**Result** [Job snapshot](#job-snapshot)
 
 **CLI** [`atelier tools upgrade`](cli.md#atelier-tools-upgrade)
 
@@ -737,11 +718,11 @@ Upgrade global mise tools and verify the installed versions.
 
 Reboot the machine now, as a job, into whatever is staged for the next boot.
 
-`mutating` · `admitted` · `post`, `websocket` · **Capability** `os` · [**Revision required**](#revision-header)
+`mutating` · `admitted` · `post`, `websocket` · **Capability** `os` · [**Revision required**](#api-revision)
 
 **Parameters** None.
 
-**Result** [Job snapshot](#job-results)
+**Result** [Job snapshot](#job-snapshot)
 
 **CLI** [`atelier os reboot`](cli.md#atelier-os-reboot)
 
@@ -749,7 +730,7 @@ Reboot the machine now, as a job, into whatever is staged for the next boot.
 
 Queue the previous version for the next boot, as a job.
 
-`mutating` · `admitted` · `post`, `websocket` · **Capability** `os` · [**Revision required**](#revision-header)
+`mutating` · `admitted` · `post`, `websocket` · **Capability** `os` · [**Revision required**](#api-revision)
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
@@ -757,7 +738,7 @@ Queue the previous version for the next boot, as a job.
 
 **Example params** `{"reboot":true}`
 
-**Result** [Job snapshot](#job-results)
+**Result** [Job snapshot](#job-snapshot)
 
 **CLI** [`atelier os rollback`](cli.md#atelier-os-rollback)
 
@@ -779,7 +760,7 @@ Show the version this machine runs, any update waiting, the rollback version and
 
 Switch the channel this machine follows, as a job.
 
-`mutating` · `admitted` · `post`, `websocket` · **Capability** `os` · [**Revision required**](#revision-header)
+`mutating` · `admitted` · `post`, `websocket` · **Capability** `os` · [**Revision required**](#api-revision)
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
@@ -788,7 +769,7 @@ Switch the channel this machine follows, as a job.
 
 **Example params** `{"channel":"dev"}`
 
-**Result** [Job snapshot](#job-results)
+**Result** [Job snapshot](#job-snapshot)
 
 **CLI** [`atelier os switch`](cli.md#atelier-os-switch)
 
@@ -796,7 +777,7 @@ Switch the channel this machine follows, as a job.
 
 Apply the downloaded update, downloading one first if none is waiting, as a job.
 
-`mutating` · `admitted` · `post`, `websocket` · **Capability** `os` · [**Revision required**](#revision-header)
+`mutating` · `admitted` · `post`, `websocket` · **Capability** `os` · [**Revision required**](#api-revision)
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
@@ -804,7 +785,7 @@ Apply the downloaded update, downloading one first if none is waiting, as a job.
 
 **Example params** `{"reboot":true}`
 
-**Result** [Job snapshot](#job-results)
+**Result** [Job snapshot](#job-snapshot)
 
 **CLI** [`atelier os update`](cli.md#atelier-os-update)
 
@@ -861,6 +842,8 @@ Supply exactly one of `block`, `window`.
 
 **Result** `focused`, `target{}`
 
+**CLI** [`atelier api call`](cli.md#atelier-api-call)
+
 ### `rex.sessions`
 
 List Rex's sessions, their windows and blocks, with each terminal's title, cwd and OSC 7501 agent status.
@@ -870,6 +853,8 @@ List Rex's sessions, their windows and blocks, with each terminal's title, cwd a
 **Parameters** None.
 
 **Result** `sessions[]`
+
+**CLI** [`atelier api call`](cli.md#atelier-api-call)
 
 ### `rex.status`
 
@@ -882,6 +867,8 @@ Report the Rex server's version, how many sessions, windows and blocks it has, a
 **Result** `agents{}`, `api_revision`, `blocks`, `sessions`, `version`, `windows`
 
 **Optional fields** `pid`, `platform`, `started_at`
+
+**CLI** [`atelier api call`](cli.md#atelier-api-call)
 
 ## `server`
 
@@ -896,6 +883,8 @@ Check identity and API compatibility without probing capabilities.
 **Parameters** None.
 
 **Result** `api_min_revision`, `api_revision`, `host_id`, `instance_id`, `pong`
+
+**CLI** [`atelier api call`](cli.md#atelier-api-call)
 
 ### `server.status`
 
@@ -931,7 +920,7 @@ Orient yourself: which machine this is, its role and capabilities, and who you a
 
 List the user services Atelier manages (atelier, rex, t3), their state in systemd or launchd, and their versions.
 
-`read_only` · `admitted` · `post`, `websocket` · **Capability** `systemd` / `launchd`
+`read_only` · `admitted` · `post`, `websocket` · **Capability** `systemd`, `launchd`
 
 **Parameters** None.
 
@@ -943,17 +932,17 @@ List the user services Atelier manages (atelier, rex, t3), their state in system
 
 Stream one managed service's log (atelier, rex or t3) as a job's log lines.
 
-`read_only` · `admitted` · `post`, `websocket` · **Capability** `systemd` / `launchd`
+`read_only` · `admitted` · `post`, `websocket` · **Capability** `systemd`, `launchd`
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
 | `name` | Yes | `string` | atelier, rex or t3. |
-| `follow` | No | `boolean` | Keep streaming new lines until job.cancel, or for an hour at most. |
-| `lines` | No | `int` | How many of the latest lines to start with, from 0 to 2000; 200 when absent. |
+| `follow` | No | `boolean` | Stream new lines until job.cancel or for up to 1h. |
+| `lines` | No | `int` | Start with the most recent lines. Accepts 0 to 2000 and defaults to 200. |
 
 **Example params** `{"name":"rex","lines":50}`
 
-**Result** [Job snapshot](#job-results)
+**Result** [Job snapshot](#job-snapshot)
 
 **CLI** [`atelier service logs`](cli.md#atelier-service-logs)
 
@@ -961,7 +950,7 @@ Stream one managed service's log (atelier, rex or t3) as a job's log lines.
 
 Repair t3's service, as T3's own status says to, as a job.
 
-`mutating` · `admitted` · `post`, `websocket` · **Capability** `systemd` / `launchd` · [**Revision required**](#revision-header)
+`mutating` · `admitted` · `post`, `websocket` · **Capability** `systemd`, `launchd` · [**Revision required**](#api-revision)
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
@@ -969,7 +958,7 @@ Repair t3's service, as T3's own status says to, as a job.
 
 **Example params** `{"name":"t3"}`
 
-**Result** [Job snapshot](#job-results)
+**Result** [Job snapshot](#job-snapshot)
 
 **CLI** [`atelier service repair`](cli.md#atelier-service-repair)
 
@@ -977,7 +966,7 @@ Repair t3's service, as T3's own status says to, as a job.
 
 Restart one of the user services Atelier manages (atelier, rex or t3), as a job.
 
-`mutating` · `admitted` · `post`, `websocket` · **Capability** `systemd` / `launchd` · [**Revision required**](#revision-header)
+`mutating` · `admitted` · `post`, `websocket` · **Capability** `systemd`, `launchd` · [**Revision required**](#api-revision)
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
@@ -986,7 +975,7 @@ Restart one of the user services Atelier manages (atelier, rex or t3), as a job.
 
 **Example params** `{"name":"rex"}`
 
-**Result** [Job snapshot](#job-results)
+**Result** [Job snapshot](#job-snapshot)
 
 **CLI** [`atelier service restart`](cli.md#atelier-service-restart)
 
@@ -994,7 +983,7 @@ Restart one of the user services Atelier manages (atelier, rex or t3), as a job.
 
 Update Atelier on its configured release channel.
 
-`mutating` · `admitted` · `post`, `websocket` · **Capability** `systemd` / `launchd` · [**Revision required**](#revision-header)
+`mutating` · `admitted` · `post`, `websocket` · **Capability** `systemd`, `launchd` · [**Revision required**](#api-revision)
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
@@ -1002,7 +991,7 @@ Update Atelier on its configured release channel.
 
 **Example params** `{"host_id":"4362a220-5d8e-4b6a-9f0e-0c1d2e3f4a5b"}`
 
-**Result** [Job snapshot](#job-results)
+**Result** [Job snapshot](#job-snapshot)
 
 **CLI** [`atelier fleet update`](cli.md#atelier-fleet-update), [`atelier update`](cli.md#atelier-update)
 
@@ -1020,6 +1009,8 @@ List T3 Code's projects, with their paths and how many threads each has, and how
 
 **Result** `projects[]`
 
+**CLI** [`atelier api call`](cli.md#atelier-api-call)
+
 ### `t3.status`
 
 Report the T3 Code server's version, where it listens, and how many projects and threads it has.
@@ -1031,6 +1022,8 @@ Report the T3 Code server's version, where it listens, and how many projects and
 **Result** `environment_id`, `listing`, `service_managed`, `url`, `version`
 
 **Optional fields** `label`, `listing_error`, `pid`, `platform`, `projects`, `started_at`, `threads{}`
+
+**CLI** [`atelier api call`](cli.md#atelier-api-call)
 
 ### `t3.threads`
 
@@ -1050,9 +1043,11 @@ List T3 Code's threads, newest first: title, project, status, model and a link t
 
 **Optional fields** `truncated`
 
+**CLI** [`atelier api call`](cli.md#atelier-api-call)
+
 ## Error codes
 
-Errors include a string code in `error.data.code` and the offending field in `error.data.field` when applicable. See also [job exit codes](cli.md#exit-codes).
+[Job exit codes](cli.md#exit-codes)
 
 | `error.data.code` | JSON-RPC | CLI exit | Meaning |
 | --- | --- | --- | --- |

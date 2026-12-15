@@ -200,8 +200,17 @@ type RepairResult struct {
 // LogsParams are service.logs's params.
 type LogsParams struct {
 	Name   Name `json:"name" doc:"atelier, rex or t3."`
-	Lines  *int `json:"lines,omitempty" doc:"How many of the latest lines to start with, from 0 to 2000; 200 when absent."`
-	Follow bool `json:"follow,omitempty" doc:"Keep streaming new lines until job.cancel, or for an hour at most."`
+	Lines  *int `json:"lines,omitempty"`
+	Follow bool `json:"follow,omitempty"`
+}
+
+// JSONSchema keeps the advertised log limits in sync with the service.
+func (LogsParams) JSONSchema() *rpc.Schema {
+	type fields LogsParams
+	s := rpc.SchemaFor[fields]()
+	s.Properties["lines"].Description = fmt.Sprintf("Start with the most recent lines. Accepts 0 to %d and defaults to %d.", MaxLines, DefaultLines)
+	s.Properties["follow"].Description = fmt.Sprintf("Stream new lines until job.cancel or for up to %gh.", maxFollow.Hours())
+	return s
 }
 
 // LogsResult is service.logs's job result.
@@ -427,9 +436,8 @@ func (s *svc) register(reg *rpc.Registry) {
 			names,
 			"Returns the job at once, running. Its lines stream as job.log events, and job.get with include_logs, or atelier job logs job_id=<job_id> [-f], reads them. " +
 				`Without follow, it ends once the lines are read, with {"name":"rex","source":"journal"} as its result.`,
-			"With follow, it runs until job.cancel, which ends it as canceled, or for an hour, when it ends on its own. " +
-				"At most 2 follows of a service's log run at once: another fails with unavailable, naming the running ones to job.cancel.",
-			"A job keeps its latest 2000 lines; earlier ones only reached job.log subscribers.",
+			fmt.Sprintf("A follow ends as canceled on job.cancel or finishes on its own at the time limit. At most %d follows of a service's log run at once. Another fails with unavailable, naming the running ones to job.cancel.", maxFollows),
+			"See job.get for log retention limits. Earlier lines only reached job.log subscribers.",
 		},
 		Examples: []rpc.Example{
 			{Title: "The last 50 lines", Params: LogsParams{Name: Rex, Lines: new(50)}, Result: job.ExampleStart("service.logs")},
