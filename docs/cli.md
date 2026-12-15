@@ -1148,7 +1148,7 @@ Help about any command
 
 ## Exit codes
 
-[RPC errors](api.md#error-codes) · [Job recovery](jobs.md)
+[RPC errors](api.md#error-codes) · [Job recovery](setup.md#job-recovery)
 
 | Job state | Exit | Meaning |
 | --- | --- | --- |

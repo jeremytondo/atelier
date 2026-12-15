@@ -65,7 +65,7 @@ comes up, and moves when the addresses change. WireGuard encrypts the
 traffic, so it's plain HTTP. Each connection's caller is found with
 tailscale whois. Personal peers are admitted by owner. To manage a tagged
 VM or grant only mac.notify, configure ~/.config/atelier/fleet.json on each
-receiver (docs/architecture.md). Grants require stable Tailscale node IDs.
+receiver (docs/setup.md#restricted-development-vm). Grants require stable Tailscale node IDs.
 Shared machines, web pages and calls naming another host are refused. A Tailscale Serve rule on :8443 would hide it.
 
 It also follows the tailnet's other Atelier servers for fleet.*: the known

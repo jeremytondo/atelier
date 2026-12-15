@@ -24,4 +24,4 @@
 | [`service.*`](api.md#service) | 5 | [`atelier service`](cli.md#atelier-service), [`atelier fleet`](cli.md#atelier-fleet), [`atelier update`](cli.md#atelier-update) |
 | [`t3.*`](api.md#t3) | 3 | [`atelier api call`](cli.md#atelier-api-call) |
 
-[Setup](setup.md) · [Architecture and trust](architecture.md) · [Job recovery](jobs.md)
+[Setup](setup.md) · [Architecture and trust](architecture.md) · [Job recovery](setup.md#job-recovery)
