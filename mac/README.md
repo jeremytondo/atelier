@@ -42,6 +42,7 @@ Run `atelier mac config show` for the active bindings. TOML bindings use their o
 - **Directions:** Vim keys (`h`, `j`, `k`, `l`, e.g. `w h` or `s shift+l`) and arrow keys have separate bindings—arrows are hidden from the menu unless you bind them yourself.
 - **Window list (hold `Cmd+Option`):** shows the current Desktop's numbered windows (Shift allowed for reorder shortcuts).
 - **Space list (hold `Option`):** shows the display's numbered Spaces (Desktops, full-screen windows, Split View pairs) in Mission Control order, matching `Option+N` / `Option+Shift+N`. Dismisses when you pick a Space or open the leader.
+- **Switch Spaces from a password field** with `Control+Option+N` (use `0` for Space 10). With Secure Input active, macOS can send `Option+N` to the field as text. Both shortcuts select the same Space by default. Override or unbind them separately in `[keymap.global]`.
 
 ## Configuration
 

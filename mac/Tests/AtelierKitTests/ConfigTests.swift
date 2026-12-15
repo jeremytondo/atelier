@@ -45,6 +45,21 @@ import Testing
     #expect(await eventually { mac.requests == ["switch to 1", "switch to 3"] })
   }
 
+  @Test func controlOptionSelectsTheSameSpacesAsOption() async {
+    let mac = FakeMac.oneDisplay(spaces: 1...10)
+    let atelier = await start(mac)
+    let report = await atelier.config.show()
+    for position in 1...10 {
+      for modifiers in ["option", "ctrl+option"] {
+        let key = chord("\(modifiers)+\(position % 10)")
+        #expect(mac.hotKeys.contains(key))
+        #expect(report.configuration.global[key] == .spacesSelect(position))
+      }
+    }
+    mac.press(chord("ctrl+option+0"))
+    #expect(await eventually { mac.requests == ["switch to 10"] })
+  }
+
   @Test func aPressDuringARunningCommandIsRefusedNotQueued() async {
     // A frozen switch keeps the first command running, and for long enough
     // that a slow machine cannot press again only after it has given up.
