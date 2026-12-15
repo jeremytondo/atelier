@@ -200,8 +200,9 @@ func (g *globalFlags) fleetUpdateCmd(list rpc.MethodDefinition) *cobra.Command {
 		}
 		return nil
 	}, Result: g.updateFleet}.command(g)
+	cmd.Annotations[rpcMethod] += " " + serviceapi.UpdateMethod
 	cmd.Use = strings.Replace(cmd.Use, "list", "update", 1)
-	cmd.Short = "Update Atelier on selected fleet members, including this machine by default."
+	cmd.Short = "From the local coordinator, update Atelier on selected fleet members or the entire fleet by default."
 	cmd.Long = cmd.Short + "\n\nRead fleet.list locally and call service.update directly on each online member. Repeat hosts= with exact names to limit the selection. Wait for peers first, then update this machine. Offline members are never queued. Any unverified member gives a nonzero exit."
 	cmd.Example = "  atelier fleet update hosts=mini hosts=macbook-air\n  atelier -S local fleet update --json"
 	return cmd

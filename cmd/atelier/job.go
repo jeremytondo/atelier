@@ -22,6 +22,8 @@ import (
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
+const jobGetMethod = "job.get"
+
 func newJobCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "job", Short: "List, inspect, follow or cancel jobs on the selected server",
@@ -66,9 +68,9 @@ Similar jobs or missing history cannot identify a request. Do not replay it.`,
 				}
 				return g.waitJob(cmd, id, wait)
 			}
-		case "job.get", "job.cancel":
+		case jobGetMethod, "job.cancel":
 			m.Detail = def.Description
-			if def.Name == "job.get" {
+			if def.Name == jobGetMethod {
 				m.Example = "  atelier job get job_id=job_01J include_logs=true"
 			}
 		default:
@@ -201,8 +203,9 @@ func (g *globalFlags) jobEnded(cmd *cobra.Command, s job.Snapshot, running strin
 func newJobLogsCmd(g *globalFlags) *cobra.Command {
 	var follow bool
 	cmd := &cobra.Command{
-		Use:   "logs job_id=STRING [-f] [--json]",
-		Short: "Print a job's log, or follow it until the job ends",
+		Annotations: map[string]string{rpcMethod: jobGetMethod},
+		Use:         "logs job_id=STRING [-f] [--json]",
+		Short:       "Print a job's log, or follow it until the job ends",
 		Long: `Prints the job's most recent log lines, as many as it keeps (see atelier api
 describe job.get). With -f, it then prints each new line as it's logged, until
 the job ends, and exits as job wait would:
@@ -225,14 +228,14 @@ stream is stdout, stderr or info.
 			if err := job.ValidateID(id); err != nil {
 				return err
 			}
-			if err := g.checkRevision(cmd, "job.get"); err != nil {
+			if err := g.checkRevision(cmd, jobGetMethod); err != nil {
 				return g.logError(id, err)
 			}
 			if follow {
 				_, err := g.followLogs(cmd, id, viewJob)
 				return err
 			}
-			_, s, err := g.callSnapshot(cmd, 0, "job.get", job.GetParams{JobID: id, IncludeLogs: true})
+			_, s, err := g.callSnapshot(cmd, 0, jobGetMethod, job.GetParams{JobID: id, IncludeLogs: true})
 			if err == nil {
 				if s.JobID != id || s.HostID != g.hostID {
 					err = rpc.NewError(rpc.CodeRefused, "different job or host")
@@ -347,11 +350,11 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer, m
 		var snapshot job.Snapshot
 		err = bounded.follow(cmd, []string{job.LogTopic, job.Topic}, func(ctx context.Context, c *client.Client) (bool, error) {
 			params, _ := json.Marshal(job.GetParams{JobID: id, IncludeLogs: true})
-			result, err := c.Call(ctx, "job.get", params)
+			result, err := c.Call(ctx, jobGetMethod, params)
 			if err != nil {
 				return false, err
 			}
-			s, err := decodeSnapshot("job.get", result)
+			s, err := decodeSnapshot(jobGetMethod, result)
 			if err != nil {
 				return false, err
 			}
@@ -409,7 +412,7 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer, m
 		if final != nil || err == nil {
 			return final, err
 		}
-		if err = retry.resume(cmd, g, ctx, "job.get", since, err); err != nil {
+		if err = retry.resume(cmd, g, ctx, jobGetMethod, since, err); err != nil {
 			if ctx.Err() == context.Canceled && mode == serviceLogs {
 				return nil, nil
 			}

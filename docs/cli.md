@@ -4,7 +4,7 @@
 
 [Reference](reference.md) · [Global flags](#global-flags) · [Exit codes](#exit-codes) · [RPC methods](api.md)
 
-Run `atelier --help` for all commands or add `--help` to any command, such as `atelier job get --help`.
+`atelier` · The Atelier CLI and server
 
 | Command | Description |
 | --- | --- |
@@ -29,30 +29,21 @@ Run `atelier --help` for all commands or add `--help` to any command, such as `a
 
 ## Global flags
 
-Place these before or after the command.
-
 | Flag | Description |
 | --- | --- |
 | `--json` | print JSON, and errors as a JSON object on standard error |
 | `-S`, `--server` `string` | select one server by name, IP, HTTP(S) URL, unix:///path or local (default $ATELIER_SERVER, else local) |
 | `--timeout` `duration` | how long connecting and each call may take; 0 waits forever (default `10s`) |
 
-Use `-S local` to override a configured peer. A blank server name is invalid. A failed connection never falls back to local.
-
-- **Local only** · `setup`, `server`, `doctor`, `skill`, `mac quit`, `mac restart` reject remote targets with `bad_request`.
-- **Plain text** · `setup`, `server logs`, `skill show`, `help`, `completion bash`, `completion zsh`, `completion fish`, `completion powershell` reject `--json` with `bad_request`. So do `atelier` and command groups run without a subcommand. Explicit `--help` still works with `--json`.
-
-## Reading the examples
-
-Brackets mark optional arguments. A vertical bar (`|`) separates alternatives. Repeat a key marked `...` for multiple values, as in `hosts=mini hosts=ws1`. Quote values containing spaces. Replace sample machine names and IDs with your own.
-
-Changes that accept `--no-wait` normally wait for completion. Use the flag to get the job ID immediately. If the first reply is lost, check [job recovery](jobs.md) before attempting another change.
+**Local only** `setup`, `server`, `doctor`, `skill`, `mac quit`, `mac restart`
 
 ## `atelier setup`
 
 Set up this machine for its owner, and wire the whole stack
 
 **Usage** `atelier setup [--role desktop|workstation] [--token-stdin]`
+
+**Plain text only**
 
 | Flag | Description |
 | --- | --- |
@@ -65,8 +56,6 @@ Set up this machine for its owner, and wire the whole stack
 Show and manage a machine's Atelier OS system
 
 [`status`](#atelier-os-status) · [`update`](#atelier-os-update) · [`switch`](#atelier-os-switch) · [`rollback`](#atelier-os-rollback) · [`reboot`](#atelier-os-reboot)
-
-Use `--direct` for local bootc recovery without the server. It cannot be combined with `--no-wait`.
 
 ```sh
 atelier os status
@@ -229,6 +218,8 @@ Show the service's log
 
 **Usage** `atelier server logs [-n LINES] [-f]`
 
+**Plain text only**
+
 | Flag | Description |
 | --- | --- |
 | `-f`, `--follow` | keep showing new lines as they come |
@@ -295,15 +286,13 @@ Stream live events from the server until interrupted
 | --- | --- |
 | `--topic` `filter` | a topic filter: job.event, fleet.*, or *; repeat it for more (default `[*]`) |
 
-**Related RPC** [`events.subscribe`](api.md#eventssubscribe), [`events.unsubscribe`](api.md#eventsunsubscribe)
+**Related RPC** [`events.subscribe`](api.md#eventssubscribe)
 
 ## `atelier job`
 
 List, inspect, follow or cancel jobs on the selected server
 
 [`cancel`](#atelier-job-cancel) · [`get`](#atelier-job-get) · [`list`](#atelier-job-list) · [`wait`](#atelier-job-wait) · [`logs`](#atelier-job-logs)
-
-Use the same server and job ID throughout. The CLI retries job reads for up to 2m per outage, or 15m for OS commands requesting a reboot, within the original wait. Log followers allow 2m per outage.
 
 ```sh
 atelier -S ws1 job list state=running
@@ -358,8 +347,6 @@ Wait for a job to end, up to a timeout, and describe it.
 
 **Usage** `atelier job wait job_id=STRING [timeout=STRING] [--json]`
 
-The default wait is 30s. Text includes the job and host IDs. With `--json` the RPC result includes `done=false` on expiry ([exit 10](#exit-codes)).
-
 | Argument | Required | Type | Description |
 | --- | --- | --- | --- |
 | `job_id` | Yes | `string` | ID of the job on the selected server. |
@@ -408,7 +395,7 @@ Preview a one-time upgrade of selected global tools within each host's own reque
 atelier -S local fleet tools preview hosts=mini hosts=dev tools=node --json
 ```
 
-Local only. Run with `-S local` on that machine.
+**Local only**
 
 | Argument | Required | Type | Description |
 | --- | --- | --- | --- |
@@ -427,7 +414,7 @@ Confirm one fleet tool upgrade and return the local coordinator job.
 atelier -S local fleet tools upgrade confirm=preview_ABC --no-wait --json
 ```
 
-Local only. Run with `-S local` on that machine.
+**Local only**
 
 | Argument | Required | Type | Description |
 | --- | --- | --- | --- |
@@ -449,7 +436,7 @@ Recheck confirmed target jobs by their saved identities without dispatching chan
 atelier -S local fleet tools recover job_id=job_01J --json
 ```
 
-Local only. Run with `-S local` on that machine.
+**Local only**
 
 | Argument | Required | Type | Description |
 | --- | --- | --- | --- |
@@ -459,11 +446,9 @@ Local only. Run with `-S local` on that machine.
 
 ### `atelier fleet update`
 
-Update Atelier on selected fleet members, including this machine by default.
+From the local coordinator, update Atelier on selected fleet members or the entire fleet by default.
 
 **Usage** `atelier fleet update [hosts=STRING...] [--json]`
-
-Run on the local coordinator. Omitting hosts includes all members. See [Update Atelier](setup.md#update-atelier) for activation and recovery.
 
 ```sh
 atelier fleet update hosts=mini hosts=macbook-air
@@ -486,7 +471,7 @@ Find waiting T3 threads and blocked or errored Rex agents before other active wo
 atelier fleet activity hosts=ws1 hosts=mini
 ```
 
-Local only. Run with `-S local` on that machine.
+**Local only**
 
 | Argument | Required | Type | Description |
 | --- | --- | --- | --- |
@@ -504,7 +489,7 @@ Explain version and channel differences and each host's allowed global mise upda
 atelier fleet drift hosts=mini hosts=ws1 tools=node
 ```
 
-Local only. Run with `-S local` on that machine.
+**Local only**
 
 | Argument | Required | Type | Description |
 | --- | --- | --- | --- |
@@ -606,8 +591,6 @@ Stream one managed service's log (atelier, rex or t3) as a job's log lines.
 
 **Usage** `atelier service logs name=atelier|rex|t3 [lines=INTEGER] [-f] [--json]`
 
-Use `-f` to follow new lines for up to an hour. Interrupting the stream asks the server to stop the log job.
-
 ```sh
 atelier service logs name=rex lines=20 -f
 ```
@@ -615,7 +598,7 @@ atelier service logs name=rex lines=20 -f
 | Argument | Required | Type | Description |
 | --- | --- | --- | --- |
 | `name` | Yes | `string` | atelier, rex or t3. |
-| `lines` | No | `int` | How many of the latest lines to start with, from 0 to 2000; 200 when absent. |
+| `lines` | No | `int` | Start with the most recent lines. Accepts 0 to 2000 and defaults to 200. |
 
 **Related RPC** [`service.logs`](api.md#servicelogs)
 
@@ -1029,7 +1012,7 @@ Create a starter configuration if the file is missing.
 atelier mac config init
 ```
 
-Local only. Run with `-S local` on that machine.
+**Local only**
 
 **Related RPC** [`mac.config.init`](api.md#macconfiginit)
 
@@ -1043,7 +1026,7 @@ Reload configuration, keeping active settings if reading fails.
 atelier mac config reload
 ```
 
-Local only. Run with `-S local` on that machine.
+**Local only**
 
 **Related RPC** [`mac.config.reload`](api.md#macconfigreload)
 
@@ -1081,6 +1064,8 @@ Show the agent guide, and install it as a skill for coding agents
 
 Print the agent guide, as Markdown
 
+**Plain text only**
+
 ### `atelier skill setup`
 
 Install or update the skill for coding agents
@@ -1117,6 +1102,8 @@ Generate the autocompletion script for the specified shell
 
 Generate the autocompletion script for bash
 
+**Plain text only**
+
 | Flag | Description |
 | --- | --- |
 | `--no-descriptions` | disable completion descriptions |
@@ -1124,6 +1111,8 @@ Generate the autocompletion script for bash
 ### `atelier completion zsh`
 
 Generate the autocompletion script for zsh
+
+**Plain text only**
 
 | Flag | Description |
 | --- | --- |
@@ -1133,6 +1122,8 @@ Generate the autocompletion script for zsh
 
 Generate the autocompletion script for fish
 
+**Plain text only**
+
 | Flag | Description |
 | --- | --- |
 | `--no-descriptions` | disable completion descriptions |
@@ -1140,6 +1131,8 @@ Generate the autocompletion script for fish
 ### `atelier completion powershell`
 
 Generate the autocompletion script for powershell
+
+**Plain text only**
 
 | Flag | Description |
 | --- | --- |
@@ -1151,11 +1144,11 @@ Help about any command
 
 **Usage** `atelier help [command]`
 
+**Plain text only**
+
 ## Exit codes
 
-Successful commands exit with `0`. For errors, see the [RPC error and CLI exit code table](api.md#error-codes).
-
-`atelier job wait` and `atelier job logs -f` report the job outcome with these codes.
+[RPC errors](api.md#error-codes) · [Job recovery](jobs.md)
 
 | Job state | Exit | Meaning |
 | --- | --- | --- |

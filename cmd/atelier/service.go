@@ -66,8 +66,8 @@ running threads. Use -S local to repair T3 on this machine.`,
 		}.command(g),
 		methodCommand{
 			Method: methods["service.logs"],
-			Detail: `Prints the latest lines. With -f, follows new lines
-for up to an hour and cancels the job when interrupted.
+			Detail: "Prints the latest lines.\n-f   " + methods["service.logs"].Params.Properties["follow"].Description + `
+Interrupting a follow asks the server to cancel the log job.
 --json prints one JSON object per line (NDJSON) with line_no, time, stream and line.`,
 			Example:    "  atelier service logs name=rex lines=20 -f",
 			StreamLogs: true,

@@ -52,14 +52,22 @@ type List struct {
 
 // GetParams is job.get's params.
 type GetParams struct {
-	JobID       string `json:"job_id"`
+	JobID       string `json:"job_id" doc:"ID of the job on the selected server."`
 	IncludeLogs bool   `json:"include_logs,omitempty" doc:"Include the job's most recent log lines."`
 }
 
 // WaitParams is job.wait's params.
 type WaitParams struct {
-	JobID   string  `json:"job_id"`
-	Timeout *string `json:"timeout,omitempty" doc:"How long to wait, as a Go duration such as 90s or 15m. The default is 30s, the most 24h. Use 0s to check once."`
+	JobID   string  `json:"job_id" doc:"ID of the job on the selected server."`
+	Timeout *string `json:"timeout,omitempty"`
+}
+
+// JSONSchema shares the limits enforced by Duration with discovery and CLI help.
+func (WaitParams) JSONSchema() *rpc.Schema {
+	type fields WaitParams
+	s := rpc.SchemaFor[fields]()
+	s.Properties["timeout"].Description = fmt.Sprintf("How long to wait, as a Go duration such as 90s or 15m. The default is %s, the most %gh. Use 0s to check once.", defaultWait, MaxWait.Hours())
+	return s
 }
 
 // Waited is job.wait's result.
@@ -70,7 +78,7 @@ type Waited struct {
 
 // CancelParams is job.cancel's params.
 type CancelParams struct {
-	JobID string `json:"job_id"`
+	JobID string `json:"job_id" doc:"ID of the job on the selected server."`
 }
 
 // eventNote documents job.event and job.log, which job.get and job.wait point

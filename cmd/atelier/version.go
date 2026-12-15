@@ -42,10 +42,16 @@ type serverBuild struct {
 	NeedsRestart   *bool  `json:"needs_restart,omitempty"`
 }
 
+const (
+	hostStatusMethod = "host.status"
+	macVersionMethod = "host.mac_version"
+)
+
 func newVersionCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "version [-S SERVER] [--json]",
-		Short: "Show the CLI build and the selected machine's server, OS and Mac app builds",
+		Annotations: map[string]string{rpcMethod: serverStatusMethod + " " + hostStatusMethod + " " + macVersionMethod},
+		Use:         "version [-S SERVER] [--json]",
+		Short:       "Show the CLI build and the selected machine's server, OS and Mac app builds",
 		Long: `Show this CLI's build, then the target's running server and API compatibility,
 OS image and Mac app builds when applicable. Local reports retain available
 facts with the server or app stopped. A remote server must answer.`,
@@ -78,7 +84,7 @@ func (g *globalFlags) versions(cmd *cobra.Command) (versions, error) {
 	v := versions{AtelierVersion: info.Version, Commit: info.Commit, Dirty: info.Dirty, Target: g.server}
 	local := client.IsLocal(g.server)
 	var s server.Status
-	if err := g.callInto(cmd, "server.status", &s); err != nil {
+	if err := g.callInto(cmd, serverStatusMethod, &s); err != nil {
 		if !local {
 			return versions{}, err
 		}
@@ -106,7 +112,7 @@ func (g *globalFlags) versions(cmd *cobra.Command) (versions, error) {
 		return v, nil
 	}
 	var h host.Status
-	if err := g.callInto(cmd, "host.status", &h); err != nil {
+	if err := g.callInto(cmd, hostStatusMethod, &h); err != nil {
 		return versions{}, err
 	}
 	if h.HostID != s.HostID {
@@ -119,7 +125,7 @@ func (g *globalFlags) versions(cmd *cobra.Command) (versions, error) {
 			v.MacError = "the selected server predates Mac build reporting"
 		} else if !slices.Contains(s.Capabilities, macapp.Capability) {
 			v.MacError = "the selected server has no Mac helper. Check the installed Atelier.app on that machine"
-		} else if err := g.callInto(cmd, "host.mac_version", &mac); err != nil {
+		} else if err := g.callInto(cmd, macVersionMethod, &mac); err != nil {
 			v.MacError = err.Error()
 		} else {
 			v.addMac(mac)
