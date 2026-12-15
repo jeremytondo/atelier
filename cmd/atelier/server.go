@@ -132,10 +132,11 @@ SIGINT or SIGTERM shuts the server down and removes server.sock.`,
 // `atelier server run` and the surface generator call this, so a new namespace
 // can't be wired into the server without appearing in docs/api.md.
 func registerServerAPIs(srv *server.Server, followFleet bool) {
-	macapp.Local().Register(srv)
+	helper := macapp.Local()
+	helper.Register(srv)
 	osapi.Register(srv, osapi.Config{})
 	miseapi.Register(srv, miseapi.Config{})
-	serviceapi.Register(srv, serviceapi.Config{})
+	serviceapi.Register(srv, serviceapi.Config{MacReport: helper.Report})
 	rexapi.Register(srv, rexapi.Config{})
 	t3api.Register(srv, t3api.Config{})
 	if followFleet {

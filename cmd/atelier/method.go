@@ -133,6 +133,11 @@ func (g *globalFlags) checkMethod(cmd *cobra.Command, m methodCommand, params ma
 	if err := g.checkRevision(cmd, def.Name); err != nil {
 		return err
 	}
+	return g.checkLiveMethod(cmd, m, params, data)
+}
+
+func (g *globalFlags) checkLiveMethod(cmd *cobra.Command, m methodCommand, params map[string]any, data json.RawMessage) error {
+	def := m.Method
 	raw, err := g.call(cmd, "help.method", rpc.HelpMethodParams{Method: def.Name})
 	if err != nil && m.Missing != nil && rpc.AsError(err).Data.Code == rpc.CodeNotFound {
 		return m.Missing(cmd, def.Name)

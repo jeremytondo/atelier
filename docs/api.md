@@ -145,7 +145,7 @@ List the fleet's members, this machine and its peers, and whether this server is
 
 **Result** `peers[]`
 
-**CLI** [`atelier fleet list`](cli.md#atelier-fleet-list)
+**CLI** [`atelier fleet update`](cli.md#atelier-fleet-update), [`atelier fleet list`](cli.md#atelier-fleet-list)
 
 ### `fleet.status`
 
@@ -925,7 +925,7 @@ Orient yourself: which machine this is, its role and capabilities, and who you a
 
 ## `service`
 
-- [`service.list`](api.md#servicelist) · [`service.logs`](api.md#servicelogs) · [`service.repair`](api.md#servicerepair) · [`service.restart`](api.md#servicerestart)
+- [`service.list`](api.md#servicelist) · [`service.logs`](api.md#servicelogs) · [`service.repair`](api.md#servicerepair) · [`service.restart`](api.md#servicerestart) · [`service.update`](api.md#serviceupdate)
 
 ### `service.list`
 
@@ -989,6 +989,22 @@ Restart one of the user services Atelier manages (atelier, rex or t3), as a job.
 **Result** [Job snapshot](#job-results)
 
 **CLI** [`atelier service restart`](cli.md#atelier-service-restart)
+
+### `service.update`
+
+Update Atelier on its configured release channel.
+
+`mutating` · `admitted` · `post`, `websocket` · **Capability** `systemd` / `launchd` · [**Revision required**](#revision-header)
+
+| Parameter | Required | Type | Description |
+| --- | --- | --- | --- |
+| `host_id` | Yes | `string` | Expected stable host ID from server.status. A different machine must not accept this update. |
+
+**Example params** `{"host_id":"4362a220-5d8e-4b6a-9f0e-0c1d2e3f4a5b"}`
+
+**Result** [Job snapshot](#job-results)
+
+**CLI** [`atelier fleet update`](cli.md#atelier-fleet-update), [`atelier update`](cli.md#atelier-update)
 
 ## `t3`
 

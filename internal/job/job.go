@@ -171,11 +171,12 @@ type Engine struct {
 	keepFor      time.Duration
 	logEvery     time.Duration
 
-	mu      sync.Mutex
-	jobs    map[string]*Job
-	order   []*Job // by start
-	closed  bool   // Wait has begun: no more goroutines
-	workers sync.WaitGroup
+	mu       sync.Mutex
+	jobs     map[string]*Job
+	order    []*Job // by start
+	draining *Job   // holds admission through completion of an idle-only change
+	closed   bool   // Wait has begun: no more goroutines
+	workers  sync.WaitGroup
 	// keys are StartExclusive's keys, each held while its job starts and
 	// naming it while it runs.
 	keys map[string]*key
@@ -264,6 +265,10 @@ func (e *Engine) StartRecorded(kind string, initial HistoricalResult, fn Func) (
 		e.mu.Unlock()
 		return Snapshot{}, errShuttingDown()
 	}
+	if active := e.draining; active != nil && kind != "service.logs" {
+		e.mu.Unlock()
+		return Snapshot{}, rpc.Errorf(rpc.CodeUnavailable, "wait for job %s before starting another change", active.ID())
+	}
 	ctx, cancel := context.WithCancel(e.ctx)
 	now := e.now().UTC()
 	o := &Job{e: e, cancel: cancel, stopped: ctx.Done(), done: make(chan struct{}),
@@ -338,6 +343,35 @@ func (e *Engine) StartExclusive(kind, keyName string, check func() error, fn Fun
 	}
 	k.current = snap.JobID
 	return snap, nil
+}
+
+// WaitForIdle waits for other changes and then holds admission until this
+// job finishes. Check and reserve under the same lock as StartRecorded.
+// Allow existing coordinators to start their child jobs while we wait.
+func (o *Job) WaitForIdle(ctx context.Context) error {
+	e := o.e
+	for {
+		e.mu.Lock()
+		var other *Job
+		for _, j := range e.order {
+			if j != o && j.snap.Kind != "service.logs" && !j.isDone() {
+				other = j
+				break
+			}
+		}
+		if other == nil {
+			e.draining = o
+			e.mu.Unlock()
+			return nil
+		}
+		e.mu.Unlock()
+		o.Logf("Waiting for job %s to finish.", other.ID())
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-other.done:
+		}
+	}
 }
 
 // SetUncancelable marks the job as one that can't safely be stopped, such as
@@ -454,6 +488,9 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 	o.mu.Lock()
 	o.e.publish(Event{JobID: o.snap.JobID, JobKind: o.snap.Kind, Kind: EventDone, Verification: o.snap.Verification, State: o.snap.State, Result: o.snap.Result, Error: o.snap.Error})
 	close(o.done)
+	if e.draining == o {
+		e.draining = nil
+	}
 	o.mu.Unlock()
 	o.cancel()
 }

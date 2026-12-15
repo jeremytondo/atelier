@@ -17,9 +17,10 @@ Run `atelier --help` for all commands or add `--help` to any command, such as `a
 | [`atelier api`](cli.md#atelier-api) | Explore and call the server's API |
 | [`atelier events`](cli.md#atelier-events) | Stream live events from the server until interrupted |
 | [`atelier job`](cli.md#atelier-job) | List, inspect, follow or cancel jobs on the selected server |
-| [`atelier fleet`](cli.md#atelier-fleet) | Inspect the fleet and coordinate one-time tool upgrades |
+| [`atelier fleet`](cli.md#atelier-fleet) | Inspect the fleet and update Atelier or coordinate tool upgrades |
 | [`atelier service`](cli.md#atelier-service) | Show, restart, repair and read the logs of the user services Atelier manages |
 | [`atelier tools`](cli.md#atelier-tools) | Inspect and upgrade global mise tools on the selected server |
+| [`atelier update`](cli.md#atelier-update) | Update Atelier on its configured release channel. |
 | [`atelier mac`](cli.md#atelier-mac) | Control the Mac workspace or recover the local app |
 | [`atelier doctor`](cli.md#atelier-doctor) | Check how this machine's parts of Atelier fit together |
 | [`atelier skill`](cli.md#atelier-skill) | Show the agent guide, and install it as a skill for coding agents |
@@ -380,9 +381,9 @@ Print a job's log, or follow it until the job ends
 
 ## `atelier fleet`
 
-Inspect the fleet and coordinate one-time tool upgrades
+Inspect the fleet and update Atelier or coordinate tool upgrades
 
-[`tools`](#atelier-fleet-tools) · [`activity`](#atelier-fleet-activity) · [`drift`](#atelier-fleet-drift) · [`list`](#atelier-fleet-list) · [`status`](#atelier-fleet-status)
+[`tools`](#atelier-fleet-tools) · [`update`](#atelier-fleet-update) · [`activity`](#atelier-fleet-activity) · [`drift`](#atelier-fleet-drift) · [`list`](#atelier-fleet-list) · [`status`](#atelier-fleet-status)
 
 ```sh
 atelier -S local fleet list
@@ -455,6 +456,25 @@ Local only. Run with `-S local` on that machine.
 | `job_id` | Yes | `string` | Original fleet.tools.upgrade job on this coordinator. |
 
 **Related RPC** [`fleet.tools.recover`](api.md#fleettoolsrecover)
+
+### `atelier fleet update`
+
+Update Atelier on selected fleet members, including this machine by default.
+
+**Usage** `atelier fleet update [hosts=STRING...] [--json]`
+
+Run on the local coordinator. Omitting hosts includes all members. See [Update Atelier](setup.md#update-atelier) for activation and recovery.
+
+```sh
+atelier fleet update hosts=mini hosts=macbook-air
+atelier -S local fleet update --json
+```
+
+| Argument | Required | Type | Description |
+| --- | --- | --- | --- |
+| `hosts` | No | `string[]` | Distinct case-sensitive names from fleet.list. Use the displayed host even for self. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail. |
+
+**Related RPC** [`fleet.list`](api.md#fleetlist), [`service.update`](api.md#serviceupdate)
 
 ### `atelier fleet activity`
 
@@ -643,6 +663,23 @@ atelier -S mini tools upgrade tools=node tools=go
 | `--no-wait` | return the accepted job immediately, before completion |
 
 **Related RPC** [`mise.upgrade`](api.md#miseupgrade)
+
+## `atelier update`
+
+Update Atelier on its configured release channel.
+
+**Usage** `atelier update [--no-wait] [--json]`
+
+```sh
+atelier update
+atelier -S macbook-air update --json
+```
+
+| Flag | Description |
+| --- | --- |
+| `--no-wait` | return the accepted job immediately, before completion |
+
+**Related RPC** [`service.update`](api.md#serviceupdate)
 
 ## `atelier mac`
 

@@ -82,6 +82,12 @@ Each snapshot's `services` is what that machine's `service.list` says of its ser
 
 For a configured tagged VM, check `atelier -S local fleet list hosts=dev --json` on the manager and `atelier -S dev api call host.status`. Check identity before a change. A manager grant gives the VM no return access. A Mac can independently allow that VM’s stable node ID and exact tag in `~/.config/atelier/fleet.json` (see docs/architecture.md). From the VM use `atelier -S mini api list`, then `atelier -S mini mac notify title=Done`. The restricted view exposes protocol revision, help and the live notification action alone. It cannot use `whoami`. Verify the endpoint independently. Check `delivered` and any `reason` in the reply. This grant requires a compatible revision header for `mac.notify` too.
 
+### Update Atelier
+
+Use `atelier update` for the selected server or `atelier -S ws1 update --json` for a peer. Verify the target with `whoami` first. With approval to update multiple machines, use `atelier -S local fleet update hosts=mini hosts=ws1 --json`. Omitting `hosts` includes the entire fleet. Each machine keeps its own channel. Older servers without `service.update` need an initial local upgrade.
+
+Check each row's `status`, `host_id` and `job.job_id`. Only `updated` and `unchanged` confirm activation. A pending Mac may still switch when work finishes. Check `host.mac_version` and `server.status` on the original target. A single-machine `--no-wait` returns the accepted job directly. Mac job completion confirms installation only. Never replay an uncertain request.
+
 ### One-time fleet tool upgrade
 
 Use the local coordinator. Start with a read-only preview. A named subset uses repeated `hosts=` and `tools=` keys, or arrays in RPC. Omit both for the whole fleet and all global mise requests.

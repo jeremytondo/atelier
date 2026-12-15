@@ -28,6 +28,28 @@ The app's LaunchAgent runs the server at login. You don't need a separate `ateli
 2. On bare metal, approve the Tailscale QR code. VMs and noninteractive runs skip enrollment. To join later, run `sudo tailscale up --qr`, then `atelier-setup` again.
 3. Allow sudo when prompted. Setup enables linger to keep user services running after logout, sets zsh as the login shell and makes you Tailscale's operator when connected. The `workstation` module provides the core, Rex and T3 Code. Setup configures the Atelier and Rex user services.
 
+## Update Atelier
+
+Use one command for the machine you want to change. Check `atelier -S local fleet list` for the exact names before selecting a group.
+
+```sh
+atelier -S local update
+atelier -S macbook-air update
+atelier -S local fleet update hosts=mini hosts=macbook-air
+atelier -S local fleet update --json
+```
+
+The last command includes every member, including this machine. The CLI updates online peers first and this machine last. No SSH access is needed. Offline machines stay untouched. Check each row before retrying an individual host. Only `updated` and `unchanged` mean that the running versions were verified. A partial fleet update exits nonzero.
+
+- **Mac** requires exactly one mise-managed [Atelier cask](../mac/docs/releases.md#with-mise) tracking `latest`. It updates the app and its bundled Core together. Direct Homebrew installations continue to use `brew upgrade --cask` with the installed cask name.
+- **Linux** requires the managed `atelier.service` pointing to mise’s `global/atelier` link. It follows the machine's [Core release channel](#core-release-channels). Only a change in the running Core requires a service restart.
+
+**First upgrade from an older server.** Check `atelier -S HOST api describe service.update`. If the method is absent, install a release that includes it on that machine first. For a mise-managed Mac, run `mise -C "$HOME" bootstrap packages upgrade --yes brew-cask:jeremytondo/tap/atelier@dev` locally for dev, or omit `@dev` for stable. Let the app reopen and check `atelier -S local doctor`. For Linux follow the local upgrade and restart steps below.
+
+The server waits up to 15 minutes for active changes and reserves up to 10 minutes for installation. With `atelier update --no-wait`, save the accepted host and job IDs. Use `atelier -S HOST job wait job_id=ID timeout=30m` to check the same job. If acceptance is unknown, check job history and current versions on the original host before doing anything else. Never automatically repeat the request.
+
+On Mac, a successful job confirms installation. The running app waits for work to finish before switching to the signed replacement. The CLI allows another three minutes to verify activation. If it reports `pending`, check **Update Installed** in the menu, or open Atelier if it was closed. Compare `atelier -S HOST api call host.mac_version` and `atelier -S HOST status --json` with the installed build and its bundled Core.
+
 ## Core release channels
 
 Linux workstations and VMs follow stable Core by default through the workstation dotfiles. The OS image has its own channel. Desktop Macs get Core inside Atelier.app, so use the [Mac cask](../mac/docs/releases.md#with-mise) there.

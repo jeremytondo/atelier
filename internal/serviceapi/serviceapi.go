@@ -42,6 +42,7 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/integrations/t3"
 	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/macapp"
 	"github.com/jeremytondo/atelier/internal/probe"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
@@ -80,6 +81,8 @@ const (
 
 // Config configures service.*.
 type Config struct {
+	// MacReport reads the installed and running builds through the signed helper.
+	MacReport func(context.Context) (macapp.Report, error)
 	// Platform defaults to the machine's, runtime.GOOS.
 	Platform service.Platform
 	// Home is the user's home directory; it defaults to os.UserHomeDir.
@@ -209,6 +212,8 @@ type LogsResult struct {
 
 // svc serves service.*.
 type svc struct {
+	hostID     string
+	macReport  func(context.Context) (macapp.Report, error)
 	instanceID string
 	jobs       *job.Engine
 	// life is the server's lifetime.
@@ -267,7 +272,7 @@ func Register(srv *server.Server, cfg Config) {
 	}
 	cfg.versionDefaults()
 	s := &svc{
-		instanceID: srv.InstanceID(), jobs: srv.Jobs(), life: srv.Context(), runner: cfg.Runner,
+		hostID: srv.HostID(), macReport: cfg.MacReport, instanceID: srv.InstanceID(), jobs: srv.Jobs(), life: srv.Context(), runner: cfg.Runner,
 		selfDelay: cfg.SelfRestartDelay, selfWait: cfg.SelfRestartWait, follows: map[Name][]string{},
 		platform: cfg.Platform, home: cfg.Home, t3Home: cfg.T3Home, probes: cfg.Versions, publish: srv.Publish,
 	}
@@ -280,6 +285,7 @@ func Register(srv *server.Server, cfg Config) {
 			s.atelierUnit, s.rexUnit = m.UnitPath(), m.RexUnitPath()
 		}
 		srv.Jobs().RegisterVerifier("service.restart", s.verifyRestart)
+		srv.Jobs().RegisterVerifier(UpdateMethod, s.verifyUpdate)
 		srv.Go(s.watch)
 	} else {
 		// Nothing to drive, but the capability is still named after the
@@ -324,6 +330,7 @@ func CommandMethods() map[string]rpc.MethodDefinition {
 }
 
 func (s *svc) register(reg *rpc.Registry) {
+	s.registerUpdate(reg)
 	since := time.Date(2026, 11, 29, 12, 55, 24, 0, time.UTC)
 	rex := Service{Name: Rex, Manager: "systemd", Unit: "rex.service", State: "active", Active: true, Detail: "running, enabled", PID: 13257, Since: since,
 		Versions: Versions{Running: "1.0.2-snapshot.2714", Installed: "1.0.2.3099+3f2a1c9", NeedsRestart: new(true), Behind: new(false), Channel: "snapshot", CheckedAt: since}}
@@ -501,7 +508,7 @@ func (s *svc) restart(ctx context.Context, p RestartParams) (job.Snapshot, error
 		return s.canRestart(ctx, m, p.Force)
 	}, func(ctx context.Context, o *job.Job) (any, error) {
 		if m.name == Atelier {
-			return s.restartSelf(ctx, o, m)
+			return s.restartSelf(ctx, o, m, job.Verification{})
 		}
 		// Once asked, the service manager restarts it whatever happens to
 		// the job, so neither job.cancel nor shutdown cuts the restart short.
@@ -651,7 +658,7 @@ func (s *svc) canRestart(ctx context.Context, m managed, force bool) error {
 // service. It waits a moment first, so the caller gets its answer before
 // the server goes away; the job can be canceled until then. Once asked, the
 // replacement must prove its identity before the job can succeed.
-func (s *svc) restartSelf(ctx context.Context, o *job.Job, m managed) (any, error) {
+func (s *svc) restartSelf(ctx context.Context, o *job.Job, m managed, v job.Verification) (any, error) {
 	o.Logf("Restarting %s in %s: if it runs this server, the server goes away, so reconnect and check that server.status's instance_id changed.", m.unit, s.selfDelay)
 	select {
 	case <-ctx.Done():
@@ -667,7 +674,9 @@ func (s *svc) restartSelf(ctx context.Context, o *job.Job, m managed) (any, erro
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartTimeout)
 	defer cancel()
-	if err := o.Expect(job.Verification{PreviousInstance: s.instanceID, VerifyBy: time.Now().UTC().Add(2 * time.Minute)}); err != nil {
+	v.PreviousInstance = s.instanceID
+	v.VerifyBy = time.Now().UTC().Add(2 * time.Minute)
+	if err := o.Expect(v); err != nil {
 		return nil, err
 	}
 	err := m.ctl.Restart(rctx)

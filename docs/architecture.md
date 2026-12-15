@@ -15,6 +15,14 @@ By default each server keeps its own in-memory view of the fleet. Persistent Web
 
 Use the same `hosts` array on list, status, activity, drift and upgrade preview. Omission selects all. An absent name gets an unknown row. An ambiguous name cannot select a destination. Discovery keeps sleeping machines and reports stale membership after a failed poll. A replacement does not inherit the previous machine's observations. Only the local coordinator aggregates work or live tool status.
 
+### Updating Atelier
+
+`service.update` requires the stable `host_id` observed before dispatch. The target checks the managed service PID and uses its own mise configuration. It accepts no installer path, package name or channel from the caller. The update waits for other changes to finish and reserves job admission through completion. Log viewers do not hold this reservation.
+
+Linux saves the expected Core version before requesting a managed restart. The replacement checks the selected installation and its own build alongside the normal instance and PID checks. On Mac the app waits for idle jobs, so the job ends after verifying the installed cask, signed helper report and bundled Core stamp. The CLI then checks the running app and server independently.
+
+`atelier fleet update` reads `fleet.list` from a local socket and submits a separate job directly to each eligible server. It waits for peers before updating the coordinator. A parent job on the coordinator would block its own update. Only individual targets own durable jobs. An interrupted CLI never resumes dispatch.
+
 ### One-time tool changes
 
 `fleet.tools.preview` retains at most 64 immutable previews for ten minutes in the coordinator process. `fleet.tools.upgrade` consumes one ID and durably records the entire selection before dispatch. It rechecks discovery, identity, compatibility, permissions and global tool state. A guard binds the requests, installed versions and allowed upgrades to the target host and instance. The target verifies that guard again in its exclusive mise job before invoking mise. No selected request is overridden.
@@ -86,7 +94,7 @@ Upgrade the CLI, server and Mac app together. Revision 9 replaces the old fleet.
 
 For fast cached fleet reads, `server.ping` reports host and instance IDs and both API revisions without polling capabilities. The CLI checks the live method schema before selecting a subset. `server.status` reports both `api_revision` and `api_min_revision` as 9. Revision 6 changed managed tool selection and upgrade results. Servers advertising `mac_version` provide `host.mac_version` for the installed and running Mac builds, including pending updates. The native helper keeps permissions, configuration details and lifecycle actions local. The minimum is the oldest contract this server promises to honor. It does not gate connections. Clients can still talk to older peers using each peer's reported revision and capabilities.
 
-Independent clients should check `server.status` and select a supported revision they implement. Send exactly one `Atelier-API-Revision: 9` header on each `POST /rpc` or the `GET /ws` handshake to start a job with `fleet.tools.upgrade`, `service.restart`, `service.repair`, `mise.upgrade`, `os.update`, `os.switch`, `os.rollback` or `os.reboot`. The WebSocket declaration covers that session. The CLI supplies the header automatically. A missing, malformed, repeated or unsupported revision returns `not_supported` before dispatch. The header declares compatibility and grants no permissions.
+Independent clients should check `server.status` and select a supported revision they implement. Send exactly one `Atelier-API-Revision: 9` header on each `POST /rpc` or the `GET /ws` handshake to start a job with `fleet.tools.upgrade`, `service.restart`, `service.repair`, `service.update`, `mise.upgrade`, `os.update`, `os.switch`, `os.rollback` or `os.reboot`. The WebSocket declaration covers that session. The CLI supplies the header automatically. A missing, malformed, repeated or unsupported revision returns `not_supported` before dispatch. The header declares compatibility and grants no permissions.
 
 Reads and discovery remain available without a declaration. Send the same header on `GET /api/help` or `GET /llms.txt` to see availability for that revision. Otherwise affected methods report `unavailable_reason=incompatible_revision`. For a change through `fleet.call`, the local server checks the original caller before invoking itself or contacting a peer. It also checks the peer's revision and identity before sending a change under its own revision.
 

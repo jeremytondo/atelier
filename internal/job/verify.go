@@ -13,6 +13,8 @@ import (
 // The host identity is already on the enclosing job.
 type Verification struct {
 	VerifyBy         time.Time `json:"verify_by,omitzero" doc:"Deadline for observing the requested restart on this host."`
+	PreviousVersion  string    `json:"previous_version,omitempty"`
+	ExpectedVersion  string    `json:"expected_version,omitempty"`
 	PreviousInstance string    `json:"previous_instance_id,omitempty"`
 	Instance         string    `json:"instance_id,omitempty"`
 	ManagedPID       int       `json:"managed_pid,omitempty"`

@@ -1174,3 +1174,47 @@ func TestCheckpointFailureAfterDispatch(t *testing.T) {
 		t.Fatalf("checkpoint result %s error %+v", got.Result, got.Error)
 	}
 }
+
+func TestWaitForIdle(t *testing.T) {
+	e, _ := newTestEngine(t)
+	hold, release := make(chan struct{}), make(chan struct{})
+	idle := make(chan struct{})
+	prior := start(t, e, "mise.upgrade", func(ctx context.Context, o *Job) (any, error) {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+		}
+		return nil, nil
+	})
+	update := start(t, e, "service.update", func(ctx context.Context, o *Job) (any, error) {
+		if err := o.WaitForIdle(ctx); err != nil {
+			return nil, err
+		}
+		close(idle)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil, nil
+	})
+	testutil.WaitFor(t, time.Second, func() bool { snap, _ := e.Get(update.JobID, false); return snap.LogLines > 0 })
+	select {
+	case <-idle:
+		t.Fatal("overlapped a change")
+	default:
+	}
+	close(hold)
+	await(t, e, prior.JobID)
+	select {
+	case <-idle:
+	case <-time.After(time.Second):
+		t.Fatal("did not drain")
+	}
+	fn := func(context.Context, *Job) (any, error) { return nil, nil }
+	if _, err := e.Start("mise.upgrade", fn); err == nil {
+		t.Fatal("admitted a change during update")
+	}
+	close(release)
+	await(t, e, update.JobID)
+	await(t, e, start(t, e, "mise.upgrade", fn).JobID)
+}
