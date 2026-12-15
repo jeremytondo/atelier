@@ -6,7 +6,38 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jeremytondo/atelier/internal/testutil"
 )
+
+func TestGlobalEnv(t *testing.T) {
+	home := testutil.SymlinkHome(t)
+	physical, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"MISE_CONFIG_DIR=" + filepath.Join(physical, ".config", "mise")}
+	for _, tc := range []struct {
+		name, home, miseDir, xdg string
+		want                     []string
+	}{
+		{"symlink", home, "", "", want},
+		{"default XDG", home, "", filepath.Join(home, ".config"), want},
+		{"physical", physical, "", "", nil},
+		{"custom mise", home, "/other/mise", "", nil},
+		{"custom XDG", home, "", "/other", nil},
+		{"no home", "", "", "", nil},
+		{"missing", filepath.Join(home, "missing"), "", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MISE_CONFIG_DIR", tc.miseDir)
+			t.Setenv("XDG_CONFIG_HOME", tc.xdg)
+			if got := GlobalEnv(tc.home); !slices.Equal(got, tc.want) {
+				t.Fatalf("GlobalEnv(%q) = %q, want %q", tc.home, got, tc.want)
+			}
+		})
+	}
+}
 
 func TestModules(t *testing.T) {
 	home := t.TempDir()

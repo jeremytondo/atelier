@@ -501,16 +501,22 @@ func (s *svc) checkBehind(ctx context.Context) bool {
 	return learned
 }
 
+// Use the same config for version checks and updates. The versions host can
+// lag a release, so ask each tool's own source.
+func (s *svc) miseCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Dir = s.home
+	cmd.Env = append(cmd.Environ(), mise.GlobalEnv(s.home)...)
+	cmd.Env = append(cmd.Env, "MISE_USE_VERSIONS_HOST=0")
+	cmd.WaitDelay = time.Second
+	return cmd
+}
+
 // outdated runs mise outdated for tool, reporting whether it's outdated.
-// mise's versions host can lag a release, so mise asks each tool's own
-// source (MISE_USE_VERSIONS_HOST=0).
 func (s *svc) outdated(ctx context.Context, path, tool string) (mise.Outdated, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, behindTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, mise.OutdatedArgs(s.home, false, []string{tool})...)
-	cmd.Dir = s.home
-	cmd.Env = append(os.Environ(), "MISE_USE_VERSIONS_HOST=0")
-	cmd.WaitDelay = time.Second
+	cmd := s.miseCommand(ctx, path, mise.OutdatedArgs(s.home, false, []string{tool})...)
 	out, err := cmd.Output()
 	if err != nil {
 		return mise.Outdated{}, false, err

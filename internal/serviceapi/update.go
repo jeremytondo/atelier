@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -84,11 +82,7 @@ func (s *svc) update(_ context.Context, p UpdateParams) (job.Snapshot, error) {
 // Run only fixed commands from the user's home. Never persist package
 // manager output, which may contain unrelated packages or credentials.
 func (s *svc) updateMise(ctx context.Context, path string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Dir = s.home
-	cmd.Env = append(os.Environ(), "MISE_USE_VERSIONS_HOST=0")
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	out, err := s.miseCommand(ctx, path, args...).Output()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
