@@ -459,11 +459,14 @@ func TestShutdownDuringReread(t *testing.T) {
 // TestRealProgram runs the default runner against a stand-in mise script,
 // so the arguments and output go through a real program.
 func TestRealProgram(t *testing.T) {
-	dir := t.TempDir()
+	t.Setenv("MISE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	dir := testutil.SymlinkHome(t)
 	state := filepath.Join(dir, "upgraded")
 	fail := filepath.Join(dir, "fail")
 	script := filepath.Join(dir, "mise")
 	err := os.WriteFile(script, []byte(`#!/bin/sh
+test "$MISE_CONFIG_DIR" = "$(cd "$2" && pwd -P)/.config/mise" || exit 41
 case "$*" in
 *" ls --global --json")
 	if [ -e "`+state+`" ]; then echo '`+inventory("node=26.14.0")+`'; else echo '`+inventory("node=26.13.1", "go=1.27")+`'; fi ;;

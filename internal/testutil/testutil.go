@@ -4,11 +4,25 @@ package testutil
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 )
+
+// SymlinkHome mirrors systems where /home points to /var/home.
+func SymlinkHome(t testing.TB) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "var/home/alice"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("var/home", filepath.Join(root, "home")); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(root, "home/alice")
+}
 
 // SocketDir is a temporary directory short enough for socket paths, which
 // macOS limits to 104 bytes. It's under /tmp only if the usual one is too

@@ -142,7 +142,9 @@ func Register(srv *server.Server, cfg Config) {
 		}
 	}
 	if cfg.Runner == nil {
-		cfg.Runner = func(o *job.Job) command.Runner { return job.Runner{Job: o} }
+		cfg.Runner = func(o *job.Job) command.Runner {
+			return job.Runner{Job: o, Env: mise.GlobalEnv(home)}
+		}
 	}
 	s := &service{hostID: srv.HostID(), instanceID: srv.InstanceID(), jobs: srv.Jobs(), life: srv.Context(), dir: home, runner: cfg.Runner, find: cfg.Find, reads: map[string]*read{}}
 	s.probe = &probe.Cached{TTL: probeTTL, Timeout: probeTimeout, Life: s.life, Check: func(context.Context) bool {

@@ -100,13 +100,15 @@ esac
 }
 
 func TestCoreUpdate(t *testing.T) {
+	t.Setenv("MISE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
 	const next = "0.5.1-dev.7+abcdef0"
 	for _, tc := range []string{"success", "unchanged", "wrong build", "legacy", "no effect"} {
 		t.Run(tc, func(t *testing.T) {
 			f := machine(service.Linux)
 			f.reply(selfRestart[service.Linux], "", nil)
 			build := func() string { return "v0.5.0" }
-			e := startWith(t, f, serviceapi.Config{Platform: service.Linux, SelfRestartDelay: time.Millisecond, SelfRestartWait: time.Hour, Versions: serviceapi.VersionProbes{Build: build}})
+			e := startWith(t, f, serviceapi.Config{Platform: service.Linux, Home: testutil.SymlinkHome(t), SelfRestartDelay: time.Millisecond, SelfRestartWait: time.Hour, Versions: serviceapi.VersionProbes{Build: build}})
 			dir := filepath.Join(e.home, ".local/share/mise/installs/github-jeremytondo-atelier")
 			writeFile(t, filepath.Join(dir, "0.5.0/atelier"), "", true)
 			writeFile(t, filepath.Join(dir, next, "atelier"), "", true)
@@ -121,6 +123,7 @@ func TestCoreUpdate(t *testing.T) {
 			writeFile(t, filepath.Join(e.home, ".local/bin/mise"), `#!/bin/sh
 set -eu
 test "$1" = --cd && test "$2" -ef . || exit 1
+test "$MISE_CONFIG_DIR" = "$(pwd -P)/.config/mise" && test "$MISE_USE_VERSIONS_HOST" = 0 || exit 41
 shift 2
 link=.local/share/mise/installs/github-jeremytondo-atelier/global
 case "$*" in
