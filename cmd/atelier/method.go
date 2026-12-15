@@ -35,6 +35,13 @@ type methodCommand struct {
 	Dispatch func(*cobra.Command, map[string]any, json.RawMessage) error
 }
 
+// Keep the CLI's argument list alongside the wire method for the generated
+// reference. Some parameters are private to the coordinator or use a flag.
+const (
+	rpcMethod    = "rpc-method"
+	rpcArguments = "rpc-arguments"
+)
+
 func (m methodCommand) command(g *globalFlags) *cobra.Command {
 	def := m.Method
 	use, help := m.arguments()
@@ -53,6 +60,7 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 		Short:             def.Summary,
 		Long:              strings.TrimSpace(def.Summary + "\n\nCalls " + def.Name + ". " + m.Detail + help),
 		Example:           m.Example,
+		Annotations:       map[string]string{rpcMethod: def.Name, rpcArguments: strings.Join(m.keys(), " ")},
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: m.complete,
 		RunE: func(cmd *cobra.Command, args []string) error {

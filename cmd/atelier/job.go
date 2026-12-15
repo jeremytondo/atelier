@@ -68,6 +68,9 @@ Similar jobs or missing history cannot identify a request. Do not replay it.`,
 			}
 		case "job.get", "job.cancel":
 			m.Detail = def.Description
+			if def.Name == "job.get" {
+				m.Example = "  atelier job get job_id=job_01J include_logs=true"
+			}
 		default:
 			continue
 		}

@@ -4,12 +4,12 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 
@@ -22,27 +22,25 @@ import (
 	"github.com/jeremytondo/atelier/internal/server"
 )
 
-var updateSurface = flag.Bool("update", false, "rewrite docs/surface.md from the current API and CLI")
-
-const surfacePath = "../../docs/surface.md"
+var updateSurface = flag.Bool("update", false, "rewrite the generated CLI and API reference")
 
 // namespaceCLI maps every registered RPC namespace to how it is reached from
 // the CLI. TestSurfaceInvariants requires this table to stay in lockstep with
 // the registered server namespaces plus the Mac provider.
 var namespaceCLI = map[string]string{
-	"events":   "`atelier events` (`/ws`)",
-	"fleet":    "`atelier fleet`, `atelier api call fleet.call` for the local relay",
-	"help":     "`atelier api list`, `atelier api describe`",
-	"host":     "`atelier version`, `atelier api call`",
-	"mac":      "`atelier mac` (connected Atelier.app)",
-	"mise":     "`atelier tools`",
-	"job":      "`atelier job`",
-	"os":       "`atelier os` (selected server through `os.*`, `--direct` for local bootc recovery)",
-	"provider": "local `/ws` only (providers like `Atelier.app`)",
-	"rex":      "`atelier api call`",
-	"server":   "`atelier status`, `atelier whoami`",
-	"service":  "`atelier service`",
-	"t3":       "`atelier api call`",
+	"events":   commandLink("atelier events") + " over `/ws`",
+	"fleet":    commandLink("atelier fleet") + " or " + commandLink("atelier api call") + " for the local relay `fleet.call`",
+	"help":     commandLink("atelier api list") + " and " + commandLink("atelier api describe"),
+	"host":     commandLink("atelier version") + " and " + commandLink("atelier api call"),
+	"mac":      commandLink("atelier mac") + " with Atelier.app connected",
+	"mise":     commandLink("atelier tools"),
+	"job":      commandLink("atelier job"),
+	"os":       commandLink("atelier os") + " or `--direct` for local bootc recovery",
+	"provider": "Local `/ws` only, for providers such as Atelier.app",
+	"rex":      commandLink("atelier api call"),
+	"server":   commandLink("atelier status") + " and " + commandLink("atelier whoami"),
+	"service":  commandLink("atelier service"),
+	"t3":       commandLink("atelier api call"),
 }
 
 // refusesJSON lists the leaf commands whose output is plain text, so they
@@ -50,7 +48,7 @@ var namespaceCLI = map[string]string{
 // (TestPlainTextRefusesJSON). Every other leaf command names [--json] in its
 // usage. Every command group, and atelier itself, refuses it too when run
 // without a subcommand, since all it prints is its help. Rendered into
-// docs/surface.md.
+// docs/cli.md.
 var refusesJSON = []string{
 	"setup", "server logs", "skill show",
 	"help", "completion bash", "completion zsh", "completion fish", "completion powershell",
@@ -67,34 +65,75 @@ var guideLocalCommands = map[string]bool{
 }
 
 func TestSurface(t *testing.T) {
-	got := renderSurface(t)
-	if *updateSurface {
-		if err := os.WriteFile(surfacePath, []byte(got), 0o644); err != nil {
-			t.Fatalf("writing %s: %v", surfacePath, err)
+	for name, got := range renderSurface(t) {
+		path := filepath.Join("../../docs", name)
+		if *updateSurface {
+			if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+				t.Fatalf("writing %s: %v", path, err)
+			}
+			continue
 		}
-		return
-	}
-	want, err := os.ReadFile(surfacePath)
-	if err != nil {
-		t.Fatalf("reading %s (run `mise run core:surface` to generate it): %v", surfacePath, err)
-	}
-	if diff := cmp.Diff(string(want), got); diff != "" {
-		t.Errorf("docs/surface.md is out of date; run `mise run core:surface` to update it (-committed +generated):\n%s", diff)
+		want, err := os.ReadFile(path)
+		if err != nil {
+			t.Errorf("reading %s (run `mise run core:surface` to generate it): %v", path, err)
+			continue
+		}
+		if diff := cmp.Diff(string(want), got); diff != "" {
+			t.Errorf("docs/%s is out of date; run `mise run core:surface` to update it (-committed +generated):\n%s", name, diff)
+		}
 	}
 }
 
 func TestSurfaceAccess(t *testing.T) {
-	surface := renderSurface(t)
-	for _, row := range []string{
-		"| All other methods | `admitted` | `post`, `websocket` |",
-		"| `events.subscribe` | `admitted` | `websocket` |",
-		"| `events.unsubscribe` | `admitted` | `websocket` |",
-		"| `fleet.call` | `local_only` | `post`, `websocket` |",
-		"| `provider.register` | `local_only` | `websocket` |",
-		"| `provider.unregister` | `local_only` | `websocket` |",
+	pages := renderSurface(t)
+	for name, want := range map[string]string{
+		"events.subscribe":    "`admitted` · `websocket`",
+		"events.unsubscribe":  "`admitted` · `websocket`",
+		"fleet.call":          "`local_only` · `post`, `websocket`",
+		"provider.register":   "`local_only` · `websocket`",
+		"provider.unregister": "`local_only` · `websocket`",
+		"server.status":       "`admitted` · `post`, `websocket`",
 	} {
-		if !strings.Contains(surface, "\n"+row+"\n") {
-			t.Errorf("missing access row %q", row)
+		_, rest, _ := strings.Cut(pages["api.md"], "### `"+name+"`\n")
+		section, _, _ := strings.Cut(rest, "\n##")
+		if !strings.Contains(section, want) {
+			t.Errorf("%s missing access and transports %s", name, want)
+		}
+	}
+	for _, param := range []string{"guard", "follow"} {
+		row := "| `" + param + "` |"
+		if strings.Contains(pages["cli.md"], row) || !strings.Contains(pages["api.md"], row) {
+			t.Errorf("%s should only appear in RPC parameter tables", param)
+		}
+	}
+}
+
+func TestSurfaceLinks(t *testing.T) {
+	pages := renderSurface(t)
+	anchors := map[string]bool{}
+	// The generated headings use ASCII words, spaces and code spans.
+	heading := regexp.MustCompile(`(?m)^#+ (.+)$`)
+	punctuation := regexp.MustCompile(`[^a-z0-9 _-]`)
+	for page, text := range pages {
+		for _, match := range heading.FindAllStringSubmatch(text, -1) {
+			slug := punctuation.ReplaceAllString(strings.ToLower(match[1]), "")
+			key := page + "#" + strings.ReplaceAll(slug, " ", "-")
+			if anchors[key] {
+				t.Errorf("duplicate reference anchor %s", key)
+			}
+			anchors[key] = true
+		}
+	}
+	link := regexp.MustCompile(`\]\(([^)#]*)(#[^)]+)\)`)
+	for page, text := range pages {
+		for _, match := range link.FindAllStringSubmatch(text, -1) {
+			file := match[1]
+			if file == "" {
+				file = page
+			}
+			if _, generated := pages[file]; generated && !anchors[file+match[2]] {
+				t.Errorf("%s links to missing %s%s", page, file, match[2])
+			}
 		}
 	}
 }
@@ -245,6 +284,7 @@ func TestSurfaceInvariants(t *testing.T) {
 func fullCatalog(t *testing.T) rpc.Reference {
 	t.Helper()
 	dir := t.TempDir()
+	t.Setenv("HOME", dir)
 	srv, err := server.New(server.Config{
 		SocketPath: filepath.Join(dir, "server.sock"),
 		HostIDPath: filepath.Join(dir, "host_id"),
@@ -271,190 +311,362 @@ func fullCatalog(t *testing.T) rpc.Reference {
 	return srv.Registry().StaticCatalog()
 }
 
-func renderSurface(t *testing.T) string {
+const generated = "<!-- Generated by mise run core:surface. Do not edit by hand. -->\n\n"
+
+// Index the offline catalog once. The CLI pass also records the reverse
+// links for methods exposed by one or more commands.
+type surface struct {
+	namespaces []string
+	byNS       map[string][]rpc.MethodDefinition
+	methods    map[string]rpc.MethodDefinition
+	commands   map[string][]string
+}
+
+func renderSurface(t *testing.T) map[string]string {
 	t.Helper()
 	catalog := fullCatalog(t)
-	root := newRootCmd(nil)
-
-	byNS := map[string][]rpc.MethodDefinition{}
+	ref := surface{
+		byNS:     make(map[string][]rpc.MethodDefinition),
+		methods:  make(map[string]rpc.MethodDefinition),
+		commands: make(map[string][]string),
+	}
 	for _, m := range catalog.Methods {
 		ns, _, _ := strings.Cut(m.Name, ".")
-		byNS[ns] = append(byNS[ns], m)
+		ref.byNS[ns] = append(ref.byNS[ns], m)
+		ref.methods[m.Name] = m
 	}
-	namespaces := make([]string, 0, len(byNS))
-	for ns := range byNS {
-		namespaces = append(namespaces, ns)
+	ref.namespaces = slices.Sorted(maps.Keys(ref.byNS))
+	cli := ref.renderCLI(t, newRootCmd(nil))
+	return map[string]string{
+		"reference.md": ref.renderIndex(),
+		"cli.md":       cli,
+		"api.md":       ref.renderAPI(catalog.ErrorCodes),
 	}
-	sort.Strings(namespaces)
+}
 
+func (ref surface) renderIndex() string {
 	var b strings.Builder
-	b.WriteString("# Atelier API & CLI Surface\n\n")
-	b.WriteString("> Generated from `cmd/atelier`, `internal/`, and `mac/Sources/AtelierKit/Provider/provider-register.json`.\n")
-	b.WriteString("> Do not edit by hand — run `mise run core:surface` to update.\n\n")
-	fmt.Fprintf(&b, "API revision: `%d` (min supported: `%d`) · Namespaces: `%d` · Methods: `%d`\n\n",
-		server.APIRevision, server.APIMinRevision, len(namespaces), len(catalog.Methods))
-
-	// 1. Overview table: namespaces vs CLI coverage.
-	b.WriteString("## Namespace overview\n\n")
-	b.WriteString("| Namespace | Methods | Capability | CLI surface |\n")
-	b.WriteString("| --- | --- | --- | --- |\n")
-	for _, ns := range namespaces {
-		methods := byNS[ns]
-		capLabel := namespaceCapability(methods)
-		cliLabel := namespaceCLI[ns]
-		if cliLabel == "" {
-			cliLabel = "?"
-		}
-		fmt.Fprintf(&b, "| [`%s.*`](#%s) | %d | %s | %s |\n", ns, ns, len(methods), capLabel, cliLabel)
+	b.WriteString(generated + "# Atelier reference\n\n")
+	b.WriteString("**[CLI commands](cli.md)** · Find a command, check its flags or copy an example. See [global flags](cli.md#global-flags) and [exit codes](cli.md#exit-codes).\n\n")
+	b.WriteString("**[RPC methods](api.md)** · Build a client, check [access and transport](api.md#access-and-transport) or look up an [error code](api.md#error-codes).\n\n")
+	b.WriteString("## Inspect a machine\n\n")
+	b.WriteString("These commands check the local server, list its jobs and show the schema and examples for one method. Replace `local` with a peer name to inspect that server.\n\n")
+	b.WriteString("```sh\natelier -S local status\natelier -S local job list\natelier -S local api describe job.get\n```\n\n")
+	b.WriteString("For walkthroughs, see [machine setup](setup.md) and [job recovery](jobs.md). See [architecture and trust](architecture.md) for how machines connect.\n\n")
+	b.WriteString("## Find a command or method\n\n")
+	fmt.Fprintf(&b, "This checkout defines %d methods across %d namespaces. Run `atelier api list` to see what the selected server offers.\n\n", len(ref.methods), len(ref.namespaces))
+	b.WriteString("| RPC namespace | Methods | CLI entry point |\n| --- | ---: | --- |\n")
+	for _, ns := range ref.namespaces {
+		fmt.Fprintf(&b, "| [`%s.*`](api.md#%s) | %d | %s |\n", ns, ns, len(ref.byNS[ns]), namespaceCLI[ns])
 	}
-
-	// 2. CLI command tree.
-	b.WriteString("\n## CLI command tree\n\n")
-	b.WriteString("Persistent root flags (accepted before or after the subcommand): ")
-	b.WriteString(formatPersistentFlags(root))
-	b.WriteString(". Choose one server with `-S` or `--server`. Without a flag the CLI uses `$ATELIER_SERVER`, then `local`. A blank flag value is an error. A failed connection never falls back to local.\n\n")
-	fmt.Fprintf(&b, "Use `-S local` to override a configured peer. These commands reject any other selection with `bad_request`: %s.\n\n",
-		formatCodeList(localOnly))
-	fmt.Fprintf(&b, "Plain-text commands, which refuse `--json` with `bad_request`: %s, and every command group, `atelier` included, run without a subcommand. The `--help` flag still shows help with `--json`, since help was asked for.\n\n",
-		formatCodeList(refusesJSON))
-	b.WriteString("| Command | Description |\n")
-	b.WriteString("| --- | --- |\n")
-	writeCLITree(&b, root)
-
-	// 3. API methods by namespace.
-	b.WriteString("\n## RPC API\n\n")
-	b.WriteString("Transport: JSON-RPC 2.0 over `POST /rpc` and `GET /ws` (`server.sock` locally; plain HTTP over WireGuard on `:8443`, reached as `http://<host>.<tailnet>.ts.net:8443` or `-S <host>`). ")
-	b.WriteString("All JSON fields are `snake_case`; unknown params are rejected with `bad_request`. ")
-	b.WriteString("`job` denotes an async `job.Snapshot` (wait with `job.wait` or `atelier job wait`). ")
-	b.WriteString("Full JSON Schemas and examples: `atelier api describe <method>` or `GET /llms.txt`.\n\n")
-	var changes []string
-	for _, m := range catalog.Methods {
-		if job.StartsChange(m.Name) {
-			changes = append(changes, m.Name)
-		}
-	}
-	fmt.Fprintf(&b, "Independent clients must check `server.status` and send `%s: %d` on each `POST /rpc` or the `GET /ws` handshake for %s, including through `fleet.call`. The CLI supplies this header. Missing or incompatible declarations return `not_supported` before dispatch. Reads and discovery remain available. Discovery marks affected methods with `unavailable_reason=incompatible_revision`.\n\n", rpc.RevisionHeader, rpc.APIRevision, formatCodeList(changes))
-	b.WriteString("`atelier job wait` and `job.wait` default to 30s. Use `timeout=0s` to check once. CLI text includes the job and host IDs. With `--json` the CLI returns the RPC result, including `done=false` on expiry (exit 10). The CLI retries only job reads on the same host, for up to 2m per outage or 15m for OS commands requesting a reboot, within the original wait. Log followers allow 2m per outage. A lost change reply can leave acceptance unknown, including through `fleet.call`. Check the destination's history and current state before any further change. See [job recovery](jobs.md) and [revision 7 migration](setup.md#upgrade-a-revision-7-server).\n\n")
-	b.WriteString("This reference lists requirements. `admitted` includes local callers and admitted peers. `local_only` requires `server.sock`. Safety describes effects and grants no access. ")
-	b.WriteString("`atelier api list --json` returns the full `help.all` object with `methods[]` and `error_codes[]`. A notification-only VM sees only the revision range, help and a connected admitted `mac.notify`, which also requires the revision header for that grant. Check live availability with `atelier api list` or `GET /api/help` for `post` (POST /rpc), or call `help.all` on a `websocket` (GET /ws) for that session. ")
-	b.WriteString("Dispatch checks access, transport and live capability again. Runtime checks such as Mac Accessibility permission can still fail.\n")
-
-	b.WriteString("\n| Method | Access | Transports |\n")
-	b.WriteString("| --- | --- | --- |\n")
-	defaultTransports := []string{"post", "websocket"}
-	for _, m := range catalog.Methods {
-		if m.Access == "admitted" && slices.Equal(m.Transports, defaultTransports) {
-			continue
-		}
-		fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n", m.Name, m.Access, formatCodeList(m.Transports))
-	}
-	fmt.Fprintf(&b, "| All other methods | `admitted` | %s |\n", formatCodeList(defaultTransports))
-
-	for _, ns := range namespaces {
-		methods := byNS[ns]
-		fmt.Fprintf(&b, "\n### `%s.*`\n\n", ns)
-		fmt.Fprintf(&b, "Capability: %s · CLI: %s\n\n", namespaceCapability(methods), namespaceCLI[ns])
-		b.WriteString("| Method | Safety | Params → Result | Summary |\n")
-		b.WriteString("| --- | --- | --- | --- |\n")
-		for _, m := range methods {
-			sig := fmt.Sprintf("`%s` → `%s`", compactParams(m.Params), compactResult(m.Result))
-			fmt.Fprintf(&b, "| `%s` | `%s` | %s | %s |\n",
-				m.Name, m.Safety, escapeTable(sig), escapeTable(m.Summary))
-		}
-	}
-
-	// 4. Error codes and CLI exit codes.
-	b.WriteString("\n## Error codes & CLI exit codes\n\n")
-	b.WriteString("| `error.data.code` | JSON-RPC | CLI exit | Meaning |\n")
-	b.WriteString("| --- | --- | --- | --- |\n")
-	for _, e := range catalog.ErrorCodes {
-		fmt.Fprintf(&b, "| `%s` | `%d` | `%d` | %s |\n", e.Code, e.RPCCode, exitCode(e.Code), escapeTable(e.Meaning))
-	}
-
-	b.WriteString("\n`atelier job wait` and `atelier job logs -f` exit codes:\n\n")
-	b.WriteString("| Job `state` | CLI exit | Meaning |\n")
-	b.WriteString("| --- | --- | --- |\n")
-	for _, e := range jobExits {
-		fmt.Fprintf(&b, "| `%s` | `%d` | %s |\n", e.state, e.exit, escapeTable(e.advice))
-	}
-
+	b.WriteString("\nGenerated from the CLI, the server registry and the Mac provider registration. Run `mise run core:surface` to refresh all three pages.\n")
 	return b.String()
 }
 
-func formatPersistentFlags(root *cobra.Command) string {
-	var parts []string
-	root.PersistentFlags().VisitAll(func(f *pflag.Flag) {
-		if f.Hidden || f.Name == "help" {
-			return
-		}
-		name := "--" + f.Name
-		if f.Shorthand != "" {
-			name = "-" + f.Shorthand + "/" + name
-		}
-		if f.DefValue != "" && f.DefValue != "false" {
-			parts = append(parts, fmt.Sprintf("`%s` (default `%s`)", name, f.DefValue))
-		} else {
-			parts = append(parts, fmt.Sprintf("`%s`", name))
-		}
-	})
-	return strings.Join(parts, ", ")
+func commandLink(path string) string {
+	return fmt.Sprintf("[`%s`](cli.md#%s)", path, strings.ReplaceAll(path, " ", "-"))
 }
 
-func writeCLITree(b *strings.Builder, cmd *cobra.Command) {
+func methodLink(name string) string {
+	return fmt.Sprintf("[`%s`](api.md#%s)", name, strings.ReplaceAll(name, ".", ""))
+}
+
+func (ref surface) renderCLI(t *testing.T, root *cobra.Command) string {
+	var b strings.Builder
+	b.WriteString(generated + "# Atelier CLI\n\n[Reference](reference.md) · [Global flags](#global-flags) · [Exit codes](#exit-codes) · [RPC methods](api.md)\n\n")
+	b.WriteString("Run `atelier --help` for all commands or add `--help` to any command, such as `atelier job get --help`.\n\n")
+	b.WriteString("| Command | Description |\n| --- | --- |\n")
+	for _, sub := range root.Commands() {
+		if !sub.Hidden {
+			fmt.Fprintf(&b, "| %s | %s |\n", commandLink(sub.CommandPath()), escapeTable(sub.Short))
+		}
+	}
+	b.WriteString("\n## Global flags\n\nPlace these before or after the command.\n")
+	writeFlags(&b, root.PersistentFlags())
+	b.WriteString("\nUse `-S local` to override a configured peer. A blank server name is invalid. A failed connection never falls back to local.\n")
+	fmt.Fprintf(&b, "\n- **Local only** · %s reject remote targets with `bad_request`.\n", formatCodeList(localOnly))
+	fmt.Fprintf(&b, "- **Plain text** · %s reject `--json` with `bad_request`. So do `atelier` and command groups run without a subcommand. Explicit `--help` still works with `--json`.\n", formatCodeList(refusesJSON))
+	b.WriteString("\n## Reading the examples\n\n")
+	b.WriteString("Brackets mark optional arguments. A vertical bar (`|`) separates alternatives. Repeat a key marked `...` for multiple values, as in `hosts=mini hosts=ws1`. Quote values containing spaces. Replace sample machine names and IDs with your own.\n")
+	b.WriteString("\nChanges that accept `--no-wait` normally wait for completion. Use the flag to get the job ID immediately. If the first reply is lost, check [job recovery](jobs.md) before attempting another change.\n")
+	for _, sub := range root.Commands() {
+		ref.writeCommand(t, &b, sub, "##")
+	}
+	b.WriteString("\n## Exit codes\n\nSuccessful commands exit with `0`. For errors, see the [RPC error and CLI exit code table](api.md#error-codes).\n\n")
+	b.WriteString("`atelier job wait` and `atelier job logs -f` report the job outcome with these codes.\n\n")
+	b.WriteString("| Job state | Exit | Meaning |\n| --- | --- | --- |\n")
+	for _, e := range jobExits {
+		fmt.Fprintf(&b, "| `%s` | `%d` | %s |\n", e.state, e.exit, escapeTable(e.advice))
+	}
+	return b.String()
+}
+
+// These commands have custom CLI behavior outside methodCommand.
+var relatedMethods = map[string][]string{
+	"atelier status":       {"server.status"},
+	"atelier whoami":       {"server.whoami"},
+	"atelier version":      {"server.status", "host.status", "host.mac_version"},
+	"atelier api list":     {"help.all"},
+	"atelier api describe": {"help.method"},
+	"atelier events":       {"events.subscribe", "events.unsubscribe"},
+	"atelier job logs":     {"job.get"},
+}
+
+func (ref surface) writeCommand(t *testing.T, b *strings.Builder, cmd *cobra.Command, level string) {
 	if cmd.Hidden {
 		return
 	}
-	usage := cmd.Use
-	if cmd.HasParent() {
-		usage = cmd.Parent().CommandPath() + " " + usage
+	path := cmd.CommandPath()
+	fmt.Fprintf(b, "\n%s `%s`\n\n%s\n", level, path, cmd.Short)
+	if cmd.HasSubCommands() {
+		var links []string
+		for _, sub := range cmd.Commands() {
+			if !sub.Hidden {
+				links = append(links, fmt.Sprintf("[`%s`](#%s)", sub.Name(), strings.ReplaceAll(sub.CommandPath(), " ", "-")))
+			}
+		}
+		fmt.Fprintf(b, "\n%s\n", strings.Join(links, " · "))
+	} else if cmd.Use != cmd.Name() {
+		fmt.Fprintf(b, "\n**Usage** `%s %s`\n", cmd.Parent().CommandPath(), cmd.Use)
 	}
-	if extra := unlistedLocalFlags(cmd); len(extra) > 0 {
-		usage += " [" + strings.Join(extra, ", ") + "]"
+	switch path {
+	case "atelier os":
+		b.WriteString("\nUse `--direct` for local bootc recovery without the server. It cannot be combined with `--no-wait`.\n")
+	case "atelier job":
+		b.WriteString("\nUse the same server and job ID throughout. The CLI retries job reads for up to 2m per outage, or 15m for OS commands requesting a reboot, within the original wait. Log followers allow 2m per outage.\n")
+	case "atelier job wait":
+		b.WriteString("\nThe default wait is 30s. Text includes the job and host IDs. With `--json` the RPC result includes `done=false` on expiry ([exit 10](#exit-codes)).\n")
+	case "atelier service logs":
+		b.WriteString("\nUse `-f` to follow new lines for up to an hour. Interrupting the stream asks the server to stop the log job.\n")
 	}
-	fmt.Fprintf(b, "| `%s` | %s |\n", escapeTable(usage), escapeTable(cmd.Short))
+	if example := cmd.Example; example != "" {
+		fmt.Fprintf(b, "\n```sh\n%s\n```\n", strings.ReplaceAll(strings.TrimSpace(example), "\n  ", "\n"))
+	}
+	related := relatedMethods[path]
+	if name := cmd.Annotations[rpcMethod]; name != "" {
+		m, ok := ref.methods[name]
+		if !ok {
+			t.Fatalf("%s refers to missing method %s", path, name)
+		}
+		keys := strings.Fields(cmd.Annotations[rpcArguments])
+		for _, key := range keys {
+			if m.Params.Properties[key] == nil {
+				t.Fatalf("%s argument %s is missing from %s", path, key, name)
+			}
+		}
+		if m.Access == "local_only" {
+			b.WriteString("\nLocal only. Run with `-S local` on that machine.\n")
+		}
+		writeParams(b, m.Params, keys, "Argument")
+		related = []string{name}
+	}
+	writeFlags(b, cmd.LocalFlags())
+	if len(related) > 0 {
+		var links []string
+		for _, name := range related {
+			if _, ok := ref.methods[name]; !ok {
+				t.Fatalf("%s refers to missing method %s", path, name)
+			}
+			links = append(links, methodLink(name))
+			ref.commands[name] = append(ref.commands[name], commandLink(path))
+		}
+		fmt.Fprintf(b, "\n**Related RPC** %s\n", strings.Join(links, ", "))
+	}
 	for _, sub := range cmd.Commands() {
-		writeCLITree(b, sub)
+		ref.writeCommand(t, b, sub, level+"#")
 	}
 }
 
-// unlistedLocalFlags returns visible local flags whose names aren't already
-// shown as whole tokens in cmd.Use, so every public flag appears in the CLI
-// tree along with its value placeholder.
-func unlistedLocalFlags(cmd *cobra.Command) []string {
-	tokens := useTokens(cmd.Use)
-	var extra []string
-	cmd.LocalNonPersistentFlags().VisitAll(func(f *pflag.Flag) {
+func writeFlags(b *strings.Builder, flags *pflag.FlagSet) {
+	first := true
+	flags.VisitAll(func(f *pflag.Flag) {
 		if f.Hidden || f.Name == "help" {
 			return
 		}
-		long := "--" + f.Name
-		short := ""
+		if first {
+			b.WriteString("\n| Flag | Description |\n| --- | --- |\n")
+			first = false
+		}
+		label := "`--" + f.Name + "`"
 		if f.Shorthand != "" {
-			short = "-" + f.Shorthand
+			label = "`-" + f.Shorthand + "`, " + label
 		}
-		if tokens[long] || (short != "" && tokens[short]) {
-			return
+		value, usage := pflag.UnquoteUsage(f)
+		if value != "" {
+			label += " `" + value + "`"
 		}
-		label := long
-		if short != "" {
-			label = short + "/" + long
+		switch f.DefValue {
+		case "", "false", "[]":
+		default:
+			usage += " (default `" + f.DefValue + "`)"
 		}
-		if valName, _ := pflag.UnquoteUsage(f); valName != "" {
-			label += " " + valName
-		}
-		extra = append(extra, label)
+		fmt.Fprintf(b, "| %s | %s |\n", label, escapeTable(usage))
 	})
-	return extra
 }
 
-func useTokens(use string) map[string]bool {
-	tokens := map[string]bool{}
-	for _, tok := range strings.FieldsFunc(use, func(r rune) bool {
-		return r == ' ' || r == '\t' || r == '[' || r == ']' || r == '|' || r == '=' || r == ','
-	}) {
-		tokens[tok] = true
+func (ref surface) renderAPI(errors []rpc.ErrorCodeDoc) string {
+	var b strings.Builder
+	b.WriteString(generated + "# Atelier RPC API\n\n[Reference](reference.md) · [CLI commands](cli.md) · [Protocol](#protocol) · [Error codes](#error-codes)\n\n")
+	var links []string
+	for _, ns := range ref.namespaces {
+		links = append(links, fmt.Sprintf("[`%s`](#%s)", ns, ns))
 	}
-	return tokens
+	fmt.Fprintf(&b, "**Namespaces** %s\n", strings.Join(links, " · "))
+	b.WriteString("\n## Protocol\n\n")
+	fmt.Fprintf(&b, "This checkout supports API revision `%d` (minimum `%d`). Check `server.status` on the target before making changes.\n\n", server.APIRevision, server.APIMinRevision)
+	b.WriteString("Send JSON-RPC 2.0 requests with `snake_case` fields and an object for `params`. Unknown parameters return `bad_request`.\n\n")
+	b.WriteString("```json\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"job.list\",\"params\":{\"state\":\"running\"}}\n```\n\n")
+	b.WriteString("For full JSON Schemas and examples, run `atelier api describe job.list` with the method you need, or fetch `GET /llms.txt`.\n")
+	b.WriteString("\n### Access and transport\n\n")
+	b.WriteString("Connect through `server.sock` locally or `http://<host>.<tailnet>.ts.net:8443` over WireGuard (`-S <host>` in the CLI). See [transport and trust](architecture.md#transport--trust).\n\n")
+	b.WriteString("- **Transport** · `post` uses `POST /rpc`. `websocket` uses `GET /ws`.\n")
+	b.WriteString("- **Access** · `admitted` includes local callers and admitted peers. `local_only` requires `server.sock`.\n")
+	b.WriteString("- **Safety** · `read_only` and `mutating` describe effects. Neither grants access.\n")
+	b.WriteString("- **Capability** · The selected server must provide the listed capability. Runtime checks such as Mac Accessibility permission can still fail.\n\n")
+	b.WriteString("Check live availability with `atelier api list` or `GET /api/help` for POST, or call `help.all` on a WebSocket for that session. `atelier api list --json` returns the full `help.all` object with `methods[]` and `error_codes[]`. Dispatch rechecks access, transport and capability.\n")
+	b.WriteString("\n### Revision header\n\n")
+	fmt.Fprintf(&b, "For methods marked **Revision required**, send `%s: %d` on each `POST /rpc` or on the `GET /ws` handshake, including changes through `fleet.call`. The CLI supplies it automatically.\n\n", rpc.RevisionHeader, rpc.APIRevision)
+	b.WriteString("Missing or incompatible declarations return `not_supported` before dispatch. Reads and discovery remain available. Discovery marks affected methods with `unavailable_reason=incompatible_revision`. See [revision 7 migration](setup.md#upgrade-a-revision-7-server).\n\n")
+	b.WriteString("A notification-only VM sees only the revision range, help and a connected, admitted `mac.notify`. That grant also requires the header to send a notification.\n")
+	b.WriteString("\n### Job results\n\n")
+	b.WriteString("A job snapshot includes the `job_id`, `host_id`, kind and state. Use [`job.wait`](#jobwait) or [`atelier job wait`](cli.md#atelier-job-wait) on the same host. Both default to 30s. Pass `timeout=0s` to check once.\n\n")
+	b.WriteString("If a change reply is lost, acceptance may be unknown even through `fleet.call`. Check the destination’s history and current state before another change. See [job recovery](jobs.md).\n")
+	for _, ns := range ref.namespaces {
+		fmt.Fprintf(&b, "\n## `%s`\n\n", ns)
+		// Group nested names (such as mac.window.*) on their own line.
+		var previous string
+		for i, m := range ref.byNS[ns] {
+			group := m.Name[:strings.LastIndexByte(m.Name, '.')]
+			if i > 0 && previous != group {
+				b.WriteString("\n")
+			}
+			if previous != group {
+				b.WriteString("- ")
+			} else {
+				b.WriteString(" · ")
+			}
+			b.WriteString(methodLink(m.Name))
+			previous = group
+		}
+		b.WriteString("\n")
+		for _, m := range ref.byNS[ns] {
+			fmt.Fprintf(&b, "\n### `%s`\n\n%s\n\n", m.Name, m.Summary)
+			fmt.Fprintf(&b, "`%s` · `%s` · %s · **Capability** %s", m.Safety, m.Access, formatCodeList(m.Transports), normalizeCapability(m.Capability))
+			if job.StartsChange(m.Name) {
+				b.WriteString(" · [**Revision required**](#revision-header)")
+			}
+			b.WriteString("\n")
+			keys := slices.Sorted(maps.Keys(m.Params.Properties))
+			if len(keys) == 0 {
+				b.WriteString("\n**Parameters** None.\n")
+			} else {
+				writeParams(&b, m.Params, keys, "Parameter")
+				// Leave large examples, such as provider registration, to api describe.
+				for _, ex := range m.Examples {
+					if len(ex.Params) > 2 && len(ex.Params) <= 120 {
+						fmt.Fprintf(&b, "\n**Example params** `%s`\n", ex.Params)
+						break
+					}
+				}
+			}
+			fmt.Fprintf(&b, "\n**Result** %s\n", resultFields(m.Result))
+			if cmds := ref.commands[m.Name]; len(cmds) > 0 {
+				fmt.Fprintf(&b, "\n**CLI** %s\n", strings.Join(cmds, ", "))
+			}
+		}
+	}
+	b.WriteString("\n## Error codes\n\nErrors include a string code in `error.data.code` and the offending field in `error.data.field` when applicable. See also [job exit codes](cli.md#exit-codes).\n\n")
+	b.WriteString("| `error.data.code` | JSON-RPC | CLI exit | Meaning |\n| --- | --- | --- | --- |\n")
+	for _, e := range errors {
+		fmt.Fprintf(&b, "| `%s` | `%d` | `%d` | %s |\n", e.Code, e.RPCCode, exitCode(e.Code), escapeTable(e.Meaning))
+	}
+	return b.String()
+}
+
+func writeParams(b *strings.Builder, s *rpc.Schema, keys []string, label string) {
+	if len(keys) == 0 {
+		return
+	}
+	const maxInlineChoices = 6
+	var required, alternatives, optional []string
+	for _, key := range keys {
+		switch {
+		case slices.Contains(s.Required, key):
+			required = append(required, key)
+		case isAlternative(s, key):
+			alternatives = append(alternatives, key)
+		default:
+			optional = append(optional, key)
+		}
+	}
+	if len(alternatives) > 0 {
+		fmt.Fprintf(b, "\nSupply exactly one of %s.\n", formatCodeList(alternatives))
+	}
+	fmt.Fprintf(b, "\n| %s | Required | Type | Description |\n| --- | --- | --- | --- |\n", label)
+	for _, key := range slices.Concat(required, alternatives, optional) {
+		p := s.Properties[key]
+		need := "No"
+		if slices.Contains(required, key) {
+			need = "Yes"
+		} else if slices.Contains(alternatives, key) {
+			need = "One of"
+		}
+		desc := p.Description
+		if desc == "" {
+			switch key {
+			case "job_id":
+				desc = "ID of the job on the selected server."
+			case "body":
+				desc = "Notification text."
+			case "subtitle":
+				desc = "Subtitle below the notification title."
+			}
+		}
+		if len(p.Enum) > maxInlineChoices {
+			desc = strings.TrimSpace(desc + " See allowed values below.")
+		} else if len(p.Enum) > 0 {
+			desc = strings.TrimSpace(desc + " " + formatCodeList(p.Enum))
+		}
+		fmt.Fprintf(b, "| `%s` | %s | `%s` | %s |\n", key, need, fieldType(p), escapeTable(strings.ReplaceAll(desc, "<", "&lt;")))
+	}
+	for _, key := range keys {
+		if values := s.Properties[key].Enum; len(values) > maxInlineChoices {
+			fmt.Fprintf(b, "\n**Allowed values for `%s`** %s\n", key, formatCodeList(values))
+		}
+	}
+}
+
+func resultFields(s *rpc.Schema) string {
+	if isJobSnapshot(s) {
+		result := "[Job snapshot](#job-results)"
+		if s.Properties["done"] != nil {
+			result += " with `done` indicating whether the job has ended."
+		}
+		return result
+	}
+	if s.Type != "object" || len(s.Properties) == 0 {
+		return "`" + fieldType(s) + "`"
+	}
+	var required, optional []string
+	for _, key := range slices.Sorted(maps.Keys(s.Properties)) {
+		name := key
+		switch s.Properties[key].Type {
+		case "array":
+			name += "[]"
+		case "object":
+			name += "{}"
+		}
+		if slices.Contains(s.Required, key) {
+			required = append(required, name)
+		} else {
+			optional = append(optional, name)
+		}
+	}
+	result := formatCodeList(required)
+	if len(optional) > 0 {
+		result += "\n\n**Optional fields** " + formatCodeList(optional)
+	}
+	return result
 }
 
 func formatCodeList(items []string) string {
@@ -463,17 +675,6 @@ func formatCodeList(items []string) string {
 		out[i] = "`" + item + "`"
 	}
 	return strings.Join(out, ", ")
-}
-
-func namespaceCapability(methods []rpc.MethodDefinition) string {
-	var caps []string
-	for _, m := range methods {
-		c := normalizeCapability(m.Capability)
-		if !slices.Contains(caps, c) {
-			caps = append(caps, c)
-		}
-	}
-	return strings.Join(caps, ", ")
 }
 
 func normalizeCapability(cap string) string {
@@ -499,98 +700,20 @@ func isJobSnapshot(s *rpc.Schema) bool {
 	return true
 }
 
-func compactParams(s *rpc.Schema) string {
-	return compactObject(s, true)
-}
-
-func compactResult(s *rpc.Schema) string {
-	if isJobSnapshot(s) {
-		return "job"
-	}
-	return compactObject(s, false)
-}
-
-func compactObject(s *rpc.Schema, withTypes bool) string {
-	if s == nil || s.Type == "" {
-		return "any"
-	}
-	if s.Type != "object" {
-		return compactType(s)
-	}
-	if len(s.Properties) == 0 {
-		if extra, ok := s.AdditionalProperties.(*rpc.Schema); ok {
-			return "map<" + compactType(extra) + ">"
-		}
-		return "{}"
-	}
-
-	reqSet := map[string]bool{}
-	for _, r := range s.Required {
-		reqSet[r] = true
-	}
-	var choices []string
-	choiceSet := map[string]bool{}
-	for _, branch := range s.OneOf {
-		name := branch.Required[0]
-		choiceSet[name] = true
-		choices = append(choices, name+": "+compactType(s.Properties[name]))
-	}
-	var reqNames, optNames []string
-	for name := range s.Properties {
-		if choiceSet[name] {
-			continue
-		}
-		if reqSet[name] {
-			reqNames = append(reqNames, name)
-		} else {
-			optNames = append(optNames, name)
-		}
-	}
-	sort.Strings(reqNames)
-	sort.Strings(optNames)
-	ordered := append(reqNames, optNames...)
-
-	parts := make([]string, 0, len(ordered))
-	for _, name := range ordered {
-		prop := s.Properties[name]
-		opt := ""
-		if !reqSet[name] {
-			opt = "?"
-		}
-		if withTypes {
-			parts = append(parts, fmt.Sprintf("%s%s: %s", name, opt, compactType(prop)))
-		} else {
-			suffix := ""
-			switch prop.Type {
-			case "array":
-				suffix = "[]"
-			case "object":
-				suffix = "{}"
-			}
-			parts = append(parts, name+suffix+opt)
-		}
-	}
-	if len(choices) > 0 {
-		parts = append(parts, "exactly one of ("+strings.Join(choices, ", ")+")")
-	}
-	return "{" + strings.Join(parts, ", ") + "}"
-}
-
-func compactType(s *rpc.Schema) string {
+func fieldType(s *rpc.Schema) string {
 	if s == nil || s.Type == "" {
 		return "any"
 	}
 	switch s.Type {
 	case "string":
-		if len(s.Enum) > 0 {
-			return strings.Join(s.Enum, " | ")
-		}
 		if s.Format == "date-time" {
 			return "time"
 		}
-		return "str"
+		return "string"
 	case "integer":
 		switch {
+		case s.Minimum != nil && *s.Minimum == math.MinInt64 && s.Maximum != nil && *s.Maximum == math.MaxInt64:
+			return "int64"
 		case s.Minimum != nil && *s.Minimum == 1 && s.Maximum != nil && *s.Maximum == math.MaxInt64:
 			return "positive int64"
 		case s.Minimum != nil && s.Maximum != nil:
@@ -601,20 +724,13 @@ func compactType(s *rpc.Schema) string {
 			return fmt.Sprintf("int <= %d", *s.Maximum)
 		}
 		return "int"
-	case "number":
-		return "num"
-	case "boolean":
-		return "bool"
 	case "array":
-		if s.Items == nil {
-			return "any[]"
-		}
-		return compactType(s.Items) + "[]"
+		return fieldType(s.Items) + "[]"
 	case "object":
 		if extra, ok := s.AdditionalProperties.(*rpc.Schema); ok {
-			return "map<" + compactType(extra) + ">"
+			return "map<" + fieldType(extra) + ">"
 		}
-		return "obj"
+		return "object"
 	default:
 		return s.Type
 	}

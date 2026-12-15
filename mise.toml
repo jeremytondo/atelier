@@ -54,7 +54,7 @@ description = "Check the core's formatting, vet it and run its tests with the ra
 run = ['test -z "$(gofmt -l .)" || { gofmt -l .; echo "not gofmt-formatted" >&2; exit 1; }', "go vet ./...", "go test -race ./..."]
 
 [tasks."core:surface"]
-description = "Regenerate docs/surface.md from the current CLI and RPC registry"
+description = "Regenerate the reference index, CLI commands and RPC methods in docs/"
 run = "go test ./cmd/atelier -run ^TestSurface$ -update"
 
 [tasks."core:release-test"]

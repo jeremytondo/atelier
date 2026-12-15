@@ -17,7 +17,9 @@ on:
       - mac/Sources/AtelierKit/Provider/provider-register.json
       - mac/Tests/Fixtures/**
       - docs/setup.md
-      - docs/surface.md
+      - docs/reference.md
+      - docs/cli.md
+      - docs/api.md
       - .github/workflows/core-check.yml
       - .github/workflows/core-release.yml
       - mac/scripts/core-version.sh
@@ -35,7 +37,9 @@ on:
       - mac/Sources/AtelierKit/Provider/provider-register.json
       - mac/Tests/Fixtures/**
       - docs/setup.md
-      - docs/surface.md
+      - docs/reference.md
+      - docs/cli.md
+      - docs/api.md
       - .github/workflows/core-check.yml
       - .github/workflows/core-release.yml
       - mac/scripts/core-version.sh
