@@ -42,7 +42,7 @@ description = "Dispatch the OS release workflow to cut a major release"
 run = "gh workflow run os-release.yml -f bump=major"
 
 [tasks."os:release:dev"]
-description = "Rebuild :dev from main (pass --ref <branch> to build a pushed branch)"
+description = "Rebuild :dev from main"
 run = "gh workflow run os-release.yml -f bump=dev"
 
 [tasks."core:build"]

@@ -4,9 +4,11 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io/fs"
 	"maps"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -129,10 +131,30 @@ func TestSurfaceFollowsRegistrations(t *testing.T) {
 	}
 }
 
+// TestSurface checks that the files on disk match the generator. Check links
+// in both directions between those files and the handwritten docs here.
 func TestSurfaceLinks(t *testing.T) {
-	pages := renderSurface(t)
+	repo := os.DirFS("../..")
+	pages := map[string]string{}
+	// Limit discovery to documentation directories so local build products
+	// and their dependencies never become test inputs.
+	fence := regexp.MustCompile("(?ms)^ *```.*?^ *``` *$")
+	for _, dir := range []string{".", "docs", "cmd/atelier/skill", "mac", "mac/docs", "os"} {
+		files, err := fs.Glob(repo, path.Join(dir, "*.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			data, err := fs.ReadFile(repo, file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pages[file] = fence.ReplaceAllString(string(data), "")
+		}
+	}
+
+	// Atelier uses ATX headings and relative inline links.
 	anchors := map[string]bool{}
-	// The generated headings use ASCII words, spaces and code spans.
 	heading := regexp.MustCompile(`(?m)^#+ (.+)$`)
 	punctuation := regexp.MustCompile(`[^a-z0-9 _-]`)
 	for page, text := range pages {
@@ -145,15 +167,21 @@ func TestSurfaceLinks(t *testing.T) {
 			anchors[key] = true
 		}
 	}
-	link := regexp.MustCompile(`\]\(([^)#]*)(#[^)]+)\)`)
+	link := regexp.MustCompile(`\]\(([^)]+)\)`)
 	for page, text := range pages {
 		for _, match := range link.FindAllStringSubmatch(text, -1) {
-			file := match[1]
-			if file == "" {
-				file = page
+			file, fragment, _ := strings.Cut(match[1], "#")
+			if strings.Contains(file, ":") {
+				continue // External URL.
 			}
-			if _, generated := pages[file]; generated && !anchors[file+match[2]] {
-				t.Errorf("%s links to missing %s%s", page, file, match[2])
+			target := page
+			if file != "" {
+				target = path.Join(path.Dir(page), file)
+			}
+			if _, err := fs.Stat(repo, target); err != nil {
+				t.Errorf("%s links to %s: %v", page, match[1], err)
+			} else if fragment != "" && strings.HasSuffix(target, ".md") && !anchors[target+"#"+fragment] {
+				t.Errorf("%s links to missing heading %s", page, match[1])
 			}
 		}
 	}
@@ -407,7 +435,7 @@ func (ref surface) renderIndex() string {
 		}
 		fmt.Fprintf(&b, "| [`%s.*`](api.md#%s) | %d | %s |\n", ns, ns, len(ref.byNS[ns]), strings.Join(entries, ", "))
 	}
-	b.WriteString("\n[Setup](setup.md) · [Architecture and trust](architecture.md) · [Job recovery](jobs.md)\n")
+	b.WriteString("\n[Setup](setup.md) · [Architecture and trust](architecture.md) · [Job recovery](setup.md#job-recovery)\n")
 	return b.String()
 }
 
@@ -435,7 +463,7 @@ func (ref surface) renderCLI(t *testing.T, root *cobra.Command) string {
 	for _, sub := range root.Commands() {
 		ref.writeCommand(t, &b, sub, "##")
 	}
-	b.WriteString("\n## Exit codes\n\n[RPC errors](api.md#error-codes) · [Job recovery](jobs.md)\n\n")
+	b.WriteString("\n## Exit codes\n\n[RPC errors](api.md#error-codes) · [Job recovery](setup.md#job-recovery)\n\n")
 	b.WriteString("| Job state | Exit | Meaning |\n| --- | --- | --- |\n")
 	for _, e := range jobExits {
 		fmt.Fprintf(&b, "| `%s` | `%d` | %s |\n", e.state, e.exit, escapeTable(e.advice))
