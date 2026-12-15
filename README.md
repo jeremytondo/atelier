@@ -2,7 +2,7 @@
 
 Atelier connects a Mac, Linux workstations and VMs into one development environment. Use the Mac menu, the `atelier` CLI or the same API from an agent to check the fleet and work on individual machines.
 
-[Set up a machine](docs/setup.md) · [Architecture and trust](docs/architecture.md) · [API and CLI reference](docs/surface.md)
+[Set up a machine](docs/setup.md) · [Architecture and trust](docs/architecture.md) · [API and CLI reference](docs/reference.md)
 
 ## The Atelier core
 

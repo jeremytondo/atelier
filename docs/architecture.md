@@ -120,4 +120,4 @@ Use the registry for validation, schemas and discovery. Reject unknown fields. C
 
 For ordinary RPC commands such as `service restart name=rex`, select methods explicitly. Derive offline help and completion from their registry definitions. Use exact `snake_case` keys with `key=value`, splitting at the first `=`. Quote strings in the shell, use `true` or `false` for booleans and repeat a key only for array elements. Keep complex input in `api call`. Reserve flags for CLI behavior such as `-f` to follow a log. Check the selected server's API revision and `help.method` over the dispatch transport before acting.
 
-See the [generated API and CLI reference](surface.md) for this checkout. Run `atelier api describe METHOD` to check what a particular server supports.
+See the [generated API and CLI reference](reference.md) for this checkout. Run `atelier api describe METHOD` to check what a particular server supports.
