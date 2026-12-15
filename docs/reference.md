@@ -20,7 +20,7 @@ For walkthroughs, see [machine setup](setup.md) and [job recovery](jobs.md). See
 
 ## Find a command or method
 
-This checkout defines 62 methods across 13 namespaces. Run `atelier api list` to see what the selected server offers.
+This checkout defines 63 methods across 13 namespaces. Run `atelier api list` to see what the selected server offers.
 
 | RPC namespace | Methods | CLI entry point |
 | --- | ---: | --- |
@@ -35,7 +35,7 @@ This checkout defines 62 methods across 13 namespaces. Run `atelier api list` to
 | [`provider.*`](api.md#provider) | 2 | Local `/ws` only, for providers such as Atelier.app |
 | [`rex.*`](api.md#rex) | 3 | [`atelier api call`](cli.md#atelier-api-call) |
 | [`server.*`](api.md#server) | 3 | [`atelier status`](cli.md#atelier-status) and [`atelier whoami`](cli.md#atelier-whoami) |
-| [`service.*`](api.md#service) | 4 | [`atelier service`](cli.md#atelier-service) |
+| [`service.*`](api.md#service) | 5 | [`atelier service`](cli.md#atelier-service) and [`atelier update`](cli.md#atelier-update) |
 | [`t3.*`](api.md#t3) | 3 | [`atelier api call`](cli.md#atelier-api-call) |
 
 Generated from the CLI, the server registry and the Mac provider registration. Run `mise run core:surface` to refresh all three pages.

@@ -17,6 +17,8 @@ atelier -S mini whoami --json
 atelier whoami --server mini --json
 ```
 
+[Update Atelier](docs/setup.md#update-atelier) with `atelier update`, `atelier -S mini update` or `atelier -S local fleet update`. Each machine follows its configured release channel.
+
 Replace `mini` with a peer’s tailnet name. `atelier -S local version` shows the CLI build, and `atelier -S local status` shows the running server build.
 
 Use `atelier --help` for commands, `atelier api describe METHOD` for a method's schema and examples, and `atelier -S local skill show` for the agent guide bundled with your version.

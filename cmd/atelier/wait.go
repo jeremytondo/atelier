@@ -139,6 +139,8 @@ func (g *globalFlags) waitHint(s job.Snapshot) string {
 	hint := "Check atelier -S " + shellArg(target) + " job wait job_id=" + shellArg(s.JobID)
 	var wait time.Duration
 	switch s.Kind {
+	case "service.update":
+		wait = updateWait
 	case "service.restart":
 		wait = restartWait
 	case "service.repair":

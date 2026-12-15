@@ -21,12 +21,12 @@ import (
 func newFleetCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "fleet",
-		Short: "Inspect the fleet and coordinate one-time tool upgrades",
+		Short: "Inspect the fleet and update Atelier or coordinate tool upgrades",
 		Long: `Use list and status for the selected server's cached membership and
 snapshots. The self flag marks that server. Use exact, case-sensitive
 names from fleet list for hosts=. Omit hosts to select every member.
 
-Activity, drift and tools require the coordinator's own socket. Use
+Activity, drift, update and tools require the coordinator's own socket. Use
 -S local on that machine. Check coverage even on exit 0. Live reads
 have eight seconds per report.
 
@@ -40,7 +40,7 @@ atelier -S local api describe fleet.call.`,
 		RunE: g.group,
 	}
 	methods := fleet.CommandMethods()
-	cmd.AddCommand(g.fleetToolsCmd(methods))
+	cmd.AddCommand(g.fleetToolsCmd(methods), g.fleetUpdateCmd(methods["fleet.list"]))
 	cmd.AddCommand(methodCommand{Method: methods["fleet.activity"], Detail: "Check coverage for each source below the work. Open link in T3 or explicitly call rex.focus on the named host with session and block. This read never changes focus.", Example: "  atelier fleet activity hosts=ws1 hosts=mini", Result: g.fleetActivity}.command(g))
 	cmd.AddCommand(methodCommand{Method: methods["fleet.drift"], Detail: "Compare cached running versions and channels. Ties mark all known values. Missing and stale values never vote. Read global mise upgrades live within each machine's own requests.", Example: "  atelier fleet drift hosts=mini hosts=ws1 tools=node", Result: g.fleetDrift}.command(g))
 	cmd.AddCommand(g.fleetListCmd(methods["fleet.list"]), g.fleetStatusCmd(methods["fleet.status"]))

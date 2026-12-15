@@ -39,7 +39,7 @@ var namespaceCLI = map[string]string{
 	"provider": "Local `/ws` only, for providers such as Atelier.app",
 	"rex":      commandLink("atelier api call"),
 	"server":   commandLink("atelier status") + " and " + commandLink("atelier whoami"),
-	"service":  commandLink("atelier service"),
+	"service":  commandLink("atelier service") + " and " + commandLink("atelier update"),
 	"t3":       commandLink("atelier api call"),
 }
 
@@ -171,7 +171,11 @@ func TestSurfaceInvariants(t *testing.T) {
 					t.Errorf("%s: invalid job acceptance example %s", m.Name, ex.Result)
 				}
 			}
-			path := strings.Split(strings.Replace(m.Name, "mise.", "tools.", 1), ".")
+			cliName := strings.Replace(m.Name, "mise.", "tools.", 1)
+			if m.Name == "service.update" {
+				cliName = "update"
+			}
+			path := strings.Split(cliName, ".")
 			cmd, rest, err := root.Find(path)
 			if err != nil || len(rest) != 0 || cmd.Flags().Lookup("no-wait") == nil {
 				t.Errorf("%s: missing --no-wait command", m.Name)
@@ -403,6 +407,7 @@ func (ref surface) renderCLI(t *testing.T, root *cobra.Command) string {
 
 // These commands have custom CLI behavior outside methodCommand.
 var relatedMethods = map[string][]string{
+	"atelier fleet update": {"service.update"},
 	"atelier status":       {"server.status"},
 	"atelier whoami":       {"server.whoami"},
 	"atelier version":      {"server.status", "host.status", "host.mac_version"},
@@ -434,6 +439,8 @@ func (ref surface) writeCommand(t *testing.T, b *strings.Builder, cmd *cobra.Com
 		b.WriteString("\nUse `--direct` for local bootc recovery without the server. It cannot be combined with `--no-wait`.\n")
 	case "atelier job":
 		b.WriteString("\nUse the same server and job ID throughout. The CLI retries job reads for up to 2m per outage, or 15m for OS commands requesting a reboot, within the original wait. Log followers allow 2m per outage.\n")
+	case "atelier fleet update":
+		b.WriteString("\nRun on the local coordinator. Omitting hosts includes all members. See [Update Atelier](setup.md#update-atelier) for activation and recovery.\n")
 	case "atelier job wait":
 		b.WriteString("\nThe default wait is 30s. Text includes the job and host IDs. With `--json` the RPC result includes `done=false` on expiry ([exit 10](#exit-codes)).\n")
 	case "atelier service logs":
@@ -458,7 +465,7 @@ func (ref surface) writeCommand(t *testing.T, b *strings.Builder, cmd *cobra.Com
 			b.WriteString("\nLocal only. Run with `-S local` on that machine.\n")
 		}
 		writeParams(b, m.Params, keys, "Argument")
-		related = []string{name}
+		related = append([]string{name}, related...)
 	}
 	writeFlags(b, cmd.LocalFlags())
 	if len(related) > 0 {
