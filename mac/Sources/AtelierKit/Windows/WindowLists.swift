@@ -14,6 +14,14 @@ struct WindowIdentity: Hashable, Codable, Sendable {
     id = window.id
     launched = window.appLaunched
   }
+
+  /// A missing launch time can bridge consecutive live observations only.
+  /// Two known launch times must always agree.
+  func matches(_ current: Self, continuouslyListed: Bool) -> Bool {
+    guard id == current.id, app == current.app else { return false }
+    guard let launched, let other = current.launched else { return continuouslyListed }
+    return launched == other
+  }
 }
 
 public enum WindowMove: Hashable, Sendable {
@@ -33,11 +41,15 @@ public enum WindowMove: Hashable, Sendable {
 /// nothing: a window stays while WindowServer lists it, unless its app says
 /// it is gone or WindowServer places it elsewhere.
 struct WindowLists: Equatable, Sendable {
+  /// Commands only see windows in the current census. Keep their order
+  /// separately so a temporary omission cannot turn a window into an arrival.
   private(set) var byDesktop: [UInt64: [WindowIdentity]] = [:]
+  private(set) var order: [UInt64: [WindowIdentity]] = [:]
 
   mutating func reconcile(with snapshot: Snapshot, focused: UInt32?) {
     let open = Self.openWindows(in: snapshot, previously: byDesktop)
-    let census = Dictionary(open.map { (WindowIdentity($0), $0) }) { first, _ in first }
+    let openIDs = Set(open.map(\.id))
+    let reported = Dictionary(snapshot.windows.map { ($0.id, $0) }) { first, _ in first }
     // Apps describe only windows on shown Spaces, so a window already listed
     // anywhere is taken as ordinary wherever it turns up next.
     let known = Set(byDesktop.values.joined())
@@ -48,23 +60,50 @@ struct WindowLists: Equatable, Sendable {
         $0.spaces.contains(desktop)
           && ($0.report == .ordinary || known.contains(WindowIdentity($0)))
       }
-      guard var list = byDesktop[desktop] else {
+      guard let previous = order[desktop] else {
         let rank = { (window: WindowFacts) in
           window.id == focused ? 0 : window.isOnScreen ? 1 : 2
         }
         // The sort is stable, so front-to-back order survives within each rank.
         byDesktop[desktop] = here.sorted { rank($0) < rank($1) }.map(WindowIdentity.init)
+        order[desktop] = byDesktop[desktop]
         continue
       }
-      // Unknown membership is not a departure.
-      list.removeAll { window in
-        guard let facts = census[window] else { return true }
-        return !facts.spaces.isEmpty && !facts.spaces.contains(desktop)
+      var list: [WindowIdentity] = []
+      var remembered: [WindowIdentity] = []
+      let listed = Set(byDesktop[desktop, default: []].map(\.id))
+      for window in previous {
+        let wasListed = listed.contains(window.id)
+        guard let facts = reported[window.id] else {
+          // Allow one gap in WindowServer's list, without leaving a selectable slot.
+          if wasListed, window.launched != nil { remembered.append(window) }
+          continue
+        }
+        let current = WindowIdentity(facts)
+        guard window.matches(current, continuouslyListed: wasListed),
+          facts.spaces.contains(desktop) || (wasListed && facts.spaces.isEmpty)
+        else { continue }
+        // A closed window can linger in WindowServer, and a hidden Desktop
+        // can have no Accessibility answers. Keep only the position until
+        // the window is confirmed again. Inactive tabs lose membership.
+        guard openIDs.contains(window.id),
+          wasListed || facts.report == .ordinary || known.contains(current)
+        else {
+          if current == window, window.launched != nil, facts.spaces.contains(desktop) {
+            remembered.append(window)
+          }
+          continue
+        }
+        list.append(current)
+        // Keep the last known launch time for the next comparison.
+        remembered.append(current.launched == nil ? window : current)
       }
-      list += here.map(WindowIdentity.init).filter { !list.contains($0) }
-      byDesktop[desktop] = list
+      let arrivals = here.map(WindowIdentity.init).filter { !list.contains($0) }
+      byDesktop[desktop] = list + arrivals
+      order[desktop] = remembered + arrivals
     }
     byDesktop = byDesktop.filter { desktops.contains($0.key) && !$0.value.isEmpty }
+    order = order.filter { desktops.contains($0.key) && !$0.value.isEmpty }
   }
 
   /// WindowServer retains closed windows and inactive native tabs. Its app
@@ -86,8 +125,8 @@ struct WindowLists: Equatable, Sendable {
 
   /// Starts from lists saved by an earlier run. Space numbers come round
   /// again after a restart, so a saved list is believed only when one of its
-  /// windows is still open and still on that Desktop. Windows that have
-  /// closed are dropped, not waited for.
+  /// windows is still open and still on that Desktop. An anchored list gets
+  /// the same allowance for a missing window as any other census.
   mutating func restore(
     _ saved: [UInt64: [WindowIdentity]], with snapshot: Snapshot, focused: UInt32?
   ) {
@@ -96,13 +135,20 @@ struct WindowLists: Equatable, Sendable {
     ) {
       first, _ in first
     }
-    byDesktop = saved.compactMapValues { windows in
+    let reported = Dictionary(snapshot.windows.map { ($0.id, WindowIdentity($0)) }) {
+      first, _ in first
+    }
+    byDesktop = saved.mapValues { windows in
       var seen = Set<WindowIdentity>()
-      let open = windows.filter { census[$0] != nil && seen.insert($0).inserted }
-      return open.isEmpty ? nil : open
+      // A saved identity must match exactly if its number is in use.
+      return windows.filter { window in
+        guard window.launched != nil, seen.insert(window).inserted else { return false }
+        return reported[window.id].map { $0 == window } ?? true
+      }
     }.filter { desktop, windows in
       windows.contains { census[$0]?.spaces.contains(desktop) == true }
     }
+    order = byDesktop
     reconcile(with: snapshot, focused: focused)
   }
 
@@ -122,10 +168,13 @@ struct WindowLists: Equatable, Sendable {
     guard to != from else { return false }
     list.insert(list.remove(at: from), at: to)
     byDesktop[desktop] = list
+    // An explicit move supersedes any remembered positions on this Desktop.
+    order[desktop] = list
     return true
   }
 
   mutating func forget(desktop: UInt64) {
     byDesktop[desktop] = nil
+    order[desktop] = nil
   }
 }
