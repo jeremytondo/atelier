@@ -294,6 +294,7 @@ func Register(srv *server.Server, cfg Config) {
 			s.atelierUnit, s.rexUnit = m.UnitPath(), m.RexUnitPath()
 		}
 		srv.Jobs().RegisterVerifier("service.restart", s.verifyRestart)
+		srv.Jobs().RegisterVerifier("service.update", s.verifyUpdate) // Saved by revision 9.
 		srv.Jobs().RegisterVerifier(UpdateMethod, s.verifyUpdate)
 		srv.Go(s.watch)
 	} else {
@@ -321,7 +322,7 @@ func CommandMethods() map[string]rpc.MethodDefinition {
 	new(svc).register(reg)
 	methods := map[string]rpc.MethodDefinition{}
 	for _, m := range reg.StaticCatalog().Methods {
-		if !strings.HasPrefix(m.Name, "service.") {
+		if !strings.HasPrefix(m.Name, "service.") && !strings.HasPrefix(m.Name, "atelier.") {
 			continue
 		}
 		switch m.Name {
@@ -339,6 +340,7 @@ func CommandMethods() map[string]rpc.MethodDefinition {
 }
 
 func (s *svc) register(reg *rpc.Registry) {
+	s.registerVersion(reg)
 	s.registerUpdate(reg)
 	since := time.Date(2026, 11, 29, 12, 55, 24, 0, time.UTC)
 	rex := Service{Name: Rex, Manager: "systemd", Unit: "rex.service", State: "active", Active: true, Detail: "running, enabled", PID: 13257, Since: since,
@@ -390,11 +392,11 @@ func (s *svc) register(reg *rpc.Registry) {
 		Notes: []string{
 			"Only t3 has a repair: any other managed service is refused, and a name outside the table is not_found.",
 			"The t3 that's run is the one the Next line names only when it's an executable t3 directly in $T3CODE_HOME/runtime/versions/<version>/ (~/.t3 by default); anything else it names is never run, and ~/.local/bin/t3, T3's launcher, runs instead, as the hook falls back to it. The job's log says when that happens.",
-			"Returns the job at once, running. Use job.wait or atelier job wait job_id=<job_id> timeout=3m on the same server. " +
+			"Returns the job at once, running. Use job.wait or atelier job wait <job_id> --timeout 3m on the same server. " +
 				`It ends with {"name":"t3","repaired":true,"command":"…/t3 service install","verdict":{"status":"installed",…}}; when T3 says the service is installed already, nothing runs and repaired is false. ` +
 				"A service that isn't installed fails with not_found, and isn't installed; one T3 still says needs repair afterwards fails.",
 			"It doesn't run alongside a restart of t3: either fails with unavailable while the other runs. Once t3 service install runs, job.cancel can't stop it.",
-			"From another machine, run it with fleet.call, or atelier -S <peer> service repair name=t3.",
+			"From another machine, run it with host.call, or atelier --host NAME service repair t3.",
 		},
 		Examples: []rpc.Example{
 			{Title: "Repair t3", Params: RepairParams{Name: T3}, Result: job.ExampleStart("service.repair")},
@@ -410,7 +412,7 @@ func (s *svc) register(reg *rpc.Registry) {
 			"A service that isn't installed fails with not_found, and isn't started.",
 		Notes: []string{
 			names,
-			"Returns the job at once, running. Use job.wait or atelier job wait job_id=<job_id> timeout=2m on the same server. " +
+			"Returns the job at once, running. Use job.wait or atelier job wait <job_id> --timeout 2m on the same server. " +
 				`It ends with the service's state once restarted as its result, such as {"name":"rex","manager":"systemd","unit":"rex.service","state":"active","active":true,"pid":13301}.`,
 			"One restart of a service runs at a time: another fails with unavailable, naming the running job.",
 			"Restarting atelier is refused when atelier's service doesn't run this server (its pid isn't this server's), and fails with unavailable, naming them, while other jobs run, since the restart would cut them short; force restarts it anyway. service.logs jobs don't count.",
@@ -434,7 +436,7 @@ func (s *svc) register(reg *rpc.Registry) {
 			"With follow, keeps streaming new lines as they're written.",
 		Notes: []string{
 			names,
-			"Returns the job at once, running. Its lines stream as job.log events, and job.get with include_logs, or atelier job logs job_id=<job_id> [-f], reads them. " +
+			"Returns the job at once, running. Its lines stream as job.log events, and job.get with include_logs, or atelier job logs <job_id> [-f], reads them. " +
 				`Without follow, it ends once the lines are read, with {"name":"rex","source":"journal"} as its result.`,
 			fmt.Sprintf("A follow ends as canceled on job.cancel or finishes on its own at the time limit. At most %d follows of a service's log run at once. Another fails with unavailable, naming the running ones to job.cancel.", maxFollows),
 			"See job.get for log retention limits. Earlier lines only reached job.log subscribers.",

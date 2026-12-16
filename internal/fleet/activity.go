@@ -35,7 +35,7 @@ type Work struct {
 	Link     string `json:"link,omitempty"`
 }
 type Activity struct {
-	Peers []ActivityMember `json:"peers"`
+	Hosts []ActivityMember `json:"hosts"`
 	Work  []Work           `json:"work" doc:"Blocked and errored terminals and waiting threads first, then active work."`
 }
 
@@ -56,7 +56,9 @@ func (f *manager) memberCaller(m ListEntry) (caller, string) {
 		return f.local.call, ""
 	}
 	if p := f.peers[m.Host]; !m.Self && p != nil && !p.snap.Stale && p.snap.Status == Online && p.snap.NodeID == m.NodeID && p.snap.HostID == m.HostID && p.snap.InstanceID == m.InstanceID && p.snap.Endpoint == m.Endpoint {
-		return p.client.Call, ""
+		return func(ctx context.Context, method string, raw json.RawMessage) (json.RawMessage, error) {
+			return p.client.ForHost(m.HostID).Call(ctx, method, raw)
+		}, ""
 	}
 	return nil, "membership_changed"
 }
@@ -129,20 +131,34 @@ func liveReads(ctx context.Context, n int, read func(context.Context, int)) erro
 }
 
 func (f *manager) activity(ctx context.Context, p StatusParams) (Activity, error) {
+	if p.Hosts == nil {
+		p.Hosts = []string{Self}
+	}
 	members, err := f.selectMembers(p.Hosts)
 	if err != nil {
 		return Activity{}, err
 	}
-	result := Activity{Peers: make([]ActivityMember, len(members)), Work: []Work{}}
-	work := make([][]Work, len(members)*2)
+	result := Activity{Hosts: make([]ActivityMember, len(members)), Work: []Work{}}
+
 	pending := f.prepareReads(members, func(i int, entry ListEntry, gap string) {
-		result.Peers[i] = ActivityMember{ListEntry: entry, Rex: Coverage{gap}, T3: Coverage{gap}}
+		result.Hosts[i] = ActivityMember{ListEntry: entry, Rex: Coverage{gap}, T3: Coverage{gap}}
 	})
-	err = liveReads(ctx, 2*len(pending), func(ctx context.Context, i int) {
-		m := &result.Peers[pending[i/2]]
+	return collectActivity(ctx, result, pending, f.read)
+}
+
+// DirectActivity uses the same coverage, validation and priority as host.activity.
+func DirectActivity(ctx context.Context, entry ListEntry, read func(context.Context, ListEntry, string, any, any) Coverage) (Activity, error) {
+	result := Activity{Hosts: []ActivityMember{{ListEntry: entry, Rex: Coverage{"timeout"}, T3: Coverage{"timeout"}}}, Work: []Work{}}
+	return collectActivity(ctx, result, []int{0}, read)
+}
+
+func collectActivity(ctx context.Context, result Activity, pending []int, read func(context.Context, ListEntry, string, any, any) Coverage) (Activity, error) {
+	work := make([][]Work, len(pending)*2)
+	err := liveReads(ctx, 2*len(pending), func(ctx context.Context, i int) {
+		m := &result.Hosts[pending[i/2]]
 		if i%2 == 0 {
 			var sessions rexapi.Sessions
-			m.Rex = f.read(ctx, m.ListEntry, "rex.sessions", struct{}{}, &sessions)
+			m.Rex = read(ctx, m.ListEntry, "rex.sessions", struct{}{}, &sessions)
 			if m.Rex.State != "ok" {
 				return
 			}
@@ -168,7 +184,7 @@ func (f *manager) activity(ctx context.Context, p StatusParams) (Activity, error
 			return
 		}
 		var threads t3api.Threads
-		m.T3 = f.read(ctx, m.ListEntry, "t3.threads", t3api.ThreadsParams{ActiveOnly: true, Limit: new(500)}, &threads)
+		m.T3 = read(ctx, m.ListEntry, "t3.threads", t3api.ThreadsParams{ActiveOnly: true, Limit: new(500)}, &threads)
 		if m.T3.State != "ok" {
 			return
 		}

@@ -5,7 +5,7 @@ import Testing
 @testable import AtelierKit
 @testable import ServerLink
 
-/// The fleet from `fleet.status` and `fleet.*` events, read from the JSON in
+/// The fleet from `host.list` and `host.list.*` events, read from the JSON in
 /// `Tests/Fixtures/fleet`, which the server's tests take from real servers.
 /// The snapshot there has this machine, mac, flagged self, beside its peers.
 /// The subscription's events there, in order: ws3 added connecting, ws3
@@ -99,7 +99,7 @@ import Testing
     }
     #expect(added.host == "ws3" && added.state == .connecting)
     #expect(online.host == "ws3" && online.state == .online)
-    // fleet.peer.restarted shows nothing; the update after it does.
+    // host.list.restarted shows nothing; the update after it does.
     #expect(restarted.host == "ws1" && restarted.state == .online)
     #expect(removed.host == "ws2")
     // This machine's own services' versions arrive as its update.
@@ -109,7 +109,7 @@ import Testing
 
   @Test func staleDiscoveryOverridesCachedOnlineStatus() throws {
     let result: JSONValue = [
-      "peers": [
+      "hosts": [
         ["host": "sleeping", "status": "offline"],
         ["host": "cached", "status": "online", "discovery_stale": true],
         ["host": "current", "status": "online", "discovery_stale": false],
@@ -164,7 +164,7 @@ import Testing
     #expect(model == before)
   }
 
-  /// A server without a fleet answers not_supported. Its first fleet.*
+  /// A server without a fleet answers not_supported. Its first host.list.*
   /// event says the fleet came up, and only then is the snapshot asked for
   /// again.
   @Test func anUnavailableFleetComesBackOnItsFirstEvent() throws {
@@ -249,7 +249,7 @@ import Testing
     _ = model.load(try snapshot, generation: generation)
     let unreadable = FleetEvent(
       params: [
-        "subscription_id": .string(subscription), "topic": "fleet.peer.updated",
+        "subscription_id": .string(subscription), "topic": "host.list.updated",
         "data": ["status": "online"],
       ])
     #expect(unreadable?.change == .unreadable)
@@ -273,13 +273,13 @@ import Testing
       calls.withLock { $0.append(method) }
       switch method {
       case "events.subscribe": return ["subscription_id": .string(subscription)]
-      case "fleet.status": return status
+      case "host.list": return status
       default: throw RPCError(.notFound, method)
       }
     }
     let changes = fleet.changes()
     await fleet.connected()
-    #expect(calls.withLock { $0 } == ["events.subscribe", "fleet.status"])
+    #expect(calls.withLock { $0 } == ["events.subscribe", "host.list"])
     #expect(fleet.current.phase == .live)
     for notification in notifications.prefix(2) { fleet.received("event", notification["params"]) }
     #expect(fleet.current.peers["ws3"]?.state == .online)
@@ -288,11 +288,11 @@ import Testing
     // An event that cannot be read, so the snapshot is loaded again.
     fleet.received(
       "event",
-      ["subscription_id": .string(subscription), "topic": "fleet.peer.updated", "data": [:]])
+      ["subscription_id": .string(subscription), "topic": "host.list.updated", "data": [:]])
     // What connecting changed is buffered, so this waits only if the new
     // snapshot is not loaded yet.
     for await _ in changes where fleet.current.phase == .live { break }
-    #expect(calls.withLock { $0 } == ["events.subscribe", "fleet.status", "fleet.status"])
+    #expect(calls.withLock { $0 } == ["events.subscribe", "host.list", "host.list"])
 
     fleet.disconnected()
     #expect(fleet.current.phase == .disconnected)

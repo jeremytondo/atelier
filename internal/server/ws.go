@@ -79,7 +79,7 @@ func wsCallFromContext(ctx context.Context) *wsCallState {
 
 // WithoutWS is ctx without the GET /ws connection its call came over, if
 // any, keeping the caller (see CallFromContext), its deadline and values.
-// A method that calls another for its caller, as fleet.call does for this
+// A method that calls another for its caller, as host.call does for this
 // machine, passes it, so the method called acts as it would over POST /rpc:
 // events.subscribe and provider.register refuse it rather than subscribe
 // or register the caller's connection.

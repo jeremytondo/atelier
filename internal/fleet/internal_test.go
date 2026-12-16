@@ -39,9 +39,9 @@ func noPeers(context.Context) ([]Peer, error) { return nil, nil }
 
 var discard = slog.New(slog.DiscardHandler)
 
-// TestDiscoveredBeforeEvents checks fleet.* is live before its first event
+// TestDiscoveredBeforeEvents checks host.list.* is live before its first event
 // is published, so a subscriber never sees a peer it can't then ask about,
-// and that fleet.ready comes first.
+// and that host.list.ready comes first.
 func TestDiscoveredBeforeEvents(t *testing.T) {
 	type seen struct {
 		topic      string
@@ -152,7 +152,7 @@ func TestEvent(t *testing.T) {
 	}
 	s := rec.data[1].(Snapshot)
 	if s.LastEvent.Topic != "host.changed" || s.HostStatus == nil || s.HostStatus.Hostname != "ws1" {
-		t.Errorf("fleet.peer.updated for host.changed = %+v", s)
+		t.Errorf("host.list.updated for host.changed = %+v", s)
 	}
 
 	// Large data is kept as a marker.
@@ -166,7 +166,7 @@ func TestEvent(t *testing.T) {
 func TestFollowed(t *testing.T) {
 	for topic, want := range map[string]bool{
 		"job.event": true, "host.changed": true, "os.staged": true, "t3.x": true,
-		"job.log": false, "fleet.peer.updated": false, "hostile": false, "job": false, "secrets.leak": false,
+		"job.log": false, "host.list.updated": false, "hostile": false, "job": false, "secrets.leak": false,
 	} {
 		if followed(topic) != want {
 			t.Errorf("followed(%q) = %v, want %v", topic, !want, want)

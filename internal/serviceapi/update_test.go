@@ -103,7 +103,7 @@ func TestCoreUpdate(t *testing.T) {
 	t.Setenv("MISE_CONFIG_DIR", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	const next = "0.5.1-dev.7+abcdef0"
-	for _, tc := range []string{"success", "unchanged", "wrong build", "legacy", "no effect"} {
+	for _, tc := range []string{"success", "revision 9", "unchanged", "wrong build", "legacy", "no effect"} {
 		t.Run(tc, func(t *testing.T) {
 			f := machine(service.Linux)
 			f.reply(selfRestart[service.Linux], "", nil)
@@ -151,13 +151,27 @@ esac
 			}
 			testutil.WaitFor(t, 5*time.Second, func() bool { return countCalls(f, selfRestart[service.Linux]) == 1 })
 			e.ts.Stop(t)
-			if tc == "success" {
+			if tc == "revision 9" {
+				// Reproduce the previous on-disk contract before starting the replacement.
+				path := filepath.Join(e.ts.Dir, "jobs.json")
+				data, err := os.ReadFile(path)
+				if err != nil || !strings.Contains(string(data), serviceapi.UpdateMethod) {
+					t.Fatal("missing saved update", err)
+				}
+				if err := os.WriteFile(path, []byte(strings.ReplaceAll(string(data), serviceapi.UpdateMethod, "service.update")), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc == "success" || tc == "revision 9" {
 				build = func() string { return "v" + next }
 			}
 			again := testserver.StartWith(t, testserver.Options{Dir: e.ts.Dir, Configure: func(srv *server.Server) {
 				serviceapi.Register(srv, serviceapi.Config{Platform: service.Linux, Home: e.home, Runner: f, Versions: offline(e.home, serviceapi.VersionProbes{Build: build})})
 			}})
 			got := testclient.Wait(t, testclient.New(t, again), id)
+			if tc == "revision 9" && (got.Kind != "service.update" || got.HostID != again.HostID()) {
+				t.Fatal(got)
+			}
 			want := job.Succeeded
 			if tc == "wrong build" {
 				want = job.Failed
@@ -167,5 +181,16 @@ esac
 				t.Fatalf("upgrade %q job %+v", data, got)
 			}
 		})
+	}
+}
+
+func TestVersionWithoutManager(t *testing.T) {
+	e := startWith(t, machine(service.Linux), serviceapi.Config{Platform: "unsupported", Versions: serviceapi.VersionProbes{Build: func() string { return "v1.2.3" }}})
+	v := mustCall[serviceapi.AtelierVersion](t, e.c, "atelier.version", "{}")
+	if v.Core.Running != "v1.2.3" || v.Core.Channel != "stable" || v.Mac != nil {
+		t.Fatal(v)
+	}
+	if _, err := testclient.Call(t, e.c, "service.list", "{}"); err == nil {
+		t.Fatal("test unexpectedly has a service manager")
 	}
 }

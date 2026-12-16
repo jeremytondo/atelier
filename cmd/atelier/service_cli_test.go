@@ -107,11 +107,11 @@ func TestCompiledService(t *testing.T) {
 				}
 				return job.Result
 			}
-			testutil.SameJSON(t, action.verb, result(command(action.verb, "name="+action.name)), string(result(waited)))
+			testutil.SameJSON(t, action.verb, result(command(action.verb, action.name)), string(result(waited)))
 		}
 		// The fake manager cannot restart T3. A failed job belongs on
 		// stdout with job wait's exit code, not in a usage error.
-		out, stderr, code := run(t, append(tc.prefix, "service", "restart", "name=t3", "--json")...)
+		out, stderr, code := run(t, append(tc.prefix, "service", "restart", "t3", "--json")...)
 		var failed struct {
 			State string
 			Done  bool
@@ -146,10 +146,10 @@ func TestServicePreflight(t *testing.T) {
 		return reply.Error.Message
 	}
 	for _, args := range []string{
-		"list name=rex", "restart", "restart rex", "restart name=rex name=rex", "restart name=rex force=true",
-		"restart name=rex force=1", "restart name=atelier --force", "restart name=sshd", "restart Name=rex",
-		"repair name=rex", "logs name=rex -n 5", "logs name=rex --lines=3", "logs name=t3 --follow",
-		"logs name=t3 follow=true", "logs name=rex lines=-1", "logs name=rex lines=2001", "logs name=rex lines=2.0",
+		"list name=rex", "restart", "restart name=rex", "restart rex rex", "restart rex --force",
+		"restart rex --force=1", "restart atelier force=true", "restart sshd", "restart Name=rex",
+		"repair rex", "logs name=rex -n 5", "logs name=rex --lines=3", "logs name=t3 --follow",
+		"logs name=t3 follow=true", "logs rex --lines=-1", "logs rex --lines=2001", "logs rex --lines=2.0",
 	} {
 		fail(trap.URL, 2, "bad_request", strings.Fields(args)...)
 	}
@@ -186,7 +186,7 @@ func TestServicePreflight(t *testing.T) {
 			if err := json.Unmarshal(def, &doc); err != nil {
 				t.Fatal(err)
 			}
-			status := `{"api_revision":9,"api_min_revision":9,"host_id":"target"}`
+			status := `{"api_revision":10,"api_min_revision":10,"host_id":"target"}`
 			if tc.change == nil {
 				status = `{"api_revision":7,"api_min_revision":7}`
 			} else {
@@ -224,11 +224,11 @@ func TestServicePreflight(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			args := []string{"restart", "name=rex"}
+			args := []string{"restart", "rex"}
 			var want int32
 			if tc.exit == 7 {
 				want = 1
-				args = append(args, "force=false")
+				args = append(args, "--force=false")
 			}
 			msg := fail(server.URL, tc.exit, tc.code, args...)
 			if got := actions.Load(); got != want {
@@ -269,7 +269,7 @@ func TestServiceFollow(t *testing.T) {
 	serveServices(t, ts, j)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	cmd := build(ctx, "service", "logs", "name=rex", "lines=20", "-f", "--json", "--endpoint", "http://"+ts.Tailnet)
+	cmd := build(ctx, "service", "logs", "rex", "--lines=20", "-f", "--json", "--endpoint", "http://"+ts.Tailnet)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

@@ -68,10 +68,10 @@ func TestCompiledJSON(t *testing.T) {
 		{"skill --agent --json setup --nope", false},
 		{"skill --agent -- setup --nope --json", true},
 		{"--nope --endpoint setup skill setup --agent --json", false},
-		{"job --nope list --state --json", true},
+		{"job --nope list --state --json", false},
 		{"--=broken --json", true},
-		{"--timeout invalid --json status", true},
-		{"--json --timeout", true},
+		{"--request-timeout invalid --json status", true},
+		{"--json --request-timeout", true},
 		{"--json --json=invalid", true},
 		{"setup extra --json", true},
 		{"setup --nope --json", true},
@@ -149,13 +149,13 @@ func TestCompiledJSON(t *testing.T) {
 	})
 	t.Run("results", func(t *testing.T) {
 		id := startJob(t, ts, stepsParams{Steps: 2})
-		stdout, stderr, code := runCLI(t, "job", "wait", "job_id="+id, "--json")
+		stdout, stderr, code := runCLI(t, "job", "wait", id, "--json")
 		var result job.Waited
 		oneLine(t, stdout, &result)
 		if code != 0 || stderr != "" || !result.Done || result.JobID != id {
 			t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 		}
-		stdout, stderr, code = runCLI(t, "job", "logs", "job_id="+id, "--json")
+		stdout, stderr, code = runCLI(t, "job", "logs", id, "--json")
 		lines := strings.SplitAfter(stdout, "\n")
 		if code != 0 || stderr != "" || len(lines) != 3 || lines[2] != "" {
 			t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)

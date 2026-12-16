@@ -40,7 +40,7 @@ const (
 	maxFilters       = 32
 )
 
-// Topics are dotted snake_case names, such as job.event or fleet.peer.updated.
+// Topics are dotted snake_case names, such as job.event or host.list.updated.
 var topicName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
 
 // validFilter reports whether f is a topic filter: a topic name, a topic name
@@ -269,7 +269,7 @@ func (s *Server) Watch(ctx context.Context, filters []string) <-chan rpc.Event {
 
 // SubscribeParams is events.subscribe's params.
 type SubscribeParams struct {
-	Topics []string `json:"topics" doc:"Topic filters: a topic such as job.event, a prefix such as fleet.* for every topic under it at any depth, or * for every topic."`
+	Topics []string `json:"topics" doc:"Topic filters: a topic such as job.event, a prefix such as host.list.* for every topic under it at any depth, or * for every topic."`
 }
 
 // Subscription is events.subscribe's result.
@@ -295,14 +295,14 @@ func (s *Server) registerEvents() {
 		Description: "Only over GET /ws. The server then sends a JSON-RPC notification for each matching event: " +
 			`{"jsonrpc":"2.0","method":"event","params":{"subscription_id":"sub_…","topic":"job.event","seq":1,"time":"2026-12-02T15:04:05Z","data":{…}}}.`,
 		Notes: []string{
-			"Filters: an exact topic (job.event), a prefix (fleet.* matches fleet.ready and fleet.peer.updated, but not fleet), or * for everything. Topics are dotted snake_case names; the namespaces are job.* (job.event, job.log), fleet.* (fleet.ready, fleet.peer.added, fleet.peer.updated, fleet.peer.removed, fleet.peer.restarted), provider.* (provider.registered, provider.unregistered) and service.versions, published when the managed services' versions change.",
+			"Filters: an exact topic (job.event), a prefix (host.list.* matches host.list.ready and host.list.updated, but not host.list), or * for everything. Topics are dotted snake_case names; the namespaces are job.* (job.event, job.log), host.list.* (host.list.ready, host.list.added, host.list.updated, host.list.removed, host.list.restarted), provider.* (provider.registered, provider.unregistered) and service.versions, published when the managed services' versions change.",
 			"Events arrive in publish order, never before this call's response. seq counts each subscription's events from 1, so a gap means events were missed.",
 			"An event matching several of a connection's subscriptions is sent once for each.",
 			fmt.Sprintf("A client that falls %d events behind is disconnected with close code 1008 (policy violation) rather than skipped silently; reconnect, subscribe again and refetch state.", wsEventQueue),
 			"Subscriptions end with the connection.",
 		},
 		Examples: []rpc.Example{
-			{Title: "Fleet and job events", Params: SubscribeParams{Topics: []string{"fleet.*", "job.*"}}, Result: Subscription{SubscriptionID: exampleID}},
+			{Title: "Fleet and job events", Params: SubscribeParams{Topics: []string{"host.list.*", "job.*"}}, Result: Subscription{SubscriptionID: exampleID}},
 			{Title: "Everything", Params: SubscribeParams{Topics: []string{"*"}}, Result: Subscription{SubscriptionID: exampleID}},
 		},
 		Safety:        rpc.ReadOnly,

@@ -4,7 +4,7 @@
     "method": "event",
     "params": {
       "subscription_id": "sub_fixture",
-      "topic": "fleet.peer.added",
+      "topic": "host.list.added",
       "seq": 1,
       "time": "2026-12-02T20:00:03.123456789Z",
       "data": {
@@ -20,7 +20,7 @@
     "method": "event",
     "params": {
       "subscription_id": "sub_fixture",
-      "topic": "fleet.peer.updated",
+      "topic": "host.list.updated",
       "seq": 2,
       "time": "2026-12-02T20:00:05.123456789Z",
       "data": {
@@ -31,7 +31,9 @@
         "status": "online",
         "instance_id": "00000000-0000-4000-8000-000000000005",
         "last_seen": "2026-12-02T20:00:04.123456789Z",
-        "api_revision": 9,
+        "compatibility": "compatible",
+        "api_min_revision": 10,
+        "api_revision": 10,
         "capabilities": [
           "server",
           "help",
@@ -63,7 +65,7 @@
     "method": "event",
     "params": {
       "subscription_id": "sub_fixture",
-      "topic": "fleet.peer.restarted",
+      "topic": "host.list.restarted",
       "seq": 3,
       "time": "2026-12-02T20:00:06.123456789Z",
       "data": {
@@ -78,7 +80,7 @@
     "method": "event",
     "params": {
       "subscription_id": "sub_fixture",
-      "topic": "fleet.peer.updated",
+      "topic": "host.list.updated",
       "seq": 4,
       "time": "2026-12-02T20:00:09.123456789Z",
       "data": {
@@ -89,7 +91,9 @@
         "status": "online",
         "instance_id": "00000000-0000-4000-8000-000000000007",
         "last_seen": "2026-12-02T20:00:07.123456789Z",
-        "api_revision": 9,
+        "compatibility": "compatible",
+        "api_min_revision": 10,
+        "api_revision": 10,
         "capabilities": [
           "server",
           "help",
@@ -166,7 +170,7 @@
     "method": "event",
     "params": {
       "subscription_id": "sub_fixture",
-      "topic": "fleet.peer.removed",
+      "topic": "host.list.removed",
       "seq": 5,
       "time": "2026-12-02T20:00:10.123456789Z",
       "data": {
@@ -183,7 +187,7 @@
     "method": "event",
     "params": {
       "subscription_id": "sub_fixture",
-      "topic": "fleet.peer.updated",
+      "topic": "host.list.updated",
       "seq": 6,
       "time": "2026-12-02T20:00:13.123456789Z",
       "data": {
@@ -195,7 +199,9 @@
         "status": "online",
         "instance_id": "00000000-0000-4000-8000-000000000001",
         "last_seen": "2026-12-02T20:00:11.123456789Z",
-        "api_revision": 9,
+        "compatibility": "compatible",
+        "api_min_revision": 10,
+        "api_revision": 10,
         "capabilities": [
           "server",
           "help",

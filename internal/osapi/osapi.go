@@ -162,7 +162,7 @@ func CommandMethods() map[string]rpc.MethodDefinition {
 func (s *service) register(reg *rpc.Registry) {
 	status := Status{Channel: "stable", Booted: "v0.9.2", Downloaded: "v0.9.3", Rollback: "v0.9.1"}
 	jobNotes := []string{
-		"Returns the job at once, running. job.wait for it (or atelier job wait job_id=<job_id> timeout=24h), or follow its bootc output live on job.log. " +
+		"Returns the job at once, running. job.wait for it (or atelier job wait <job_id> --timeout 24h), or follow its bootc output live on job.log. " +
 			`It ends with the machine's status as its result, such as {"channel":"stable","booted":"v0.9.2","staged":"v0.9.3","rollback":"v0.9.1","reboot_required":true,"rebooting":false}.`,
 		"Never reboots unless reboot is true, and then only once the change is staged. Reopen the job to verify the new boot, image digest and requested channel. Without a reboot, the change starts at the next boot; os.reboot starts it now.",
 		"One os change runs at a time: another while one runs fails with unavailable.",
@@ -248,7 +248,7 @@ func (s *service) register(reg *rpc.Registry) {
 		Name:    "os.reboot",
 		Summary: "Reboot the machine now, as a job, into whatever is staged for the next boot.",
 		Description: "The machine, its server and every session on it go down, whether or not anything is staged. " +
-			"After reconnecting, use atelier job wait job_id=<job_id> timeout=15m on the same server. Success requires a new boot_id on this host and the expected staged deployment, if any.",
+			"After reconnecting, use atelier job wait <job_id> --timeout 15m on the same server. Success requires a new boot_id on this host and the expected staged deployment, if any.",
 		Notes: []string{sudoNote},
 		Examples: []rpc.Example{
 			{Title: "Reboot", Params: struct{}{}, Result: job.ExampleStart("os.reboot")},

@@ -71,7 +71,7 @@ func toolOf(t mise.Outdated) Tool {
 	return Tool{Name: t.Name, Current: t.Current, Requested: t.Requested, Latest: t.Latest, Config: t.Config}
 }
 
-// Status is tools.status's result.
+// Status contains the configured versions and allowed changes used by update guards.
 type Status struct {
 	Tools    []mise.Version `json:"tools" doc:"The selected global requests and their installed versions."`
 	Outdated []Tool         `json:"outdated" doc:"The selected tools mise reports as outdated."`
@@ -188,7 +188,7 @@ func (s *service) register(reg *rpc.Registry) {
 		Description: "Runs `mise upgrade --global --yes` for selected outdated tools as the server user. " +
 			"The configured request always limits the update.",
 		Notes: []string{
-			"Returns a running job. Use job.wait or atelier job wait job_id=<job_id> timeout=15m. Follow job.log for output and job.event for completion.",
+			"Returns a running job. Use job.wait or atelier job wait <job_id> --timeout 15m. Follow job.log for output and job.event for completion.",
 			"Read result even on failure. Check upgraded and unchanged for installed versions and requests, and unverified for tools whose new state is unknown. Missing outdated means verification failed. An empty array means mise reported none.",
 			"An unsuccessful mise exit, failed verification or remaining updates fail the job. Inspect job.get with include_logs=true before another change.",
 			"One upgrade runs at a time: another while one runs fails with unavailable, naming the running job.",

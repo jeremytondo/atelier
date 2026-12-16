@@ -60,7 +60,7 @@ var portNumber = regexp.MustCompile(`^[0-9]{1,5}$`)
 // statusTimeout bounds reading Tailscale's status to resolve a host.
 const statusTimeout = 3 * time.Second
 
-// Resolve turns a -S/--server value into a target:
+// Resolve turns an internal server address into a target:
 //
 //   - "" or "local": this machine's server.sock, at socket.DefaultPath
 //     (which honors ATELIER_SOCKET)
@@ -81,7 +81,7 @@ func Resolve(ctx context.Context, host string) (Target, error) {
 	return resolve(ctx, host, tailscale.ReadStatus)
 }
 
-// IsLocal reports whether host, a -S/--server or $ATELIER_SERVER value, names
+// IsLocal reports whether an internal address names
 // this machine's server over its local socket: it's empty, only
 // whitespace, or local.
 func IsLocal(host string) bool {
@@ -205,7 +205,7 @@ func New(target Target) *Client {
 		}
 	} else {
 		// Only ctx bounds connecting: drop the default transport's own dial
-		// and TLS handshake timeouts, which would override --timeout. A peer
+		// and TLS handshake timeouts, which would override --request-timeout. A peer
 		// is reached over the tailnet, never through $HTTP_PROXY, which
 		// would see plain-HTTP calls, and a peer would refuse them anyway.
 		transport = http.DefaultTransport.(*http.Transport).Clone()
@@ -227,6 +227,13 @@ func (c *Client) SetReadLimit(n int64) { c.limit = n }
 
 // Target is the server the client calls.
 func (c *Client) Target() Target { return c.target }
+
+// ForHost constrains requests to a verified destination.
+func (c *Client) ForHost(id string) *Client {
+	t := c.target
+	t.HostID = id
+	return &Client{target: t, http: c.http, limit: c.limit}
+}
 
 // Close releases the client's idle connections.
 func (c *Client) Close() { c.http.CloseIdleConnections() }

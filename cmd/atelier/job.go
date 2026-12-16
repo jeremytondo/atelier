@@ -27,7 +27,7 @@ const jobGetMethod = "job.get"
 func newJobCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "job", Short: "List, inspect, follow or cancel jobs on the selected server",
-		Long: `Use the same -S target and job_id to check a change. Leaving a wait or
+		Long: `Use the same --host target and job_id to check a change. Leaving a wait or
 log view leaves the job alone. Cancel asks the job to stop. It may refuse
 or finish first. Check result for partial effects even on failure.
 Use --no-wait on a change to get its ID immediately. After a disconnect,
@@ -35,9 +35,9 @@ compare host_id with atelier status on that target. Check verification for
 the boot or replacement server. If the first reply was lost, acceptance is
 unknown. Inspect job list and service list, tools status or os status there.
 Similar jobs or missing history cannot identify a request. Do not replay it.`,
-		Example: `  atelier --host ws1 job list state=running
-  atelier --host ws1 job wait job_id=job_01J... timeout=15m --json
-  atelier --host ws1 job logs job_id=job_01J... -f`,
+		Example: `  atelier --host ws1 job list --state running
+  atelier --host ws1 job wait job_01J... --timeout 15m --json
+  atelier --host ws1 job logs job_01J... -f`,
 		RunE: g.group,
 	}
 	reg := rpc.New(nil)
@@ -48,7 +48,7 @@ Similar jobs or missing history cannot identify a request. Do not replay it.`,
 		case "job.list":
 			m.Result = g.listJobs
 		case "job.wait":
-			m.Detail = "Use the job_id on its original server. --timeout covers connection and reply overhead in addition to the requested wait. Exit codes\n" + jobExitTable(true)
+			m.Detail = "Use the job_id on its original server. --request-timeout covers connection and reply overhead in addition to the requested wait. Exit codes\n" + jobExitTable(true)
 			m.Dispatch = func(cmd *cobra.Command, params map[string]any, data json.RawMessage) error {
 				id := params["job_id"].(string)
 				p := job.WaitParams{JobID: id}
@@ -71,7 +71,7 @@ Similar jobs or missing history cannot identify a request. Do not replay it.`,
 		case jobGetMethod, "job.cancel":
 			m.Detail = def.Description
 			if def.Name == jobGetMethod {
-				m.Example = "  atelier job get job_id=job_01J include_logs=true"
+				m.Example = "  atelier job get job_01J --include-logs"
 			}
 		default:
 			continue
@@ -214,7 +214,7 @@ func newJobLogsCmd(g *globalFlags) *cobra.Command {
 	var follow bool
 	cmd := &cobra.Command{
 		Annotations: map[string]string{rpcMethod: jobGetMethod},
-		Use:         "logs job_id=STRING [-f] [--json]",
+		Use:         "logs JOB_ID [--follow] [--json]",
 		Short:       "Print a job's log, or follow it until the job ends",
 		Long: `Prints the job's most recent log lines, as many as it keeps (see atelier api
 describe job.get). With -f, it then prints each new line as it's logged, until
@@ -228,12 +228,12 @@ Interrupting the viewer exits 7 and leaves the job running.
 {"line_no", "time", "stream", "line"}. line_no counts the job's lines from 1;
 stream is stdout, stderr or info.
 
---timeout bounds connecting and fetching the log, not following it.`,
+--request-timeout bounds connecting and fetching the log, not following it.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, ok := strings.CutPrefix(args[0], "job_id=")
-			if !ok {
-				return rpc.NewError(rpc.CodeBadRequest, "expected job_id=STRING")
+			id := args[0]
+			if strings.Contains(id, "=") {
+				return rpc.NewError(rpc.CodeBadRequest, "pass JOB_ID directly. See atelier job logs --help")
 			}
 			if err := job.ValidateID(id); err != nil {
 				return err
@@ -303,7 +303,7 @@ func (g *globalFlags) logError(id string, err error) *rpc.Error {
 	target := g.targetName()
 	report := rpc.Errorf(cause.Data.Code, "cannot read logs for job %s on %s (%s).", id, target, cause.Message)
 	if terminalField(id) == id && terminalField(target) == target {
-		report.Message += " Check atelier " + g.selector() + " job get job_id=" + shellArg(id)
+		report.Message += " Check atelier " + g.selector() + " job get " + shellArg(id)
 	}
 	report.Data.JobID, report.Data.Target, report.Data.HostID = id, target, g.hostID
 	return report

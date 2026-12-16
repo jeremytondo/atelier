@@ -5,8 +5,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"github.com/jeremytondo/atelier/internal/fleet"
-	"golang.org/x/term"
 	"io"
 	"os"
 	"os/signal"
@@ -18,7 +16,9 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
+	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/miseapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -184,6 +184,11 @@ var toolsTerminal = isTerminal
 func toolParams(args []string) (map[string]any, error) {
 	p := map[string]any{}
 	if len(args) > 0 {
+		for _, arg := range args {
+			if strings.Contains(arg, "=") {
+				return nil, rpc.NewError(rpc.CodeBadRequest, "pass tool names directly, for example atelier tools update node")
+			}
+		}
 		if err := (miseapi.Params{Tools: args}).Validate(); err != nil {
 			return nil, err
 		}

@@ -90,7 +90,7 @@ func (r *reconnect) resume(cmd *cobra.Command, g *globalFlags, ctx context.Conte
 func (g *globalFlags) checkedWait(cmd *cobra.Command, start job.Snapshot, wait time.Duration) (json.RawMessage, job.Snapshot, error) {
 	end := time.Now().Add(wait)
 	// Allow the final answer to arrive after the server's long poll expires,
-	// even with --timeout 0. Never reset the original wait on reconnect.
+	// even with --request-timeout 0. Never reset the original wait on reconnect.
 	extra := g.timeout
 	if extra <= 0 {
 		extra = min(defaultTimeout, max(250*time.Millisecond, wait))
@@ -136,10 +136,10 @@ func (g *globalFlags) waitHint(s job.Snapshot) string {
 	if terminalField(s.JobID) != s.JobID || terminalField(target) != target {
 		return "Check the original server and job ID with --json before waiting."
 	}
-	hint := "Check atelier " + g.selector() + " job wait job_id=" + shellArg(s.JobID)
+	hint := "Check atelier " + g.selector() + " job wait " + shellArg(s.JobID)
 	var wait time.Duration
 	switch s.Kind {
-	case "service.update":
+	case "service.update", "atelier.update":
 		wait = updateWait
 	case "service.restart":
 		wait = restartWait
@@ -161,12 +161,12 @@ func (g *globalFlags) waitHint(s job.Snapshot) string {
 
 func waitTimeout(wait time.Duration) string {
 	if wait%time.Hour == 0 {
-		return fmt.Sprintf(" timeout=%dh", wait/time.Hour)
+		return fmt.Sprintf(" --timeout %dh", wait/time.Hour)
 	}
 	if wait%time.Minute == 0 {
-		return fmt.Sprintf(" timeout=%dm", wait/time.Minute)
+		return fmt.Sprintf(" --timeout %dm", wait/time.Minute)
 	}
-	return " timeout=" + wait.String()
+	return " --timeout " + wait.String()
 }
 
 func (g *globalFlags) waitError(start job.Snapshot, wait time.Duration, err error) *rpc.Error {

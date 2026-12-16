@@ -149,7 +149,7 @@ func Register(reg *rpc.Registry, e *Engine) {
 		Description: "Returns as soon as the job ends, or when the timeout passes, with done saying which. " +
 			"A wait that times out isn't an error: the job is still running, and you can wait again.",
 		Notes: []string{
-			"Your HTTP client's own timeout must be longer than the wait. atelier job wait job_id=<job_id> timeout=15m does this for you, and exits 0 if the job succeeded.",
+			"Your HTTP client's own timeout must be longer than the wait. atelier job wait <job_id> --timeout 15m does this for you, and exits 0 if the job succeeded.",
 			eventNote,
 			lifetime,
 		},
@@ -209,7 +209,7 @@ func (p WaitParams) Duration() (time.Duration, error) {
 // changed in revision 8, including when called through a generic relay.
 func StartsChange(method string) bool {
 	switch method {
-	case "service.update", "service.restart", "service.repair", "os.update", "os.switch", "os.rollback", "os.reboot", "tools.update", "tools.confirm":
+	case "atelier.update", "service.restart", "service.repair", "os.update", "os.switch", "os.rollback", "os.reboot", "tools.update", "tools.confirm":
 		return true
 	}
 	return false
@@ -220,6 +220,8 @@ func StateCheck(method string) string {
 	switch {
 	case strings.HasPrefix(method, "os."):
 		return "os status"
+	case method == "atelier.update":
+		return "version"
 	case method == "tools.confirm":
 		return "tools compare"
 	case method == "tools.update":

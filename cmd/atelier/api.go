@@ -162,7 +162,7 @@ error.data.code maps to. See atelier --host @self skill show.`,
 			if err != nil {
 				return err
 			}
-			if job.StartsChange(args[0]) || args[0] == "fleet.call" {
+			if job.StartsChange(args[0]) || rpc.ChangesState(args[0]) || args[0] == "host.call" {
 				if err := g.checkRevision(cmd, args[0]); err != nil {
 					return err
 				}
@@ -184,13 +184,13 @@ func newEventsCmd(g *globalFlags) *cobra.Command {
 		Short:       "Stream live events from the server until interrupted",
 		Long: `Subscribes to events whose topics match the filters, all of them by default,
 and prints each as it arrives until interrupted or the server closes the
-stream. A filter is a topic such as job.event, a prefix such as fleet.*, or *.
+stream. A filter is a topic such as job.event, a prefix such as host.list.*, or *.
 
 --json prints one JSON object per line (NDJSON), each flushed as it arrives:
 {"subscription_id", "topic", "seq", "time", "data"}. seq counts from 1, so a
 gap means events were missed.
 
---timeout bounds connecting and subscribing only. Interrupting exits 0; the
+--request-timeout bounds connecting and subscribing only. Interrupting exits 0; the
 server closing the stream normally exits 0, and any other end exits 7
 (unavailable).`,
 		Args: cobra.NoArgs,
@@ -216,6 +216,6 @@ server closing the stream normally exits 0, and any other end exits 7
 			return err
 		},
 	}
-	cmd.Flags().StringSliceVar(&topics, "topic", []string{"*"}, "a topic `filter`: job.event, fleet.*, or *; repeat it for more")
+	cmd.Flags().StringSliceVar(&topics, "topic", []string{"*"}, "a topic `filter`: job.event, host.list.*, or *; repeat it for more")
 	return cmd
 }

@@ -30,12 +30,12 @@ func fleetCoordinator(t *testing.T, dir string, source fleet.Source) *testserver
 	local := testserver.StartWith(t, testserver.Options{Hostname: "mini", Dir: dir})
 	fleet.Register(local.Server, fleet.Config{Source: source})
 	testutil.WaitFor(t, 5*time.Second, func() bool {
-		raw := peerPOST(t, "unix://"+local.Socket, "fleet.list", "{}").Result
-		var l fleet.List
-		if json.Unmarshal(raw, &l) != nil || len(l.Peers) == 0 {
+		raw := peerPOST(t, "unix://"+local.Socket, "host.list", "{}").Result
+		var l fleet.Inventory
+		if json.Unmarshal(raw, &l) != nil || len(l.Hosts) == 0 {
 			return false
 		}
-		for _, m := range l.Peers {
+		for _, m := range l.Hosts {
 			if m.Status != fleet.Online && m.Status != fleet.Offline {
 				return false
 			}
@@ -233,7 +233,7 @@ func TestFleetToolConfirmation(t *testing.T) {
 				t.Fatal(string(r.Result))
 			}
 			if scenario == "mixed" {
-				text, err, code := cli(t, "", "--endpoint", host, "job", "get", "job_id="+s.JobID)
+				text, err, code := cli(t, "", "--endpoint", host, "job", "get", s.JobID)
 				if code != 0 || !strings.Contains(text, got.JobID) || !strings.Contains(text, "20.1") || !strings.Contains(text, "offline") {
 					t.Fatal(text, err)
 				}
@@ -339,7 +339,7 @@ func TestFleetSubsetAfterInterrupt(t *testing.T) {
 	local.Stop(t)
 	again := fleetCoordinator(t, local.Dir, source(false))
 	host = "unix://" + again.Socket
-	members := peerPOST(t, host, "fleet.list", `{"hosts":["sleep"]}`)
+	members := peerPOST(t, host, "host.list", `{"hosts":["sleep"]}`)
 	if !strings.Contains(string(members.Result), `"status":"online"`) {
 		t.Fatal(string(members.Result))
 	}
@@ -354,7 +354,7 @@ func TestFleetSubsetAfterInterrupt(t *testing.T) {
 		{dest, "job.get", changed.JobID, []string{"job", "get"}, 0},
 	} {
 		args := append([]string{"--endpoint", read.target, "--json"}, read.args...)
-		args = append(args, "job_id="+read.id)
+		args = append(args, read.id)
 		if read.method == "job.recover" {
 			t.Setenv("ATELIER_SOCKET", again.Socket)
 			args = []string{"job", "recover", read.id, "--json"}
@@ -442,7 +442,7 @@ func TestFleetInterruptedCLI(t *testing.T) {
 	t.Setenv("ATELIER_SOCKET", local.Socket)
 	for _, cmd := range [][]string{{"job", "get"}, {"job", "recover"}} {
 		args := append([]string{"--endpoint", host}, cmd...)
-		args = append(args, "job_id="+id)
+		args = append(args, id)
 		if cmd[1] == "recover" {
 			args = []string{"job", "recover", id}
 		}
@@ -451,7 +451,7 @@ func TestFleetInterruptedCLI(t *testing.T) {
 		if cmd[1] == "recover" {
 			want = jobExit(job.Failed)
 		}
-		if code != want || !strings.Contains(text, "job get job_id="+u.Targets[1].JobID) {
+		if code != want || !strings.Contains(text, "job get "+u.Targets[1].JobID) {
 			t.Fatal(code, text, err)
 		}
 	}
@@ -694,7 +694,7 @@ func TestFleetJobGuidanceUsesSavedEndpoint(t *testing.T) {
 			if s, err := local.Jobs().Await(t.Context(), start.JobID, 2*time.Second); err != nil || !s.Done() {
 				t.Fatal(s, err)
 			}
-			out, stderr, code := cli(t, "", "--endpoint", dst, "job", "get", "job_id="+start.JobID)
+			out, stderr, code := cli(t, "", "--endpoint", dst, "job", "get", start.JobID)
 			if code != 0 || !strings.Contains(out, "job_peer") || strings.Contains(out, "atelier --host @self ") {
 				t.Fatal(code, out, stderr)
 			}
@@ -702,7 +702,7 @@ func TestFleetJobGuidanceUsesSavedEndpoint(t *testing.T) {
 				if strings.Contains(out, "atelier -S") {
 					t.Fatal(out)
 				}
-			} else if !strings.Contains(out, "atelier --endpoint "+tc.want+" job get job_id=job_peer") || !strings.Contains(out, "atelier --endpoint "+tc.want+" tools status") {
+			} else if !strings.Contains(out, "atelier --endpoint "+tc.want+" job get job_peer") || !strings.Contains(out, "atelier --endpoint "+tc.want+" tools status") {
 				t.Fatal(out)
 			}
 		})
@@ -766,7 +766,7 @@ func TestFleetUpgradeQuotedCoordinator(t *testing.T) {
 		t.Fatal(code, out, stderr)
 	}
 	out, stderr, code = cli(t, "", append(args, "--confirm", strings.TrimSpace(id), "--no-wait")...)
-	if code != 0 || !strings.Contains(out, hint+"job wait job_id=") || !strings.Contains(out, " timeout=16m") {
+	if code != 0 || !strings.Contains(out, hint+"job wait ") || !strings.Contains(out, " --timeout 16m") {
 		t.Fatal(code, out, stderr)
 	}
 }
@@ -834,7 +834,7 @@ func TestFleetGuide(t *testing.T) {
 	if accepted.JobID == "" || accepted.State != job.Running || accepted.HostID == "" {
 		t.Fatal(accepted)
 	}
-	for _, out := range []string{example("job wait job_id=job_01J timeout=16m --json", 8), example("job get job_id=job_01J --json", 0)} {
+	for _, out := range []string{example("job wait job_01J --timeout 16m --json", 8), example("job get job_01J --json", 0)} {
 		var s job.Snapshot
 		oneLine(t, out, &s)
 		if s.HostID != accepted.HostID || s.JobID != accepted.JobID || s.State != job.Failed {
@@ -907,5 +907,43 @@ func TestUnrestrictedLookupIsOptional(t *testing.T) {
 	calls, err := os.ReadFile(filepath.Join(home, "calls"))
 	if err != nil || strings.Count(string(calls), "latest node") != 1 || strings.Contains(string(calls), "--bump") {
 		t.Fatal(string(calls), err)
+	}
+}
+
+func TestRecoverRevisionNineToolJobs(t *testing.T) {
+	src := func(context.Context) ([]fleet.Peer, error) { return nil, nil }
+	local := fleetCoordinator(t, "", src)
+	start := func(kind string, result any) string {
+		saved, err := local.Jobs().Start(kind, func(context.Context, *job.Job) (any, error) { return result, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := local.Jobs().Await(t.Context(), saved.JobID, time.Second); err != nil {
+			t.Fatal(err)
+		}
+		return saved.JobID
+	}
+	var effect miseapi.Result
+	if err := json.Unmarshal([]byte(`{"attempted":true,"upgraded":[{"name":"node","from":"20.0","to":"20.1","requested_before":"20","requested_after":"20"}],"unchanged":[],"unverified":[],"outdated":[]}`), &effect); err != nil {
+		t.Fatal(err)
+	}
+	id := start("mise.upgrade", effect)
+	var plan fleet.Upgrade
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`{"preview_id":"preview_previous","targets":[{"host":"mini","host_id":%q,"self":true,"endpoint":"local","status":"online","eligible":true,"job_id":%q,"state":"accepted","tools":[{"name":"node","requested":"20","current":"20.0","allowed":"20.1"}]}]}`, local.HostID(), id)), &plan); err != nil {
+		t.Fatal(err)
+	}
+	parent := start("fleet.tools.upgrade", plan)
+	local.Stop(t)
+	again := fleetCoordinator(t, local.Dir, src)
+	t.Setenv("ATELIER_SOCKET", again.Socket)
+	out, detail, code := cli(t, "", "job", "recover", parent, "--json")
+	if code != 0 || !strings.Contains(out, `"state":"succeeded"`) {
+		t.Fatal(code, out, detail)
+	}
+	for jobID, kind := range map[string]string{parent: "fleet.tools.upgrade", id: "mise.upgrade"} {
+		out, detail, code := cli(t, "", "job", "get", jobID, "--json")
+		if code != 0 || !strings.Contains(out, kind) || jobID == parent && !strings.Contains(out, `"state":"accepted"`) {
+			t.Fatal(code, out, detail)
+		}
 	}
 }

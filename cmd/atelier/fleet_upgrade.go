@@ -82,7 +82,7 @@ func (g *globalFlags) printFleetOutcomes(w io.Writer, u fleet.Upgrade) {
 		fmt.Fprintf(w, "%s  host_id=%s  %s  %s\n", terminalField(t.Host), terminalField(orDash(t.HostID)), terminalField(t.State), terminalField(t.Reason))
 		if t.JobID != "" {
 			if target := g.fleetJobTarget(t); target != "" {
-				fmt.Fprintf(w, "  Verify host_id on the original host before checking atelier %s job get job_id=%s and atelier %s tools status\n", target, shellArg(t.JobID), target)
+				fmt.Fprintf(w, "  Verify host_id on the original host before checking atelier %s job get %s and atelier %s tools status\n", target, shellArg(t.JobID), target)
 			} else {
 				fmt.Fprintf(w, "  Target job_id=%q. Verify the original endpoint and host_id before checking this job.\n", t.JobID)
 			}

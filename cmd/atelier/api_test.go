@@ -144,7 +144,7 @@ func TestStatusAndWhoamiForHumans(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("status: exit %d: %s", code, stderr)
 	}
-	for _, want := range []string{"Atelier server  v0.4.0 (reachable)\n", "API revision    9 (minimum 9, compatible)\n", "Capabilities    server, help, host, events, job\n", "unix://" + ts.Socket + " (peer_credentials)", "admitted by peer_credentials"} {
+	for _, want := range []string{"Atelier server  v0.4.0 (reachable)\n", "API revision    10 (minimum 10, compatible)\n", "Capabilities    server, help, host, events, job\n", "unix://" + ts.Socket + " (peer_credentials)", "admitted by peer_credentials"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("status doesn't say %q:\n%s", want, stdout)
 		}
@@ -183,7 +183,7 @@ func TestStatusAndWhoamiForHumans(t *testing.T) {
 			}
 			var st server.Status
 			oneLine(t, string(hostRow(t, jsonOut)["server"])+"\n", &st)
-			if st.APIRevision != 9 || st.APIMinRevision != 9 || st.Commit != tt.info.Commit || st.Dirty != tt.info.Dirty {
+			if st.APIRevision != 10 || st.APIMinRevision != 10 || st.Commit != tt.info.Commit || st.Dirty != tt.info.Dirty {
 				t.Errorf("status --json = %+v, want api=7/7 commit=%q dirty=%v", st, tt.info.Commit, tt.info.Dirty)
 			}
 		})
@@ -390,7 +390,7 @@ func TestErrorExitCodes(t *testing.T) {
 		"describe unknown":       {[]string{"--endpoint", "unix://" + ts.Socket, "api", "describe", "no.such"}, 3, "not_found"},
 		"needs a WebSocket":      {[]string{"--endpoint", "unix://" + ts.Socket, "api", "call", "events.subscribe", `{"topics": ["*"]}`}, 4, "not_supported"},
 		"refused on the tailnet": {[]string{"--endpoint", stranger.Tailnet, "whoami"}, 5, "atelier: refused: "},
-		"call times out":         {[]string{"--endpoint", hang, "--timeout", "200ms", "whoami"}, 6, "atelier: timeout: unix://"},
+		"call times out":         {[]string{"--endpoint", hang, "--request-timeout", "200ms", "whoami"}, 6, "atelier: timeout: unix://"},
 		"no socket":              {[]string{"--endpoint", "unix://" + filepath.Join(testutil.SocketDir(t), "none.sock"), "whoami"}, 7, "is it running?"},
 		"stale socket":           {[]string{"--endpoint", "unix://" + stale, "whoami"}, 7, "connection refused"},
 		"invalid JSON params":    {[]string{"--endpoint", "unix://" + ts.Socket, "api", "call", "server.ping", "{nope"}, 2, "the params isn't valid JSON"},
@@ -402,7 +402,7 @@ func TestErrorExitCodes(t *testing.T) {
 		"unknown flag":           {[]string{"whoami", "--nope"}, 2, "atelier: bad_request: unknown flag: --nope"},
 		"unknown subcommand":     {[]string{"api", "nope"}, 2, "unknown command \"nope\" for \"atelier api\""},
 		"api call needs method":  {[]string{"api", "call"}, 2, "bad_request"},
-		"negative timeout":       {[]string{"--endpoint", "unix://" + ts.Socket, "--timeout", "-1s", "whoami"}, 2, "atelier: bad_request: --timeout cannot be negative"},
+		"negative timeout":       {[]string{"--endpoint", "unix://" + ts.Socket, "--request-timeout", "-1s", "whoami"}, 2, "atelier: bad_request: --request-timeout cannot be negative"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()
@@ -456,7 +456,7 @@ func TestJSONErrors(t *testing.T) {
 }
 
 // TestUnreachableTailnetHost checks a tailnet-style target that never
-// answers fails within --timeout. 192.0.2.1 is reserved for documentation, so
+// answers fails within --request-timeout. 192.0.2.1 is reserved for documentation, so
 // nothing answers there: connecting times out, or fails at once where the
 // network reports it unreachable. A URL is used as is, so the test never
 // reads Tailscale's status.
@@ -464,7 +464,7 @@ func TestUnreachableTailnetHost(t *testing.T) {
 	t.Setenv("ATELIER_SERVER", "")
 	for _, host := range []string{"https://192.0.2.1:8443"} {
 		start := time.Now()
-		_, stderr, code := cli(t, "", "--endpoint", host, "--timeout", "300ms", "--json", "whoami")
+		_, stderr, code := cli(t, "", "--endpoint", host, "--request-timeout", "300ms", "--json", "whoami")
 		if code != 6 && code != 7 {
 			t.Errorf("-S %s: exit %d, want 6 (timeout) or 7 (unavailable): %s", host, code, stderr)
 		}
@@ -472,7 +472,7 @@ func TestUnreachableTailnetHost(t *testing.T) {
 			t.Errorf("-S %s: error doesn't name the endpoint: %s", host, stderr)
 		}
 		if elapsed := time.Since(start); elapsed > 3*time.Second {
-			t.Errorf("-S %s: took %v with --timeout 300ms", host, elapsed)
+			t.Errorf("-S %s: took %v with --request-timeout 300ms", host, elapsed)
 		}
 	}
 }
@@ -545,7 +545,7 @@ func TestEventsErrors(t *testing.T) {
 	ts := startServer(t)
 	hang := "unix://" + hangingSocket(t)
 	start := time.Now()
-	_, stderr, code := cli(t, "", "events", "--endpoint", hang, "--timeout", "200ms")
+	_, stderr, code := cli(t, "", "events", "--endpoint", hang, "--request-timeout", "200ms")
 	if code != 6 || time.Since(start) > 3*time.Second {
 		t.Errorf("subscribing to a socket that never answers: exit %d after %v: %s", code, time.Since(start), stderr)
 	}
@@ -636,7 +636,7 @@ func TestNotificationOnlyDiscovery(t *testing.T) {
 	macScript(t, mac.Socket, []macCall{{method: "mac.notify", params: `{"title":"Done"}`, payload: `{"delivered":true}`}})
 	notify := func(exit int) {
 		t.Helper()
-		out, detail, code := run(t, "--endpoint", target, "mac", "notify", "title=Done", "--json")
+		out, detail, code := run(t, "--endpoint", target, "mac", "notify", "Done", "--json")
 		if code != exit || exit == 0 && !strings.Contains(out, `"delivered":true`) || exit != 0 && !strings.Contains(detail, `"code":"refused"`) {
 			t.Fatalf("notification: exit %d, %s %s", code, out, detail)
 		}
@@ -646,7 +646,7 @@ func TestNotificationOnlyDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, detail, code := run(t, "--endpoint", target, "status")
-	if code != 0 || !strings.Contains(out, "API revision  9") || !strings.Contains(out, "atelier --endpoint "+target+" api list") || strings.Contains(out, "PID") || strings.Contains(out, "Started") {
+	if code != 0 || !strings.Contains(out, "API revision  10") || !strings.Contains(out, "atelier --endpoint "+target+" api list") || strings.Contains(out, "PID") || strings.Contains(out, "Started") {
 		t.Fatal(code, out, detail)
 	}
 	read := compiledReplies(t, run)
@@ -682,7 +682,7 @@ func TestRestrictedStatusUnsafeSelector(t *testing.T) {
 			t.Errorf("unexpected request %q: %v", req.Method, err)
 			return
 		}
-		json.NewEncoder(w).Encode(rpc.Response{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(`{"api_revision":9,"api_min_revision":9}`)})
+		json.NewEncoder(w).Encode(rpc.Response{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(`{"api_revision":10,"api_min_revision":10}`)})
 	})}
 	go srv.Serve(ln)
 	defer srv.Close()

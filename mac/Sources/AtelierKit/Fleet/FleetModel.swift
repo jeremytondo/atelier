@@ -1,8 +1,8 @@
 import Foundation
 import ServerLink
 
-/// One member of the fleet, as the Atelier server's `fleet.status` and its
-/// `fleet.peer.*` events carry it: the server's cached snapshot of this Mac,
+/// One member of the fleet, as the Atelier server's `host.list` and its
+/// `host.list.*` events carry it: the server's cached snapshot of this Mac,
 /// flagged self, or of a peer, another Atelier server on the tailnet. Only
 /// what the menu shows is read, and a field a newer server adds is ignored.
 public struct FleetPeer: Equatable, Sendable {
@@ -105,9 +105,9 @@ public struct FleetPeer: Equatable, Sendable {
     return text
   }
 
-  /// The peers in `fleet.status`'s result, or nil when it does not hold them.
+  /// The peers in `host.list`'s result, or nil when it does not hold them.
   static func peers(inStatus result: JSONValue) -> [FleetPeer]? {
-    guard case .array(let list)? = result["peers"] else { return nil }
+    guard case .array(let list)? = result["hosts"] else { return nil }
     let peers = list.compactMap { FleetPeer($0) }
     return peers.count == list.count ? peers : nil
   }
@@ -189,19 +189,19 @@ public struct FleetService: Equatable, Sendable {
   }
 }
 
-/// One of the server's events on a `fleet.*` subscription.
+/// One of the server's events on a `host.list.*` subscription.
 struct FleetEvent: Equatable, Sendable {
   enum Change: Equatable, Sendable {
-    /// `fleet.peer.added` and `fleet.peer.updated`: the peer's whole snapshot.
+    /// `host.list.added` and `host.list.updated`: the peer's whole snapshot.
     case added(FleetPeer)
     case updated(FleetPeer)
-    /// `fleet.peer.removed`: the peer's last snapshot.
+    /// `host.list.removed`: the peer's last snapshot.
     case removed(FleetPeer)
-    /// Another `fleet.*` topic, such as `fleet.peer.restarted`, which comes
-    /// before the `fleet.peer.updated` with the peer's new snapshot: nothing
+    /// Another `host.list.*` topic, such as `host.list.restarted`, which comes
+    /// before the `host.list.updated` with the peer's new snapshot: nothing
     /// to show.
     case other
-    /// A `fleet.peer.*` event whose data could not be read, so what is shown
+    /// A `host.list.*` event whose data could not be read, so what is shown
     /// may now be wrong.
     case unreadable
   }
@@ -215,17 +215,17 @@ struct FleetEvent: Equatable, Sendable {
   }
 
   /// The event in an `event` notification's params, or nil when it is not
-  /// a `fleet.*` event.
+  /// a `host.list.*` event.
   init?(params: JSONValue?) {
     guard let params, case .string(let id)? = params["subscription_id"],
-      case .string(let topic)? = params["topic"], topic.hasPrefix("fleet.")
+      case .string(let topic)? = params["topic"], topic.hasPrefix("host.list.")
     else { return nil }
     let data = params["data"]
     let change: Change
     switch topic {
-    case "fleet.peer.added": change = FleetPeer(data).map(Change.added) ?? .unreadable
-    case "fleet.peer.updated": change = FleetPeer(data).map(Change.updated) ?? .unreadable
-    case "fleet.peer.removed": change = FleetPeer(data).map(Change.removed) ?? .unreadable
+    case "host.list.added": change = FleetPeer(data).map(Change.added) ?? .unreadable
+    case "host.list.updated": change = FleetPeer(data).map(Change.updated) ?? .unreadable
+    case "host.list.removed": change = FleetPeer(data).map(Change.removed) ?? .unreadable
     default: change = .other
     }
     self.init(subscriptionID: id, change: change)
@@ -233,11 +233,11 @@ struct FleetEvent: Equatable, Sendable {
 }
 
 /// The fleet as the Atelier server on this Mac sees it, kept from one
-/// `fleet.status` snapshot and the `fleet.*` events after it, with no polling.
+/// `host.list` snapshot and the `host.list.*` events after it, with no polling.
 /// Nothing here talks to the server: `Fleet` feeds it.
 ///
 /// On each connection, `connecting` starts a sync, the link subscribes to
-/// `fleet.*` first and tells `subscribed`, and then asks for `fleet.status`
+/// `host.list.*` first and tells `subscribed`, and then asks for `host.list`
 /// and hands it to `load`. Events that arrive before the snapshot is loaded
 /// are held, then applied on top of it in order. That is right whichever of
 /// the two the server sent first: every change to the server's cache is
@@ -265,7 +265,7 @@ public struct FleetModel: Equatable, Sendable {
     /// The server has no fleet, why being its error's message: `fleet` is not
     /// one of its capabilities when it has no Tailscale or runs with
     /// `--fleet=false`. Tried again on the next connection, or on the first
-    /// `fleet.*` event, which says the fleet came up.
+    /// `host.list.*` event, which says the fleet came up.
     case unavailable(String)
   }
 
@@ -322,7 +322,7 @@ public struct FleetModel: Equatable, Sendable {
     self.subscriptionID = subscriptionID
   }
 
-  /// `fleet.status` answered with `peers`. The events held while syncing
+  /// `host.list` answered with `hosts`. The events held while syncing
   /// apply on top, in order.
   mutating func load(_ peers: [FleetPeer], generation: Int) -> Next {
     guard generation == self.generation, phase == .syncing, subscriptionID != nil else {
@@ -333,7 +333,7 @@ public struct FleetModel: Equatable, Sendable {
     return replay()
   }
 
-  /// Subscribing or `fleet.status` failed, `message` saying why.
+  /// Subscribing or `host.list` failed, `message` saying why.
   mutating func unavailable(_ message: String, generation: Int) -> Next {
     guard generation == self.generation, phase == .syncing else { return .upToDate }
     peers = [:]

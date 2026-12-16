@@ -72,7 +72,7 @@ func TestSurfaceAccess(t *testing.T) {
 	for name, want := range map[string]string{
 		"events.subscribe":    "`admitted` · `websocket`",
 		"events.unsubscribe":  "`admitted` · `websocket`",
-		"fleet.call":          "`local_only` · `post`, `websocket`",
+		"host.call":           "`local_only` · `post`, `websocket`",
 		"provider.register":   "`local_only` · `websocket`",
 		"provider.unregister": "`local_only` · `websocket`",
 		"server.status":       "`admitted` · `post`, `websocket`",

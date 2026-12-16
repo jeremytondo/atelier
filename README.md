@@ -9,14 +9,15 @@ Atelier connects a Mac, Linux workstations and VMs into one development environm
 One Go binary provides the CLI and per-user server. [Atelier for Mac](mac/README.md) bundles it with the app. [Atelier OS](os/README.md) installs it through mise at first login.
 
 ```sh
-atelier -S local doctor
-atelier -S local fleet status
-atelier -S mini whoami --json
+atelier --host @self doctor
+atelier hosts --verbose
+atelier status --host @all
+atelier --host mini whoami --json
 ```
 
-Replace `mini` with a peer's tailnet name. The CLI selects one server using `-S` or `--server`, then `ATELIER_SERVER`, then `local`. It never switches targets on failure.
+Replace `mini` with a peer's tailnet name. Commands default to this machine. Repeat `--host` for a subset, or use `--endpoint` for one exact address. A failed call keeps the original target.
 
-Use `atelier --help` to explore commands and `atelier api describe METHOD` to check the selected server's live schema. Run `atelier -S local skill setup` to give coding agents the [guide](cmd/atelier/skill/guide.md) bundled with the installed CLI.
+Use `atelier --help` to explore commands and `atelier api describe METHOD` to check the selected server's live schema. Run `atelier --host @self skill setup` to give coding agents the [guide](cmd/atelier/skill/guide.md) bundled with the installed CLI.
 
 [Update Atelier](docs/setup.md#update-atelier) or [recover an interrupted job](docs/setup.md#job-recovery) on the machine that accepted it.
 

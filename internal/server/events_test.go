@@ -220,9 +220,9 @@ func TestEventsFilteredDelivery(t *testing.T) {
 		want    []string // topics, in order
 	}{
 		{"exact", ts.socket, nil, []string{"host.changed"}, []string{"host.changed", "host.changed"}},
-		{"prefix", ts.serve, nil, []string{"host.*"}, []string{"host.changed", "host.disk.full", "host.changed"}},
-		{"several", ts.socket, nil, []string{"job.*", "fleet.peer.updated"}, []string{"job.event", "fleet.peer.updated", "job.event"}},
-		{"all", ts.socket, nil, []string{"*"}, []string{"host.changed", "job.event", "host.disk.full", "fleet.peer.updated", "fleet.peer.removed", "host", "hostname.changed", "job.event", "host.changed"}},
+		{"prefix", ts.serve, nil, []string{"host.*"}, []string{"host.changed", "host.disk.full", "host.list.updated", "host.list.removed", "host.changed"}},
+		{"several", ts.socket, nil, []string{"job.*", "host.list.updated"}, []string{"job.event", "host.list.updated", "job.event"}},
+		{"all", ts.socket, nil, []string{"*"}, []string{"host.changed", "job.event", "host.disk.full", "host.list.updated", "host.list.removed", "host", "hostname.changed", "job.event", "host.changed"}},
 	}
 	type sub struct {
 		ec         *eventClient
@@ -234,7 +234,7 @@ func TestEventsFilteredDelivery(t *testing.T) {
 		subs[i] = sub{ec: ec, main: ec.subscribe(tt.filters...), sync: ec.subscribe("sync")}
 	}
 
-	topics := []string{"host.changed", "job.event", "host.disk.full", "fleet.peer.updated", "fleet.peer.removed", "host", "hostname.changed", "job.event", "host.changed"}
+	topics := []string{"host.changed", "job.event", "host.disk.full", "host.list.updated", "host.list.removed", "host", "hostname.changed", "job.event", "host.changed"}
 	for n, topic := range topics {
 		publish(t, ts.Server, topic, payload{N: n})
 	}
@@ -647,7 +647,7 @@ func TestMatchFilter(t *testing.T) {
 		want          bool
 	}{
 		{"*", "host", true},
-		{"*", "fleet.peer.updated", true},
+		{"*", "host.list.updated", true},
 		{"host", "host", true},
 		{"host", "host.changed", false},
 		{"host.changed", "host.changed", true},
@@ -656,8 +656,8 @@ func TestMatchFilter(t *testing.T) {
 		{"host.*", "host.disk.full", true},
 		{"host.*", "host", false},
 		{"host.*", "hostname.changed", false},
-		{"fleet.peer.*", "fleet.peer.updated", true},
-		{"fleet.peer.*", "fleet.peers", false},
+		{"host.list.*", "host.list.updated", true},
+		{"host.list.*", "fleet.peers", false},
 	} {
 		if got := matchFilter(tt.filter, tt.topic); got != tt.want {
 			t.Errorf("matchFilter(%q, %q) = %v, want %v", tt.filter, tt.topic, got, tt.want)
@@ -679,8 +679,8 @@ func TestWatch(t *testing.T) {
 		ts.Watch(context.Background(), []string{"Not.Valid"})
 	}()
 	ctx, cancel := context.WithCancel(context.Background())
-	events := ts.Watch(ctx, []string{"host.*", "job.event"})
-	for _, topic := range []string{"host.changed", "job.log", "fleet.peer.updated", "job.event"} {
+	events := ts.Watch(ctx, []string{"host.changed", "job.event"})
+	for _, topic := range []string{"host.changed", "job.log", "host.list.updated", "job.event"} {
 		publish(t, ts.Server, topic, map[string]string{"topic": topic})
 	}
 	for i, want := range []string{"host.changed", "job.event"} {

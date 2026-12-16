@@ -92,8 +92,8 @@ func TestWorkspaceRecovery(t *testing.T) {
 		}
 	}()
 	for _, start := range []struct{ args, want string }{
-		{"mac window focus --help", "slot=2"},
-		{"--host @self skill show", "slot=2 id=42"},
+		{"mac window focus --help", "--slot 2"},
+		{"--host @self skill show", "--slot 2 --id 42"},
 	} {
 		out, stderr, exit := run(t, strings.Fields(start.args)...)
 		if exit != 0 || stderr != "" || !strings.Contains(out, start.want) || strings.Contains(out, "atelier-mac") {
@@ -161,37 +161,37 @@ func TestWorkspaceRecovery(t *testing.T) {
 	const focus = "mac.window.focus"
 	host, instance := identity()
 	check(41, 0, 0)
-	first := cli(local, 0, "mac", "window", "focus", "slot=2", "id=42")
+	first := cli(local, 0, "mac", "window", "focus", "--slot=2", "--id=42")
 	testutil.SameJSON(t, "local focus", first.Result, `{"focused":true,"changed":true}`)
 	check(42, 1, 1)
 	restore := rpc(focus, `{"slot":1,"id":41}`)
 	testutil.SameJSON(t, "RPC restore", restore.Result, string(first.Result))
 	check(41, 2, 2)
-	second := cli(peer, 0, "mac", "window", "focus", "slot=2", "id=42")
+	second := cli(peer, 0, "mac", "window", "focus", "--slot=2", "--id=42")
 	testutil.SameJSON(t, "peer focus", second.Result, string(first.Result))
 	check(42, 3, 3)
 
 	checkPeerError(t, rpc("mac.config.init", "{}"), -32001, "refused", "")
 	checkPeerError(t, cli(peer, 5, "mac", "config", "init"), -32001, "refused", "")
 	checkPeerError(t, rpc(focus, `{"slot":1,"id":42}`), -32001, "refused", "")
-	checkPeerError(t, cli(peer, 5, "mac", "window", "focus", "slot=1", "id=42"), -32001, "refused", "")
+	checkPeerError(t, cli(peer, 5, "mac", "window", "focus", "--slot=1", "--id=42"), -32001, "refused", "")
 	check(42, 5, 3)
 
 	// The mutation succeeded. The client cannot know that from its reply.
 	app.loseReply.Store(true)
-	lost := cli(peer, 7, "mac", "window", "focus", "slot=1", "id=41")
+	lost := cli(peer, 7, "mac", "window", "focus", "--slot=1", "--id=41")
 	checkPeerError(t, lost, -32003, "unavailable", "")
 	if !strings.Contains(lost.Error.Message, "may have taken effect") {
 		t.Fatal(lost.Error.Message)
 	}
 	testutil.WaitFor(t, 5*time.Second, func() bool { return rpc("help.method", `{"method":"mac.window.focus"}`).Error != nil })
-	checkPeerError(t, cli(peer, 4, "mac", "window", "focus", "slot=2", "id=42"), -32005, "not_supported", "")
+	checkPeerError(t, cli(peer, 4, "mac", "window", "focus", "--slot=2", "--id=42"), -32005, "not_supported", "")
 	app.connect(t, ts.Socket)
 	check(41, 6, 4)
 
 	ts.Stop(t)
 	for _, target := range []string{local, peer} {
-		checkPeerError(t, cli(target, 7, "mac", "window", "focus", "slot=2", "id=42"), -32003, "unavailable", "")
+		checkPeerError(t, cli(target, 7, "mac", "window", "focus", "--slot=2", "--id=42"), -32003, "unavailable", "")
 	}
 	ts = tailnetServerIn(t, ts.Dir, 1, "me@example.com")
 	peer = "http://" + ts.Tailnet
@@ -200,7 +200,7 @@ func TestWorkspaceRecovery(t *testing.T) {
 		t.Fatalf("restart: host %s -> %s, instance %s -> %s", host, h, instance, i)
 	}
 	check(41, 6, 4)
-	testutil.SameJSON(t, "recovered focus", cli(peer, 0, "mac", "window", "focus", "slot=2", "id=42").Result, string(first.Result))
+	testutil.SameJSON(t, "recovered focus", cli(peer, 0, "mac", "window", "focus", "--slot=2", "--id=42").Result, string(first.Result))
 	check(42, 7, 5)
 	testutil.SameJSON(t, "restore", rpc(focus, `{"slot":1,"id":41}`).Result, string(first.Result))
 	check(41, 8, 6)
@@ -219,8 +219,8 @@ func TestMachineControlBadRequests(t *testing.T) {
 	osapi.Register(ts.Server, osapi.Config{Available: func() bool { return true }, Runner: image.runner})
 	home := serveTools(t, ts)
 	for _, tc := range []struct{ command, method, params, field string }{
-		{"service restart name=rex force=true", "service.restart", `{"name":"rex","force":true}`, "force"},
-		{"os switch channel=stabel reboot=false", "os.switch", `{"channel":"stabel","reboot":false}`, "channel"},
+		{"service restart rex --force", "service.restart", `{"name":"rex","force":true}`, "force"},
+		{"os switch stabel --reboot=false", "os.switch", `{"channel":"stabel","reboot":false}`, "channel"},
 		{"tools update node -- --bump", "tools.update", `{"tools":["node","--bump"]}`, "tools"},
 	} {
 		t.Run(tc.method, func(t *testing.T) {

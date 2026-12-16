@@ -7,7 +7,7 @@ This guide ships with `atelier` ({{version}}). Use the selected server's live AP
 Run `atelier whoami --json` first. Commands run here by default. Use `--host NAME`, repeat for a subset, or use `@all` or `@self`. Use `atelier hosts` for saved information and `atelier status` for live checks. Use `--endpoint` for one exact address. Unset ATELIER_SERVER and ATELIER_HOST. Keep the same target throughout the task, even after a connection failure.
 
 ```sh
-atelier --host @self fleet list --json
+atelier hosts --verbose --json
 atelier --host ws1 whoami --json
 atelier --host ws1 status --json
 ```
@@ -26,18 +26,18 @@ atelier --host ws1 api call service.list '{}'
 
 `api list --json` returns the `help.all` object. Find the method in `methods[]` and check `available`, `unavailable_reason`, `access`, `safety`, schemas and examples. Use `atelier api describe METHOD` for one method. Never guess parameters. Local-only calls require the destination's own socket. Mac actions depend on a live provider registered through `provider.register`.
 
-Use `--help` for dedicated commands. Pass exact `key=value` arguments and repeat keys only for arrays. Use `api call` for nested JSON, with inline input, `@file` or `-` for stdin. It returns the RPC result as JSON. The CLI supplies the API revision. Independent clients must choose a supported revision from `server.status` and declare it with `Atelier-API-Revision` on the POST or WebSocket handshake before starting changes.
+Use `--help` for dedicated commands. Pass the subject positionally and use flags for options. Use `api call` for nested JSON, with inline input, `@file` or `-` for stdin. It returns the RPC result as JSON. The CLI supplies the API revision. Independent clients must choose a supported revision from `server.status` and declare it with `Atelier-API-Revision` on the POST or WebSocket handshake before starting changes.
 
-For automation, use `--json` on commands that support it. Parse stdout for results and stderr for errors. `--timeout` (default {{default_timeout}}) bounds each connection and call. Bound long-running streams separately. `atelier events --json` streams one JSON object per line. Subscribe before reading a snapshot and refresh it after a sequence gap or disconnect.
+For automation, use `--json` on commands that support it. Parse stdout for results and stderr for errors. `--request-timeout` (default {{default_timeout}}) bounds each connection and call. Bound long-running streams separately. `atelier events --json` streams one JSON object per line. Subscribe before reading a snapshot and refresh it after a sequence gap or disconnect.
 
 ## Before making changes
 
-- **Fleet.** Copy exact host names from `fleet list`. Repeat `hosts=` for a subset. Omission selects all. Check every result, including unavailable, stale or truncated rows. Use `-S` for direct calls. When membership checks through a relay are required, use `atelier --host @self api call fleet.call` and keep that relay for follow-up reads.
-- **Updates.** Use `atelier update` for the selected server and `atelier --host @self fleet update` only for an authorized group. Each host follows its own channel. On Mac, installation can finish before activation. Check `atelier version --json` and `host.mac_version` on the original host for pending changes.
+- **Hosts.** Use `atelier activity --host @all` for Rex and T3 work. Check every row of `hosts[]` for gaps. Read `host.list` for saved information. Subscribe to `host.list.*` before loading. For local relay, `host.call` requires a single name in `hosts`.
+- **Updates.** Use `atelier update` (`atelier.update`) for the selected server and `atelier update --host @all` only for an authorized group. Each host follows its own channel. On Mac, installation can finish before activation. Check `atelier version --json` and `atelier.version` on the original host for pending changes.
 - **Tools.** Preview with `atelier tools status` (`tools.status`). Compare installed versions with `atelier tools compare`. Updates respect configured requests. Leave upgrade guards to the fleet coordinator.
 - **Services.** Inspect `atelier service list --json`. Missing version comparisons mean unknown. Repairing T3 interrupts running threads. Check `t3.threads` first. Open returned links in T3 Code for messages. Use `rex.sessions` to find terminal IDs before any requested focus change.
 - **OS.** Check `atelier os status --json` before staging a change. Reboot only with approval. If the local server is unavailable, `atelier --host @self os status --direct` can inspect bootc. Direct changes bypass job tracking.
-- **Mac.** Read `atelier mac window list --json` immediately before focusing a window. Pass the listed pair, for example `slot=2 id=42`. Re-list after a stale guard or partial result. Desktop deletion requires the current Desktop's ID. Check actual state before acting again.
+- **Mac.** Read `atelier mac window list --json` immediately before focusing a window. Pass the listed pair, for example `--slot 2 --id 42`. Re-list after a stale guard or partial result. Desktop deletion requires the current Desktop's ID. Check actual state before acting again.
 
 ### One-time fleet tool upgrade
 
@@ -49,8 +49,8 @@ atelier api describe tools.confirm
 # After approval, replace the example ID with the exact returned preview_id.
 atelier tools update --confirm preview_ABC --no-wait --json
 # Replace job_01J below with the accepted coordinator job_id.
-atelier job wait job_id=job_01J timeout=16m --json
-atelier job get job_id=job_01J --json
+atelier job wait job_01J --timeout 16m --json
+atelier job get job_01J --json
 atelier job recover job_01J --json
 ```
 
@@ -63,8 +63,8 @@ A job submission through `api call` returns on acceptance. Dedicated change comm
 **Known job.** Check the saved host ID, then read the original job. For example, with the confirmed ID in `$id` on a direct connection:
 
 ```sh
-atelier --host ws1 job get job_id="$id" --json
-atelier --host ws1 job wait job_id="$id" timeout=15m --json
+atelier --host ws1 job get "$id" --json
+atelier --host ws1 job wait "$id" --timeout 15m --json
 ```
 
 Inspect `state`, `result`, `verification` and `error` together. A wait can expire with `done=false`. Failed or canceled jobs may have partial effects. Verify a reboot with a changed boot ID and a deployment with the full digest and requested channel. A managed restart needs a new instance confirmed by the service manager. Missing evidence leaves the outcome unknown. Request cancellation only if asked. Only `state=canceled` confirms cancellation.

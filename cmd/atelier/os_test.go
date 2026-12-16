@@ -43,18 +43,18 @@ func TestCompiledOS(t *testing.T) {
 	}{
 		{"status", "{}", nil},
 		{"update", "{}", []string{downloadOnly, applyStaged}},
-		{"switch channel=dev reboot=false", `{"channel":"dev","reboot":false}`, []string{switchDev, applyStaged}},
-		{"rollback reboot=false", `{"reboot":false}`, []string{"sudo -n bootc rollback"}},
+		{"switch dev --reboot=false", `{"channel":"dev","reboot":false}`, []string{switchDev, applyStaged}},
+		{"rollback --reboot=false", `{"reboot":false}`, []string{"sudo -n bootc rollback"}},
 		{"reboot", "{}", []string{rebootNow}},
-		{"update reboot=true", `{"reboot":true}`, []string{downloadOnly, applyStaged + " --apply"}},
-		{"switch channel=dev reboot=true", `{"channel":"dev","reboot":true}`, []string{switchDev, applyStaged + " --apply"}},
-		{"rollback reboot=true", `{"reboot":true}`, []string{"sudo -n bootc rollback --apply"}},
+		{"update --reboot", `{"reboot":true}`, []string{downloadOnly, applyStaged + " --apply"}},
+		{"switch dev --reboot", `{"channel":"dev","reboot":true}`, []string{switchDev, applyStaged + " --apply"}},
+		{"rollback --reboot", `{"reboot":true}`, []string{"sudo -n bootc rollback --apply"}},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			args := append([]string{"os", "--json"}, strings.Fields(tc.args)...)
 			method := "os." + strings.Fields(tc.args)[0]
 			state, exit := job.Succeeded, 0
-			if method == "os.reboot" || strings.Contains(tc.args, "reboot=true") {
+			if method == "os.reboot" || strings.HasSuffix(tc.args, "--reboot") {
 				state, exit = job.Unknown, 11
 			}
 			snapshot := func(raw json.RawMessage) json.RawMessage {
@@ -157,7 +157,7 @@ func TestOSDirectSelection(t *testing.T) {
 	t.Setenv("ATELIER_SOCKET", ts.Socket)
 	localOS(t, direct)
 	atelierLinux = func() (string, bool) { t.Fatal("probed local system for a non-local target"); return "", false }
-	for _, action := range []string{"status", "update", "switch channel=dev", "rollback", "reboot"} {
+	for _, action := range []string{"status", "update", "switch dev", "rollback", "reboot"} {
 		for _, target := range []string{host, "ws1", "https://ws1.example.com"} {
 			for _, viaEnv := range []bool{true, false} {
 				args := append([]string{"os"}, strings.Fields(action)...)
@@ -231,11 +231,11 @@ func TestOSDirectPrivileges(t *testing.T) {
 		apply       string
 	}{
 		{"update", true, true, applyStaged},
-		{"update reboot=false", true, true, applyStaged},
-		{"update reboot=true", true, true, applyStaged + " --apply"},
+		{"update --reboot=false", true, true, applyStaged},
+		{"update --reboot", true, true, applyStaged + " --apply"},
 		{"update", false, false, applyStaged},
-		{"update reboot=false --json", true, false, applyStaged},
-		{"update reboot=true --json", false, false, applyStaged + " --apply"},
+		{"update --reboot=false --json", true, false, applyStaged},
+		{"update --reboot --json", false, false, applyStaged + " --apply"},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			fake := updatableOS()
@@ -332,10 +332,10 @@ func TestOSOfflineUsage(t *testing.T) {
 	fake := updatableOS()
 	localOS(t, fake)
 	for _, bad := range []string{
-		"os", "os channel", "os channel dev", "os update --reboot", "os rollback --reboot",
-		"os switch dev", "os switch", "os switch channel=stabel", "os switch channel=dev channel=stable",
-		"os update reboot=yes", "os update reboot=false reboot=true", "os status reboot=true", "os reboot reboot=false",
-		"--host @self os switch channel=bad --direct", "--host @self os rollback --direct --reboot",
+		"os", "os channel", "os channel dev", "os update reboot=true", "os rollback reboot=false",
+		"os switch channel=dev", "os switch", "os switch stabel", "os switch dev channel=stable",
+		"os update reboot=yes", "os update --reboot=false --reboot", "os status --reboot", "os reboot --reboot=false",
+		"--host @self os switch bad --direct", "--host @self os rollback --direct reboot=true",
 	} {
 		out, stderr, code := cli(t, "", append(strings.Fields(bad), "--json")...)
 		var e jsonError
@@ -345,13 +345,13 @@ func TestOSOfflineUsage(t *testing.T) {
 		}
 	}
 	out, stderr, code := cli(t, "", "os", "switch", "--help")
-	for _, piece := range []string{"os.switch", "channel=STRING", "reboot=true|false", "--direct", "stable", "dev"} {
+	for _, piece := range []string{"os.switch", "CHANNEL", "--reboot", "--direct", "stable", "dev"} {
 		if code != 0 || stderr != "" || !strings.Contains(out, piece) {
 			t.Errorf("help lacks %s: %d %q %q", piece, code, out, stderr)
 		}
 	}
-	out, _, code = cli(t, "", "__complete", "os", "switch", "channel=dev", "reboot=")
-	if code != 0 || !strings.Contains(out, "reboot=true") || !strings.Contains(out, "reboot=false") {
+	out, _, code = cli(t, "", "__complete", "os", "switch", "dev", "--reb")
+	if code != 0 || !strings.Contains(out, "--reboot") {
 		t.Errorf("completion: %d %q", code, out)
 	}
 	if requests.Load() != 0 || len(fake.Calls()) != 0 {
@@ -397,7 +397,7 @@ func TestOSLostMutationReply(t *testing.T) {
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, req.ID, result)
 	}))
 	defer srv.Close()
-	out, stderr, code := cli(t, "", "--endpoint", srv.URL, "os", "update", "reboot=false", "--json")
+	out, stderr, code := cli(t, "", "--endpoint", srv.URL, "os", "update", "--reboot=false", "--json")
 	var e jsonError
 	oneLine(t, stderr, &e)
 	if code != 7 || out != "" || !strings.Contains(e.Error.Message, "may have") || strings.Contains(e.Error.Message, "--direct") || calls.Load() != 1 || len(fake.Calls()) != 0 || len(direct.Calls()) != 0 {
@@ -413,7 +413,7 @@ func TestOSLostAfterRebootLog(t *testing.T) {
 		fake.steps[applyStaged+" --apply"] = osStep{release: release}
 		ts, host := osServer(t, true, fake)
 		t.Cleanup(func() { close(release) })
-		args := []string{"--endpoint", host, "os", "update", "reboot=true"}
+		args := []string{"--endpoint", host, "os", "update", "--reboot=true"}
 		if asJSON {
 			args = append(args, "--json")
 		}

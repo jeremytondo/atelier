@@ -56,18 +56,18 @@ func TestFleetStatusVersions(t *testing.T) {
 			return []fleet.Peer{{Host: "air", Target: "unix://" + air.Socket}}, nil
 		},
 	})
-	var st fleet.Status
+	var st fleet.Inventory
 	testutil.WaitFor(t, 10*time.Second, func() bool {
-		raw, err := local.Registry().Call(context.Background(), "fleet.status", nil)
-		return err == nil && json.Unmarshal(raw, &st) == nil && len(st.Peers) == 2 &&
-			st.Peers[0].Services != nil && st.Peers[1].Services != nil
+		raw, err := local.Registry().Call(context.Background(), "host.list", json.RawMessage(`{"include_status":true}`))
+		return err == nil && json.Unmarshal(raw, &st) == nil && len(st.Hosts) == 2 &&
+			st.Hosts[0].Services != nil && st.Hosts[1].Services != nil
 	})
-	if self := st.Peers[1]; self.Host != "mini" || !self.Self || self.Endpoint != "local" || self.HostStatus == nil {
+	if self := st.Hosts[1]; self.Host != "mini" || !self.Self || self.Endpoint != "local" || self.HostStatus == nil {
 		t.Errorf("this machine = %+v", self)
 	}
 
-	host := "unix://" + local.Socket
-	stdout, stderr, code := cli(t, "", "--endpoint", host, "fleet", "status")
+	t.Setenv("ATELIER_SOCKET", local.Socket)
+	stdout, stderr, code := cli(t, "", "hosts", "--verbose")
 	if code != 0 {
 		t.Fatalf("fleet status: exit %d: %s", code, stderr)
 	}
@@ -94,7 +94,7 @@ func TestFleetStatusVersions(t *testing.T) {
 	}
 
 	// One peer, asked for alone, comes without this machine.
-	stdout, _, code = cli(t, "", "--endpoint", host, "--json", "fleet", "status", "hosts=air")
+	stdout, _, code = cli(t, "", "--json", "hosts", "--verbose", "--host=air")
 	if code != 0 || strings.Contains(stdout, `"self"`) || strings.Contains(stdout, `"mini"`) || !strings.Contains(stdout, `"needs_restart":true`) {
 		t.Errorf("fleet status air --json = %d %s", code, stdout)
 	}
@@ -156,7 +156,7 @@ func TestDrift(t *testing.T) {
 	}
 }
 
-// TestRepairOnAPeer repairs a peer's T3 through fleet.call, as from
+// TestRepairOnAPeer repairs a peer's T3 through host.call, as from
 // another machine.
 func TestRepairOnAPeer(t *testing.T) {
 	local, ws1 := fleetServer(t)
@@ -188,18 +188,18 @@ esac
 	})
 
 	h := "unix://" + local.Socket
-	_, stderr, code := cli(t, "", "--endpoint", h, "api", "call", "fleet.call", `{"host":"ws1","method":"service.repair","params":{"name":"rex"}}`)
+	_, stderr, code := cli(t, "", "--endpoint", h, "api", "call", "host.call", `{"hosts":["ws1"],"method":"service.repair","params":{"name":"rex"}}`)
 	if code != exitCode(rpc.CodeRefused) {
 		t.Errorf("repairing ws1's rex = %d %s, want refused", code, stderr)
 	}
-	stdout, stderr, code := cli(t, "", "--endpoint", h, "api", "call", "fleet.call", `{"host":"ws1","method":"service.repair","params":{"name":"t3"}}`)
+	stdout, stderr, code := cli(t, "", "--endpoint", h, "api", "call", "host.call", `{"hosts":["ws1"],"method":"service.repair","params":{"name":"t3"}}`)
 	var started struct {
 		JobID string `json:"job_id"`
 	}
 	if code != 0 || json.Unmarshal([]byte(stdout), &started) != nil || started.JobID == "" {
 		t.Fatalf("relayed service.repair = %d %q %q", code, stdout, stderr)
 	}
-	stdout, stderr, code = cli(t, "", "--endpoint", h, "--timeout", "30s", "api", "call", "fleet.call", `{"host":"ws1","method":"job.wait","params":{"job_id":"`+started.JobID+`","timeout":"20s"}}`)
+	stdout, stderr, code = cli(t, "", "--endpoint", h, "--request-timeout", "30s", "api", "call", "host.call", `{"hosts":["ws1"],"method":"job.wait","params":{"job_id":"`+started.JobID+`","timeout":"20s"}}`)
 	if code != 0 || !strings.Contains(stdout, `"state":"succeeded"`) || !strings.Contains(stdout, `"repaired":true`) {
 		t.Fatalf("job.wait = %d %q %q", code, stdout, stderr)
 	}

@@ -95,7 +95,7 @@ func TestUpdateMacActivation(t *testing.T) {
 			}
 			install := serviceapi.UpdateResult{Previous: before.Core, Running: before.Core, Installed: next.Core, PreviousApp: &before, App: &next}
 			calls := serveUpdate(t, ts, install)
-			rpc.Register(ts.Registry(), rpc.Spec{Name: "host.mac_version", Safety: rpc.ReadOnly, Summary: "Read app builds."}, func(context.Context, struct{}) (macapp.Versions, error) {
+			rpc.Register(ts.Registry(), rpc.Spec{Name: "atelier.version", Safety: rpc.ReadOnly, Summary: "Read app builds."}, func(context.Context, struct{}) (serviceapi.AtelierVersion, error) {
 				v := macapp.Versions{State: "running", Installed: &next, Running: &next}
 				switch tc {
 				case "stalled":
@@ -107,11 +107,12 @@ func TestUpdateMacActivation(t *testing.T) {
 				case "stale server":
 					v.Update = "stalled"
 				}
-				return v, nil
+				return serviceapi.AtelierVersion{Mac: &v}, nil
 			})
 			out, stderr, code := cli(t, "", "--endpoint", "http://"+ts.Tailnet, "update", "--json")
 			var got updateRow
-			if json.Unmarshal([]byte(out), &got) != nil || got.HostID != ts.HostID() || calls.Load() != 1 || tc == "activated" && (got.Status != "updated" || got.RunningApp == nil || *got.RunningApp != next || got.RunningCore != next.Core || code != 0) || tc != "activated" && (got.Status != "pending" || code == 0) {
+			oneHost(t, out, &got)
+			if got.HostID != ts.HostID() || calls.Load() != 1 || tc == "activated" && (got.Status != "updated" || got.RunningApp == nil || *got.RunningApp != next || got.RunningCore != next.Core || code != 0) || tc != "activated" && (got.Status != "pending" || code == 0) {
 				t.Fatalf("exit %d %s %s", code, out, stderr)
 			}
 		})
@@ -131,9 +132,11 @@ func TestFleetUpdate(t *testing.T) {
 		}, nil
 	})
 	localCalls := serveUpdate(t, local, sameCore)
-	host := "unix://" + local.Socket
-	out, stderr, code := cli(t, "", "--endpoint", host, "fleet", "update", "--json")
-	var result struct{ Peers []updateRow }
+	t.Setenv("ATELIER_SOCKET", local.Socket)
+	out, stderr, code := cli(t, "", "update", "--host", "@all", "--json")
+	var result struct {
+		Peers []updateRow `json:"hosts"`
+	}
 	if json.Unmarshal([]byte(out), &result) != nil || code == 0 || remoteCalls.Load() != 1 || localCalls.Load() != 1 || len(result.Peers) != 4 {
 		t.Fatalf("local %d remote %d exit %d %s %s", localCalls.Load(), remoteCalls.Load(), code, out, stderr)
 	}
@@ -142,20 +145,42 @@ func TestFleetUpdate(t *testing.T) {
 			t.Fatalf("row %+v", r)
 		}
 	}
-	out, stderr, code = cli(t, "", "--endpoint", host, "fleet", "update", "hosts=dev")
+	out, stderr, code = cli(t, "", "update", "--endpoint", "http://"+peer.Tailnet)
 	if code != 0 || !strings.Contains(out, "unchanged") || remoteCalls.Load() != 2 || localCalls.Load() != 1 {
 		t.Fatalf("selection exit %d %s %s", code, out, stderr)
 	}
-	_, _, code = cli(t, "", "--endpoint", "http://"+peer.Tailnet, "fleet", "update")
+	_, _, code = cli(t, "", "--endpoint", "http://"+peer.Tailnet, "update", "--host", "@all")
 	if code == 0 || remoteCalls.Load() != 2 {
 		t.Fatal("allowed a remote coordinator")
 	}
 }
 
 func TestFleetUpdateRefusesExpandedSelection(t *testing.T) {
-	cmd := newRootCmd(nil)
-	err := new(globalFlags).updateFleet(cmd, map[string]any{"hosts": []any{"mini"}}, json.RawMessage(`{"peers":[{"host":"mini"},{"host":"other"}]}`))
-	if err == nil || rpc.AsError(err).Data.Code != rpc.CodeRefused {
-		t.Fatalf("unexpected dispatch: %v", err)
+	ts := testserver.Start(t)
+	t.Setenv("ATELIER_SOCKET", ts.Socket)
+	rpc.Register(ts.Registry(), rpc.Spec{Name: "host.list", Summary: "Wrong selection", Safety: rpc.ReadOnly}, func(context.Context, fleet.ListParams) (fleet.Inventory, error) {
+		return fleet.Inventory{Hosts: []fleet.Snapshot{{ListEntry: fleet.ListEntry{Host: "mini"}}, {ListEntry: fleet.ListEntry{Host: "other"}}}}, nil
+	})
+	if _, detail, code := cli(t, "", "update", "--host", "mini", "--host", "dev"); code != exitCode(rpc.CodeRefused) || !strings.Contains(detail, "different selection") {
+		t.Fatal(code, detail)
+	}
+}
+
+func TestPendingPeerKeepsCoordinatorRunning(t *testing.T) {
+	peer := testserver.Start(t)
+	changed := sameCore
+	changed.Running, changed.Installed = "v0.5.0", "0.5.0"
+	calls := serveUpdate(t, peer, changed)
+	local := fleetCoordinator(t, "", func(context.Context) ([]fleet.Peer, error) {
+		return []fleet.Peer{{Host: "dev", Target: "unix://" + peer.Socket}}, nil
+	})
+	here := serveUpdate(t, local, sameCore)
+	t.Setenv("ATELIER_SOCKET", local.Socket)
+	if _, _, code := cli(t, "", "update", "--host", "@all", "--no-wait"); code != 2 || here.Load() != 0 || calls.Load() != 0 {
+		t.Fatal("unverified dispatch", code)
+	}
+	out, detail, code := cli(t, "", "update", "--host", "@all", "--json")
+	if code == 0 || calls.Load() != 1 || here.Load() != 0 || !strings.Contains(out, `"status":"pending"`) || !strings.Contains(out, `"status":"skipped"`) {
+		t.Fatal(code, out, detail)
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/jeremytondo/atelier/internal/fleet"
-
 	"github.com/jeremytondo/atelier/internal/miseapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"

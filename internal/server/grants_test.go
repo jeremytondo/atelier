@@ -52,7 +52,7 @@ func TestNotificationGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.CloseNow()
-	for _, method := range []string{"mac.window.list", "mac.space.focus", "job.list", "job.get", "job.logs", "events.subscribe", "fleet.status", "fleet.call", "server.whoami", "provider.register", "host.status"} {
+	for _, method := range []string{"mac.window.list", "mac.space.focus", "job.list", "job.get", "job.logs", "events.subscribe", "host.list", "host.call", "server.whoami", "provider.register", "host.status"} {
 		if _, r := ts.serve.call(t, method, nil, headers); r.Error == nil {
 			t.Fatal(method)
 		}

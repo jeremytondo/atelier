@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -28,12 +29,12 @@ func fleetServer(t *testing.T) (local, ws1 *testserver.Server) {
 		},
 	})
 	testutil.WaitFor(t, 10*time.Second, func() bool {
-		raw, err := local.Registry().Call(context.Background(), "fleet.list", nil)
-		var list fleet.List
-		if err != nil || json.Unmarshal(raw, &list) != nil || len(list.Peers) != 3 {
+		raw, err := local.Registry().Call(context.Background(), "host.list", nil)
+		var list fleet.Inventory
+		if err != nil || json.Unmarshal(raw, &list) != nil || len(list.Hosts) != 3 {
 			return false
 		}
-		for _, p := range list.Peers {
+		for _, p := range list.Hosts {
 			if p.Status != fleet.Online {
 				return false
 			}
@@ -46,52 +47,53 @@ func fleetServer(t *testing.T) (local, ws1 *testserver.Server) {
 func TestFleetCommands(t *testing.T) {
 	local, _ := fleetServer(t)
 	host := "unix://" + local.Socket
+	t.Setenv("ATELIER_SOCKET", local.Socket)
 
 	// This machine comes first, marked, though air sorts before it; the
 	// peers follow in order.
-	stdout, stderr, code := cli(t, "", "--endpoint", host, "fleet", "list")
+	stdout, stderr, code := cli(t, "", "hosts")
 	lines := strings.Split(stdout, "\n")
 	if code != 0 || len(lines) < 4 || !strings.HasPrefix(lines[0], "HOST") ||
-		!strings.HasPrefix(lines[1], "mini (this machine)") || !strings.Contains(lines[1], "online") || !strings.Contains(lines[1], "local") ||
+		!strings.HasPrefix(lines[1], "mini (this machine)") || !strings.Contains(lines[1], "online") ||
 		!strings.HasPrefix(lines[2], "air ") || !strings.HasPrefix(lines[3], "ws1 ") || !strings.Contains(lines[3], "online") {
 		t.Errorf("fleet list = %d %q %q", code, stdout, stderr)
 	}
 	// The API sorts by host alone, with this machine flagged.
-	stdout, _, code = cli(t, "", "--endpoint", host, "fleet", "list", "--json")
-	var list fleet.List
+	stdout, _, code = cli(t, "", "hosts", "--json")
+	var list fleet.Inventory
 	if code != 0 {
 		t.Fatalf("fleet list --json: exit %d", code)
 	}
 	oneLine(t, stdout, &list)
-	if len(list.Peers) != 3 || list.Peers[0].Host != "air" || list.Peers[0].Self || list.Peers[1].Host != "mini" || !list.Peers[1].Self || list.Peers[2].Self {
+	if len(list.Hosts) != 3 || list.Hosts[0].Host != "air" || list.Hosts[0].Self || list.Hosts[1].Host != "mini" || !list.Hosts[1].Self || list.Hosts[2].Self {
 		t.Errorf("fleet list --json = %s", stdout)
 	}
 
-	stdout, stderr, code = cli(t, "", "--endpoint", host, "fleet", "status", "hosts=ws1", "--json")
-	var st fleet.Status
+	stdout, stderr, code = cli(t, "", "hosts", "--verbose", "--host=ws1", "--json")
+	var st fleet.Inventory
 	if code != 0 {
 		t.Fatalf("fleet status --json: exit %d: %s", code, stderr)
 	}
 	oneLine(t, stdout, &st)
-	if len(st.Peers) != 1 || st.Peers[0].Host != "ws1" || st.Peers[0].HostStatus == nil || st.Peers[0].HostStatus.Hostname != "ws1" {
+	if len(st.Hosts) != 1 || st.Hosts[0].Host != "ws1" || st.Hosts[0].HostStatus == nil || st.Hosts[0].HostStatus.Hostname != "ws1" {
 		t.Errorf("fleet status --json = %s", stdout)
 	}
-	stdout, _, code = cli(t, "", "--endpoint", host, "fleet", "status")
+	stdout, _, code = cli(t, "", "hosts", "--verbose")
 	if rows := strings.Split(stdout, "\n"); code != 0 || !strings.Contains(stdout, testRole()) || len(rows) < 3 ||
 		!strings.HasPrefix(rows[1], "mini (this machine)") || !strings.HasPrefix(rows[2], "air ") {
 		t.Errorf("fleet status = %d %q", code, stdout)
 	}
 	// This machine, asked for alone, is marked too.
-	stdout, _, code = cli(t, "", "--endpoint", host, "fleet", "status", "hosts=mini")
+	stdout, _, code = cli(t, "", "hosts", "--verbose", "--host=mini")
 	if rows := strings.Split(stdout, "\n"); code != 0 || len(rows) < 3 || !strings.HasPrefix(rows[1], "mini (this machine)") || strings.Contains(stdout, "ws1") {
 		t.Errorf("fleet status mini = %d %q", code, stdout)
 	}
-	if _, stderr, code = cli(t, "", "--endpoint", host, "fleet", "status", "hosts=nope"); code != 0 {
+	if _, stderr, code = cli(t, "", "hosts", "--verbose", "--host=nope"); code != 0 {
 		t.Errorf("fleet status nope = %d %q, want an unknown row", code, stderr)
 	}
 
 	for _, member := range []string{"ws1", "mini"} {
-		out, detail, exit := cli(t, "", "--endpoint", host, "api", "call", "fleet.call", `{"host":"`+member+`","method":"server.whoami"}`)
+		out, detail, exit := cli(t, "", "--endpoint", host, "api", "call", "host.call", `{"hosts":["`+member+`"],"method":"server.whoami"}`)
 		var who struct{ Host string }
 		if exit != 0 || json.Unmarshal([]byte(out), &who) != nil || who.Host != member {
 			t.Errorf("relay to %s: %d %s %s", member, exit, out, detail)
@@ -99,11 +101,11 @@ func TestFleetCommands(t *testing.T) {
 	}
 	// Retired syntax cannot reach the relay, even for an otherwise valid change.
 	out, detail, exit := cli(t, "", "--endpoint", "unix://"+t.TempDir()+"/missing.sock", "--json", "fleet", "call", "ws1", "service.restart", `{"name":"rex"}`)
-	if exit != exitCode(rpc.CodeBadRequest) || out != "" || !strings.Contains(detail, "fleet --help") {
+	if exit != exitCode(rpc.CodeBadRequest) || out != "" || !strings.Contains(detail, "atelier --help") {
 		t.Errorf("retired relay shortcut: %d %s %s", exit, out, detail)
 	}
 	// The peer's error exits with its code.
-	_, stderr, code = cli(t, `{"host":"ws1","method":"server.ping","params":{"x":1}}`, "--endpoint", host, "--json", "api", "call", "fleet.call", "-")
+	_, stderr, code = cli(t, `{"hosts":["ws1"],"method":"server.ping","params":{"x":1}}`, "--endpoint", host, "--json", "api", "call", "host.call", "-")
 	if code != exitCode(rpc.CodeBadRequest) || !strings.Contains(stderr, `"field":"x"`) {
 		t.Errorf("relay with a bad param = %d %q", code, stderr)
 	}
@@ -143,9 +145,9 @@ func TestCompiledFleetCache(t *testing.T) {
 	run := compiledCLI(t, local.Socket)
 	local.AddCapability("unrelated", func(ctx context.Context) bool { <-ctx.Done(); return false })
 	for _, verb := range []string{"list", "status"} {
-		out, stderr, code := run(t, "--timeout=1s", "fleet", verb, "hosts=ws1", "--json")
-		var result fleet.List
-		if code != 0 || json.Unmarshal([]byte(out), &result) != nil || len(result.Peers) != 1 || result.Peers[0].Host != "ws1" {
+		out, stderr, code := run(t, "--request-timeout=1s", "hosts", fmt.Sprintf("--verbose=%t", verb == "status"), "--host=ws1", "--json")
+		var result fleet.Inventory
+		if code != 0 || json.Unmarshal([]byte(out), &result) != nil || len(result.Hosts) != 1 || result.Hosts[0].Host != "ws1" {
 			t.Errorf("%s got %d %s %s", verb, code, out, stderr)
 		}
 	}
@@ -162,7 +164,8 @@ func TestFleetCacheRejectsOldServer(t *testing.T) {
 		}{true}, nil
 	})
 	for _, verb := range []string{"list", "status"} {
-		out, stderr, code := cli(t, "", "--endpoint", "unix://"+local.Socket, "fleet", verb, "hosts=ws1")
+		t.Setenv("ATELIER_SOCKET", local.Socket)
+		out, stderr, code := cli(t, "", "hosts", fmt.Sprintf("--verbose=%t", verb == "status"), "--host=ws1")
 		if code != exitCode(rpc.CodeNotSupported) || out != "" || !strings.Contains(stderr, "compatible API") {
 			t.Fatal(verb, code, out, stderr)
 		}

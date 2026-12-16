@@ -65,7 +65,7 @@ restart would start, and NEEDS what the service needs, as the server says.
 --json prints the job with the same exit codes as job wait.
 
 For atelier, wait for a replacement managed server on this host.`,
-			Example: "  atelier --host mini service restart name=rex --json",
+			Example: "  atelier --host mini service restart rex --json",
 			Validate: func(params map[string]any) error {
 				return serviceapi.RestartParams{Name: serviceapi.Name(params["name"].(string)), Force: params["force"] == true}.Validate()
 			},
@@ -78,7 +78,7 @@ For atelier, wait for a replacement managed server on this host.`,
 
 If T3 needs repair, t3 service install restarts its server and interrupts
 running threads. Use --host @self to repair T3 on this machine.`,
-			Example: "  atelier --host @self service repair name=t3",
+			Example: "  atelier --host @self service repair t3",
 			Result:  g.serviceRepair,
 		}.command(g),
 		methodCommand{
@@ -86,7 +86,7 @@ running threads. Use --host @self to repair T3 on this machine.`,
 			Detail: "Prints the latest lines.\n-f   " + methods["service.logs"].Params.Properties["follow"].Description + `
 Interrupting a follow asks the server to cancel the log job.
 --json prints one JSON object per line (NDJSON) with line_no, time, stream and line.`,
-			Example:    "  atelier service logs name=rex lines=20 -f",
+			Example:    "  atelier service logs rex --lines 20 -f",
 			StreamLogs: true,
 		}.command(g),
 	)

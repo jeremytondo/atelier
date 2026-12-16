@@ -32,7 +32,7 @@ Both files contain the password hash. Keep them private, never commit them and d
 
 For VMs, import the release's qcow2 disk and supply a hostname, administrator account and SSH keys through cloud-init. Like a bare-metal install, the disk tracks `:stable`.
 
-Log in interactively at the console or over SSH. Remote commands, file transfers and editors skip the login hook. Follow [Atelier OS setup](../docs/setup.md#on-atelier-os) for GitHub authorization and Tailscale enrollment. If interrupted, run `atelier-setup` again. Check the machine with `atelier -S local doctor`.
+Log in interactively at the console or over SSH. Remote commands, file transfers and editors skip the login hook. Follow [Atelier OS setup](../docs/setup.md#on-atelier-os) for GitHub authorization and Tailscale enrollment. If interrupted, run `atelier-setup` again. Check the machine with `atelier --host @self doctor`.
 
 ### Revoking GitHub access
 
@@ -52,38 +52,38 @@ Setup uses gh's login. Revoking a shared token invalidates it on every machine t
 
 ## Updating a machine
 
-Both local and remote operations use the selected server and require [OS permissions](../docs/setup.md#os-updates-over-the-api). Use `-S local` to override a configured peer. For another machine, replace `local` with its name and verify the host ID first.
+Both local and remote operations use the selected server and require [OS permissions](../docs/setup.md#os-updates-over-the-api). Commands default to this machine. For another machine, replace `@self` with its name and verify the host ID first.
 
 ```sh
-atelier -S local whoami --json
-atelier -S local os status
-atelier -S local os update
+atelier --host @self whoami --json
+atelier --host @self os status
+atelier --host @self os update
 ```
 
 An update stages the downloaded version for the next boot, downloading it first if needed. A download alone does not survive a reboot. Check `os status` for the staged version before restarting.
 
-**Reboot requests do not prompt.** Add `reboot=true` to update, switch or rollback only when ready to restart immediately. A separate `atelier -S local os reboot` reboots even if nothing is staged. A bootc change cannot be canceled once underway.
+**Reboot requests do not prompt.** Add `--reboot` to update, switch or rollback only when ready to restart immediately. A separate `atelier --host @self os reboot` reboots even if nothing is staged. A bootc change cannot be canceled once underway.
 
 Save the original selector, host ID and job ID. After a disconnect, follow [job recovery](../docs/setup.md#job-recovery). Confirm the boot ID changed and compare the requested digest and channel to the booted image. A matching version label alone cannot prove the deployment.
 
 ### Local recovery
 
-When the server is down or lacks sudo access, start with `atelier -S local os status --direct`. Direct commands run bootc on this machine and bypass server jobs. An interactive terminal can prompt for sudo. JSON and noninteractive runs require passwordless access. Check for unfinished work before making any changes.
+When the server is down or lacks sudo access, start with `atelier --host @self os status --direct`. Direct commands run bootc on this machine and bypass server jobs. An interactive terminal can prompt for sudo. JSON and noninteractive runs require passwordless access. Check for unfinished work before making any changes.
 
 ## Rolling back
 
 Stage the previous version for the next boot with
 
 ```sh
-atelier -S local os rollback
+atelier --host @self os rollback
 ```
 
-The rollback takes effect at the next boot unless you pass `reboot=true`. The update timer then downloads the newer version again, and `atelier -S local os update` would bring it back.
+The rollback takes effect at the next boot unless you pass `--reboot`. The update timer then downloads the newer version again, and `atelier --host @self os update` would bring it back.
 
 bootc keeps one previous version. To go back further, replace the example version with a published release.
 
 ```sh
-atelier -S local os switch channel=v1.2.3
+atelier --host @self os switch v1.2.3
 ```
 
 That machine then stays on `v1.2.3`. Switch back to `stable` to resume updates.
@@ -93,16 +93,16 @@ That machine then stays on `v1.2.3`. Switch back to `stable` to resume updates.
 Switch this machine to the development channel with
 
 ```sh
-atelier -S local os switch channel=dev
+atelier --host @self os switch dev
 ```
 
 Return to the stable channel with
 
 ```sh
-atelier -S local os switch channel=stable
+atelier --host @self os switch stable
 ```
 
-`atelier -S local os status` shows the channel. A switch downloads and stages the channel's image for the next boot.
+`atelier --host @self os status` shows the channel. A switch downloads and stages the channel's image for the next boot.
 
 ## Without the core
 
@@ -130,8 +130,8 @@ Run `mise run os:build` with Podman or Docker to build and lint the image. Edit 
 
 Use a test-owned VM with a planned update, [OS permissions](../docs/setup.md#os-updates-over-the-api) and an authorized second machine. Never perform this check on a personal machine. Keep the VM process handle and record the expected image digest and channel.
 
-1. From the second machine check `atelier -S "$vm" status --json` and `atelier -S "$vm" os status --json`. On the VM record `cat /proc/sys/kernel/random/boot_id` and `sudo -n bootc status --json`.
-2. Submit exactly one `atelier -S "$vm" os update reboot=true --no-wait --json`. Save the host and job IDs. Start `atelier -S "$vm" job wait job_id="$id" timeout=15m --json` and interrupt only that wait.
+1. From the second machine check `atelier --host "$vm" status --json` and `atelier --host "$vm" os status --json`. On the VM record `cat /proc/sys/kernel/random/boot_id` and `sudo -n bootc status --json`.
+2. Submit exactly one `atelier --host "$vm" os update --reboot --no-wait --json`. Save the host and job IDs. Start `atelier --host "$vm" job wait "$id" --timeout 15m --json` and interrupt only that wait.
 3. After reconnecting, verify the same host and read the original job. Compare CLI results with an independent `job.wait` RPC read on that machine. Stop if identity changes or history is missing.
 4. On the console compare the new boot ID, booted digest and channel with the job's verification evidence. Record mismatches and unknown outcomes without submitting another change. Stop only the retained VM and remove test-owned disks. Keep sanitized live evidence separate from automated test results.
 

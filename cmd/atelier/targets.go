@@ -9,12 +9,13 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/jeremytondo/atelier/internal/fanout"
 	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/host"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
-	"github.com/spf13/cobra"
 )
 
 func (g globalFlags) coordinator() *globalFlags {
@@ -31,8 +32,21 @@ func coordinatorError(err error) error {
 func (g *globalFlags) inventory(cmd *cobra.Command, verbose bool) (fleet.Inventory, error) {
 	var inv fleet.Inventory
 	c := g.coordinator()
-	if err := c.checkRevision(cmd, "host.list"); err != nil {
+	// Inventory must not wait for live capability probes. A revision 9
+	// coordinator can report its own identity without supporting host.list.
+	var pong server.Pong
+	if err := c.callInto(cmd, "server.ping", &pong); err != nil {
 		return inv, coordinatorError(err)
+	}
+	if !pong.Pong {
+		return inv, rpc.NewError(rpc.CodeUnavailable, "invalid server.ping response")
+	}
+	status := server.Status{APIRevision: pong.APIRevision, APIMinRevision: pong.APIMinRevision, HostID: pong.HostID}
+	if err := c.validateRevision(status, "host.list"); err != nil {
+		if pong.HostID != "" && (len(g.hosts) == 0 || len(g.hosts) == 1 && (g.hosts[0] == fleet.Self || g.hosts[0] == fleet.All)) {
+			inv.Hosts = []fleet.Snapshot{{ListEntry: fleet.ListEntry{Host: "local", Self: true, HostID: pong.HostID, InstanceID: pong.InstanceID, Endpoint: "local", Status: fleet.Online, LastError: "Saved inventory unavailable. Upgrade Atelier on this machine."}, APIRevision: pong.APIRevision, APIMinRevision: pong.APIMinRevision, Compatibility: status.Compatibility()}}
+		}
+		return inv, err
 	}
 	raw, err := c.call(cmd, "host.list", fleet.ListParams{StatusParams: fleet.StatusParams{Hosts: g.hosts}, IncludeStatus: verbose})
 	if err != nil {
@@ -75,13 +89,20 @@ func (g *globalFlags) inventory(cmd *cobra.Command, verbose bool) (fleet.Invento
 
 func newHostsCmd(g *globalFlags) *cobra.Command {
 	var verbose bool
-	cmd := &cobra.Command{Use: "hosts [--verbose] [--json]", Annotations: map[string]string{rpcMethod: "host.list"}, Short: "List saved host information without waiting for live checks", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	cmd := &cobra.Command{Use: "hosts [--verbose] [--json]", Annotations: map[string]string{rpcMethod: "host.list"}, Short: "List saved host information without waiting for live checks", Long: "Shows all known hosts by default, including this one. Repeat --host for a subset. An unreachable server may still be reachable from another host. Use status for a live check.", Example: "  atelier hosts --verbose --host mini --host ws1", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		inv, err := g.inventory(cmd, verbose)
+		var incomplete error
 		if err != nil {
-			return err
+			if len(inv.Hosts) != 1 || inv.Hosts[0].Compatibility == "compatible" || rpc.AsError(err).Data.Code != rpc.CodeNotSupported {
+				return err
+			}
+			incomplete = exitError{exitCode(rpc.CodeNotSupported)}
 		}
 		if g.json {
-			return printValue(cmd.OutOrStdout(), inv)
+			if err := printValue(cmd.OutOrStdout(), inv); err != nil {
+				return err
+			}
+			return incomplete
 		}
 		slices.SortStableFunc(inv.Hosts, func(a, b fleet.Snapshot) int { return selfFirst(a.Self, b.Self) })
 		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
@@ -92,6 +113,9 @@ func newHostsCmd(g *globalFlags) *cobra.Command {
 		fmt.Fprintln(w)
 		for _, s := range inv.Hosts {
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s", memberName(s.ListEntry, false), memberState(s.ListEntry), seen(s.LastSeen), terminalField(s.LastError))
+			if s.Compatibility != "" && s.Compatibility != "compatible" {
+				fmt.Fprintf(w, " API %d (%s). Upgrade Atelier on that machine", s.APIRevision, terminalField(s.Compatibility))
+			}
 			if verbose {
 				var role, platform, event, api string
 				if s.HostStatus != nil {
@@ -112,9 +136,11 @@ func newHostsCmd(g *globalFlags) *cobra.Command {
 			return err
 		}
 		if verbose {
-			return printVersions(cmd.OutOrStdout(), inv.Hosts, false)
+			if err := printVersions(cmd.OutOrStdout(), inv.Hosts, false); err != nil {
+				return err
+			}
 		}
-		return nil
+		return incomplete
 	}}
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "include last known details and timestamps")
 	return cmd

@@ -59,7 +59,7 @@ func TestMethodArguments(t *testing.T) {
 		err := root.Execute()
 		return out.String(), stderr.String(), err
 	}
-	args := []string{"title= a=b c ", "id=001", "offset=-2", "scale=1.25", "enabled=false", "tools=001", "tools=x=y", "tools="}
+	args := []string{"--title= a=b c ", "--id=001", "--offset=-2", "--scale=1.25", "--enabled=false", "--tools=001", "--tools=x=y", "--tools="}
 	want := `{"title":" a=b c ","id":"001","offset":-2,"scale":1.25,"enabled":false,"tools":["001","x=y",""]}`
 	post := peerPOST(t, "unix://"+ts.Socket, method.Name, want)
 	if !post.valid() || post.Error != nil {
@@ -71,9 +71,9 @@ func TestMethodArguments(t *testing.T) {
 	}
 	testutil.SameJSON(t, "params", []byte(out), string(post.Result))
 	for _, bad := range [][]string{
-		{"title=both", "id=001", "slot=1"}, {"title=neither"}, {"id=1"},
-		{"title=a", "slot=3.5"}, {"title=a", "id=1", "scale=NaN"},
-		{"title=a", "id=1", "enabled=1"}, {"title=a", "id=1", "enabled=True"},
+		{"--title=both", "--id=001", "--slot=1"}, {"--title=neither"}, {"--id=1"},
+		{"--title=a", "--slot=3.5"}, {"--title=a", "--id=1", "--scale=NaN"},
+		{"--title=a", "--id=1", "--enabled=1"}, {"--title=a", "--id=1", "--enabled=True"},
 	} {
 		out, stderr, err := run(bad...)
 		if err != (exitError{2}) || out != "" || !strings.Contains(stderr, "bad_request") {
@@ -84,7 +84,7 @@ func TestMethodArguments(t *testing.T) {
 		t.Errorf("%d calls, want one per client", got)
 	}
 	help, _, _ := run("--help")
-	for _, want := range []string{"tools=STRING...", "exactly one of", "title (string, required)"} {
+	for _, want := range []string{"--tools STRING...", "exactly one of", "title (string, required)"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("missing %s in %s", want, help)
 		}

@@ -159,6 +159,21 @@ func (s *service) run(ctx context.Context, o *job.Job, path string, upgrade Upgr
 	case len(after.Outdated) > 0:
 		return res, rpc.NewError(rpc.CodeUnavailable, "some tools remain outdated. Check the job logs and tools status on this server")
 	}
+	// A clean outdated report alone is insufficient. A different pin can
+	// make an unexpected install appear current.
+	allowed := map[string]string{}
+	for _, v := range before.Outdated {
+		allowed[v.Name] = v.Latest
+	}
+	for _, u := range res.Upgraded {
+		if u.RequestedBefore != u.RequestedAfter || upgrade.Guard != nil && u.To != allowed[u.Name] {
+			return res, rpc.NewError(rpc.CodeUnavailable, "installed version or global request differs from the selected update")
+		}
+		delete(allowed, u.Name)
+	}
+	if len(allowed) != 0 {
+		return res, rpc.NewError(rpc.CodeUnavailable, "the selected update could not be verified")
+	}
 	return res, nil
 }
 

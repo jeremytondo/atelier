@@ -137,7 +137,7 @@ func TestPreviewKeepsKnownGapsWhenQueueTimesOut(t *testing.T) {
 			f.peers[host] = &peer{snap: Snapshot{ListEntry: ListEntry{Host: host, HostID: host, Status: Online}}}
 		}
 		f.peers["sleep"] = &peer{snap: Snapshot{ListEntry: ListEntry{Host: "sleep", Status: Offline}}}
-		p, err := f.preview(t.Context(), ToolsParams{StatusParams: StatusParams{Hosts: []string{All}}})
+		p, err := f.preview(t.Context(), PreviewParams{Hosts: []string{All}})
 		if err != nil || len(p.Targets) != 13 || p.Targets[12].Reason != "offline" || p.Targets[0].Reason != "timeout" {
 			t.Fatal(err, p.Targets)
 		}

@@ -3,14 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"github.com/jeremytondo/atelier/internal/client"
-	"github.com/jeremytondo/atelier/internal/fleet"
-	"github.com/jeremytondo/atelier/internal/rpc"
-	"github.com/jeremytondo/atelier/internal/testutil"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremytondo/atelier/internal/client"
+	"github.com/jeremytondo/atelier/internal/fleet"
+	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/server"
+	"github.com/jeremytondo/atelier/internal/testutil"
 )
 
 func TestRejectSelectionsBeforeDispatch(t *testing.T) {
@@ -98,5 +100,50 @@ func TestDestinationBinding(t *testing.T) {
 		if err == nil || rpc.AsError(err).Data.Code != rpc.CodeRefused {
 			t.Fatal(constraint, err)
 		}
+	}
+}
+
+func oneHost(t *testing.T, out string, v any) {
+	t.Helper()
+	raw, err := json.Marshal(hostRow(t, out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oneLine(t, string(raw)+"\n", v)
+}
+
+func TestNodeReassignedBeforeDirectChange(t *testing.T) {
+	peer := startServer(t)
+	calls := serveUpdate(t, peer, sameCore)
+	old := directHost
+	defer func() { directHost = old }()
+	lookups := 0
+	directHost = func(context.Context, string) (fleet.ListEntry, error) {
+		lookups++
+		node := "original"
+		if lookups > 1 {
+			node = "replacement"
+		}
+		return fleet.ListEntry{Host: "mini", NodeID: node, Endpoint: "unix://" + peer.Socket, Status: fleet.Online}, nil
+	}
+	_, detail, code := cli(t, "", "update", "--host", "mini")
+	if code != exitCode(rpc.CodeRefused) || !strings.Contains(detail, "membership changed") || calls.Load() != 0 {
+		t.Fatal(code, detail, calls.Load())
+	}
+}
+
+func TestRevisionNineCoordinatorReportsOnlyKnownIdentity(t *testing.T) {
+	local := startServer(t)
+	t.Setenv("ATELIER_SOCKET", local.Socket)
+	local.Registry().Remove("server.ping")
+	rpc.Register(local.Registry(), rpc.Spec{Name: "server.ping", Summary: "Revision nine ping", Safety: rpc.ReadOnly}, func(context.Context, struct{}) (server.Pong, error) {
+		return server.Pong{Pong: true, APIRevision: 9, APIMinRevision: 9, HostID: local.HostID(), InstanceID: local.InstanceID()}, nil
+	})
+	out, detail, code := cli(t, "", "hosts", "--json")
+	if code != 4 || string(hostRow(t, out)["compatibility"]) != `"incompatible"` || !strings.Contains(out, local.HostID()) {
+		t.Fatal(code, out, detail)
+	}
+	if out, _, code := cli(t, "", "hosts", "--host", "mini", "--json"); code != 4 || out != "" {
+		t.Fatal("expanded selection", out, code)
 	}
 }

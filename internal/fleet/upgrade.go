@@ -109,10 +109,15 @@ func (s *previewStore) consume(id string) (Preview, bool) {
 	return p, ok && time.Now().Before(p.ExpiresAt)
 }
 
+type PreviewParams struct {
+	Hosts []string `json:"hosts" doc:"Select one or more distinct hosts, @self or @all."`
+	Tools []string `json:"tools,omitempty" doc:"Global mise selectors. Omit for all configured tools."`
+}
+
 func (f *manager) registerUpgrades(r *rpc.Registry) {
 	rpc.Register(r, rpc.Spec{Name: "tools.preview", Summary: "Preview a one-time upgrade of selected global tools within each host's own requests.", LocalOnly: true, Capability: capability, Safety: rpc.ReadOnly,
 		Notes:    []string{"Read-only. Confirm once on this coordinator with tools.confirm. Up to 64 pending previews are kept in memory for ten minutes."},
-		Examples: []rpc.Example{{Title: "Preview two hosts", Params: ToolsParams{StatusParams: StatusParams{Hosts: []string{"mini", "ws1"}}, Tools: []string{"node"}}}}}, f.preview)
+		Examples: []rpc.Example{{Title: "Preview two hosts", Params: PreviewParams{Hosts: []string{"mini", "ws1"}, Tools: []string{"node"}}}}}, f.preview)
 	job.RegisterStart[Upgrade](r, rpc.Spec{Name: upgradeMethod, Summary: "Confirm one fleet tool upgrade and return the local coordinator job.", LocalOnly: true, Capability: capability, Safety: rpc.Mutating,
 		Notes: []string{
 			"Only preview-eligible targets can receive a guarded tools.update. All rechecks and sends share a 30-second dispatch window. Missed targets remain unsent or skipped. A lost reply can leave acceptance_unknown. No changes are queued for later.",
@@ -124,7 +129,7 @@ func (f *manager) registerUpgrades(r *rpc.Registry) {
 		Examples: []rpc.Example{{Title: "Recheck known jobs", Params: Recover{JobID: "job_01J"}}}}, f.recover)
 }
 
-func (f *manager) preview(ctx context.Context, p ToolsParams) (Preview, error) {
+func (f *manager) preview(ctx context.Context, p PreviewParams) (Preview, error) {
 	if p.Hosts == nil {
 		return Preview{}, rpc.NewError(rpc.CodeBadRequest, "tools.preview requires hosts").WithField("hosts")
 	}

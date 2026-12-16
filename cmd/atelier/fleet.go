@@ -2,10 +2,10 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -18,88 +18,55 @@ import (
 	"github.com/jeremytondo/atelier/internal/serviceapi"
 )
 
-func newFleetCmd(g *globalFlags) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "fleet",
-		Short: "Inspect the fleet and update Atelier or coordinate tool upgrades",
-		Long: `Use list and status for the selected server's cached membership and
-snapshots. The self flag marks that server. Use exact, case-sensitive
-names from fleet list for hosts=. Omit hosts to select every member.
-
-Activity, drift, update and tools require the coordinator's own socket. Use
---host @self on that machine. Check coverage even on exit 0. Live reads
-have eight seconds per report.
-
-To work on one peer, verify its endpoint and host_id with -S before
-acting. For explicit relay through the local coordinator, see
-atelier --host @self api describe fleet.call.`,
-		Example: `  atelier --host @self fleet list
-  atelier --host ws1 whoami
-  atelier --host ws1 api describe service.restart
-  atelier --host @self fleet tools preview hosts=ws1 hosts=mini tools=node`,
-		RunE: g.group,
-	}
-	methods := fleet.CommandMethods()
-	cmd.AddCommand(g.fleetUpdateCmd(methods["fleet.list"]))
-	cmd.AddCommand(methodCommand{Method: methods["fleet.activity"], Detail: "Check coverage for each source below the work. Open link in T3 or explicitly call rex.focus on the named host with session and block. This read never changes focus.", Example: "  atelier fleet activity hosts=ws1 hosts=mini", Result: g.fleetActivity}.command(g))
-
-	cmd.AddCommand(g.fleetListCmd(methods["fleet.list"]), g.fleetStatusCmd(methods["fleet.status"]))
-	return cmd
-}
-
-func (g *globalFlags) fleetListCmd(def rpc.MethodDefinition) *cobra.Command {
-	return methodCommand{Method: def, Detail: "Read from memory. Repeat hosts= with exact, case-sensitive names from fleet list. The self flag marks the selected server. Offline means asleep. Unreachable means the server did not answer. Stale discovery cannot prove membership.", Example: "  atelier fleet list hosts=mini hosts=ws1 --json",
-		Result: func(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
-			if g.json {
-				return printJSON(cmd.OutOrStdout(), raw)
+func newActivityCmd(g *globalFlags) *cobra.Command {
+	def := fleet.CommandMethods()["host.activity"]
+	return &cobra.Command{Use: "activity [--json]", Short: def.Summary, Example: "  atelier activity --host @all", Annotations: map[string]string{rpcMethod: def.Name + " rex.sessions t3.threads"}, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		var report fleet.Activity
+		if g.multiple() {
+			raw, err := g.coordinator().invoke(cmd, def, map[string]any{"hosts": g.hosts})
+			if err != nil {
+				return coordinatorError(err)
 			}
-			var list fleet.List
-			if err := json.Unmarshal(raw, &list); err != nil {
-				return err
+			if json.Unmarshal(raw, &report) != nil || len(report.Hosts) == 0 {
+				return rpc.NewError(rpc.CodeUnavailable, "invalid host.activity response")
 			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "HOST\tSTATUS\tHOST ID\tLAST SEEN\tENDPOINT\tERROR")
-			slices.SortStableFunc(list.Peers, func(a, b fleet.ListEntry) int { return selfFirst(a.Self, b.Self) })
-			for _, p := range list.Peers {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", memberName(p, g.remote()), memberState(p), terminalField(orDash(p.HostID)), seen(p.LastSeen), terminalField(p.Endpoint), terminalField(p.LastError))
+		} else {
+			err := g.checkRevision(cmd, def.Name)
+			entry := fleet.ListEntry{Host: g.label(), HostID: g.hostID, Status: fleet.Online, Self: g.server == ""}
+			if err != nil {
+				entry.Status = fleet.Unreachable
+				entry.LastError = err.Error()
 			}
-			return tw.Flush()
-		}}.command(g)
-}
-
-func (g *globalFlags) fleetStatusCmd(def rpc.MethodDefinition) *cobra.Command {
-	return methodCommand{Method: def, Detail: "Read from memory. Repeat hosts= with exact, case-sensitive names from fleet list. The self flag marks the selected server. Offline means asleep. Unreachable means the server did not answer. Stale discovery cannot prove membership.", Example: "  atelier fleet status hosts=mini hosts=ws1 --json",
-		Result: func(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
-			if g.json {
-				return printJSON(cmd.OutOrStdout(), raw)
-			}
-			var st fleet.Status
-			if err := json.Unmarshal(raw, &st); err != nil {
-				return err
-			}
-			machines := st.Peers
-			slices.SortStableFunc(machines, func(a, b fleet.Snapshot) int { return selfFirst(a.Self, b.Self) })
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "HOST\tSTATUS\tHOST ID\tROLE\tOS\tSERVER\tAPI\tLAST SEEN\tLAST EVENT")
-			for _, s := range machines {
-				role, osName := "", ""
-				if s.HostStatus != nil {
-					role, osName = s.HostStatus.Role, s.HostStatus.OS+"/"+s.HostStatus.Arch
+			var readErr error
+			report, readErr = fleet.DirectActivity(cmd.Context(), entry, func(ctx context.Context, _ fleet.ListEntry, method string, params, out any) fleet.Coverage {
+				if err != nil {
+					return fleet.Coverage{State: string(rpc.AsError(err).Data.Code)}
 				}
-				api, event := "", ""
-				if s.APIRevision > 0 {
-					api = fmt.Sprint(s.APIRevision)
+				child := &cobra.Command{}
+				child.SetContext(ctx)
+				raw, e := g.call(child, method, params)
+				if e != nil {
+					return fleet.Coverage{State: string(rpc.AsError(e).Data.Code)}
 				}
-				if s.LastEvent != nil {
-					event = s.LastEvent.Topic
+				if json.Unmarshal(raw, out) != nil {
+					return fleet.Coverage{State: "invalid_reply"}
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", memberName(s.ListEntry, g.remote()), memberState(s.ListEntry), terminalField(orDash(s.HostID)), terminalField(role), terminalField(osName), terminalField(s.AtelierVersion), api, seen(s.LastSeen), terminalField(event))
+				return fleet.Coverage{State: "ok"}
+			})
+			if readErr != nil {
+				return readErr
 			}
-			if err := tw.Flush(); err != nil {
-				return err
+		}
+		if err := g.fleetActivity(cmd, report); err != nil {
+			return err
+		}
+		for _, p := range report.Hosts {
+			if p.Rex.State != "ok" || p.T3.State != "ok" {
+				return exitError{exitCode(rpc.CodeUnavailable)}
 			}
-			return printVersions(cmd.OutOrStdout(), machines, g.remote())
-		}}.command(g)
+		}
+		return nil
+	}}
 }
 
 // selfFirst orders the server's own machine, the member whose self is
@@ -131,7 +98,13 @@ func memberName(e fleet.ListEntry, remote bool) string {
 // remote reports whether the server the command asks is another machine's,
 // over the tailnet, rather than this machine's, over a local socket.
 func (g *globalFlags) remote() bool {
-	return !client.IsLocal(g.server) && !strings.HasPrefix(g.server, "unix://")
+	if g.member != nil {
+		return !g.member.Self
+	}
+	if len(g.hosts) == 1 && g.server != "" {
+		return true
+	}
+	return !client.IsLocal(g.server) && !strings.HasPrefix(g.server, "unix://") && !strings.HasPrefix(g.server, "/")
 }
 
 // seen formats a last_seen time, or - if there's none.
@@ -216,13 +189,9 @@ func memberState(p fleet.ListEntry) string {
 	return state
 }
 
-func (g *globalFlags) fleetActivity(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
+func (g *globalFlags) fleetActivity(cmd *cobra.Command, report fleet.Activity) error {
 	if g.json {
-		return printJSON(cmd.OutOrStdout(), raw)
-	}
-	var report fleet.Activity
-	if err := json.Unmarshal(raw, &report); err != nil {
-		return err
+		return printValue(cmd.OutOrStdout(), report)
 	}
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 	for _, v := range report.Work {
@@ -234,7 +203,7 @@ func (g *globalFlags) fleetActivity(cmd *cobra.Command, _ map[string]any, raw js
 	}
 	if len(report.Work) == 0 {
 		answered, incomplete := false, false
-		for _, m := range report.Peers {
+		for _, m := range report.Hosts {
 			for _, c := range []fleet.Coverage{m.Rex, m.T3} {
 				answered = answered || c.State == "ok" || c.State == "truncated"
 				incomplete = incomplete || c.State != "ok"
@@ -250,7 +219,7 @@ func (g *globalFlags) fleetActivity(cmd *cobra.Command, _ map[string]any, raw js
 		}
 	}
 	fmt.Fprintln(w, "HOST\tSTATUS\tREX\tT3")
-	for _, p := range report.Peers {
+	for _, p := range report.Hosts {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", terminalField(p.Host), memberState(p.ListEntry), terminalField(p.Rex.State), terminalField(p.T3.State))
 	}
 	return w.Flush()

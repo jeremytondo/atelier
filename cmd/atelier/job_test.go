@@ -92,7 +92,7 @@ func TestJobWaitSucceeds(t *testing.T) {
 	ts, _ := jobServer(t)
 	host := "unix://" + ts.Socket
 	id := startJob(t, ts, stepsParams{Steps: 3, DelayMS: 20})
-	stdout, stderr, code := cli(t, "", "--endpoint", host, "job", "wait", "job_id="+id, "timeout=10s", "--json")
+	stdout, stderr, code := cli(t, "", "--endpoint", host, "job", "wait", id, "--timeout=10s", "--json")
 	if code != 0 || stderr != "" {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
@@ -102,13 +102,13 @@ func TestJobWaitSucceeds(t *testing.T) {
 		t.Errorf("job wait = %s", stdout)
 	}
 
-	// The wait may take longer than --timeout, which only bounds what comes
+	// The wait may take longer than --request-timeout, which only bounds what comes
 	// on top of timeout.
 	id = startJob(t, ts, stepsParams{Steps: 4, DelayMS: 150})
 	start := time.Now()
-	stdout, stderr, code = cli(t, "", "--endpoint", host, "--timeout", "200ms", "job", "wait", "job_id="+id, "timeout=10s", "--json")
+	stdout, stderr, code = cli(t, "", "--endpoint", host, "--request-timeout", "200ms", "job", "wait", id, "--timeout=10s", "--json")
 	if code != 0 {
-		t.Fatalf("waiting longer than --timeout: exit %d: %s", code, stderr)
+		t.Fatalf("waiting longer than --request-timeout: exit %d: %s", code, stderr)
 	}
 	oneLine(t, stdout, &w)
 	if !w.Done || w.State != job.Succeeded || time.Since(start) < 400*time.Millisecond {
@@ -123,7 +123,7 @@ func TestJobWaitContract(t *testing.T) {
 	host := "unix://" + ts.Socket
 	params := fmt.Sprintf(`{"job_id":%q,"timeout":"0s"}`, id)
 	raw := peerPOST(t, host, "job.wait", params).Result
-	out, detail, code := cli(t, "", "--endpoint", host, "job", "wait", "job_id="+id, "timeout=0s", "--json")
+	out, detail, code := cli(t, "", "--endpoint", host, "job", "wait", id, "--timeout=0s", "--json")
 	if code != 10 || detail != "" {
 		t.Fatal(code, out, detail)
 	}
@@ -150,8 +150,8 @@ func TestJobWaitContract(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, req.ID, raw)
 	})
-	text, _, code := cli(t, "", "--endpoint", proxy.host, "job", "wait", "job_id="+id)
-	get, detail, exit := cli(t, "", "--endpoint", host, "job", "get", "job_id="+id)
+	text, _, code := cli(t, "", "--endpoint", proxy.host, "job", "wait", id)
+	get, detail, exit := cli(t, "", "--endpoint", host, "job", "get", id)
 	if code != 10 || exit != 0 || text != get || !strings.Contains(text, id) || !strings.Contains(text, ts.Jobs().List("")[0].HostID) {
 		t.Fatal(code, text, exit, get, detail)
 	}
@@ -164,7 +164,7 @@ func TestJobWaitTimeoutAndCancel(t *testing.T) {
 
 	// timeout passes: exit 10, with the running job on stdout.
 	start := time.Now()
-	stdout, stderr, code := cli(t, "", "--endpoint", host, "job", "wait", "job_id="+id, "timeout=100ms", "--json")
+	stdout, stderr, code := cli(t, "", "--endpoint", host, "job", "wait", id, "--timeout=100ms", "--json")
 	if code != 10 || stderr != "" {
 		t.Fatalf("exit %d, stderr %q; want 10 and nothing", code, stderr)
 	}
@@ -179,13 +179,13 @@ func TestJobWaitTimeoutAndCancel(t *testing.T) {
 	if !strings.Contains(stdout, `"done":false`) {
 		t.Errorf("job wait doesn't say done false: %s", stdout)
 	}
-	_, stderr, code = cli(t, "", "--endpoint", host, "job", "wait", "job_id="+id, "timeout=0s")
+	_, stderr, code = cli(t, "", "--endpoint", host, "job", "wait", id, "--timeout=0s")
 	if code != 10 || !strings.Contains(stderr, "job "+id+" is still running after timeout 0s on "+host) {
 		t.Errorf("timeout 0s without --json: exit %d, stderr %q", code, stderr)
 	}
 
 	// job cancel stops the job.
-	stdout, stderr, code = cli(t, "", "--endpoint", host, "job", "cancel", "job_id="+id, "--json")
+	stdout, stderr, code = cli(t, "", "--endpoint", host, "job", "cancel", id, "--json")
 	if code != 0 {
 		t.Fatalf("job cancel: exit %d: %s", code, stderr)
 	}
@@ -202,7 +202,7 @@ func TestJobWaitTimeoutAndCancel(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the job's ctx wasn't canceled")
 	}
-	stdout, stderr, code = cli(t, "", "--endpoint", host, "job", "wait", "job_id="+id, "--json")
+	stdout, stderr, code = cli(t, "", "--endpoint", host, "job", "wait", id, "--json")
 	if code != 9 || stderr != "" {
 		t.Errorf("waiting for a canceled job: exit %d, stderr %q", code, stderr)
 	}
@@ -211,7 +211,7 @@ func TestJobWaitTimeoutAndCancel(t *testing.T) {
 		t.Errorf("job wait = %s", stdout)
 	}
 	// Canceling again changes nothing.
-	stdout, _, code = cli(t, "", "--endpoint", host, "job", "cancel", "job_id="+id)
+	stdout, _, code = cli(t, "", "--endpoint", host, "job", "cancel", id)
 	if code != 0 || !strings.Contains(stdout, "State      canceled\n") {
 		t.Errorf("canceling again: exit %d:\n%s", code, stdout)
 	}
@@ -221,7 +221,7 @@ func TestJobWaitFails(t *testing.T) {
 	ts, _ := jobServer(t)
 	host := "unix://" + ts.Socket
 	id := startJob(t, ts, stepsParams{Steps: 3, DelayMS: 10, Fail: true})
-	stdout, stderr, code := cli(t, "", "--endpoint", host, "job", "wait", "job_id="+id, "timeout=10s", "--json")
+	stdout, stderr, code := cli(t, "", "--endpoint", host, "job", "wait", id, "--timeout=10s", "--json")
 	if code != 8 || stderr != "" {
 		t.Fatalf("exit %d, stderr %q; want 8", code, stderr)
 	}
@@ -230,7 +230,7 @@ func TestJobWaitFails(t *testing.T) {
 	if !w.Done || w.State != job.Failed || w.Error == nil || w.Error.Code != rpc.CodeRefused || w.Error.Message != "step 2 broke" || w.Result != nil {
 		t.Errorf("job wait = %s", stdout)
 	}
-	_, stderr, code = cli(t, "", "--endpoint", host, "job", "wait", "job_id="+id)
+	_, stderr, code = cli(t, "", "--endpoint", host, "job", "wait", id)
 	if code != 8 || stderr != "atelier: job "+id+" failed: refused: step 2 broke\n" {
 		t.Errorf("without --json: exit %d, stderr %q", code, stderr)
 	}
@@ -252,10 +252,10 @@ func TestJobWaitConnectTimeout(t *testing.T) {
 			defer conn.Close()
 		}
 	}()
-	// Connecting gets --timeout, not timeout on top of it.
+	// Connecting gets --request-timeout, not timeout on top of it.
 	start := time.Now()
-	stdout, stderr, code := cli(t, "", "--endpoint", "https://"+ln.Addr().String(), "--timeout", "200ms", "job", "wait", "job_id=job_x", "timeout=1m")
-	if code != 6 || stdout != "" || !strings.Contains(stderr, "didn't answer in time") || !strings.Contains(stderr, "job wait job_id=job_x timeout=1m") {
+	stdout, stderr, code := cli(t, "", "--endpoint", "https://"+ln.Addr().String(), "--request-timeout", "200ms", "job", "wait", "job_x", "--timeout=1m")
+	if code != 6 || stdout != "" || !strings.Contains(stderr, "didn't answer in time") || !strings.Contains(stderr, "job wait job_x --timeout 1m") {
 		t.Errorf("exit %d, stdout %q, stderr %q; want 6, a timeout", code, stdout, stderr)
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
@@ -271,15 +271,15 @@ func TestOpErrors(t *testing.T) {
 		code int
 		want string
 	}{
-		"wait unknown":     {[]string{"job", "wait", "job_id=job_nope"}, 3, "not_found"},
-		"get unknown":      {[]string{"job", "get", "job_id=job_nope"}, 3, "not_found"},
-		"logs unknown":     {[]string{"job", "logs", "job_id=job_nope"}, 3, "not_found"},
-		"follow unknown":   {[]string{"job", "logs", "-f", "job_id=job_nope"}, 3, "not_found"},
-		"cancel unknown":   {[]string{"job", "cancel", "job_id=job_nope"}, 3, "not_found"},
-		"empty state":      {[]string{"job", "list", "state="}, 2, "bad_request"},
-		"bad state":        {[]string{"job", "list", "state=done"}, 2, "bad_request"},
-		"negative timeout": {[]string{"job", "wait", "job_id=job_x", "timeout=-1s"}, 2, "timeout can't be negative"},
-		"timeout too long": {[]string{"job", "wait", "job_id=job_x", "timeout=25h"}, 2, "timeout can't be longer"},
+		"wait unknown":     {[]string{"job", "wait", "job_nope"}, 3, "not_found"},
+		"get unknown":      {[]string{"job", "get", "job_nope"}, 3, "not_found"},
+		"logs unknown":     {[]string{"job", "logs", "job_nope"}, 3, "not_found"},
+		"follow unknown":   {[]string{"job", "logs", "-f", "job_nope"}, 3, "not_found"},
+		"cancel unknown":   {[]string{"job", "cancel", "job_nope"}, 3, "not_found"},
+		"empty state":      {[]string{"job", "list", "--state="}, 2, "bad_request"},
+		"bad state":        {[]string{"job", "list", "--state=done"}, 2, "bad_request"},
+		"negative timeout": {[]string{"job", "wait", "job_x", "--timeout=-1s"}, 2, "timeout can't be negative"},
+		"timeout too long": {[]string{"job", "wait", "job_x", "--timeout=25h"}, 2, "timeout can't be longer"},
 		"no job ID":        {[]string{"job", "wait"}, 2, "bad_request"},
 		"unknown sub":      {[]string{"job", "nope"}, 2, "unknown command"},
 	} {
@@ -296,11 +296,11 @@ func TestJobGetListLogs(t *testing.T) {
 	ts, _ := jobServer(t)
 	host := "unix://" + ts.Socket
 	id := startJob(t, ts, stepsParams{Steps: 3})
-	if _, _, code := cli(t, "", "--endpoint", host, "job", "wait", "job_id="+id, "--json"); code != 0 {
+	if _, _, code := cli(t, "", "--endpoint", host, "job", "wait", id, "--json"); code != 0 {
 		t.Fatalf("job wait: exit %d", code)
 	}
 
-	stdout, stderr, code := cli(t, "", "--endpoint", host, "job", "get", "job_id="+id, "--json")
+	stdout, stderr, code := cli(t, "", "--endpoint", host, "job", "get", id, "--json")
 	if code != 0 {
 		t.Fatalf("job get: exit %d: %s", code, stderr)
 	}
@@ -309,33 +309,33 @@ func TestJobGetListLogs(t *testing.T) {
 	if s.State != job.Succeeded || s.Logs != nil {
 		t.Errorf("job get = %s", stdout)
 	}
-	stdout, _, code = cli(t, "", "--endpoint", host, "job", "get", "job_id="+id, "include_logs=true")
+	stdout, _, code = cli(t, "", "--endpoint", host, "job", "get", id, "--include-logs=true")
 	for _, want := range []string{"Job ID     " + id + "\n", "State      succeeded\n", "Progress   step 3 of 3 (100%)\n", `Result     {"steps":3}` + "\n", "\nstep 1\nstep 2\nstep 3\n"} {
 		if code != 0 || !strings.Contains(stdout, want) {
 			t.Errorf("job get --logs doesn't say %q:\n%s", want, stdout)
 		}
 	}
 
-	stdout, _, code = cli(t, "", "--endpoint", host, "job", "list", "state=succeeded", "--json")
+	stdout, _, code = cli(t, "", "--endpoint", host, "job", "list", "--state=succeeded", "--json")
 	var list job.List
 	oneLine(t, stdout, &list)
 	if code != 0 || len(list.Jobs) != 1 || list.Jobs[0].JobID != id {
 		t.Errorf("job list --json = %s", stdout)
 	}
-	stdout, _, _ = cli(t, "", "--endpoint", host, "job", "list", "state=running")
+	stdout, _, _ = cli(t, "", "--endpoint", host, "job", "list", "--state=running")
 	if stdout != "JOB_ID  KIND  STATE  STARTED\n" {
-		t.Errorf("job list state=running:\n%s", stdout)
+		t.Errorf("job list --state running:\n%s", stdout)
 	}
 	stdout, _, _ = cli(t, "", "--endpoint", host, "job", "list")
 	if !strings.Contains(stdout, id+"  test.steps  succeeded  ") {
 		t.Errorf("job list:\n%s", stdout)
 	}
 
-	stdout, _, code = cli(t, "", "--endpoint", host, "job", "logs", "job_id="+id)
+	stdout, _, code = cli(t, "", "--endpoint", host, "job", "logs", id)
 	if code != 0 || stdout != "step 1\nstep 2\nstep 3\n" {
 		t.Errorf("job logs: exit %d:\n%s", code, stdout)
 	}
-	stdout, _, code = cli(t, "", "--endpoint", host, "job", "logs", "job_id="+id, "--json")
+	stdout, _, code = cli(t, "", "--endpoint", host, "job", "logs", id, "--json")
 	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
 	if code != 0 || len(lines) != 3 {
 		t.Fatalf("job logs --json: exit %d:\n%s", code, stdout)
@@ -354,7 +354,7 @@ func TestJobLogsInterrupt(t *testing.T) {
 	id := startJob(t, ts, stepsParams{Block: true, DelayMS: 20})
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	cmd := build(ctx, "--endpoint", host, "job", "logs", "job_id="+id, "-f", "--json")
+	cmd := build(ctx, "--endpoint", host, "job", "logs", id, "-f", "--json")
 	var out, stderr lockedBuffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Start(); err != nil {
@@ -389,7 +389,7 @@ func TestJobLogsFollow(t *testing.T) {
 
 	// Following from the start, while the job runs: each line once, in order.
 	id := startJob(t, ts, stepsParams{Steps: 6, DelayMS: 30})
-	stdout, stderr, code := cli(t, "", "--endpoint", host, "job", "logs", "job_id="+id, "-f", "--json")
+	stdout, stderr, code := cli(t, "", "--endpoint", host, "job", "logs", id, "-f", "--json")
 	if code != 0 || stderr != "" {
 		t.Fatalf("job logs -f: exit %d: %s", code, stderr)
 	}
@@ -406,12 +406,12 @@ func TestJobLogsFollow(t *testing.T) {
 
 	// Following a failed job exits as job wait would.
 	id = startJob(t, ts, stepsParams{Steps: 3, DelayMS: 20, Fail: true})
-	stdout, stderr, code = cli(t, "", "--endpoint", host, "job", "logs", "job_id="+id, "-f")
+	stdout, stderr, code = cli(t, "", "--endpoint", host, "job", "logs", id, "-f")
 	if code != 8 || stdout != "step 1\nstep 2\nsomething broke\n" || stderr != "atelier: job "+id+" failed: refused: step 2 broke\n" {
 		t.Errorf("following a failing job: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	// Following a job that has ended prints its log and exits at once.
-	stdout, _, code = cli(t, "", "--endpoint", host, "job", "logs", "job_id="+id, "-f", "--json")
+	stdout, _, code = cli(t, "", "--endpoint", host, "job", "logs", id, "-f", "--json")
 	if code != 8 || strings.Count(stdout, "\n") != 3 {
 		t.Errorf("following an ended job: exit %d:\n%s", code, stdout)
 	}
@@ -473,7 +473,7 @@ func TestJobEventsNDJSON(t *testing.T) {
 		}
 	}
 
-	if _, stderr, code := cli(t, "", "--endpoint", host, "job", "cancel", "job_id="+id); code != 0 {
+	if _, stderr, code := cli(t, "", "--endpoint", host, "job", "cancel", id); code != 0 {
 		t.Fatalf("job cancel: exit %d: %s", code, stderr)
 	}
 	for {
@@ -525,7 +525,7 @@ func TestPrintLogsEscapes(t *testing.T) {
 
 func TestJobContractRejectsLegacyArguments(t *testing.T) {
 	ts, _ := jobServer(t)
-	for _, args := range [][]string{{"op", "list"}, {"job", "list", "--state", "running"}, {"job", "get", "job_123"}, {"job", "wait", "job_id=job_123", "--for", "1s"}, {"job", "logs", "job_123"}} {
+	for _, args := range [][]string{{"op", "list"}, {"job", "list", "state=running"}, {"job", "get", "job_id=job_123"}, {"job", "wait", "job_123", "--for", "1s"}, {"job", "logs", "job_id=job_123"}} {
 		if _, _, code := cli(t, "", append([]string{"--endpoint", "unix://" + ts.Socket}, args...)...); code == 0 || code == 3 {
 			t.Errorf("accepted %v", args)
 		}
@@ -572,7 +572,7 @@ func TestInterruptedJobSurvivesRestart(t *testing.T) {
 		t.Fatalf("old waiter %+v, %v", old, err)
 	}
 	again := testserver.StartWith(t, testserver.Options{Dir: ts.Dir})
-	out, stderr, code := cli(t, "", "--endpoint", "unix://"+again.Socket, "job", "wait", "job_id="+id, "--json")
+	out, stderr, code := cli(t, "", "--endpoint", "unix://"+again.Socket, "job", "wait", id, "--json")
 	var w job.Waited
 	oneLine(t, out, &w)
 	if code != 11 || stderr != "" || !w.Done || w.State != job.Unknown || w.Error == nil || w.JobID != id || w.EndedAt == nil || !w.LogsUnavailable {
@@ -581,11 +581,11 @@ func TestInterruptedJobSurvivesRestart(t *testing.T) {
 	if w.HostID != old.HostID || !w.EndedAt.Equal(*old.EndedAt) || *w.Error != *old.Error {
 		t.Fatalf("different outcome on replacement: old %+v, new %+v", old, w)
 	}
-	out, stderr, code = cli(t, "", "--endpoint", "unix://"+again.Socket, "job", "get", "job_id="+id)
+	out, stderr, code = cli(t, "", "--endpoint", "unix://"+again.Socket, "job", "get", id)
 	if code != 0 || strings.Contains(out, "took ") || !strings.Contains(out, "Recorded unknown") {
 		t.Fatalf("recovered timing %d %s %s", code, out, stderr)
 	}
-	_, stderr, code = cli(t, "", "--endpoint", "unix://"+again.Socket, "job", "logs", "job_id="+id)
+	_, stderr, code = cli(t, "", "--endpoint", "unix://"+again.Socket, "job", "logs", id)
 	if code != 7 || !strings.Contains(stderr, "unavailable after restart") {
 		t.Fatalf("logs %d %s", code, stderr)
 	}
@@ -594,7 +594,7 @@ func TestInterruptedJobSurvivesRestart(t *testing.T) {
 func TestEmptyJobID(t *testing.T) {
 	ts, _ := jobServer(t)
 	for _, verb := range []string{"wait", "get", "cancel"} {
-		_, detail, code := cli(t, "", "--endpoint", "unix:///missing.sock", "--json", "job", verb, "job_id=")
+		_, detail, code := cli(t, "", "--endpoint", "unix:///missing.sock", "--json", "job", verb, "")
 		if code != 2 || !strings.Contains(detail, `"field":"job_id"`) {
 			t.Errorf("job %s: %d %s", verb, code, detail)
 		}
@@ -606,7 +606,7 @@ func TestJobWaitEmptyTimeout(t *testing.T) {
 	ts, _ := jobServer(t)
 	host := "unix://" + ts.Socket
 	for _, args := range [][]string{
-		{"job", "wait", "job_id=missing", "timeout="},
+		{"job", "wait", "missing", "--timeout="},
 		{"api", "call", "job.wait", `{"job_id":"missing","timeout":""}`},
 	} {
 		out, detail, code := cli(t, "", append([]string{"--endpoint", host, "--json"}, args...)...)
@@ -663,7 +663,7 @@ func TestTerminalErrorsAndLogHints(t *testing.T) {
 	if code != 7 || reply.Error == nil || reply.Error.Message != message {
 		t.Errorf("JSON error: %d %q", code, detail)
 	}
-	_, detail, code = cli(t, "", "--endpoint", host, "job", "logs", "job_id=job_\x1b[31m")
+	_, detail, code = cli(t, "", "--endpoint", host, "job", "logs", "job_\x1b[31m")
 	if code != 3 || strings.Contains(detail, "\x1b") || strings.Contains(detail, "atelier -S") {
 		t.Errorf("unsafe log error: %d %q", code, detail)
 	}
@@ -672,13 +672,13 @@ func TestTerminalErrorsAndLogHints(t *testing.T) {
 func TestLostWaitPreservesJSON(t *testing.T) {
 	host := "unix://" + testutil.SocketDir(t) + "/missing\t.sock"
 	const id = "job_\x1b[31m"
-	_, detail, code := cli(t, "", "--endpoint", host, "job", "wait", "job_id="+id, "--json")
+	_, detail, code := cli(t, "", "--endpoint", host, "job", "wait", id, "--json")
 	var reply peerReply
 	oneLine(t, detail, &reply)
 	if code != 7 || reply.Error == nil || !strings.Contains(reply.Error.Message, host) || !strings.Contains(reply.Error.Message, id) || strings.Contains(reply.Error.Message, "atelier -S") {
 		t.Fatalf("lost wait JSON: %d %q", code, detail)
 	}
-	_, detail, code = cli(t, "", "--endpoint", host, "job", "wait", "job_id="+id)
+	_, detail, code = cli(t, "", "--endpoint", host, "job", "wait", id)
 	if code != 7 || strings.ContainsAny(detail, "\t\x1b") || strings.Contains(detail, "atelier -S") {
 		t.Fatalf("lost wait text: %d %q", code, detail)
 	}

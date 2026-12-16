@@ -75,24 +75,24 @@ func TestMacCommands(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	peer := "http://" + ts.Tailnet
 	cases := []macCall{
-		{[]string{"notify", "title=001", "body=a=b c"}, "mac.notify", `{"title":"001","body":"a=b c"}`, `{"delivered":false,"reason":"notifications off"}`, "notifications off"},
-		{[]string{"app", "open", "bundle_id=com.apple.Safari"}, "mac.app.open", `{"bundle_id":"com.apple.Safari"}`, `{"opened":true,"name":"Safari"}`, "Opened Safari"},
+		{[]string{"notify", "001", "--body=a=b c"}, "mac.notify", `{"title":"001","body":"a=b c"}`, `{"delivered":false,"reason":"notifications off"}`, "notifications off"},
+		{[]string{"app", "open", "--bundle-id=com.apple.Safari"}, "mac.app.open", `{"bundle_id":"com.apple.Safari"}`, `{"opened":true,"name":"Safari"}`, "Opened Safari"},
 		{[]string{"window", "list"}, "mac.window.list", "{}", `{"on_desktop":true,"windows":[{"id":42,"slot":2,"title":"Document","app":"Text","visible":true,"focused":true}]}`, "slot=2 id=42"},
-		{[]string{"window", "focus", "slot=2"}, "mac.window.focus", `{"slot":2}`, `{"focused":true,"changed":true}`, "Window focused"},
+		{[]string{"window", "focus", "--slot=2"}, "mac.window.focus", `{"slot":2}`, `{"focused":true,"changed":true}`, "Window focused"},
 		{[]string{"space", "list"}, "mac.space.list", "{}", `{"display":"main","spaces":[{"id":17,"position":2,"name":"Desktop 1","desktop_number":1,"current":true}]}`, "position=2 id=17 desktop=1"},
-		{[]string{"space", "focus", "position=2"}, "mac.space.focus", `{"position":2}`, `{"changed":false}`, "Already on that Space"},
-		{[]string{"window", "focus", "slot=2", "id=42"}, "mac.window.focus", `{"slot":2,"id":42}`, `{"focused":true,"changed":false}`, "already focused"},
-		{[]string{"window", "cycle", "direction=previous"}, "mac.window.cycle", `{"direction":"previous"}`, `{"changed":true}`, "Window focused"},
-		{[]string{"window", "move", "offset=-1"}, "mac.window.move", `{"offset":-1}`, `{"changed":false}`, "order unchanged"},
-		{[]string{"window", "arrange", "arrangement=top-left"}, "mac.window.arrange", `{"arrangement":"top-left"}`, `{"changed":true}`, "Applied window arrangement"},
+		{[]string{"space", "focus", "--position=2"}, "mac.space.focus", `{"position":2}`, `{"changed":false}`, "Already on that Space"},
+		{[]string{"window", "focus", "--slot=2", "--id=42"}, "mac.window.focus", `{"slot":2,"id":42}`, `{"focused":true,"changed":false}`, "already focused"},
+		{[]string{"window", "cycle", "previous"}, "mac.window.cycle", `{"direction":"previous"}`, `{"changed":true}`, "Window focused"},
+		{[]string{"window", "move", "--offset=-1"}, "mac.window.move", `{"offset":-1}`, `{"changed":false}`, "order unchanged"},
+		{[]string{"window", "arrange", "top-left"}, "mac.window.arrange", `{"arrangement":"top-left"}`, `{"changed":true}`, "Applied window arrangement"},
 		{[]string{"space", "next"}, "mac.space.next", "{}", `{"changed":true}`, "Switched Space"},
 		{[]string{"space", "previous"}, "mac.space.previous", "{}", `{"changed":false}`, "Already on"},
-		{[]string{"space", "move", "from=3", "to=1"}, "mac.space.move", `{"from":3,"to":1}`, `{"changed":true}`, "Space order changed"},
-		{[]string{"space", "shift", "offset=-1"}, "mac.space.shift", `{"offset":-1}`, `{"changed":false}`, "Space order unchanged"},
+		{[]string{"space", "move", "--from=3", "--to=1"}, "mac.space.move", `{"from":3,"to":1}`, `{"changed":true}`, "Space order changed"},
+		{[]string{"space", "shift", "--offset=-1"}, "mac.space.shift", `{"offset":-1}`, `{"changed":false}`, "Space order unchanged"},
 		{[]string{"desktop", "create"}, "mac.desktop.create", "{}", `{"id":7,"switched":true}`, "Created Desktop id=7"},
-		{[]string{"desktop", "delete", "id=7"}, "mac.desktop.delete", `{"id":7}`, `{"id":7,"destination_id":2}`, "Windows moved to Desktop id=2"},
-		{[]string{"quick-app", "list"}, "mac.quick_app.list", "{}", `{"apps":[{"app":"Notes","shown":true}]}`, "app=Notes  shown=true"},
-		{[]string{"quick-app", "toggle", "app=/Applications/Test App.app"}, "mac.quick_app.toggle", `{"app":"/Applications/Test App.app"}`, `{"app":"Test App","shown":false}`, "Hid Test App"},
+		{[]string{"desktop", "delete", "7"}, "mac.desktop.delete", `{"id":7}`, `{"id":7,"destination_id":2}`, "Windows moved to Desktop id=2"},
+		{[]string{"quick-app", "list"}, "mac.quick_app.list", "{}", `{"apps":[{"app":"Notes","shown":true}]}`, "Notes  shown=true"},
+		{[]string{"quick-app", "toggle", "/Applications/Test App.app"}, "mac.quick_app.toggle", `{"app":"/Applications/Test App.app"}`, `{"app":"Test App","shown":false}`, "Hid Test App"},
 		{[]string{"config", "show"}, "mac.config.show", "{}", `{"report":"Theme: light","theme":"light","problems":[]}`, "Theme: light"},
 		{[]string{"config", "check"}, "mac.config.check", "{}", `{"valid":true,"problems":[]}`, "Configuration valid"},
 		{[]string{"config", "path"}, "mac.config.path", "{}", `{"path":"/tmp/My App/test.toml"}`, "/tmp/My App/test.toml\n"},
@@ -145,7 +145,7 @@ func TestMacCommands(t *testing.T) {
 	}
 	// On a lost mutation reply the connection ends without an answer.
 	macScript(t, ts.Socket, []macCall{{method: "mac.window.focus", params: `{"slot":2}`}})
-	out, stderr, exit := run(t, "--endpoint", peer, "mac", "window", "focus", "slot=2", "--json")
+	out, stderr, exit := run(t, "--endpoint", peer, "mac", "window", "focus", "--slot=2", "--json")
 	if exit != 7 || out != "" || !strings.Contains(stderr, "may have taken effect") {
 		t.Fatalf("disconnect: %d %q %q", exit, out, stderr)
 	}
@@ -162,11 +162,11 @@ func TestMacNativeFailures(t *testing.T) {
 		target, command, method, params, code, message string
 		number, exit                                   int
 	}{
-		{peer, "window focus slot=2 id=42", "mac.window.focus", `{"slot":2,"id":42}`, "refused", "The slot changed.", -32001, 5},
-		{peer, "desktop delete id=17", "mac.desktop.delete", `{"id":17}`, "refused", "The Desktop changed.", -32001, 5},
+		{peer, "window focus --slot 2 --id 42", "mac.window.focus", `{"slot":2,"id":42}`, "refused", "The slot changed.", -32001, 5},
+		{peer, "desktop delete 17", "mac.desktop.delete", `{"id":17}`, "refused", "The Desktop changed.", -32001, 5},
 		{local, "config reload", "mac.config.reload", "{}", "refused", "The previous configuration stays active.", -32001, 5},
-		{peer, "window focus slot=2 id=42", "mac.window.focus", `{"slot":2,"id":42}`, "unavailable", "Atelier is busy.", -32003, 7},
-		{peer, "desktop delete id=17", "mac.desktop.delete", `{"id":17}`, "internal", "Completion uncertain. Check Mission Control.", -32603, 1},
+		{peer, "window focus --slot 2 --id 42", "mac.window.focus", `{"slot":2,"id":42}`, "unavailable", "Atelier is busy.", -32003, 7},
+		{peer, "desktop delete 17", "mac.desktop.delete", `{"id":17}`, "internal", "Completion uncertain. Check Mission Control.", -32603, 1},
 	}
 	var calls []macCall
 	for _, tc := range cases {
@@ -219,7 +219,7 @@ func TestNullableWindowFocus(t *testing.T) {
 		var result any
 		switch req.Method {
 		case "server.status":
-			result = map[string]int{"api_revision": 9, "api_min_revision": 9}
+			result = map[string]int{"api_revision": 10, "api_min_revision": 10}
 		case "help.method":
 			result = doc
 		default:
@@ -229,7 +229,7 @@ func TestNullableWindowFocus(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 	}))
 	defer ts.Close()
-	out, stderr, exit := run(t, "--endpoint", ts.URL, "mac", "window", "focus", "slot=2")
+	out, stderr, exit := run(t, "--endpoint", ts.URL, "mac", "window", "focus", "--slot=2")
 	if exit != 4 || out != "" || !strings.Contains(stderr, "changed result") || actions.Load() != 0 {
 		t.Fatalf("nullable focus: %d %q %q, %d calls", exit, out, stderr, actions.Load())
 	}
@@ -241,7 +241,7 @@ func TestMissingMac(t *testing.T) {
 		role string
 		rev  int
 		hint string
-	}{{"mac", 9, "Open the app"}, {"workstation", 9, "requires a Mac"}, {"mac", 6, "revision"}, {"restricted", 9, "mac.window.focus is unavailable to this caller"}} {
+	}{{"mac", 10, "Open the app"}, {"workstation", 10, "requires a Mac"}, {"mac", 6, "revision"}, {"restricted", 10, "mac.window.focus is unavailable to this caller"}} {
 		var actions atomic.Int32
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
@@ -269,7 +269,7 @@ func TestMissingMac(t *testing.T) {
 			}
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,%s}`, req.ID, response)
 		}))
-		out, stderr, exit := run(t, "mac", "window", "focus", "slot=2", "--endpoint", ts.URL, "--json")
+		out, stderr, exit := run(t, "mac", "window", "focus", "--slot=2", "--endpoint", ts.URL, "--json")
 		ts.Close()
 		if exit != 4 || out != "" || !strings.Contains(stderr, tc.hint) || actions.Load() != 0 {
 			t.Errorf("%+v: %d %q %q", tc, exit, out, stderr)
@@ -280,7 +280,7 @@ func TestMissingMac(t *testing.T) {
 		t.Errorf("offline: %d %q %q", exit, out, stderr)
 	}
 	for _, tc := range []struct{ group, command, want string }{
-		{"window", "arrange", "bottom-quarters"}, {"window", "move", "offset=-1"},
+		{"window", "arrange", "bottom-quarters"}, {"window", "move", "--offset -1"},
 		{"desktop", "delete", "Windows move"}, {"config", "init", "Local only"},
 	} {
 		out, stderr, exit := run(t, "mac", tc.group, tc.command, "--help")
@@ -289,7 +289,7 @@ func TestMissingMac(t *testing.T) {
 		}
 	}
 	out, stderr, exit = run(t, "mac", "space", "focus", "--help")
-	if exit != 0 || stderr != "" || !strings.Contains(out, "exactly one") || !strings.Contains(out, "desktop=2") {
+	if exit != 0 || stderr != "" || !strings.Contains(out, "exactly one") || !strings.Contains(out, "--desktop 2") {
 		t.Errorf("help: %d %q %q", exit, out, stderr)
 	}
 }
@@ -304,8 +304,8 @@ func TestMacReportsAndGuards(t *testing.T) {
 	invalid := macCall{[]string{"config", "check"}, "mac.config.check", "{}", `{"valid":false,"problems":[{"location":"line 3","message":"Invalid value"}]}`, "line 3  Invalid value"}
 	macScript(t, ts.Socket, []macCall{partial, partial, partial, invalid, invalid, invalid})
 	for _, args := range [][]string{
-		{"desktop", "delete"}, {"desktop", "delete", "id=0"}, {"window", "arrange", "arrangement=nope"},
-		{"window", "move", "offset=-1", "slot=2"}, {"space", "shift", "position=1", "offset=-2"},
+		{"desktop", "delete"}, {"desktop", "delete", "0"}, {"window", "arrange", "nope"},
+		{"window", "move", "--offset=-1", "--slot=2"}, {"space", "shift", "--position=1", "--offset=-2"},
 		{"config", "init", "path=/tmp/other"},
 	} {
 		if out, _, exit := run(t, append([]string{"mac"}, args...)...); exit != 2 || out != "" {

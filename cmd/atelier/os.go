@@ -28,14 +28,14 @@ func newOSCmd(g *globalFlags) *cobra.Command {
 All commands use the selected Atelier server, including local. Changes
 wait for the job. With --json they print the job as job wait does.
 Update, switch and rollback stage changes for the next boot unless
-you pass reboot=true. A disconnect cannot confirm what booted.
+you pass --reboot. A disconnect cannot confirm what booted.
 
 For local recovery without a server, add --direct to run bootc through
 sudo. Only an interactive terminal without --json can prompt for sudo.
 Check status before repeating any change.`,
 		Example: `  atelier os status
-  atelier --host ws1 os switch channel=dev
-  atelier os update reboot=true
+  atelier --host ws1 os switch dev
+  atelier os update --reboot
   atelier --host @self os status --direct`,
 		RunE: g.group,
 	}
@@ -77,7 +77,7 @@ Check status before repeating any change.`,
 			},
 		}
 		if name == "os.switch" {
-			m.Example = "  atelier --host ws1 os switch channel=dev reboot=false"
+			m.Example = "  atelier --host ws1 os switch dev --reboot=false"
 			m.Validate = func(params map[string]any) error {
 				if _, err := linux.ParseChannel(params["channel"].(string)); err != nil {
 					return rpc.NewError(rpc.CodeBadRequest, err.Error()).WithField("channel")

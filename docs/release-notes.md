@@ -7,3 +7,11 @@ Use `hosts --verbose` for saved observations. For live checks, repeat `--host` o
 Use `tools compare` for installed versions and `tools status` for release checks. Replace `tools upgrade` with `tools update`. Atelier no longer changes version constraints. Remove `bump` from scripts and edit the global mise configuration separately.
 
 Replace fleet tool commands with `tools update --host @all --preview`, `tools update --confirm PREVIEW_ID` and `job recover JOB_ID`. Save the job ID on acceptance. Recovery only inspects recorded target jobs.
+
+Upgrade Core and the Mac app together. Both the API revision and minimum are 10. Upgrade revision 9 machines locally, then check `atelier version`. For a failed connection, use `atelier server status` on the affected machine.
+
+The `fleet` command group and RPC namespace are retired. Use `hosts`, `activity --host @all`, `service list --host @all` and `update --host @all`. Subscribe to `host.list.*` before loading `host.list` with `include_status: true`. Use `host.activity` for work and `host.call` for a local relay with exactly one name in `hosts`.
+
+Use positional subjects and flags, such as `service restart rex`, `os switch dev --reboot` and `job wait ID --timeout 15m`. The global timeout is now `--request-timeout`.
+
+Use `atelier.version` and `atelier.update` for builds and updates. Existing `service.update` jobs retain restart verification. Use `tools.list`, `tools.status`, `tools.compare`, `tools.preview`, `tools.confirm` and `tools.update` for global tools. Saved `fleet.tools.upgrade` and `mise.upgrade` jobs retain their original kinds. Use `job.recover` on the original coordinator. Never repeat a change after an unconfirmed acceptance.

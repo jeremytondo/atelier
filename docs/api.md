@@ -4,15 +4,15 @@
 
 [Reference](reference.md) · [CLI commands](cli.md) · [API revision](#api-revision) · [Error codes](#error-codes)
 
-**Namespaces** [`events`](#events) · [`fleet`](#fleet) · [`help`](#help) · [`host`](#host) · [`job`](#job) · [`mac`](#mac) · [`os`](#os) · [`provider`](#provider) · [`rex`](#rex) · [`server`](#server) · [`service`](#service) · [`t3`](#t3) · [`tools`](#tools)
+**Namespaces** [`atelier`](#atelier) · [`events`](#events) · [`help`](#help) · [`host`](#host) · [`job`](#job) · [`mac`](#mac) · [`os`](#os) · [`provider`](#provider) · [`rex`](#rex) · [`server`](#server) · [`service`](#service) · [`t3`](#t3) · [`tools`](#tools)
 
 ## API revision
 
-`Atelier-API-Revision: 9` · Minimum `9`
+`Atelier-API-Revision: 10` · Minimum `10`
 
-**Revision required** [`os.reboot`](api.md#osreboot), [`os.rollback`](api.md#osrollback), [`os.switch`](api.md#osswitch), [`os.update`](api.md#osupdate), [`service.repair`](api.md#servicerepair), [`service.restart`](api.md#servicerestart), [`service.update`](api.md#serviceupdate), [`tools.confirm`](api.md#toolsconfirm), [`tools.update`](api.md#toolsupdate)
+**Revision required** [`atelier.update`](api.md#atelierupdate), [`os.reboot`](api.md#osreboot), [`os.rollback`](api.md#osrollback), [`os.switch`](api.md#osswitch), [`os.update`](api.md#osupdate), [`service.repair`](api.md#servicerepair), [`service.restart`](api.md#servicerestart), [`tools.confirm`](api.md#toolsconfirm), [`tools.update`](api.md#toolsupdate)
 
-Check server.status first. Send Atelier-API-Revision: 9 on POST /rpc or the GET /ws handshake. An absent or incompatible client revision fails with not_supported before any change.
+Check server.status first. Send Atelier-API-Revision: 10 on POST /rpc or the GET /ws handshake. An absent or incompatible client revision fails with not_supported before any change.
 
 [Transport and trust](architecture.md#transport--trust) · [Jobs and recovery](architecture.md#jobs-and-recovery)
 
@@ -21,6 +21,40 @@ Check server.status first. Send Atelier-API-Revision: 9 on POST /rpc or the GET 
 **Result** `job_id`, `kind`, `started_at`, `state`
 
 **Optional fields** `cancel_requested`, `ended_at`, `error{}`, `host_id`, `log_lines`, `logs[]`, `logs_unavailable`, `progress{}`, `result`, `verification{}`
+
+## `atelier`
+
+- [`atelier.update`](api.md#atelierupdate) · [`atelier.version`](api.md#atelierversion)
+
+### `atelier.update`
+
+Update Atelier on its configured release channel.
+
+`mutating` · `admitted` · `post`, `websocket` · **Capability** `systemd`, `launchd` · [**Revision required**](#api-revision)
+
+| Parameter | Required | Type | Description |
+| --- | --- | --- | --- |
+| `host_id` | Yes | `string` | Expected stable host ID from server.status. A different machine must not accept this update. |
+
+**Example params** `{"host_id":"4362a220-5d8e-4b6a-9f0e-0c1d2e3f4a5b"}`
+
+**Result** [Job snapshot](#job-snapshot)
+
+**CLI** [`atelier update`](cli.md#atelier-update)
+
+### `atelier.version`
+
+Read installed and running Core builds, channel and pending activation, including Atelier.app on Mac.
+
+`read_only` · `admitted` · `post`, `websocket` · **Capability** none
+
+**Parameters** None.
+
+**Result** `core{}`
+
+**Optional fields** `mac{}`, `mac_error`
+
+**CLI** [`atelier version`](cli.md#atelier-version)
 
 ## `events`
 
@@ -34,9 +68,9 @@ Subscribe to live events whose topics match the filters. From the CLI, run ateli
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
-| `topics` | Yes | `string[]` | Topic filters: a topic such as job.event, a prefix such as fleet.* for every topic under it at any depth, or * for every topic. |
+| `topics` | Yes | `string[]` | Topic filters: a topic such as job.event, a prefix such as host.list.* for every topic under it at any depth, or * for every topic. |
 
-**Example params** `{"topics":["fleet.*","job.*"]}`
+**Example params** `{"topics":["host.list.*","job.*"]}`
 
 **Result** `subscription_id`
 
@@ -55,74 +89,6 @@ End a subscription this connection made.
 **Example params** `{"subscription_id":"sub_9f2c41d07a3be8156c0d42aa"}`
 
 **Result** `unsubscribed`
-
-## `fleet`
-
-- [`fleet.activity`](api.md#fleetactivity) · [`fleet.call`](api.md#fleetcall) · [`fleet.list`](api.md#fleetlist) · [`fleet.status`](api.md#fleetstatus)
-
-### `fleet.activity`
-
-Find waiting T3 threads and blocked or errored Rex agents before other active work.
-
-`read_only` · `local_only` · `post`, `websocket` · **Capability** `fleet`
-
-| Parameter | Required | Type | Description |
-| --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
-
-**Example params** `{"hosts":["mini","ws1"]}`
-
-**Result** `peers[]`, `work[]`
-
-**CLI** [`atelier fleet activity`](cli.md#atelier-fleet-activity)
-
-### `fleet.call`
-
-Relay an RPC to a named fleet member through the local server.
-
-`mutating` · `local_only` · `post`, `websocket` · **Capability** `fleet`
-
-| Parameter | Required | Type | Description |
-| --- | --- | --- | --- |
-| `host` | Yes | `string` | The member to call, by its short name, such as ws1. |
-| `method` | Yes | `string` | The method to call on the member, such as host.status. |
-| `params` | No | `any` | The method's params, a JSON object; {} if left out. |
-
-**Example params** `{"host":"ws1","method":"host.status"}`
-
-**Result** `any`
-
-**CLI** [`atelier api call`](cli.md#atelier-api-call)
-
-### `fleet.list`
-
-List the fleet's members, this machine and its peers, and whether this server is connected to each.
-
-`read_only` · `admitted` · `post`, `websocket` · **Capability** `fleet`
-
-| Parameter | Required | Type | Description |
-| --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
-
-**Result** `peers[]`
-
-**CLI** [`atelier fleet update`](cli.md#atelier-fleet-update), [`atelier fleet list`](cli.md#atelier-fleet-list)
-
-### `fleet.status`
-
-Snapshot every member of the fleet, this machine and its peers, or selected members, from this server's warm cache.
-
-`read_only` · `admitted` · `post`, `websocket` · **Capability** `fleet`
-
-| Parameter | Required | Type | Description |
-| --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
-
-**Example params** `{"hosts":["ws1"]}`
-
-**Result** `peers[]`
-
-**CLI** [`atelier fleet status`](cli.md#atelier-fleet-status)
 
 ## `help`
 
@@ -160,7 +126,41 @@ Describe one method.
 
 ## `host`
 
-- [`host.list`](api.md#hostlist) · [`host.mac_version`](api.md#hostmac_version) · [`host.status`](api.md#hoststatus)
+- [`host.activity`](api.md#hostactivity) · [`host.call`](api.md#hostcall) · [`host.list`](api.md#hostlist) · [`host.status`](api.md#hoststatus)
+
+### `host.activity`
+
+Find waiting T3 threads and blocked or errored Rex agents before other active work.
+
+`read_only` · `local_only` · `post`, `websocket` · **Capability** `fleet`
+
+| Parameter | Required | Type | Description |
+| --- | --- | --- | --- |
+| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
+
+**Example params** `{"hosts":["mini","ws1"]}`
+
+**Result** `hosts[]`, `work[]`
+
+**CLI** [`atelier activity`](cli.md#atelier-activity)
+
+### `host.call`
+
+Relay an RPC to a named fleet member through the local server.
+
+`mutating` · `local_only` · `post`, `websocket` · **Capability** `fleet`
+
+| Parameter | Required | Type | Description |
+| --- | --- | --- | --- |
+| `hosts` | Yes | `string[]` | Exactly one host name or @self. |
+| `method` | Yes | `string` | The method to call on the member, such as host.status. |
+| `params` | No | `any` | The method's params, a JSON object; {} if left out. |
+
+**Example params** `{"hosts":["ws1"],"method":"host.status"}`
+
+**Result** `any`
+
+**CLI** [`atelier api call`](cli.md#atelier-api-call)
 
 ### `host.list`
 
@@ -178,20 +178,6 @@ Read saved host information without contacting any host.
 **Result** `hosts[]`
 
 **CLI** [`atelier hosts`](cli.md#atelier-hosts)
-
-### `host.mac_version`
-
-Read the installed and running Atelier.app builds and pending update or restart on a Mac.
-
-`read_only` · `admitted` · `post`, `websocket` · **Capability** `mac_version`
-
-**Parameters** None.
-
-**Result** `state`
-
-**Optional fields** `installed{}`, `restart_phase`, `restarting_as{}`, `running{}`, `update`
-
-**CLI** [`atelier version`](cli.md#atelier-version)
 
 ### `host.status`
 
@@ -781,7 +767,7 @@ List Rex's sessions, their windows and blocks, with each terminal's title, cwd a
 
 **Result** `sessions[]`
 
-**CLI** [`atelier api call`](cli.md#atelier-api-call)
+**CLI** [`atelier activity`](cli.md#atelier-activity)
 
 ### `rex.status`
 
@@ -841,7 +827,7 @@ Orient yourself: which machine this is, its role and capabilities, and who you a
 
 ## `service`
 
-- [`service.list`](api.md#servicelist) · [`service.logs`](api.md#servicelogs) · [`service.repair`](api.md#servicerepair) · [`service.restart`](api.md#servicerestart) · [`service.update`](api.md#serviceupdate)
+- [`service.list`](api.md#servicelist) · [`service.logs`](api.md#servicelogs) · [`service.repair`](api.md#servicerepair) · [`service.restart`](api.md#servicerestart)
 
 ### `service.list`
 
@@ -906,22 +892,6 @@ Restart one of the user services Atelier manages (atelier, rex or t3), as a job.
 
 **CLI** [`atelier service restart`](cli.md#atelier-service-restart)
 
-### `service.update`
-
-Update Atelier on its configured release channel.
-
-`mutating` · `admitted` · `post`, `websocket` · **Capability** `systemd`, `launchd` · [**Revision required**](#api-revision)
-
-| Parameter | Required | Type | Description |
-| --- | --- | --- | --- |
-| `host_id` | Yes | `string` | Expected stable host ID from server.status. A different machine must not accept this update. |
-
-**Example params** `{"host_id":"4362a220-5d8e-4b6a-9f0e-0c1d2e3f4a5b"}`
-
-**Result** [Job snapshot](#job-snapshot)
-
-**CLI** [`atelier fleet update`](cli.md#atelier-fleet-update), [`atelier update`](cli.md#atelier-update)
-
 ## `t3`
 
 - [`t3.projects`](api.md#t3projects) · [`t3.status`](api.md#t3status) · [`t3.threads`](api.md#t3threads)
@@ -970,7 +940,7 @@ List T3 Code's threads, newest first: title, project, status, model and a link t
 
 **Optional fields** `truncated`
 
-**CLI** [`atelier api call`](cli.md#atelier-api-call)
+**CLI** [`atelier activity`](cli.md#atelier-activity)
 
 ## `tools`
 
@@ -1031,8 +1001,8 @@ Preview a one-time upgrade of selected global tools within each host's own reque
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
-| `tools` | No | `string[]` | Global mise tool selectors. Repeat for several. Omit for all. Project tools are excluded. |
+| `hosts` | Yes | `string[]` | Select one or more distinct hosts, @self or @all. |
+| `tools` | No | `string[]` | Global mise selectors. Omit for all configured tools. |
 
 **Example params** `{"hosts":["mini","ws1"],"tools":["node"]}`
 

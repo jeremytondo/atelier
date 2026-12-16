@@ -41,38 +41,38 @@ This copies **all token privileges**. [Revocation](../os/README.md#revoking-gith
 ## Verify the installation
 
 ```sh
-atelier -S local doctor
-atelier -S local server status --json
-atelier -S local whoami --json
+atelier --host @self doctor
+atelier --host @self server status --json
+atelier --host @self whoami --json
 ```
 
-Expect `peer_credentials` locally. Review [peer access](architecture.md#transport--trust) before joining machines to the same personal tailnet. From another machine, substitute the peer's name in `atelier -S ws1 whoami --json`. Verify the host ID and `you.admission` of `tailscale_owner`. Fleet snapshots may be stale.
+Expect `peer_credentials` locally. Review [peer access](architecture.md#transport--trust) before joining machines to the same personal tailnet. From another machine, substitute the peer's name in `atelier --host ws1 whoami --json`. Verify the host ID and `you.admission` of `tailscale_owner`. Fleet snapshots may be stale.
 
 ## Update Atelier
 
-Check the target with `atelier -S HOST whoami --json` or `atelier -S local fleet list`. Choose one command.
+Check the target with `atelier --host HOST whoami --json` or `atelier hosts`. Choose one command.
 
 ```sh
-atelier -S local update
-atelier -S mini update
-atelier -S local fleet update hosts=mini hosts=ws1
+atelier --host @self update
+atelier --host mini update
+atelier update --host mini --host ws1
 ```
 
-Omitting `hosts` selects the entire fleet, coordinator last. Inspect every row. Only `updated` and `unchanged` confirm activation. For lost replies, see [job recovery](#job-recovery).
+Use `atelier update --host @all` for the entire fleet, coordinator last. Omit `--host` to update only this machine. Inspect every row. Only `updated` and `unchanged` confirm activation. For lost replies, see [job recovery](#job-recovery).
 
-- **Mac.** Use one [mise-managed cask](../mac/docs/releases.md#with-mise) tracking `latest`. Direct Homebrew users should upgrade the installed cask with Homebrew. For pending activation, check **Update Installed** in the menu or reopen a closed app. Compare installed and running builds with `atelier -S local version --json`.
+- **Mac.** Use one [mise-managed cask](../mac/docs/releases.md#with-mise) tracking `latest`. Direct Homebrew users should upgrade the installed cask with Homebrew. For pending activation, check **Update Installed** in the menu or reopen a closed app. Compare installed and running builds with `atelier --host @self version --json`.
 - **Linux.** The managed service must follow the mise `global/atelier` link. See [Core release channels](#core-release-channels).
 
 ### Upgrading older installations
 
-If `atelier -S HOST api describe service.update` cannot find the method, upgrade locally first. On a mise-managed Mac use `mise -C "$HOME" bootstrap packages upgrade --yes brew-cask:jeremytondo/tap/atelier` (append `@dev` for dev). On Linux follow the channel instructions below.
+If `atelier --host HOST api describe atelier.update` cannot find the method, upgrade locally first. On a mise-managed Mac use `mise -C "$HOME" bootstrap packages upgrade --yes brew-cask:jeremytondo/tap/atelier` (append `@dev` for dev). On Linux follow the channel instructions below.
 
 Upgrade the CLI, server and Mac app together. Check the [API revision requirements](api.md#api-revision) and review older scripts before changing machines.
 
-- Replace `ATELIER_HOST` with `ATELIER_SERVER`. Use `-S HOST` for direct calls and `api call fleet.call` for relays. Preserve the original route for recovery.
-- Read `.methods[]` from `api list --json`. Revision 9 fleet reads use a `hosts` array.
-- Run `fleet tools preview` before `fleet tools upgrade confirm=ID`. Older servers could accept an empty guard as an unguarded upgrade. Never send one.
-- Save the selector separately. Pass `timeout=10m --json` to `job wait` for the previous wait duration and structured output.
+- Unset `ATELIER_HOST` and `ATELIER_SERVER`. Use `--host NAME` or `--endpoint ADDRESS` for one exact destination. Preserve the original route for recovery.
+- Revision 10 requires a local upgrade on revision 9 machines. Check every `hosts[]` entry in live reports. A failed connection only describes reachability from the caller.
+- Review `atelier tools update --host @all --preview`, then confirm once with `atelier tools update --confirm ID` on the same coordinator.
+- Use `atelier job wait ID --timeout 10m --json`. See the [migration notes](release-notes.md) for other breaking changes.
 
 ## Core release channels
 
@@ -88,11 +88,11 @@ After either switch, check the selected version and service path from your login
 ```sh
 cd "$HOME"
 mise install github:jeremytondo/atelier
-mise exec -- atelier -S local version --json
+mise exec -- atelier --host @self version --json
 systemctl --user show atelier.service -p ExecStart
 ```
 
-Wait for active work to finish. If the unit uses mise's old `latest` link, run `mise exec -- atelier -S local setup` once to migrate it. This can reapply settings and restart services. For subsequent local upgrades run `mise upgrade github:jeremytondo/atelier` from home. [Restart the idle server](#server-unavailable) if its build differs from the CLI.
+Wait for active work to finish. If the unit uses mise's old `latest` link, run `mise exec -- atelier --host @self setup` once to migrate it. This can reapply settings and restart services. For subsequent local upgrades run `mise upgrade github:jeremytondo/atelier` from home. [Restart the idle server](#server-unavailable) if its build differs from the CLI.
 
 ## Optional permissions
 
@@ -118,7 +118,7 @@ Management gives the VM no return access. To allow the VM to send notifications,
 {"vm_node_id":"nVM","vm_tag":"tag:dev-vm","allow_notify":true}
 ```
 
-Reconnect after correcting grants. On the manager check `atelier -S dev whoami --json` for `tailscale_manager`. On the VM use `atelier -S mini api list` against the Mac. Only revision discovery, help and live notifications are available. Verify the destination independently.
+Reconnect after correcting grants. On the manager check `atelier --host dev whoami --json` for `tailscale_manager`. On the VM use `atelier --host mini api list` against the Mac. Only revision discovery, help and live notifications are available. Verify the destination independently.
 
 ### OS updates over the API
 
@@ -130,7 +130,7 @@ With sudo 1.9.10 or later (needed for the channel regular expression), run `sudo
 <user> ALL=(root) NOPASSWD: /usr/bin/bootc status --json, /usr/bin/bootc upgrade --download-only, /usr/bin/bootc upgrade --from-downloaded, /usr/bin/bootc upgrade --from-downloaded --apply, /usr/bin/bootc rollback, /usr/bin/bootc rollback --apply, /usr/bin/systemctl reboot, /usr/bin/bootc ^switch --download-only ghcr\.io/jeremytondo/atelier-os:(stable|dev|v[0-9]+\.[0-9]+\.[0-9]+)$
 ```
 
-Verify with `atelier -S local os status`. See [OS updates](../os/README.md#updating-a-machine) and [local recovery](../os/README.md#local-recovery).
+Verify with `atelier --host @self os status`. See [OS updates](../os/README.md#updating-a-machine) and [local recovery](../os/README.md#local-recovery).
 
 ### T3 Code projects and threads
 
@@ -154,7 +154,7 @@ mv "$tmp" "$dir/t3-token"
 SH
 ```
 
-Run `atelier -S local api call t3.status` and check that `listing` is `ok`. Before expiry, record the old ID with `t3 auth session list`, repeat the steps and verify the new token before running `t3 auth session revoke OLD_ID`. On Mac another local user could capture the token by listening on a stale runtime port while the recorded PID belongs to you.
+Run `atelier --host @self api call t3.status` and check that `listing` is `ok`. Before expiry, record the old ID with `t3 auth session list`, repeat the steps and verify the new token before running `t3 auth session revoke OLD_ID`. On Mac another local user could capture the token by listening on a stale runtime port while the recorded PID belongs to you.
 
 ## Recovery and troubleshooting
 
@@ -162,29 +162,29 @@ Run `atelier -S local api call t3.status` and check that `listing` is `ok`. Befo
 
 **Never repeat a change automatically after losing a reply.** Keep the original server selector and route, including any relay. Verify the same `host_id` with `status --json`. Stop on a different identity.
 
-- **Known ID.** Run `atelier -S HOST job get job_id=ID --json` or `atelier -S HOST job wait job_id=ID timeout=30m --json`. Check partial results and verification even on failure. Interrupting a wait leaves the job alone.
+- **Known ID.** Run `atelier --host HOST job get ID --json` or `atelier --host HOST job wait ID --timeout 30m --json`. Check partial results and verification even on failure. Interrupting a wait leaves the job alone.
 - **Unknown acceptance.** Inspect `job list` and current service, tool or OS state. Similar entries and missing history cannot establish whether the request ran.
-- **Fleet tools.** Inspect every target in the coordinator job. After it ends, use `atelier -S local fleet tools recover job_id=ID` on the original coordinator. Follow up only on confirmed job IDs with matching host identities at their recorded endpoints.
+- **Fleet tools.** Inspect every target in the coordinator job. After it ends, use `atelier --host @self job recover ID` on the original coordinator. Follow up only on confirmed job IDs with matching host identities at their recorded endpoints.
 
 ### Server unavailable
 
-Check `atelier -S local server logs -n 50`. Start a stopped server with `atelier -S local server start`. Before restarting, pause new work and check `atelier -S local job list --json`. **An unavailable list cannot establish idleness.** On older servers without job support, confirm completion with the operators and tools involved. If uncertain, leave the server running.
+Check `atelier --host @self server logs -n 50`. Start a stopped server with `atelier --host @self server start`. Before restarting, pause new work and check `atelier --host @self job list --json`. **An unavailable list cannot establish idleness.** On older servers without job support, confirm completion with the operators and tools involved. If uncertain, leave the server running.
 
-For an idle server use `atelier -S local server restart`. This works through the service manager even with the API down. On Mac, reopen a closed app or run `atelier -S local mac restart` for a running one. Verify the original host ID, new instance, compatible revision and running builds with `status --json`, `version` and `doctor` on that machine.
+For an idle server use `atelier --host @self server restart`. This works through the service manager even with the API down. On Mac, reopen a closed app or run `atelier --host @self mac restart` for a running one. Verify the original host ID, new instance, compatible revision and running builds with `status --json`, `version` and `doctor` on that machine.
 
-For a standalone service, run `atelier -S local server install` after moving the binary or socket. On headless Linux enable linger with `sudo loginctl enable-linger "$USER"`. If an old standalone plist blocks the bundled Mac agent, run the install command then restart the app.
+For a standalone service, run `atelier --host @self server install` after moving the binary or socket. On headless Linux enable linger with `sudo loginctl enable-linger "$USER"`. If an old standalone plist blocks the bundled Mac agent, run the install command then restart the app.
 
 ### Recover private job history
 
-When the server reports unavailable history, changes stay blocked. Check `atelier -S local server logs -n 50` privately. Look for another server using the same state directory, an unreadable file, a different host identity, permissions or a full disk. Two sockets under one user can share state. Leave `jobs.json.lock` in place, even if it appears old. The running process owns the lock.
+When the server reports unavailable history, changes stay blocked. Check `atelier --host @self server logs -n 50` privately. Look for another server using the same state directory, an unreadable file, a different host identity, permissions or a full disk. Two sockets under one user can share state. Leave `jobs.json.lock` in place, even if it appears old. The running process owns the lock.
 
-1. Pause new work and confirm all work has finished independently of the unavailable list. Identify every server using this directory. Stop the managed instance with `atelier -S local server stop` and let any test or foreground instance's owner close it normally.
+1. Pause new work and confirm all work has finished independently of the unavailable list. Identify every server using this directory. Stop the managed instance with `atelier --host @self server stop` and let any test or foreground instance's owner close it normally.
 2. Back up `jobs.json` and `host_id` together in private storage. On Linux the directory is `$XDG_STATE_HOME/atelier` when that variable is absolute, otherwise `~/.local/state/atelier`. On Mac it is `~/Library/Application Support/Atelier`. Keep identifiers, local logs and history private.
 3. Check disk space and ownership by the service user. History must be a regular file readable and writable only by that user (mode `0600`). Repair access or restore a known-good same-host backup. Keep the original host identity. If history cannot be recovered, isolate the damaged file in the private backup while stopped. Starting without it creates an empty history and leaves previous outcomes unknown.
-4. Run `atelier -S local server start`, verify the same host with `atelier -S local status --json` and check `atelier -S local job list --json`. Investigate the actual state of each interrupted change before doing anything further.
+4. Run `atelier --host @self server start`, verify the same host with `atelier --host @self status --json` and check `atelier --host @self job list --json`. Investigate the actual state of each interrupted change before doing anything further.
 
 ### Peer unreachable
 
-Check Tailscale identity, tags and [admission](architecture.md#transport--trust) on both machines. Check `atelier -S local server status --json` on the peer and try its tailnet IP. Allow TCP `8443` on the Tailscale interface. Check `tailscale serve status` for a conflicting mapping. Setup can remove the legacy root mapping to `serve.sock`. Preserve unrelated mappings, including T3 and Rex.
+Check Tailscale identity, tags and [admission](architecture.md#transport--trust) on both machines. Check `atelier --host @self server status --json` on the peer and try its tailnet IP. Allow TCP `8443` on the Tailscale interface. Check `tailscale serve status` for a conflicting mapping. Setup can remove the legacy root mapping to `serve.sock`. Preserve unrelated mappings, including T3 and Rex.
 
-For stale services check `atelier -S local service list` and the affected service's logs. **T3 repair interrupts running threads.** Wait for them to finish before requesting repair.
+For stale services check `atelier --host @self service list` and the affected service's logs. **T3 repair interrupts running threads.** Wait for them to finish before requesting repair.

@@ -4,32 +4,32 @@ import (
 	"fmt"
 	"os"
 	"runtime"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/host"
 	"github.com/jeremytondo/atelier/internal/macapp"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
+	"github.com/jeremytondo/atelier/internal/serviceapi"
 )
 
 // The top-level build always belongs to the invoking CLI. Only the target
 // contributes the server, OS and app facts.
 type versions struct {
-	AtelierVersion string           `json:"atelier_version"`
-	Commit         string           `json:"commit,omitempty"`
-	Dirty          bool             `json:"dirty"`
-	Target         string           `json:"target"`
-	Hostname       string           `json:"hostname,omitempty"`
-	HostID         string           `json:"host_id,omitempty"`
-	OSImageVersion string           `json:"os_image_version,omitempty"`
-	Server         *serverBuild     `json:"server,omitempty"`
-	ServerError    string           `json:"server_error,omitempty"`
-	Mac            *macapp.Versions `json:"mac,omitempty"`
-	MacError       string           `json:"mac_error,omitempty"`
+	AtelierVersion string               `json:"atelier_version"`
+	Commit         string               `json:"commit,omitempty"`
+	Dirty          bool                 `json:"dirty"`
+	Target         string               `json:"target"`
+	Hostname       string               `json:"hostname,omitempty"`
+	HostID         string               `json:"host_id,omitempty"`
+	OSImageVersion string               `json:"os_image_version,omitempty"`
+	Server         *serverBuild         `json:"server,omitempty"`
+	ServerError    string               `json:"server_error,omitempty"`
+	Core           *serviceapi.Versions `json:"core,omitempty"`
+	Mac            *macapp.Versions     `json:"mac,omitempty"`
+	MacError       string               `json:"mac_error,omitempty"`
 }
 
 type serverBuild struct {
@@ -43,13 +43,13 @@ type serverBuild struct {
 }
 
 const (
-	hostStatusMethod = "host.status"
-	macVersionMethod = "host.mac_version"
+	hostStatusMethod     = "host.status"
+	atelierVersionMethod = "atelier.version"
 )
 
 func newVersionCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Annotations: map[string]string{rpcMethod: serverStatusMethod + " " + hostStatusMethod + " " + macVersionMethod},
+		Annotations: map[string]string{rpcMethod: serverStatusMethod + " " + hostStatusMethod + " " + atelierVersionMethod},
 		Use:         "version [--json]",
 		Short:       "Show the CLI build and the selected machine's server, OS and Mac app builds",
 		Long: `Show this CLI's build, then the target's running server and API compatibility,
@@ -63,34 +63,37 @@ facts with the server or app stopped. A remote server must answer.`,
 				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Atelier CLI  %s\n", buildInfo().Version)
 				return err
 			}
-			v, err := g.versions(cmd)
-			if err != nil {
-				return err
-			}
-			if g.json {
-				return printValue(cmd.OutOrStdout(), v)
-			}
-			_, err = fmt.Fprint(cmd.OutOrStdout(), v.text())
-			return err
+			return g.live(cmd, func(t *globalFlags, c *cobra.Command) (any, error) {
+				v, err := t.versions(c)
+				if !g.json {
+					fmt.Fprint(c.OutOrStdout(), v.text())
+				}
+				return v, err
+			})
 		},
 	}
 }
 
 func (g *globalFlags) versions(cmd *cobra.Command) (versions, error) {
 	if g.timeout < 0 {
-		return versions{}, rpc.NewError(rpc.CodeBadRequest, "--timeout cannot be negative")
+		return versions{}, rpc.NewError(rpc.CodeBadRequest, "--request-timeout cannot be negative")
 	}
 	info := buildInfo()
 	v := versions{AtelierVersion: info.Version, Commit: info.Commit, Dirty: info.Dirty, Target: g.server}
-	local := client.IsLocal(g.server)
 	var s server.Status
-	if err := g.callInto(cmd, serverStatusMethod, &s); err != nil {
+	err := g.callInto(cmd, serverStatusMethod, &s)
+	local := g.server == "" || g.member != nil && g.member.Self
+	if err != nil {
 		if !local {
-			return versions{}, err
+			v.ServerError = err.Error()
+			return v, err
 		}
 		v.ServerError = err.Error()
 	} else {
-		v.HostID = s.HostID
+		if g.hostID != "" && s.HostID != g.hostID {
+			return v, rpc.NewError(rpc.CodeRefused, "host identity changed")
+		}
+		v.HostID, g.hostID = s.HostID, s.HostID
 		v.Server = &serverBuild{
 			AtelierVersion: s.AtelierVersion, Commit: s.Commit, Dirty: s.Dirty,
 			APIRevision: s.APIRevision, APIMinRevision: s.APIMinRevision, Compatibility: s.Compatibility(),
@@ -101,7 +104,7 @@ func (g *globalFlags) versions(cmd *cobra.Command) (versions, error) {
 		if image, ok := atelierLinux(); ok {
 			v.OSImageVersion = image
 		}
-		if helper := macHelper(); helper.Path != "" || runtime.GOOS == "darwin" {
+		if helper := macHelper(); (err != nil || s.Compatibility() != "compatible") && (helper.Path != "" || runtime.GOOS == "darwin") {
 			report, err := helper.Report(cmd.Context())
 			if err != nil {
 				v.MacError = err.Error()
@@ -109,27 +112,45 @@ func (g *globalFlags) versions(cmd *cobra.Command) (versions, error) {
 				v.addMac(report.Versions)
 			}
 		}
+	}
+	if err != nil {
+		return v, err
+	}
+	if s.Compatibility() != "compatible" {
+		return v, rpc.NewError(rpc.CodeNotSupported, "incompatible API. Upgrade Atelier on that machine")
+	}
+	var report serviceapi.AtelierVersion
+	if err := g.callInto(cmd, atelierVersionMethod, &report); err != nil {
+		return v, err
+	}
+	if report.Core.Running == "" {
+		return v, rpc.NewError(rpc.CodeUnavailable, "missing running Core version")
+	}
+	v.Core = &report.Core
+	v.Server.NeedsRestart = report.Core.NeedsRestart
+	if report.Mac != nil {
+		v.addMac(*report.Mac)
+		v.MacError = ""
+	}
+	if report.MacError != "" {
+		v.MacError = report.MacError
+	}
+	if v.MacError != "" {
+		return v, rpc.NewError(rpc.CodeUnavailable, v.MacError)
+	}
+	if local {
 		return v, nil
 	}
 	var h host.Status
 	if err := g.callInto(cmd, hostStatusMethod, &h); err != nil {
-		return versions{}, err
+		return v, err
 	}
 	if h.HostID != s.HostID {
 		return versions{}, rpc.NewError(rpc.CodeUnavailable, "the selected machine changed during the version check")
 	}
 	v.Hostname, v.OSImageVersion = h.Hostname, h.OSImageVersion
-	if h.Role == "mac" {
-		var mac macapp.Versions
-		if s.APIRevision < 6 {
-			v.MacError = "the selected server predates Mac build reporting"
-		} else if !slices.Contains(s.Capabilities, macapp.Capability) {
-			v.MacError = "the selected server has no Mac helper. Check the installed Atelier.app on that machine"
-		} else if err := g.callInto(cmd, macVersionMethod, &mac); err != nil {
-			v.MacError = err.Error()
-		} else {
-			v.addMac(mac)
-		}
+	if h.Role == "mac" && report.Mac == nil {
+		return v, rpc.NewError(rpc.CodeUnavailable, "Mac build report missing")
 	}
 	return v, nil
 }
@@ -162,9 +183,13 @@ func (v versions) text() string {
 			add("Server commit", formatCommit(s.Commit, s.Dirty))
 		}
 		if s.NeedsRestart != nil && *s.NeedsRestart {
-			add("Server restart", "pending to load the installed app's core")
+			add("Server restart", "pending to load the installed Core")
 		}
 		add("Server API", fmt.Sprintf("%d (minimum %d), %s", s.APIRevision, s.APIMinRevision, s.Compatibility))
+	}
+	if v.Core != nil {
+		add("Installed Core", orDash(v.Core.Installed))
+		add("Channel", v.Core.Channel)
 	}
 	if v.OSImageVersion != "" {
 		add("Atelier OS", v.OSImageVersion)
