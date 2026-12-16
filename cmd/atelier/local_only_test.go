@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-
 	"os"
 	"slices"
 	"strings"
@@ -91,9 +90,8 @@ func runStubbed(t *testing.T, args []string) (ran bool, stdout, stderr string, c
 func flagRefusal(cmdPath string) string {
 	return cmdPath + " works on this machine only. Drop --host or --endpoint"
 }
-func envRefusal(cmdPath, env string) string {
-	return "ATELIER_SERVER is obsolete. Unset it and use --host NAME or --endpoint ADDRESS"
-}
+
+const envRefusal = "ATELIER_SERVER is obsolete. Unset it and use --host NAME or --endpoint ADDRESS"
 
 // checkRefused checks that atelier args was refused with bad_request,
 // exit 2, before it ran, with message want on stderr, as one line of JSON
@@ -129,54 +127,40 @@ func checkRefused(t *testing.T, args []string, ran bool, stdout, stderr string, 
 	}
 }
 
-// TestLocalOnlyRefusesRemote: every local-only command and subcommand fails
-// with bad_request, before doing anything, when given a -S/--server other
-// than local, wherever it's given and whatever $ATELIER_SERVER is.
 func TestLocalOnlyRefusesRemote(t *testing.T) {
-	for _, env := range []string{""} {
-		t.Setenv(client.ServerEnv, env)
-		for _, path := range localOnlyPaths(t) {
-			for name, args := range map[string][]string{
-				"before":      append([]string{"--host", "ws1"}, path...),
-				"after":       append(slices.Clone(path), "--host", "ws1"),
-				"unix":        append(slices.Clone(path), "--endpoint=unix:///run/user/1000/atelier/server.sock"),
-				"http":        append([]string{"--endpoint", "http://ws1.example.ts.net:8443"}, path...),
-				"json before": append([]string{"--json", "--host", "ws1"}, path...),
-				"json after":  append(slices.Clone(path), "--host", "ws1", "--json"),
-			} {
-				t.Run("env="+env+"/"+strings.Join(path, "_")+"/"+name, func(t *testing.T) {
-					ran, stdout, stderr, code := runStubbed(t, args)
-					checkRefused(t, args, ran, stdout, stderr, code, flagRefusal("atelier "+strings.Join(path, " ")))
-				})
-			}
+	for _, path := range localOnlyPaths(t) {
+		for name, args := range map[string][]string{
+			"before":      append([]string{"--host", "ws1"}, path...),
+			"after":       append(slices.Clone(path), "--host", "ws1"),
+			"unix":        append(slices.Clone(path), "--endpoint=unix:///run/user/1000/atelier/server.sock"),
+			"http":        append([]string{"--endpoint", "http://ws1.example.ts.net:8443"}, path...),
+			"json before": append([]string{"--json", "--host", "ws1"}, path...),
+			"json after":  append(slices.Clone(path), "--host", "ws1", "--json"),
+		} {
+			t.Run(strings.Join(path, "_")+"/"+name, func(t *testing.T) {
+				ran, stdout, stderr, code := runStubbed(t, args)
+				checkRefused(t, args, ran, stdout, stderr, code, flagRefusal("atelier "+strings.Join(path, " ")))
+			})
 		}
 	}
 }
 
-// TestLocalOnlyRefusesAtelierServer: every local-only command and subcommand
-// fails with bad_request, before doing anything, when $ATELIER_SERVER names
-// another machine and -S/--server is left out, so a shell that
-// exports ATELIER_SERVER=ws1 can't act on this machine by mistake.
 func TestLocalOnlyRefusesAtelierServer(t *testing.T) {
-	for _, env := range []string{"ws1", "unix:///run/user/1000/atelier/server.sock", "http://ws1.example.ts.net:8443"} {
+	t.Setenv("ATELIER_HOST", "")
+	paths := append(localOnlyPaths(t), []string{"server", "run", "--log"}, []string{"server", "run", "--socket", "/isolated/server.sock"})
+	for _, env := range []string{"local", "ws1", "unix:///run/user/1000/atelier/server.sock", "http://ws1.example.ts.net:8443"} {
 		t.Setenv(client.ServerEnv, env)
-		for _, path := range localOnlyPaths(t) {
-			for name, args := range map[string][]string{
-				"no -S": path,
-				"json":  append(slices.Clone(path), "--json"),
-			} {
-				t.Run(env+"/"+strings.Join(path, "_")+"/"+name, func(t *testing.T) {
+		for _, path := range paths {
+			for _, args := range [][]string{path, append(slices.Clone(path), "--json")} {
+				t.Run(env+"/"+strings.Join(args, "_"), func(t *testing.T) {
 					ran, stdout, stderr, code := runStubbed(t, args)
-					checkRefused(t, args, ran, stdout, stderr, code, envRefusal("atelier "+strings.Join(path, " "), env))
+					checkRefused(t, args, ran, stdout, stderr, code, envRefusal)
 				})
 			}
 		}
 	}
 }
 
-// TestLocalOnlyRunsLocally: local-only commands run when $ATELIER_SERVER is
-// unset, empty or local, and -S local overrides an $ATELIER_SERVER that
-// names another machine.
 func TestLocalOnlyRunsLocally(t *testing.T) {
 	for _, path := range localOnlyPaths(t) {
 		for name, tc := range map[string]struct {
@@ -222,31 +206,29 @@ func TestLocalOnlyUnstubbed(t *testing.T) {
 
 	t.Setenv(client.ServerEnv, "ws1")
 	stdout, stderr, code := cli(t, "", "server", "status")
-	if code != 2 || stdout != "" || stderr != "atelier: bad_request: "+envRefusal("atelier server status", "ws1")+"\n" {
+	if code != 2 || stdout != "" || stderr != "atelier: bad_request: "+envRefusal+"\n" {
 		t.Errorf("$ATELIER_SERVER=ws1 server status: exit %d: %q %q", code, stdout, stderr)
 	}
 	noCalls(t)
 	args := []string{"server", "uninstall", "--json"}
 	stdout, stderr, code = cli(t, "", args...)
-	checkRefused(t, args, false, stdout, stderr, code, envRefusal("atelier server uninstall", "ws1"))
+	checkRefused(t, args, false, stdout, stderr, code, envRefusal)
 	noCalls(t)
 	stdout, stderr, code = cli(t, "", "doctor")
-	if code != 2 || stdout != "" || stderr != "atelier: bad_request: "+envRefusal("atelier doctor", "ws1")+"\n" {
+	if code != 2 || stdout != "" || stderr != "atelier: bad_request: "+envRefusal+"\n" {
 		t.Errorf("$ATELIER_SERVER=ws1 doctor: exit %d: %q %q", code, stdout, stderr)
 	}
 
 	t.Setenv(client.ServerEnv, "")
 	stdout, stderr, code = cli(t, "", "--host", "@self", "server", "status")
 	if code != 0 || !strings.Contains(stdout, "server.sock  answering") {
-		t.Errorf("$ATELIER_SERVER=ws1 -S local server status: exit %d: %q %q", code, stdout, stderr)
+		t.Errorf("--host @self server status: exit %d: %q %q", code, stdout, stderr)
 	}
 	runner.calls = nil
 
-	// A remote -S is refused whatever $ATELIER_SERVER is.
-	t.Setenv(client.ServerEnv, "")
 	stdout, stderr, code = cli(t, "", "--host", "ws1", "server", "uninstall")
 	if code != 2 || stdout != "" || stderr != "atelier: bad_request: "+flagRefusal("atelier server uninstall")+"\n" {
-		t.Errorf("-S ws1 server uninstall: exit %d: %q %q", code, stdout, stderr)
+		t.Errorf("--host ws1 server uninstall: exit %d: %q %q", code, stdout, stderr)
 	}
 	noCalls(t)
 }
@@ -276,29 +258,6 @@ func TestBlankServerFlag(t *testing.T) {
 				ran, stdout, stderr, code := runStubbed(t, args)
 				checkRefused(t, args, ran, stdout, stderr, code, "use one nonempty --endpoint without --host")
 			}
-		}
-	}
-}
-
-func TestLegacyLaunchAgent(t *testing.T) {
-	for _, tc := range []struct {
-		args, server, host string
-		allow              bool
-	}{
-		{"server run --log", "local", "", true},
-		{"server run --socket /isolated/server.sock", "local", "", true},
-		{"server run --log", "mini", "", false},
-		{"server run --log", "local", "mini", false},
-		{"server run --log --host mini", "local", "", false},
-		{"server run --log --request-timeout=-1s", "local", "", false},
-		{"server restart", "local", "", false},
-		{"status", "local", "", false},
-	} {
-		t.Setenv(client.ServerEnv, tc.server)
-		t.Setenv("ATELIER_HOST", tc.host)
-		ran, _, stderr, code := runStubbed(t, strings.Fields(tc.args))
-		if ran != tc.allow || (code == 0) != tc.allow {
-			t.Errorf("%+v ran %v, exit %d: %s", tc, ran, code, stderr)
 		}
 	}
 }

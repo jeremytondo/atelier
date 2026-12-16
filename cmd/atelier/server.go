@@ -45,7 +45,7 @@ func newServerCmd(g *globalFlags) *cobra.Command {
 }
 
 func newServerRunCmd() *cobra.Command {
-	var socketPath, serveSocket string
+	var socketPath string
 	var followFleet, localOnly, toLog bool
 	cmd := &cobra.Command{
 		Use:   "run [--socket PATH] [--local-only] [--fleet=false] [--log] [--json]",
@@ -118,10 +118,6 @@ SIGINT or SIGTERM shuts the server down and removes server.sock.`,
 		},
 	}
 	cmd.Flags().StringVar(&socketPath, "socket", "", "server.sock's `path`")
-	// Services installed before the tailnet listener pass --serve-socket;
-	// it's ignored, so they still start until setup rewrites them.
-	cmd.Flags().StringVar(&serveSocket, "serve-socket", "", "ignored: the server listens on the tailnet itself")
-	_ = cmd.Flags().MarkHidden("serve-socket")
 	cmd.Flags().BoolVar(&localOnly, "local-only", false, "serve only the Unix socket and disable fleet discovery")
 	cmd.Flags().BoolVar(&followFleet, "fleet", true, "maintain host.list from other servers on the tailnet")
 	cmd.Flags().BoolVar(&toLog, "log", false, "append the server's output to the service's log rather than stderr")

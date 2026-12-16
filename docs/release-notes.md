@@ -2,7 +2,10 @@
 
 Unset `ATELIER_SERVER` and `ATELIER_HOST`. Commands default to this machine. Replace `-S NAME` or `--server NAME` with `--host NAME`, `-S local` with `--host @self` and exact addresses with `--endpoint ADDRESS`. Use `ATELIER_SOCKET` for a private coordinator.
 
-On Mac, revision 9 launch agents can still start `server run` with `ATELIER_SERVER=local` and an empty `ATELIER_HOST`. Refresh a standalone agent with `atelier server install` after upgrading.
+Server startup also rejects `ATELIER_SERVER=local` and the retired `--serve-socket` flag. [Let active jobs finish](setup.md#server-unavailable) before replacing a service definition.
+
+- **Atelier.app** — Open the updated app to register its bundled server. If launchd still uses the old settings, quit the app, run `launchctl bootout gui/$(id -u)/dev.atelier.server` and reopen Atelier.
+- **Standalone server** — Run `atelier server install` with the new binary to replace an outdated service definition and restart the server.
 
 Use `hosts --verbose` for saved observations. For live checks, repeat `--host` or select `@all`. Read every entry in the JSON `hosts` array even when the command exits nonzero.
 

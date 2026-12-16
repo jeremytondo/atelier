@@ -21,7 +21,7 @@ func TestRejectSelectionsBeforeDispatch(t *testing.T) {
 		"service restart atelier --host mini --host mini", "job list --host @all", "status --host mini --endpoint /tmp/test",
 		"status --host @self --host @all", "status --host mini --host mini", "status --host=",
 		"status --endpoint= --json", "status --endpoint /tmp/a --endpoint /tmp/b",
-		"whoami --server local", "whoami -S local",
+		"whoami --server local", "whoami -S local", "server run --serve-socket /tmp/unused.sock",
 	} {
 		ran, _, stderr, code := runStubbed(t, strings.Fields(args))
 		if ran || code != 2 {
