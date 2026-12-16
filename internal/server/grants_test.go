@@ -46,6 +46,14 @@ func TestNotificationGrant(t *testing.T) {
 	if _, r := ts.serve.call(t, "mac.notify", map[string]string{"title": "x"}, headers); r.Error == nil {
 		t.Fatal(r)
 	}
+	// Notification access must not allow confirmation of a hidden host ID.
+	for _, id := range []string{ts.HostID(), "other"} {
+		pinned := headers.Clone()
+		pinned.Set(rpc.HostHeader, id)
+		if code, _ := ts.serve.call(t, "server.status", nil, pinned); code != http.StatusForbidden {
+			t.Fatalf("notification-only host constraint returned %d", code)
+		}
+	}
 	p := registerMac(t, ts)
 	conn, _, err := wsDial(t, ts.serve, headers)
 	if err != nil {

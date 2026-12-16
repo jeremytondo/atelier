@@ -497,7 +497,12 @@ func (s *Server) routes() http.Handler {
 		if who, ok := r.Context().Value(connWhoKey{}).(*connWho); ok {
 			receiver = who.verdict.binding.receiver
 		}
-		for key, id := range map[string]string{rpc.HostHeader: s.host.ID, rpc.NodeHeader: receiver} {
+		hostID := s.host.ID
+		if call, _ := CallFromContext(r.Context()); call.Caller.Admission == TailscaleNotify {
+			// A notification-only caller can pin the node, but cannot see the host ID.
+			hostID = ""
+		}
+		for key, id := range map[string]string{rpc.HostHeader: hostID, rpc.NodeHeader: receiver} {
 			if v := r.Header.Values(key); len(v) > 0 && (len(v) != 1 || v[0] != id || id == "") {
 				writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "selected host identity changed"))
 				return
