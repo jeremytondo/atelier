@@ -32,7 +32,7 @@ func newActivityCmd(g *globalFlags) *cobra.Command {
 			}
 		} else {
 			err := g.checkRevision(cmd, def.Name)
-			entry := fleet.ListEntry{Host: g.label(), HostID: g.hostID, Status: fleet.Online, Self: g.server == ""}
+			entry := fleet.ListEntry{Host: g.label(), HostID: g.hostID, Status: fleet.Online, Self: g.server == "" || g.member != nil && g.member.Self}
 			if err != nil {
 				entry.Status = fleet.Unreachable
 				entry.LastError = err.Error()

@@ -27,6 +27,7 @@ type Preview struct {
 
 type Target struct {
 	ListEntry
+	local    bool   // explicit @self or the local fallback in @all, bound by Atelier ID
 	Tools    []Tool `json:"tools"`
 	Eligible bool   `json:"eligible" doc:"Eligible at preview time. Never promoted during confirmation."`
 	Reason   string `json:"reason,omitempty"`
@@ -147,7 +148,8 @@ func (f *manager) preview(ctx context.Context, p PreviewParams) (Preview, error)
 	pending := f.prepareReads(members, func(i int, entry ListEntry, gap string) {
 		// Never persist transport diagnostics, even on skipped rows.
 		entry.LastError = ""
-		targets[i] = Target{ListEntry: entry, Tools: []Tool{}, Reason: gap}
+		local := entry.Self && (slices.Contains(p.Hosts, Self) || p.Hosts[0] == All && entry.NodeID == "")
+		targets[i] = Target{ListEntry: entry, local: local, Tools: []Tool{}, Reason: gap}
 	})
 	err = liveReads(ctx, len(pending), func(ctx context.Context, i int) {
 		t := &targets[pending[i]]
@@ -155,7 +157,7 @@ func (f *manager) preview(ctx context.Context, p PreviewParams) (Preview, error)
 			t.Reason = gap
 			return
 		}
-		if gap := f.fresh(ctx, t.ListEntry); gap != "" {
+		if gap := f.fresh(ctx, t.ListEntry, t.local); gap != "" {
 			t.Reason = gap
 			return
 		}
@@ -199,9 +201,12 @@ func (f *manager) unique(m ListEntry) bool {
 	return true
 }
 
-func (f *manager) fresh(ctx context.Context, m ListEntry) string {
+func (f *manager) fresh(ctx context.Context, m ListEntry, local bool) string {
 	if !f.unique(m) {
 		return "ambiguous_identity"
+	}
+	if local {
+		return ""
 	}
 	return f.binding(ctx, m)
 }
@@ -330,7 +335,7 @@ func (f *manager) execute(ctx context.Context, o *job.Job, u Upgrade) (any, erro
 func (f *manager) dispatch(ctx context.Context, t *Outcome, before func() error) error {
 	skip := func(gap string) error { t.State, t.Reason = "skipped", gap; return nil }
 	m := t.ListEntry
-	if gap := f.fresh(ctx, m); gap != "" {
+	if gap := f.fresh(ctx, m, t.local); gap != "" {
 		return skip(gap)
 	}
 	if gap := f.canUpgrade(ctx, m); gap != "" {
@@ -347,7 +352,7 @@ func (f *manager) dispatch(ctx context.Context, t *Outcome, before func() error)
 	if !slices.Equal(current, t.Tools) {
 		return skip("tools_changed")
 	}
-	if gap := f.fresh(ctx, m); gap != "" {
+	if gap := f.fresh(ctx, m, t.local); gap != "" {
 		return skip(gap)
 	}
 	call, gap := f.memberCaller(m)
@@ -409,7 +414,7 @@ func (f *manager) observeKind(ctx context.Context, t *Outcome, wait bool, kind s
 		return
 	}
 	m := current.ListEntry
-	if m.NodeID != t.NodeID || m.Self != t.Self || m.Endpoint != t.Endpoint || (m.HostID != "" && m.HostID != t.HostID) {
+	if (!m.Self || t.NodeID != "") && m.NodeID != t.NodeID || m.Self != t.Self || m.Endpoint != t.Endpoint || (m.HostID != "" && m.HostID != t.HostID) {
 		return
 	}
 	// Before hydration, a missing host ID does not prove replacement.
@@ -417,7 +422,7 @@ func (f *manager) observeKind(ctx context.Context, t *Outcome, wait bool, kind s
 		t.Reason = gap
 		return
 	}
-	if gap := f.fresh(ctx, m); gap != "" {
+	if gap := f.fresh(ctx, m, m.Self); gap != "" {
 		t.Reason = gap
 		return
 	}

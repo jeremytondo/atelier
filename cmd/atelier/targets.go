@@ -161,6 +161,9 @@ func (g *globalFlags) targets(cmd *cobra.Command) ([]globalFlags, error) {
 		t.hostID, t.member = m.HostID, m
 		if !m.Self {
 			t.server = m.Host
+		} else if slices.Contains(g.hosts, m.Host) || g.hosts[0] == fleet.All && m.NodeID != "" {
+			// Preserve a named local selection for the final discovery check.
+			t.hosts = []string{m.Host}
 		}
 		targets[i] = *t
 	}

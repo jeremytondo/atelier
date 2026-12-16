@@ -44,7 +44,7 @@ func (f *manager) compareTools(ctx context.Context, p ToolsParams) (ToolComparis
 		i := pending[index]
 		h := &report.Hosts[i]
 		inv := &inventories[i]
-		if gap := f.fresh(ctx, h.ListEntry); gap != "" {
+		if gap := f.fresh(ctx, h.ListEntry, h.Self && (h.NodeID == "" || slices.Contains(p.Hosts, Self))); gap != "" {
 			h.Coverage.State = gap
 			return
 		}

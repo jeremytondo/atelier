@@ -418,7 +418,7 @@ func TestFleetInterruptedCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	local := fleetCoordinator(t, "", func(context.Context) ([]fleet.Peer, error) {
-		return []fleet.Peer{{Host: "dev", NodeID: "nDev", Target: "unix://" + peer.Socket}, {Host: "sleep", NodeID: "nSleep", Offline: true}}, nil
+		return []fleet.Peer{{Host: "mini", Self: true, NodeID: "nMini"}, {Host: "dev", NodeID: "nDev", Target: "unix://" + peer.Socket}, {Host: "sleep", NodeID: "nSleep", Offline: true}}, nil
 	})
 	here := serveTools(t, local)
 	host := "unix://" + local.Socket

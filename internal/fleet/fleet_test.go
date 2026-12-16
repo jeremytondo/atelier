@@ -1701,3 +1701,66 @@ func TestTwoListsSettle(t *testing.T) {
 		}
 	}
 }
+
+func TestNamedSelfChangeRechecksDiscovery(t *testing.T) {
+	self := fleet.Peer{Host: "mini", Self: true, NodeID: "nMini", DNSName: "mini.example"}
+	tm := fast
+	tm.Interval = time.Hour
+	h := newHarnessWith(t, tm, self)
+	var calls atomic.Int32
+	job.RegisterStart[miseapi.Result](h.mac.Registry(), rpc.Spec{Name: "tools.update", Summary: "fixture", Safety: rpc.Mutating}, func(context.Context, miseapi.UpgradeParams) (job.Snapshot, error) {
+		calls.Add(1)
+		return job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, "dispatched")
+	})
+	rpc.Register(h.mac.Registry(), rpc.Spec{Name: "tools.status", Summary: "fixture", Safety: rpc.ReadOnly}, func(context.Context, miseapi.StatusParams) (miseapi.Report, error) {
+		return miseapi.Report{Tools: []miseapi.Row{{Installed: miseapi.Installed{Name: "node", Requested: "20", Current: "20.0"}, Allowed: "20.1"}}}, nil
+	})
+	if m := h.waitPeer("mini", online); m.NodeID != self.NodeID {
+		t.Errorf("missing node: %+v", m)
+	}
+	raw, err := h.call("tools.preview", fleet.PreviewParams{Hosts: []string{"mini"}})
+	var plan fleet.Preview
+	if err != nil || json.Unmarshal(raw, &plan) != nil || len(plan.Targets) != 1 || !plan.Targets[0].Eligible {
+		t.Fatal(err, string(raw))
+	}
+	for _, peers := range [][]fleet.Peer{
+		nil,
+		{{Host: "mini", Self: true, NodeID: "replacement", DNSName: self.DNSName}},
+		{{Host: "mini", Self: true, NodeID: self.NodeID, DNSName: "mini.other"}},
+		{{Host: "other", Self: true, NodeID: self.NodeID}, {Host: "mini", NodeID: "replacement"}},
+		{self, {Host: "mini", NodeID: "other"}},
+		{self, {Host: "alias", NodeID: self.NodeID}},
+	} {
+		h.src.set(nil, peers...)
+		if _, err := h.call("host.call", fleet.CallParams{Hosts: []string{"mini"}, Method: "tools.update"}); codeOf(t, err) != rpc.CodeRefused || calls.Load() != 0 {
+			t.Errorf("%+v: %v, calls %d", peers, err, calls.Load())
+		}
+	}
+	h.src.set(nil)
+	raw, err = h.call("tools.confirm", fleet.Confirm{Confirm: plan.PreviewID})
+	var accepted job.Snapshot
+	if err != nil || json.Unmarshal(raw, &accepted) != nil {
+		t.Fatal(string(raw), err)
+	}
+	raw, err = h.call("job.wait", job.WaitParams{JobID: accepted.JobID, Timeout: new("2s")})
+	if err != nil || !bytes.Contains(raw, []byte("membership_changed")) || calls.Load() != 0 {
+		t.Fatal(err, string(raw), calls.Load())
+	}
+	_, err = h.call("host.call", fleet.CallParams{Hosts: []string{fleet.Self}, Method: "tools.update"})
+	if calls.Load() != 1 || codeOf(t, err) != rpc.CodeUnavailable {
+		t.Fatal(err, calls.Load())
+	}
+}
+
+func TestRelayRecoveryGuidance(t *testing.T) {
+	h := newHarness(t)
+	h.waitPeer("mac", online)
+	_, err := h.call("host.call", fleet.CallParams{Hosts: []string{"gone"}, Method: "server.ping"})
+	if err == nil || rpc.AsError(err).Data.Field != "hosts" {
+		t.Fatal(err)
+	}
+	report := fleet.UnknownAcceptance("mini", "atelier.update", "id", rpc.NewError(rpc.CodeUnavailable, "reply lost"))
+	if report.Data.StateCheck != "version" || !strings.Contains(report.Message, `"hosts":["mini"]`) || !strings.Contains(report.Message, "atelier.version") {
+		t.Fatal(report)
+	}
+}

@@ -319,9 +319,9 @@ func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method
 	defer c.Close()
 	// Recheck the name after discovery. Keep the original connection address
 	// even when Tailscale now advertises another one for the same node.
-	if m := g.member; m != nil && m.NodeID != "" && (len(g.hosts) == 1 || !m.Self && m.DNSName != "") && (job.StartsChange(method) || rpc.ChangesState(method)) {
+	if m := g.member; m != nil && (len(g.hosts) == 1 || !m.Self && m.NodeID != "" && m.DNSName != "") && (job.StartsChange(method) || rpc.ChangesState(method)) {
 		current, err := directHost(connectCtx, m.Host)
-		if err != nil || current.NodeID != m.NodeID || current.DNSName != m.DNSName || current.Self != m.Self {
+		if err != nil || m.NodeID == "" || current.Host != m.Host || current.NodeID != m.NodeID || current.DNSName != m.DNSName || current.Self != m.Self {
 			return nil, rpc.NewError(rpc.CodeRefused, "host membership changed before dispatch. Check the selected name and host ID")
 		}
 	}

@@ -129,7 +129,7 @@ func resolve(ctx context.Context, host string, status func(context.Context) (tai
 }
 
 func badServer(host string) error {
-	return rpc.Errorf(rpc.CodeBadRequest, "server %q: use local, unix:///path, a tailnet host name such as ws1, or an http:// URL", host)
+	return rpc.Errorf(rpc.CodeBadRequest, "invalid address %q. Use --host NAME for a host name, or --endpoint with an absolute socket path, URL, IP address, dotted name or host:port", host)
 }
 
 // splitPeer checks a host name or IP address, with an optional port, and
@@ -462,7 +462,7 @@ func Endpoint(ctx context.Context, value string) (Target, error) {
 	if strings.HasPrefix(value, "/") {
 		value = "unix://" + value
 	}
-	if IsLocal(value) || strings.TrimSpace(value) != value {
+	if strings.TrimSpace(value) != value || hostName.MatchString(value) && !strings.Contains(value, ".") {
 		return Target{}, badServer(value)
 	}
 	if !strings.Contains(value, "://") {

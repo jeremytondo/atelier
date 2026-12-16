@@ -184,3 +184,28 @@ func TestPendingPeerKeepsCoordinatorRunning(t *testing.T) {
 		t.Fatal(code, out, detail)
 	}
 }
+
+func TestNamedCoordinatorRechecksDiscovery(t *testing.T) {
+	local := fleetCoordinator(t, "", func(context.Context) ([]fleet.Peer, error) {
+		return []fleet.Peer{{Host: "mini", Self: true, DNSName: "mini.example", NodeID: "nMini"}, {Host: "sleep", Offline: true}}, nil
+	})
+	t.Setenv("ATELIER_SOCKET", local.Socket)
+	calls := serveUpdate(t, local, sameCore)
+	old := directHost
+	defer func() { directHost = old }()
+	directHost = func(context.Context, string) (fleet.ListEntry, error) {
+		return fleet.ListEntry{Host: "mini", Self: true, DNSName: "mini.example", NodeID: "replacement"}, nil
+	}
+	out, detail, code := cli(t, "", "update", "--host", "mini", "--host", "sleep", "--json")
+	if code == 0 || !strings.Contains(out, "membership changed") || calls.Load() != 0 {
+		t.Fatal(code, out, detail, calls.Load())
+	}
+	out, detail, code = cli(t, "", "update", "--host", "@self", "--host", "sleep", "--json")
+	if calls.Load() != 1 {
+		t.Fatal(code, out, detail, calls.Load())
+	}
+	out, _, _ = cli(t, "", "activity", "--host", "mini", "--json")
+	if string(hostRow(t, out)["self"]) != "true" {
+		t.Fatal(out)
+	}
+}

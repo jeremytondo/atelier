@@ -392,6 +392,7 @@ func normalize(found []Peer) (Peer, map[string]Peer) {
 		}
 		switch {
 		case p.Self:
+			p.ambiguous = p.ambiguous || self.Self
 			self = p
 		case p.Host != "":
 			if p.Host == All || p.Host == Self {
@@ -425,7 +426,7 @@ func (f *manager) binding(ctx context.Context, m ListEntry) string {
 	self, peers := normalize(found)
 	p, ok := peers[m.Host]
 	if m.Self {
-		if ok || self.ambiguous || self.Host != "" && self.Host != m.Host {
+		if ok || self.ambiguous || m.NodeID == "" || self.NodeID != m.NodeID || self.Host != m.Host || self.DNSName != m.DNSName {
 			return "membership_changed"
 		}
 		return ""
@@ -1122,11 +1123,13 @@ func (f *manager) showSelfLocked(shown *Snapshot, changed bool) {
 }
 
 // nameSelfLocked names this machine as the Source did, if it did,
-// reporting whether its name changed.
+// reporting whether its discovery identity changed.
 func (f *manager) nameSelfLocked() bool {
 	s, n := f.self, f.selfName
+	changed := s.NodeID != n.NodeID
+	s.NodeID = n.NodeID
 	if n.Host == "" || s.Host == n.Host && s.DNSName == n.DNSName {
-		return false
+		return changed
 	}
 	s.Host, s.DNSName = n.Host, n.DNSName
 	return true
@@ -1217,8 +1220,11 @@ func (f *manager) call(ctx context.Context, host, method string, params json.Raw
 	}
 	f.mu.RUnlock()
 	if self {
-		if verify && host != Self && shown.NodeID != "" {
-			if gap := f.binding(ctx, shown.ListEntry); gap != "" {
+		if verify && host != Self {
+			discovery, cancel := context.WithTimeout(ctx, callTimeout)
+			gap := f.binding(discovery, shown.ListEntry)
+			cancel()
+			if gap != "" {
 				return nil, rpc.Errorf(rpc.CodeRefused, "host membership changed: %s", gap)
 			}
 		}
@@ -1228,7 +1234,7 @@ func (f *manager) call(ctx context.Context, host, method string, params json.Raw
 	}
 	switch {
 	case !ok:
-		return nil, rpc.Errorf(rpc.CodeNotFound, "no member %q in the fleet; see host.list", host).WithField("host")
+		return nil, rpc.Errorf(rpc.CodeNotFound, "no member %q in the fleet; see host.list", host).WithField("hosts")
 	case snap.Status == Ambiguous || snap.Stale:
 		return nil, rpc.NewError(rpc.CodeRefused, "ambiguous or stale fleet membership")
 	case snap.Status != Online:
@@ -1302,10 +1308,10 @@ func UnknownAcceptance(host, method, hostID string, err error) *rpc.Error {
 	cause := rpc.AsError(err)
 	check := job.StateCheck(method)
 	read := strings.Replace(check, " ", ".", 1)
-	if method == "tools.update" {
-		read = "tools.status"
+	if method == "atelier.update" {
+		read = "atelier.version"
 	}
-	report := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. On the same relay, use host.call with host %q to check job.list and %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, host, host, read, cause.Message)
+	report := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. On the same relay, use host.call with \"hosts\":[%q] to check job.list and %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, host, host, read, cause.Message)
 	report.Data.Acceptance, report.Data.Target, report.Data.HostID, report.Data.StateCheck = "unknown", host, hostID, check
 	return report
 }
