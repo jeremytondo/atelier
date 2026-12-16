@@ -52,6 +52,7 @@ public struct FleetPeer: Equatable, Sendable {
   /// Why the peer is unreachable.
   public let lastError: String?
   public let atelierVersion: String?
+  public let compatibility: String?
   /// From the peer's `host.status`, such as linux and amd64.
   public let os: String?
   public let arch: String?
@@ -61,7 +62,7 @@ public struct FleetPeer: Equatable, Sendable {
 
   package init(
     host: String, state: State, lastSeen: Date? = nil, lastError: String? = nil,
-    atelierVersion: String? = nil, os: String? = nil, arch: String? = nil,
+    atelierVersion: String? = nil, compatibility: String? = nil, os: String? = nil, arch: String? = nil,
     services: [FleetService] = [], isSelf: Bool = false
   ) {
     self.host = host
@@ -70,15 +71,21 @@ public struct FleetPeer: Equatable, Sendable {
     self.lastSeen = lastSeen
     self.lastError = lastError
     self.atelierVersion = atelierVersion
+    self.compatibility = compatibility
     self.os = os
     self.arch = arch
     self.services = services
   }
 
-  /// What the peer's services need, in words, such as "rex needs a restart";
-  /// empty when nothing is known to, or the peer isn't online, since an
-  /// offline peer's services are as they were when it was last seen.
-  public var needs: [String] { state == .online ? services.flatMap(\.needs) : [] }
+  /// Only show current needs for online peers. Offline snapshots may be stale.
+  public var needs: [String] {
+    guard state == .online else { return [] }
+    var items = services.flatMap(\.needs)
+    if compatibility == "incompatible" {
+      items.insert("Incompatible API. Upgrade Atelier on \(host).", at: 0)
+    }
+    return items
+  }
 
   /// A peer from JSON, or nil when it is not one.
   init?(_ json: JSONValue?) {
@@ -89,6 +96,7 @@ public struct FleetPeer: Equatable, Sendable {
       lastSeen: Self.string(json?["last_seen"]).flatMap(Self.date),
       lastError: Self.string(json?["last_error"]),
       atelierVersion: Self.string(json?["atelier_version"]),
+      compatibility: Self.string(json?["compatibility"]),
       os: Self.string(json?["host_status"]?["os"]),
       arch: Self.string(json?["host_status"]?["arch"]),
       services: Self.services(json?["services"]),

@@ -119,6 +119,25 @@ import Testing
     #expect(peers.map(\.state) == [.offline, .stale, .online])
   }
 
+  @Test func compatibleUpdateClearsUpgradeWarning() throws {
+    var model = FleetModel()
+    let generation = sync(&model)
+    let result: JSONValue = [
+      "hosts": [
+        ["host": "ws1", "status": "online", "api_revision": 9, "compatibility": "incompatible"]
+      ]
+    ]
+    let peers = try #require(FleetPeer.peers(inStatus: result))
+    _ = model.load(peers, generation: generation)
+    #expect(model.peers["ws1"]?.needs == ["Incompatible API. Upgrade Atelier on ws1."])
+    let event = try #require(FleetEvent(params: [
+      "subscription_id": .string(subscription), "topic": "host.list.updated",
+      "data": ["host": "ws1", "status": "online", "api_revision": 10, "compatibility": "compatible"],
+    ]))
+    _ = model.apply(event)
+    #expect(model.peers["ws1"]?.needs.isEmpty == true)
+  }
+
   @Test func eventsApplyOnTheSnapshotInOrder() throws {
     var model = FleetModel()
     let generation = sync(&model)
@@ -164,7 +183,7 @@ import Testing
     #expect(model == before)
   }
 
-  /// A server without a fleet answers not_supported. Its first host.list.*
+  /// When the fleet is unavailable, the first host.list.*
   /// event says the fleet came up, and only then is the snapshot asked for
   /// again.
   @Test func anUnavailableFleetComesBackOnItsFirstEvent() throws {
@@ -269,11 +288,15 @@ import Testing
     let calls = Mutex<[String]>([])
     let status = self.status
     let subscription = self.subscription
-    let fleet = Fleet { (method: String, _: JSONValue?) async throws(RPCError) -> JSONValue in
+    let fleet = Fleet { (method: String, params: JSONValue?) async throws(RPCError) -> JSONValue in
       calls.withLock { $0.append(method) }
       switch method {
-      case "events.subscribe": return ["subscription_id": .string(subscription)]
-      case "host.list": return status
+      case "events.subscribe":
+        #expect(params == ["topics": ["host.list.*"]])
+        return ["subscription_id": .string(subscription)]
+      case "host.list":
+        #expect(params == ["include_status": true])
+        return status
       default: throw RPCError(.notFound, method)
       }
     }
