@@ -120,7 +120,7 @@ func (s *Snapshot) unknown(now time.Time, reason string) {
 }
 
 func UnavailableHistory() error {
-	return rpc.NewError(rpc.CodeUnavailable, "private job history unavailable. Check local server logs and the history recovery steps in docs/setup.md before making changes")
+	return rpc.NewError(rpc.CodeUnavailable, "private job history unavailable. Check local server logs and the history recovery steps in README.md before making changes")
 }
 
 func (e *Engine) admit(s Snapshot) error {

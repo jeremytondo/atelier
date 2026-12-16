@@ -87,7 +87,7 @@ brew upgrade --cask $token
 \`\`\`
 
 After installing or upgrading, run \`atelier doctor\` to check the installation.
-Only one channel can be installed at a time. See [installation and channel switching](https://github.com/$repository/blob/$head/mac/docs/releases.md).
+Only one channel can be installed at a time. See [installation and channel switching](https://github.com/$repository/blob/$head/mac/README.md#install-and-channels).
 
 ## What's Changed
 

@@ -93,7 +93,7 @@ func TestWorkspaceRecovery(t *testing.T) {
 	}()
 	for _, start := range []struct{ args, want string }{
 		{"mac window focus --help", "--slot 2"},
-		{"--host @self skill show", "--slot 2 --id 42"},
+		{"skill show", "atelier api describe"},
 	} {
 		out, stderr, exit := run(t, strings.Fields(start.args)...)
 		if exit != 0 || stderr != "" || !strings.Contains(out, start.want) || strings.Contains(out, "atelier-mac") {

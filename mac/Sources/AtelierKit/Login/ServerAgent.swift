@@ -5,8 +5,8 @@ import Synchronization
 import os
 
 /// The `serverAgent` subject: the Atelier server a released app runs from a
-/// LaunchAgent it carries, which it asks macOS for whenever it opens. See "On
-/// a Mac with Atelier.app" in docs/setup.md. A build that carries none,
+/// LaunchAgent it carries, which it asks macOS for whenever it opens. See
+/// mac/README.md. A build that carries none,
 /// as a development build does not, or that is not installed, asks for
 /// nothing and leaves the server to whatever runs it.
 ///

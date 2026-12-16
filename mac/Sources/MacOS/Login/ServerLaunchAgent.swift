@@ -3,7 +3,7 @@ import Foundation
 import ServiceManagement
 
 /// The Atelier server's LaunchAgent that a released app carries, registered
-/// with SMAppService; see "On a Mac with Atelier.app" in docs/setup.md.
+/// with SMAppService; see mac/README.md.
 enum ServerLaunchAgent {
   private static var service: SMAppService { .agent(plistName: "\(BundledServer.label).plist") }
 

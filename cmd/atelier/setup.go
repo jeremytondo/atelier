@@ -68,7 +68,7 @@ For unattended setup, --token-stdin reads a GitHub token from standard input.
 
 Setup reports progress as plain text and rejects --json.
 
-See docs/setup.md for prerequisites, verification and troubleshooting.`,
+See README.md for prerequisites, verification and recovery.`,
 		Args: g.usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runSetup(cmd, flags)

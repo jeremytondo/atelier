@@ -65,7 +65,7 @@ comes up, and moves when the addresses change. WireGuard encrypts the
 traffic, so it's plain HTTP. Each connection's caller is found with
 tailscale whois. Personal peers are admitted by owner. To manage a tagged
 VM or grant only mac.notify, configure ~/.config/atelier/fleet.json on each
-receiver (docs/setup.md#restricted-development-vm). Grants require stable Tailscale node IDs.
+receiver (README.md#restricted-development-vm). Grants require stable Tailscale node IDs.
 Shared machines, web pages and calls naming another host are refused. A Tailscale Serve rule on :8443 would hide it.
 
 It follows source events from other Atelier servers to maintain host.list for known
@@ -125,8 +125,8 @@ SIGINT or SIGTERM shuts the server down and removes server.sock.`,
 }
 
 // registerServerAPIs registers every built-in API namespace on srv. Both
-// `atelier server run` and the surface generator call this, so a new namespace
-// can't be wired into the server without appearing in docs/api.md.
+// `atelier server run` and TestSurfaceInvariants call this, so every wired
+// namespace is checked by the surface invariant tests.
 func registerServerAPIs(srv *server.Server, followFleet bool) {
 	helper := macapp.Local()
 	osapi.Register(srv, osapi.Config{})

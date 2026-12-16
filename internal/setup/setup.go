@@ -1,6 +1,6 @@
 // Package setup sets up a Linux machine or a Mac for its owner, a Mac as a
 // desktop and a Linux machine as a workstation. It adopts the owner's
-// dotfiles and configures services. See docs/setup.md for operator instructions.
+// dotfiles and configures services. See README.md for operator instructions.
 //
 // Each step is skipped when its result is already there, so a run that
 // failed or was interrupted can simply run again, and running it again on a

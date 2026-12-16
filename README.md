@@ -1,28 +1,38 @@
 # Atelier
 
-Atelier connects a Mac, Linux workstations and VMs into one development environment. Check the fleet from the Mac menu, use the `atelier` CLI on any machine or let an agent work through the same API.
+Atelier connects a Mac, Linux workstations and VMs into one development environment through a single Go CLI/server, [Atelier for Mac](mac/README.md) and [Atelier OS](os/README.md).
 
-[Set up a machine](docs/setup.md) · [Architecture and trust](docs/architecture.md) · [API and CLI reference](docs/reference.md)
+Explore commands with `atelier --help`, live RPC schemas with `atelier api list` / `atelier api describe METHOD`, and repo tasks with `mise tasks`. Run `atelier skill setup` to install the coding-agent skill.
 
-## The Atelier core
+## Setup
 
-One Go binary provides the CLI and per-user server. [Atelier for Mac](mac/README.md) bundles it with the app. [Atelier OS](os/README.md) installs it through mise at first login.
+Back up local shell and GitHub CLI config first; adopting the private `jeremytondo/dotfiles` can replace conflicting settings.
 
-```sh
-atelier --host @self doctor
-atelier hosts --verbose
-atelier status --host @all
-atelier --host mini whoami --json
+- **Mac** (Apple silicon, macOS 27): `curl -fsSL https://raw.githubusercontent.com/jeremytondo/atelier/main/install.sh | sh`, then open Atelier.app, allow its Login Item, and grant Accessibility / disable Space auto-rearrangement under **Setup…**.
+- **Linux**: install [Atelier OS](os/README.md) and log in interactively to run `atelier-setup` (or pass a token with `gh auth token | ssh vm atelier-setup --token-stdin`).
+- Verify with `atelier doctor` and `atelier whoami --json`.
+
+## Core release channels
+
+Linux defaults to stable Core independently of the OS image. To track `dev`, merge this entry into `[tools]` in `~/.config/mise/config.local.toml` (remove only that entry to return to stable):
+
+```toml
+[tools]
+"github:jeremytondo/atelier" = { version = "latest", version_prefix = "core/dev/v", prerelease = true, minimum_release_age = "0s" }
 ```
 
-Replace `mini` with a peer's tailnet name. Commands default to this machine. Repeat `--host` for a subset, or use `--endpoint` for one exact address. A failed call keeps the original target.
+Then run `cd "$HOME" && mise install github:jeremytondo/atelier`.
 
-Use `atelier --help` to explore commands and `atelier api describe METHOD` to check the selected server's live schema. Run `atelier --host @self skill setup` to give coding agents the [guide](cmd/atelier/skill/guide.md) bundled with the installed CLI.
+## Restricted development VM
 
-[Update Atelier](docs/setup.md#update-atelier) or [recover an interrupted job](docs/setup.md#job-recovery) on the machine that accepted it.
+Configure `~/.config/atelier/fleet.json` (regular file, mode `0600`, ≤ 16 KiB; symlinks or malformed files grant no access) using stable node IDs from `tailscale status --json`:
 
-## Development
+- **Manager:** `{"vm_node_id":"nVM","vm_tag":"tag:dev-vm","manage":true}`
+- **VM:** `{"vm_node_id":"nVM","vm_tag":"tag:dev-vm","manager_node_id":"nPersonal","manager_user_id":123,"manager_login":"me@example.com"}`
+- **Receiving Mac (notifications opt-in):** `{"vm_node_id":"nVM","vm_tag":"tag:dev-vm","allow_notify":true}` (merge `"manage":true` if the Mac also manages the VM)
 
-From the checkout, run `mise run core:build` to build `bin/atelier` and `mise run core:test` to verify changes. See [Mac development](mac/README.md#build-and-check) and [OS development](os/README.md#building-and-testing) for platform checks.
+## Recovery
 
-Core, Mac and OS release independently from `main`. See [Core channels](docs/setup.md#core-release-channels), [Mac releases](mac/docs/releases.md#releasing) and [OS releases](os/README.md#releases).
+- **Lost reply:** Never replay a mutating command automatically. Keep the original target, verify `host_id` with `atelier status --json`, then inspect `job get` / `job wait` / `job list` and live state.
+- **Unreadable job history:** Changes stay blocked while `jobs.json` is unreadable. Leave `jobs.json.lock` in place while a server runs. Stop the server (`atelier server stop`), back up `jobs.json` and `host_id` together (`~/.local/state/atelier` on Linux, `~/Library/Application Support/Atelier` on Mac), fix ownership/mode (`0600`) or isolate the damaged file, then run `atelier server start`.
+- **Peer unreachable / headless Linux:** Allow TCP `8443` on the Tailscale interface, ensure no `tailscale serve` rule hides `:8443`, and run `sudo loginctl enable-linger "$USER"` on headless Linux so user services survive logout.

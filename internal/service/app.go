@@ -9,8 +9,7 @@ import (
 )
 
 // On a Mac with Atelier.app, the app runs the server from a LaunchAgent it
-// carries, labeled like the one install writes; see "On a Mac with
-// Atelier.app" in docs/setup.md.
+// carries, labeled like the one install writes; see mac/README.md.
 
 // DefaultAppPath is where Atelier.app is installed.
 const DefaultAppPath = "/Applications/Atelier.app"

@@ -93,7 +93,7 @@ def check(home, server):
     ))
     select("install", STABLE)
     override = conf / "config.local.toml"
-    guide = (Path(__file__).resolve().parents[1] / "docs/setup.md").read_text()
+    guide = (Path(__file__).resolve().parents[1] / "README.md").read_text()
     example = guide.split("## Core release channels\n")[1].split("```toml\n")[1].split("```")[0]
     override.write_text(fixture(example))
     select("install", DEV)

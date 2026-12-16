@@ -26,9 +26,8 @@ func TestSkillShow(t *testing.T) {
 		"# Atelier agent guide\n",
 		"(v1.2.3)",
 		"atelier whoami --json",
-		"--host @self",
+		"--host NAME",
 		"--endpoint",
-		"ATELIER_SERVER",
 		"atelier api describe",
 		"atelier events --json",
 		"| 2 | `bad_request` |",
@@ -97,7 +96,7 @@ func TestSkillLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), "---\nname: atelier\ndescription: ") || !strings.Contains(string(data), "atelier --host @self skill show") {
+	if !strings.HasPrefix(string(data), "---\nname: atelier\ndescription: ") || !strings.Contains(string(data), "atelier skill show") {
 		t.Errorf("SKILL.md:\n%s", data)
 	}
 	if diff := cmp.Diff(map[string]string{"claude": skillInstalled, "codex": skillMissing}, skillStates(t)); diff != "" {

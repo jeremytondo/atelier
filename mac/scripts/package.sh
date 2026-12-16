@@ -184,8 +184,7 @@ manifest=$(find "$app/Contents/Resources" -name provider-register.json -type f)
 # Seal the verified Build.core stamp in the app for service.list to read
 # without launching either bundled command.
 printf '%s\n' "$core_version" >"$app/Contents/Resources/atelier-core-version"
-# The server's LaunchAgent, which runs Contents/Helpers/atelier; see "On a Mac
-# with Atelier.app" in docs/setup.md.
+# The server's LaunchAgent, which runs Contents/Helpers/atelier; see mac/README.md.
 agent="$app/Contents/Library/LaunchAgents/dev.atelier.server.plist"
 mkdir -p "$(dirname "$agent")"
 ditto "$root/App/LaunchAgents/dev.atelier.server.plist" "$agent"
