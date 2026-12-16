@@ -191,7 +191,7 @@ jobs:
               fi
               exit 0
             fi
-            guide="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/setup.md#core-release-channels"
+            guide="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md#core-release-channels"
             printf -v notes '%s\n' \
               "Atelier Core $VERSION for Linux and macOS on amd64 and arm64." \
               '' "[Select the dev channel in mise]($guide). Desktop Macs use the separate Atelier.app release."

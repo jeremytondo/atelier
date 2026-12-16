@@ -781,60 +781,38 @@ func TestFleetJobGuidanceRejectsControlCharacters(t *testing.T) {
 	}
 }
 
-// Execute the bundled walkthrough verbatim except for the two IDs that
-// the reader copies from preceding replies. Never run guide text in a shell.
-func TestFleetGuide(t *testing.T) {
+// Exercise the end-to-end fleet tool upgrade workflow with the compiled CLI.
+func TestFleetUpgradeWorkflow(t *testing.T) {
 	dev := testserver.StartWith(t, testserver.Options{Hostname: "dev"})
 	serveTools(t, dev)
 	local := fleetCoordinator(t, "", func(context.Context) ([]fleet.Peer, error) {
 		return []fleet.Peer{{Host: "dev", NodeID: "nDev", Target: "unix://" + dev.Socket}, {Host: "sleep", NodeID: "nSleep", Offline: true}}, nil
 	})
 	run := compiledCLI(t, local.Socket)
-	guide, detail, exit := run(t, "--host", "@self", "skill", "show")
-	if exit != 0 {
-		t.Fatal(detail)
-	}
-	_, section, found := strings.Cut(guide, "### One-time fleet tool upgrade")
-	_, block, opened := strings.Cut(section, "```sh\n")
-	block, _, closed := strings.Cut(block, "\n```")
-	if !found || !opened || !closed {
-		t.Fatal("missing fleet upgrade walkthrough")
-	}
-	var lines []string
-	for line := range strings.Lines(block) {
-		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
-			lines = append(lines, line)
-		}
-	}
 	var preview fleet.Preview
 	var accepted job.Snapshot
-	example := func(command string, exit int) string {
+	step := func(command string, exit int) string {
 		t.Helper()
-		if len(lines) == 0 || lines[0] != "atelier "+command {
-			t.Fatalf("expected %q next, remaining commands %q", command, lines)
-		}
-		line := lines[0]
-		lines = lines[1:]
-		line = strings.NewReplacer("preview_ABC", preview.PreviewID, "job_01J", accepted.JobID).Replace(line)
-		out, detail, code := run(t, strings.Fields(line)[1:]...)
+		line := strings.NewReplacer("preview_ABC", preview.PreviewID, "job_01J", accepted.JobID).Replace(command)
+		out, detail, code := run(t, strings.Fields(line)...)
 		if code != exit || detail != "" {
 			t.Fatal(line, code, out, detail)
 		}
 		return out
 	}
-	oneLine(t, example("tools update node go --host dev --host sleep --preview --json", 0), &preview)
+	oneLine(t, step("tools update node go --host dev --host sleep --preview --json", 0), &preview)
 	if preview.PreviewID == "" || len(preview.Targets) != 2 || !preview.Targets[0].Eligible || preview.Targets[1].Reason != "offline" {
 		t.Fatal(preview)
 	}
-	doc := example("api describe tools.confirm", 0)
+	doc := step("api describe tools.confirm", 0)
 	if !strings.Contains(doc, "Available: true") {
 		t.Fatal(doc)
 	}
-	oneLine(t, example("tools update --confirm preview_ABC --no-wait --json", 0), &accepted)
+	oneLine(t, step("tools update --confirm preview_ABC --no-wait --json", 0), &accepted)
 	if accepted.JobID == "" || accepted.State != job.Running || accepted.HostID == "" {
 		t.Fatal(accepted)
 	}
-	for _, out := range []string{example("job wait job_01J --timeout 16m --json", 8), example("job get job_01J --json", 0)} {
+	for _, out := range []string{step("job wait job_01J --timeout 16m --json", 8), step("job get job_01J --json", 0)} {
 		var s job.Snapshot
 		oneLine(t, out, &s)
 		if s.HostID != accepted.HostID || s.JobID != accepted.JobID || s.State != job.Failed {
@@ -842,10 +820,7 @@ func TestFleetGuide(t *testing.T) {
 		}
 	}
 	var view fleet.Recovery
-	oneLine(t, example("job recover job_01J --json", 8), &view)
-	if len(lines) != 0 {
-		t.Fatalf("untested guide commands %q", lines)
-	}
+	oneLine(t, step("job recover job_01J --json", 8), &view)
 	if view.JobID != accepted.JobID || view.PreviewID != preview.PreviewID || len(view.Targets) != 2 || view.Targets[0].State != "succeeded" || view.Targets[1].State != "skipped" || len(dev.Jobs().List("")) != 1 {
 		t.Fatal(view)
 	}

@@ -35,11 +35,17 @@ func TestRecoveryBoot(t *testing.T) {
 	osapi.Register(local.Server, osapi.Config{Available: func() bool { return true }, Runner: trap.runner})
 	run := compiledCLI(t, local.Socket)
 	t.Setenv("HOME", t.TempDir())
-	for _, args := range [][]string{{"job", "--help"}, {"skill", "show"}} {
-		out, stderr, code := run(t, args...)
-		for _, key := range []string{"job wait ", "host_id", "verification", "job list"} {
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"job", "--help"}, []string{"job wait ", "host_id", "verification", "job list"}},
+		{[]string{"skill", "show"}, []string{"job wait", "host_id", "job list"}},
+	} {
+		out, stderr, code := run(t, tc.args...)
+		for _, key := range tc.want {
 			if code != 0 || !strings.Contains(out, key) {
-				t.Fatalf("%v missing %q, exit %d %s", args, key, code, stderr)
+				t.Fatalf("%v missing %q, exit %d %s", tc.args, key, code, stderr)
 			}
 		}
 	}

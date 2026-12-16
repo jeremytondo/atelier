@@ -7,8 +7,10 @@ run-name: Mac release (${{ inputs.bump }}, ${{ github.ref_name }})
 # and `major` cut a stable release tagged mac/vX.Y.Z that keeps its download
 # for good. Each run updates its own channel's cask in jeremytondo/homebrew-tap
 # and leaves the other alone. Never cancel a run part-way through publishing.
-# mac/docs/releases.md says the rest; the scripts in mac/scripts, each with its
-# own header, are the reference for how.
+# mac/README.md says the rest; the scripts in mac/scripts, each with its own
+# header, are the reference for how. Both `mac-release` and `homebrew-tap`
+# GitHub Environments must be restricted to `main` in repository Settings so
+# unmerged branches cannot access signing or tap credentials.
 
 on:
   workflow_dispatch:

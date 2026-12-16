@@ -18,7 +18,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/version"
 )
 
-//go:embed skill/guide.md
+//go:embed skill/skill.md
 var agentGuide string
 
 // guide is the agent guide skill show prints, for this binary's version and
@@ -61,7 +61,7 @@ description: Inspect and operate Atelier machines (Linux workstations, VMs and M
 
 The guide to Atelier comes from the installed ` + "`atelier`" + ` binary, so it always matches the CLI. Before using Atelier, run:
 
-` + "```sh\natelier --host @self skill show\n```" + `
+` + "```sh\natelier skill show\n```" + `
 
 and follow what it prints. In short: run ` + "`atelier whoami --json`" + ` first to confirm the machine, find methods with ` + "`atelier api list --json`" + ` and ` + "`atelier api describe <method>`" + `, call them with ` + "`atelier api call <method> '<json params>'`" + `, and branch on exit codes and ` + "`error.data.code`" + `.
 `
@@ -152,7 +152,7 @@ func newSkillCmd(g *globalFlags) *cobra.Command {
 		Short: "Show the agent guide, and install it as a skill for coding agents",
 		Long: `Atelier's guide for coding agents is built into this binary. show prints it.
 setup installs a small skill for Claude Code (~/.claude/skills/atelier) and
-Codex (~/.codex/skills/atelier) that tells the agent to run atelier --host @self skill show,
+Codex (~/.codex/skills/atelier) that tells the agent to run atelier skill show,
 so upgrading atelier updates what agents know. status shows where it's
 installed, and remove deletes what setup installed.`,
 		RunE: g.group,

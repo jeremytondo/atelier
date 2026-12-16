@@ -1,6 +1,5 @@
 /// The Atelier server a released app carries: the Go `atelier`, and the
-/// LaunchAgent that runs it. See "On a Mac with Atelier.app" in
-/// docs/setup.md. `Build.core` is its version.
+/// LaunchAgent that runs it. See mac/README.md. `Build.core` is its version.
 public enum BundledServer {
   /// The agent's label, which `atelier server install` gives its own too.
   public static let label = "dev.atelier.server"
