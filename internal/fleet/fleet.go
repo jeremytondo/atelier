@@ -1172,7 +1172,7 @@ func localName(hs *host.Status) string {
 func (f *manager) snapshot(host string) (Snapshot, bool) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	if self := f.selfShownLocked(); self != nil && self.Host == host {
+	if self := f.selfShownLocked(); self != nil && (host == Self || self.Host == host) {
 		return *self, true
 	}
 	if p, ok := f.peers[host]; ok {

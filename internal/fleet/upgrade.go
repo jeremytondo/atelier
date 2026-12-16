@@ -409,12 +409,17 @@ func (f *manager) observe(ctx context.Context, t *Outcome, wait bool) {
 }
 func (f *manager) observeKind(ctx context.Context, t *Outcome, wait bool, kind string) {
 	t.State, t.Reason = "wait_interrupted", "membership_changed"
-	current, ok := f.snapshot(t.Host)
+	// A local job stays on this socket and host ID across tailnet renames.
+	name := t.Host
+	if t.Self {
+		name = Self
+	}
+	current, ok := f.snapshot(name)
 	if !ok {
 		return
 	}
 	m := current.ListEntry
-	if (!m.Self || t.NodeID != "") && m.NodeID != t.NodeID || m.Self != t.Self || m.Endpoint != t.Endpoint || (m.HostID != "" && m.HostID != t.HostID) {
+	if !m.Self && m.NodeID != t.NodeID || m.Self != t.Self || m.Endpoint != t.Endpoint || (m.HostID != "" && m.HostID != t.HostID) {
 		return
 	}
 	// Before hydration, a missing host ID does not prove replacement.

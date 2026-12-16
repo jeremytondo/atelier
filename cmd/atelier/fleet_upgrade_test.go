@@ -934,7 +934,10 @@ func TestRecoverRevisionNineToolJobs(t *testing.T) {
 	}
 	parent := start("fleet.tools.upgrade", plan)
 	local.Stop(t)
-	again := fleetCoordinator(t, local.Dir, src)
+	// The original server is still local even after a Tailscale rename.
+	again := fleetCoordinator(t, local.Dir, func(context.Context) ([]fleet.Peer, error) {
+		return []fleet.Peer{{Host: "renamed", Self: true, NodeID: "new-node"}}, nil
+	})
 	t.Setenv("ATELIER_SOCKET", again.Socket)
 	out, detail, code := cli(t, "", "job", "recover", parent, "--json")
 	if code != 0 || !strings.Contains(out, `"state":"succeeded"`) {

@@ -129,7 +129,7 @@ func resolve(ctx context.Context, host string, status func(context.Context) (tai
 }
 
 func badServer(host string) error {
-	return rpc.Errorf(rpc.CodeBadRequest, "invalid address %q. Use --host NAME for a host name, or --endpoint with an absolute socket path, URL, IP address, dotted name or host:port", host)
+	return rpc.Errorf(rpc.CodeBadRequest, "server %q: use --host NAME for a host name, or --endpoint with an absolute socket path, URL, IP address, dotted name or host:port", host)
 }
 
 // splitPeer checks a host name or IP address, with an optional port, and

@@ -25,7 +25,7 @@ func fleetServer(t *testing.T) (local, ws1 *testserver.Server) {
 	ws1 = testserver.StartWith(t, testserver.Options{Hostname: "ws1"})
 	fleet.Register(local.Server, fleet.Config{
 		Source: func(context.Context) ([]fleet.Peer, error) {
-			return []fleet.Peer{{Host: "air", Target: "unix://" + air.Socket}, {Host: "ws1", Target: "unix://" + ws1.Socket}}, nil
+			return []fleet.Peer{{Host: "mini", Self: true, NodeID: "nMini"}, {Host: "air", Target: "unix://" + air.Socket}, {Host: "ws1", Target: "unix://" + ws1.Socket}}, nil
 		},
 	})
 	testutil.WaitFor(t, 10*time.Second, func() bool {
