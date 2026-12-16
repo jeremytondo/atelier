@@ -73,8 +73,9 @@ func toolOf(t mise.Outdated) Tool {
 
 // Status contains the configured versions and allowed changes used by update guards.
 type Status struct {
-	Tools    []mise.Version `json:"tools" doc:"The selected global requests and their installed versions."`
-	Outdated []Tool         `json:"outdated" doc:"The selected tools mise reports as outdated."`
+	multiple map[string]bool // mise outdated cannot distinguish requests for the same name
+	Tools    []mise.Version  `json:"tools" doc:"The selected global requests and their installed versions."`
+	Outdated []Tool          `json:"outdated" doc:"The selected tools mise reports as outdated."`
 }
 
 // Params are tools.status's and tools.update's params.
@@ -246,7 +247,7 @@ func (s *service) status(ctx context.Context, p Params) (Status, error) {
 			}()
 			rctx, cancel := context.WithTimeout(s.life, statusTimeout)
 			defer cancel()
-			r.status, r.err = s.inspect(rctx, s.runner(nil), path, p)
+			r.status, r.err = s.inspect(rctx, s.runner(nil), path, p, forReport)
 		}()
 	}
 	s.mu.Unlock()

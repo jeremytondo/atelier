@@ -59,6 +59,9 @@ func (g *globalFlags) register(root *cobra.Command, args []string) {
 		if strings.Contains(err.Error(), "--timeout") && cmd.CommandPath() != "atelier job wait" {
 			err = errors.New("use --request-timeout for the global request limit. --timeout is only for job wait")
 		}
+		if strings.Contains(err.Error(), "--bump") && cmd.CommandPath() == "atelier tools update" {
+			err = errors.New("--bump was removed. Edit the global mise request separately, then run atelier tools update")
+		}
 		if strings.Contains(err.Error(), "--server") || strings.Contains(err.Error(), "'S'") {
 			err = errors.New("-S and --server are obsolete. Use --host NAME or --endpoint ADDRESS")
 		}

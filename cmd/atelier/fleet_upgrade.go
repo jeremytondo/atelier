@@ -16,18 +16,18 @@ import (
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
-func (g *globalFlags) fleetPreview(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
-	var p fleet.Preview
-	if json.Unmarshal(raw, &p) != nil || p.PreviewID == "" || len(p.Targets) == 0 {
-		return rpc.NewError(rpc.CodeUnavailable, "invalid fleet preview")
-	}
-	if g.json {
-		return printJSON(cmd.OutOrStdout(), raw)
-	}
+func (g *globalFlags) fleetPreview(cmd *cobra.Command, p fleet.Preview, showConfirm bool) error {
 	w := cmd.OutOrStdout()
 	for _, t := range p.Targets {
-		fmt.Fprintf(w, "%s  host_id=%s  %s  eligible=%t  %s\n", terminalField(t.Host), terminalField(orDash(t.HostID)), memberState(t.ListEntry), t.Eligible, terminalField(t.Reason))
+		fmt.Fprintf(w, "%s  host_id=%s  %s  eligible=%t", terminalField(t.Host), terminalField(orDash(t.HostID)), memberState(t.ListEntry), t.Eligible)
+		if t.Reason != "" {
+			fmt.Fprintf(w, "  %s", terminalField(t.Reason))
+		}
+		fmt.Fprintln(w)
 		printFleetTools(w, t.Tools)
+	}
+	if !showConfirm {
+		return nil
 	}
 	if terminalField(p.PreviewID) != p.PreviewID || terminalField(g.targetName()) != g.targetName() {
 		fmt.Fprintf(w, "Preview only. Expires %s. Check the coordinator and preview ID with --json before confirming.\n", p.ExpiresAt.Format(time.RFC3339))

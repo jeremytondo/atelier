@@ -753,7 +753,6 @@ func TestInvalidSelectedInventory(t *testing.T) {
 	const mixed = `{"node":[{"version":"20","requested_version":"20","installed":true,"active":false}],"go":[{"version":"1","requested_version":"latest","installed":true,"active":true}]}`
 	for _, tc := range []struct{ before, params string }{
 		{`{"node":[]}`, `{"tools":["node@20"]}`},
-		{`{"node":[{"requested_version":"20","version":"20.1","installed":true,"active":true},{"requested_version":"22","version":"22.1","installed":true,"active":true}]}`, `{"tools":["node@20"]}`},
 		{mixed, `{"tools":["node"]}`},
 		{mixed, `{"tools":["go","node@20"]}`},
 		{mixed, "{}"},
@@ -772,6 +771,37 @@ func TestInvalidSelectedInventory(t *testing.T) {
 		ls := misePath + " --cd /home/me ls --global --json"
 		if snap.State != job.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeUnavailable || !slices.Equal(fake.Calls(), []string{ls, ls}) {
 			t.Errorf("upgrade %s with %s: %+v, calls %v", tc.params, tc.before, snap, fake.Calls())
+		}
+	}
+}
+
+func TestMultipleGlobalRequests(t *testing.T) {
+	const inventory = `{"node":[{"requested_version":"20","version":"20.1","installed":true,"active":true},{"requested_version":"22","version":"22.1","installed":true,"active":true}],"go":[{"version":"1","requested_version":"latest","installed":true,"active":true}]}`
+	for _, tc := range []struct {
+		params string
+		count  int
+	}{
+		{"{}", 3}, {`{"tools":["node"]}`, 2}, {`{"tools":["node@20"]}`, 1},
+	} {
+		fake := &fakeMise{before: inventory, outdated: []string{outdatedJSON("go=1=2")}}
+		ts, c := startIn(t, home, miseapi.Config{Find: found, Runner: fake.runner})
+		raw, err := testclient.Call(t, c, "tools.status", tc.params)
+		var report miseapi.Report
+		if err != nil || json.Unmarshal(raw, &report) != nil || len(report.Tools) != tc.count {
+			t.Errorf("status %s: %s %v", tc.params, raw, err)
+		} else {
+			for _, row := range report.Tools {
+				if row.Name == "node" && (row.Allowed != "" || !strings.Contains(row.Note, "multiple") || string(row.Current) != row.Requested+".1" || tc.count == 1 && row.Requested != "20") || row.Name == "go" && row.Allowed != "2" {
+					t.Error(string(raw))
+				}
+			}
+		}
+		guard := miseapi.Guard(ts.HostID(), ts.InstanceID(), miseapi.Status{})
+		for _, params := range []string{tc.params, fmt.Sprintf(`{"tools":["node@20"],"guard":%q}`, guard)} {
+			snap := testclient.Wait(t, c, startUpgrade(t, c, params))
+			if snap.State != job.Failed || snap.Error == nil || snap.Error.Code != rpc.CodeUnavailable || strings.Contains(strings.Join(fake.Calls(), "\n"), " upgrade ") {
+				t.Error(snap, fake.Calls())
+			}
 		}
 	}
 }

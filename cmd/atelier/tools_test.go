@@ -443,3 +443,10 @@ func TestToolsExclusiveThroughReadback(t *testing.T) {
 		t.Fatalf("changes %d, wait %s", p.changes.Load(), reply.Result)
 	}
 }
+
+func TestBumpMigration(t *testing.T) {
+	_, detail, code := cli(t, "", "tools", "update", "--bump")
+	if code != 2 || !strings.Contains(detail, "global mise request") {
+		t.Fatal(code, detail)
+	}
+}

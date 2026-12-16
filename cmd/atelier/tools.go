@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -46,7 +47,7 @@ func newToolsCmd(g *globalFlags) *cobra.Command {
 			}
 			if !g.json {
 				w := tabwriter.NewWriter(c.OutOrStdout(), 0, 0, 2, ' ', 0)
-				fmt.Fprintln(w, "TOOL\tCURRENT\tREQUEST\tALLOWED\tLATEST")
+				fmt.Fprintln(w, "TOOL\tCURRENT\tREQUEST\tALLOWED\tLATEST\tNOTE")
 				for _, v := range st.Tools {
 					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", terminalField(v.Name), terminalField(cmp.Or(string(v.Current), "missing")), terminalField(v.Requested), terminalField(cmp.Or(string(v.Allowed), "unknown")), terminalField(cmp.Or(string(v.Latest), "unknown")), terminalField(v.Note))
 				}
@@ -127,7 +128,10 @@ func newToolsCmd(g *globalFlags) *cobra.Command {
 					return rpc.NewError(rpc.CodeUnavailable, "invalid tools.preview response")
 				}
 				if preview {
-					return t.fleetPreview(cmd, nil, raw)
+					if g.json {
+						return printJSON(cmd.OutOrStdout(), raw)
+					}
+					return t.fleetPreview(cmd, plan, true)
 				}
 				if g.json || !toolsTerminal(cmd.InOrStdin()) || !toolsTerminal(cmd.OutOrStdout()) {
 					if g.json {
@@ -136,7 +140,7 @@ func newToolsCmd(g *globalFlags) *cobra.Command {
 							Required bool `json:"confirmation_required"`
 						}{plan, true})
 					} else {
-						err = t.fleetPreview(cmd, nil, raw)
+						err = t.fleetPreview(cmd, plan, true)
 						fmt.Fprintln(cmd.OutOrStdout(), "confirmation_required")
 					}
 					if err != nil {
@@ -144,7 +148,7 @@ func newToolsCmd(g *globalFlags) *cobra.Command {
 					}
 					return exitError{2}
 				}
-				if err := t.fleetPreview(cmd, nil, raw); err != nil {
+				if err := t.fleetPreview(cmd, plan, false); err != nil {
 					return err
 				}
 				fmt.Fprint(cmd.OutOrStdout(), "Proceed? [y/N] ")
@@ -210,7 +214,7 @@ func (g *globalFlags) invoke(cmd *cobra.Command, def rpc.MethodDefinition, param
 
 func showComparison(w io.Writer, r fleet.ToolComparison, all bool) {
 	width, _ := strconv.Atoi(os.Getenv("COLUMNS"))
-	if width == 0 {
+	if width <= 0 {
 		width = 80
 		if f, ok := w.(*os.File); ok {
 			if cols, _, err := term.GetSize(int(f.Fd())); err == nil {
@@ -225,39 +229,81 @@ func showComparison(w io.Writer, r fleet.ToolComparison, all bool) {
 	for _, group := range r.Groups {
 		counts[group.Name]++
 	}
-	fmt.Fprintln(w, "TOOL  REQUEST  INSTALLED  COUNT  HOSTS")
-	shown := false
+	type row struct {
+		fields [4]string
+		hosts  []string
+	}
+	header := [4]string{"TOOL", "REQUEST", "INSTALLED", "COUNT"}
+	widths := [4]int{}
+	var rows []row
+	add := func(fields [4]string, hosts []string) {
+		for i, v := range fields {
+			widths[i] = max(widths[i], utf8.RuneCountInString(v))
+		}
+		rows = append(rows, row{fields, hosts})
+	}
+	add(header, []string{"HOSTS"})
 	for _, group := range r.Groups {
 		if !all && counts[group.Name] == 1 && group.Configured {
 			continue
 		}
-		shown = true
 		requested, installed := terminalField(group.Requested), terminalField(cmp.Or(string(group.Installed), "missing"))
 		if !group.Configured {
 			requested, installed = "unconfigured", "-"
 		}
-		line := fmt.Sprintf("%s  %s  %s  %d  ", terminalField(group.Name), requested, installed, group.Count)
-		for i, h := range group.Hosts {
-			h = terminalField(h)
-			if i > 0 {
-				line += ", "
-			}
-			if len(line)+len(h) > width {
-				fmt.Fprintln(w, strings.TrimSpace(line))
-				line = "  "
-			}
-			line += h
-		}
-		fmt.Fprintln(w, line)
+		add([4]string{terminalField(group.Name), requested, installed, strconv.Itoa(group.Count)}, group.Hosts)
 	}
-	if !shown && r.Usable >= 2 {
+	if len(rows) == 1 && r.Usable >= 2 {
 		fmt.Fprintln(w, "No differences.")
+	}
+	for i, row := range rows {
+		f := row.fields
+		prefix := fmt.Sprintf("%-*s  %-*s  %-*s  %*s  ", widths[0], f[0], widths[1], f[1], widths[2], f[2], widths[3], f[3])
+		if utf8.RuneCountInString(prefix)+len("HOSTS") > width {
+			// Stack the fields when even the headings would wrap.
+			if i == 0 {
+				continue
+			}
+			for j, field := range f {
+				if len(header[j])+2+utf8.RuneCountInString(field) > width {
+					fmt.Fprintf(w, "%s\n  %s\n", header[j], field)
+				} else {
+					fmt.Fprintf(w, "%s  %s\n", header[j], field)
+				}
+			}
+			prefix = "HOSTS  "
+		}
+		printHostNames(w, prefix, row.hosts, width)
 	}
 	for _, h := range r.Hosts {
 		if h.Coverage.State != "ok" {
-			fmt.Fprintf(w, "%s (excluded from comparison)  %s\n", terminalField(h.Coverage.State), terminalField(h.Host))
+			state, host := terminalField(h.Coverage.State), terminalField(h.Host)
+			if len(state)+len(host)+29 > width {
+				fmt.Fprintf(w, "%s (excluded)\n  %s\n", state, host)
+			} else {
+				fmt.Fprintf(w, "%s (excluded from comparison)  %s\n", state, host)
+			}
 		}
 	}
+}
+
+func printHostNames(w io.Writer, prefix string, hosts []string, width int) {
+	indent := strings.Repeat(" ", utf8.RuneCountInString(prefix))
+	line := prefix
+	sep := ""
+	for _, host := range hosts {
+		name := terminalField(host)
+		if utf8.RuneCountInString(line+sep+name) > width {
+			fmt.Fprintln(w, strings.TrimRight(line, " "))
+			if len(indent)+utf8.RuneCountInString(name) > width {
+				indent = "  "
+			}
+			line, sep = indent, ""
+		}
+		line += sep + name
+		sep = ", "
+	}
+	fmt.Fprintln(w, strings.TrimRight(line, " "))
 }
 
 const toolsWait = 15 * time.Minute

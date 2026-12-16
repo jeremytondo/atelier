@@ -51,3 +51,25 @@ func TestFleetDriftTiedLeaders(t *testing.T) {
 		}
 	}
 }
+
+func TestComparisonWrapsHostColumn(t *testing.T) {
+	r := fleet.ToolComparison{Usable: 3, Groups: []fleet.Group{
+		{Name: "node", Requested: "lts", Installed: "nightly", Configured: true, Count: 2, Hosts: []string{"macbook-air", "workstation"}},
+		{Name: "node", Requested: "20", Installed: "20.1", Configured: true, Count: 1, Hosts: []string{"mini"}},
+	}}
+	for _, width := range []string{"48", "20"} {
+		t.Setenv("COLUMNS", width)
+		var w strings.Builder
+		showComparison(&w, r, false)
+		lines := strings.Split(strings.TrimSpace(w.String()), "\n")
+		for _, line := range lines {
+			if strings.TrimRight(line, ", ") != line || width == "20" && len(line) > 20 || len(line) > 48 {
+				t.Errorf("poor wrap %q", w.String())
+				break
+			}
+		}
+		if width == "48" && (len(lines) != 4 || strings.Index(lines[0], "HOSTS") != strings.Index(lines[1], "macbook-air") || strings.Index(lines[0], "HOSTS") != strings.Index(lines[2], "workstation") || strings.Index(lines[0], "REQUEST") != strings.Index(lines[3], "20")) {
+			t.Error(w.String())
+		}
+	}
+}

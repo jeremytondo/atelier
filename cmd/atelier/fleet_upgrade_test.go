@@ -874,7 +874,7 @@ func TestReviewConsent(t *testing.T) {
 			args = append(args, "--json")
 		}
 		out, detail, code := cli(t, tc.answer, args...)
-		if code != tc.exit || !strings.Contains(out, tc.marker) || code != 0 && len(local.Jobs().List("")) > 0 {
+		if tc.tty && strings.Contains(out, "--confirm") || code != tc.exit || !strings.Contains(out, tc.marker) || code != 0 && len(local.Jobs().List("")) > 0 {
 			t.Fatalf("%+v: %d %q %q", tc, code, out, detail)
 		}
 	}
@@ -945,5 +945,33 @@ func TestRecoverRevisionNineToolJobs(t *testing.T) {
 		if code != 0 || !strings.Contains(out, kind) || jobID == parent && !strings.Contains(out, `"state":"accepted"`) {
 			t.Fatal(code, out, detail)
 		}
+	}
+}
+
+func TestDuplicateRequestCannotBeReviewed(t *testing.T) {
+	local := fleetCoordinator(t, "", func(context.Context) ([]fleet.Peer, error) { return nil, nil })
+	home := serveTools(t, local)
+	path := filepath.Join(home, ".local", "bin", "mise")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = []byte(strings.Replace(string(data), `"node":[`, `"node":[{"version":"22.1","requested_version":"22","installed":true,"active":true},`, 1))
+	if err := os.WriteFile(path, data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ATELIER_SOCKET", local.Socket)
+	out, detail, code := cli(t, "", "tools", "status", "node@20")
+	if code != 7 || !strings.Contains(out, "20.0") || !strings.Contains(out, "NOTE") || !strings.Contains(out, "multiple") {
+		t.Errorf("%d %s %s", code, out, detail)
+	}
+	out, detail, code = cli(t, "", "tools", "update", "node@20", "--preview", "--json")
+	var p fleet.Preview
+	if code != 0 || json.Unmarshal([]byte(out), &p) != nil || len(p.Targets) != 1 || p.Targets[0].Eligible {
+		t.Fatal(code, out, detail)
+	}
+	out, detail, code = cli(t, "", "tools", "update", "--confirm", p.PreviewID)
+	if code != jobExit(job.Failed) || len(local.Jobs().List("")) != 1 {
+		t.Fatal(code, out, detail)
 	}
 }

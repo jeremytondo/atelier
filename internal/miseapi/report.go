@@ -103,18 +103,22 @@ func (s *service) report(ctx context.Context, p StatusParams) (Report, error) {
 		if row.Current == "" {
 			row.Note = "missing installation. "
 		}
-		if row.Allowed == "" {
+		if st.multiple[v.Name] {
+			row.Allowed = ""
+			row.Note += "multiple global requests. Allowed version unknown. "
+		} else if row.Allowed == "" {
 			row.Note += "allowed version unavailable. "
 		}
 		switch {
 		case p.IncludeLatest != nil && !*p.IncludeLatest:
 			row.Note += "latest not requested"
-		case v.Requested == "latest":
+		case v.Requested == "latest" && row.Allowed != "":
 			row.Latest = row.Allowed
 		default:
 			lookups = append(lookups, i)
 			row.Note += "latest unavailable"
 		}
+		row.Note = strings.TrimSpace(row.Note)
 		result.Tools[i] = row
 	}
 	if len(lookups) > 0 {
