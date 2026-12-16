@@ -145,11 +145,11 @@ func (g *globalFlags) waitHint(s job.Snapshot) string {
 		wait = restartWait
 	case "service.repair":
 		wait = repairWait
-	case "mise.upgrade":
+	case "tools.update", "mise.upgrade":
 		wait = toolsWait
 	case "os.reboot":
 		wait = rebootWait
-	case "fleet.tools.upgrade":
+	case "tools.confirm", "fleet.tools.upgrade":
 		wait = fleetUpgradeWait
 	case "os.update", "os.rollback", "os.switch":
 		wait = osWait

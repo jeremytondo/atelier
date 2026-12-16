@@ -221,7 +221,7 @@ func TestMachineControlBadRequests(t *testing.T) {
 	for _, tc := range []struct{ command, method, params, field string }{
 		{"service restart name=rex force=true", "service.restart", `{"name":"rex","force":true}`, "force"},
 		{"os switch channel=stabel reboot=false", "os.switch", `{"channel":"stabel","reboot":false}`, "channel"},
-		{"tools upgrade tools=node tools=--bump", "mise.upgrade", `{"tools":["node","--bump"]}`, "tools"},
+		{"tools update node -- --bump", "tools.update", `{"tools":["node","--bump"]}`, "tools"},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
 			cli := compiledReplies(t, run)

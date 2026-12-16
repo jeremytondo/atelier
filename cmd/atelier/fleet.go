@@ -40,9 +40,9 @@ atelier --host @self api describe fleet.call.`,
 		RunE: g.group,
 	}
 	methods := fleet.CommandMethods()
-	cmd.AddCommand(g.fleetToolsCmd(methods), g.fleetUpdateCmd(methods["fleet.list"]))
+	cmd.AddCommand(g.fleetUpdateCmd(methods["fleet.list"]))
 	cmd.AddCommand(methodCommand{Method: methods["fleet.activity"], Detail: "Check coverage for each source below the work. Open link in T3 or explicitly call rex.focus on the named host with session and block. This read never changes focus.", Example: "  atelier fleet activity hosts=ws1 hosts=mini", Result: g.fleetActivity}.command(g))
-	cmd.AddCommand(methodCommand{Method: methods["fleet.drift"], Detail: "Compare cached running versions and channels. Ties mark all known values. Missing and stale values never vote. Read global mise upgrades live within each machine's own requests.", Example: "  atelier fleet drift hosts=mini hosts=ws1 tools=node", Result: g.fleetDrift}.command(g))
+
 	cmd.AddCommand(g.fleetListCmd(methods["fleet.list"]), g.fleetStatusCmd(methods["fleet.status"]))
 	return cmd
 }
@@ -252,29 +252,6 @@ func (g *globalFlags) fleetActivity(cmd *cobra.Command, _ map[string]any, raw js
 	fmt.Fprintln(w, "HOST\tSTATUS\tREX\tT3")
 	for _, p := range report.Peers {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", terminalField(p.Host), memberState(p.ListEntry), terminalField(p.Rex.State), terminalField(p.T3.State))
-	}
-	return w.Flush()
-}
-
-func (g *globalFlags) fleetDrift(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
-	if g.json {
-		return printJSON(cmd.OutOrStdout(), raw)
-	}
-	var d fleet.Drift
-	if err := json.Unmarshal(raw, &d); err != nil {
-		return err
-	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-	for _, m := range d.Peers {
-		fmt.Fprintf(w, "%s  %s  mise=%s\n", terminalField(m.Host), memberState(m.ListEntry), terminalField(m.Mise.State))
-		for _, c := range m.Comparisons {
-			verdict := c.Verdict
-			if c.Common != "" {
-				verdict += " from " + c.Common
-			}
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", terminalField(c.Part), terminalField(c.Field), terminalField(orDash(c.Value)), terminalField(verdict))
-		}
-		printFleetTools(w, m.Tools)
 	}
 	return w.Flush()
 }

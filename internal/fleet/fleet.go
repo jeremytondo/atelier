@@ -61,7 +61,7 @@ const (
 // fleet.*: two servers that follow each other would otherwise echo each
 // other's fleet events forever. Nor job.log: a job's log lines are for those
 // who ask the peer for them, not for every server in the fleet.
-var topics = []string{"host.*", "job.event", "os.*", "mise.*", "service.*", "rex.*", "t3.*"}
+var topics = []string{"host.*", "job.event", "os.*", "tools.*", "service.*", "rex.*", "t3.*"}
 
 // followed reports whether topic is one of topics, so an event a peer sends
 // that wasn't asked for is dropped.
@@ -1289,8 +1289,8 @@ func UnknownAcceptance(host, method, hostID string, err error) *rpc.Error {
 	cause := rpc.AsError(err)
 	check := job.StateCheck(method)
 	read := strings.Replace(check, " ", ".", 1)
-	if method == "mise.upgrade" {
-		read = "mise.status"
+	if method == "tools.update" {
+		read = "tools.status"
 	}
 	report := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. On the same relay, use fleet.call with host %q to check job.list and %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, host, host, read, cause.Message)
 	report.Data.Acceptance, report.Data.Target, report.Data.HostID, report.Data.StateCheck = "unknown", host, hostID, check

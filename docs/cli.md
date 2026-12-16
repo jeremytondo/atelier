@@ -20,7 +20,7 @@
 | [`atelier job`](cli.md#atelier-job) | List, inspect, follow or cancel jobs on the selected server |
 | [`atelier fleet`](cli.md#atelier-fleet) | Inspect the fleet and update Atelier or coordinate tool upgrades |
 | [`atelier service`](cli.md#atelier-service) | Show, restart, repair and read the logs of the user services Atelier manages |
-| [`atelier tools`](cli.md#atelier-tools) | Inspect and upgrade global mise tools on the selected server |
+| [`atelier tools`](cli.md#atelier-tools) | Inspect, compare and update global mise tools within configured requests |
 | [`atelier update`](cli.md#atelier-update) | Update Atelier on its configured release channel. |
 | [`atelier mac`](cli.md#atelier-mac) | Control the Mac workspace or recover the local app |
 | [`atelier doctor`](cli.md#atelier-doctor) | Check how this machine's parts of Atelier fit together |
@@ -310,7 +310,7 @@ Stream live events from the server until interrupted
 
 List, inspect, follow or cancel jobs on the selected server
 
-[`cancel`](#atelier-job-cancel) · [`get`](#atelier-job-get) · [`list`](#atelier-job-list) · [`wait`](#atelier-job-wait) · [`logs`](#atelier-job-logs)
+[`cancel`](#atelier-job-cancel) · [`get`](#atelier-job-get) · [`list`](#atelier-job-list) · [`wait`](#atelier-job-wait) · [`logs`](#atelier-job-logs) · [`recover`](#atelier-job-recover)
 
 ```sh
 atelier --host ws1 job list state=running
@@ -384,11 +384,21 @@ Print a job's log, or follow it until the job ends
 
 **Related RPC** [`job.get`](api.md#jobget)
 
+### `atelier job recover`
+
+Recheck saved target jobs on this coordinator without repeating changes
+
+**Usage** `atelier job recover JOB_ID [--json]`
+
+**Local only**
+
+**Related RPC** [`job.recover`](api.md#jobrecover)
+
 ## `atelier fleet`
 
 Inspect the fleet and update Atelier or coordinate tool upgrades
 
-[`tools`](#atelier-fleet-tools) · [`update`](#atelier-fleet-update) · [`activity`](#atelier-fleet-activity) · [`drift`](#atelier-fleet-drift) · [`list`](#atelier-fleet-list) · [`status`](#atelier-fleet-status)
+[`update`](#atelier-fleet-update) · [`activity`](#atelier-fleet-activity) · [`list`](#atelier-fleet-list) · [`status`](#atelier-fleet-status)
 
 ```sh
 atelier --host @self fleet list
@@ -396,71 +406,6 @@ atelier --host ws1 whoami
 atelier --host ws1 api describe service.restart
 atelier --host @self fleet tools preview hosts=ws1 hosts=mini tools=node
 ```
-
-### `atelier fleet tools`
-
-Preview, confirm and check global mise upgrades through the local server
-
-[`preview`](#atelier-fleet-tools-preview) · [`upgrade`](#atelier-fleet-tools-upgrade) · [`recover`](#atelier-fleet-tools-recover)
-
-#### `atelier fleet tools preview`
-
-Preview a one-time upgrade of selected global tools within each host's own requests.
-
-**Usage** `atelier fleet tools preview [hosts=STRING...] [tools=STRING...] [--json]`
-
-```sh
-atelier --host @self fleet tools preview hosts=mini hosts=dev tools=node --json
-```
-
-**Local only**
-
-| Argument | Required | Type | Description |
-| --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
-| `tools` | No | `string[]` | Global mise tool selectors. Repeat for several. Omit for all. No bump or project tools. |
-
-**Related RPC** [`fleet.tools.preview`](api.md#fleettoolspreview)
-
-#### `atelier fleet tools upgrade`
-
-Confirm one fleet tool upgrade and return the local coordinator job.
-
-**Usage** `atelier fleet tools upgrade confirm=STRING [--no-wait] [--json]`
-
-```sh
-atelier --host @self fleet tools upgrade confirm=preview_ABC --no-wait --json
-```
-
-**Local only**
-
-| Argument | Required | Type | Description |
-| --- | --- | --- | --- |
-| `confirm` | Yes | `string` | The exact preview_id returned by fleet.tools.preview on this coordinator. One use, within ten minutes. |
-
-| Flag | Description |
-| --- | --- |
-| `--no-wait` | return the accepted job immediately, before completion |
-
-**Related RPC** [`fleet.tools.upgrade`](api.md#fleettoolsupgrade)
-
-#### `atelier fleet tools recover`
-
-Recheck confirmed target jobs by their saved identities without dispatching changes.
-
-**Usage** `atelier fleet tools recover job_id=STRING [--json]`
-
-```sh
-atelier --host @self fleet tools recover job_id=job_01J --json
-```
-
-**Local only**
-
-| Argument | Required | Type | Description |
-| --- | --- | --- | --- |
-| `job_id` | Yes | `string` | Original fleet.tools.upgrade job on this coordinator. |
-
-**Related RPC** [`fleet.tools.recover`](api.md#fleettoolsrecover)
 
 ### `atelier fleet update`
 
@@ -496,25 +441,6 @@ atelier fleet activity hosts=ws1 hosts=mini
 | `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
 
 **Related RPC** [`fleet.activity`](api.md#fleetactivity)
-
-### `atelier fleet drift`
-
-Explain version and channel differences and each host's allowed global mise updates.
-
-**Usage** `atelier fleet drift [hosts=STRING...] [tools=STRING...] [--json]`
-
-```sh
-atelier fleet drift hosts=mini hosts=ws1 tools=node
-```
-
-**Local only**
-
-| Argument | Required | Type | Description |
-| --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
-| `tools` | No | `string[]` | Global mise tool selectors. Repeat for several. Omit for all. No bump or project tools. |
-
-**Related RPC** [`fleet.drift`](api.md#fleetdrift)
 
 ### `atelier fleet list`
 
@@ -622,48 +548,45 @@ atelier service logs name=rex lines=20 -f
 
 ## `atelier tools`
 
-Inspect and upgrade global mise tools on the selected server
+Inspect, compare and update global mise tools within configured requests
 
-[`status`](#atelier-tools-status) · [`upgrade`](#atelier-tools-upgrade)
+[`status`](#atelier-tools-status) · [`compare`](#atelier-tools-compare) · [`update`](#atelier-tools-update)
 
 ### `atelier tools status`
 
-Show global mise tools and available upgrades.
+Show global tool versions, configured requests, allowed updates and latest releases.
 
-**Usage** `atelier tools status [bump=true|false] [tools=STRING...] [--json]`
+**Usage** `atelier tools status [TOOL...] [--json]`
 
-```sh
-atelier tools status
-atelier --host mini tools status tools=node bump=true --json
-```
+**Related RPC** [`tools.status`](api.md#toolsstatus)
 
-| Argument | Required | Type | Description |
-| --- | --- | --- | --- |
-| `bump` | No | `boolean` | Look past the configured range to the newest release overall. mise.upgrade then updates the config to match. |
-| `tools` | No | `string[]` | One or more global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20. Any unmatched selector fails the whole selection with not_found before any upgrade. |
+### `atelier tools compare`
 
-**Related RPC** [`mise.status`](api.md#misestatus)
+Group installed global tools by request and version, without release lookups.
 
-### `atelier tools upgrade`
+**Usage** `atelier tools compare [TOOL...] [--all] [--json]`
 
-Upgrade global mise tools and verify the installed versions.
-
-**Usage** `atelier tools upgrade [bump=true|false] [tools=STRING...] [--no-wait] [--json]`
-
-```sh
-atelier --host mini tools upgrade tools=node tools=go
-```
-
-| Argument | Required | Type | Description |
-| --- | --- | --- | --- |
-| `bump` | No | `boolean` | Look past the configured range to the newest release overall. mise.upgrade then updates the config to match. |
-| `tools` | No | `string[]` | One or more global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20. Any unmatched selector fails the whole selection with not_found before any upgrade. |
+**Local only**
 
 | Flag | Description |
 | --- | --- |
-| `--no-wait` | return the accepted job immediately, before completion |
+| `--all` | show matching tools too (JSON always includes all groups) |
 
-**Related RPC** [`mise.upgrade`](api.md#miseupgrade)
+**Related RPC** [`tools.compare`](api.md#toolscompare), [`tools.list`](api.md#toolslist)
+
+### `atelier tools update`
+
+Update within each configured request. Review multi-host changes first.
+
+**Usage** `atelier tools update [TOOL...] [--preview | --confirm PREVIEW_ID] [--no-wait] [--json]`
+
+| Flag | Description |
+| --- | --- |
+| `--confirm` `string` | confirm a saved preview on this coordinator |
+| `--no-wait` | return the accepted job before completion |
+| `--preview` | prepare a plan without making changes |
+
+**Related RPC** [`tools.update`](api.md#toolsupdate), [`tools.preview`](api.md#toolspreview), [`tools.confirm`](api.md#toolsconfirm)
 
 ## `atelier update`
 

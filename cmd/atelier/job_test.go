@@ -622,7 +622,7 @@ func TestJobTextEscapesControls(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
 	g := &globalFlags{}
-	s := job.ExampleStart("mise.upgrade")
+	s := job.ExampleStart("tools.update")
 	s.JobID = "job_\x1b[2J"
 	raw, err := json.Marshal(s)
 	if err != nil {

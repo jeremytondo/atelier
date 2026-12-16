@@ -237,7 +237,9 @@ func TestSurfaceInvariants(t *testing.T) {
 			return
 		}
 		if cmd.Flags().Lookup("no-wait") != nil {
-			delete(needNoWait, cmd.Annotations[rpcMethod])
+			for _, name := range strings.Fields(cmd.Annotations[rpcMethod]) {
+				delete(needNoWait, name)
+			}
 		}
 		if cmd.Short == "" {
 			t.Errorf("CLI command %q has empty Short description", cmd.CommandPath())

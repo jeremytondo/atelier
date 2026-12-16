@@ -148,12 +148,15 @@ func (g *globalFlags) selectServer(cmd *cobra.Command, _ []string) error {
 	}
 	if g.multiple() {
 		switch path {
-		case "hosts", "status", "service list":
+		case "hosts", "status", "service list", "tools compare", "tools status", "tools update":
 		default:
 			return bad(path + " requires a single host")
 		}
 	} else if len(g.hosts) == 1 && g.hosts[0] != fleet.Self && path != "hosts" {
 		g.server = g.hosts[0]
+	}
+	if path == "job recover" && g.server != "" {
+		return bad("job recover requires the original local coordinator")
 	}
 	if g.server != "" && slices.ContainsFunc(localOnly, func(name string) bool { return path == name || strings.HasPrefix(path, name+" ") }) {
 		return bad(cmd.CommandPath() + " works on this machine only. Drop --host or --endpoint")

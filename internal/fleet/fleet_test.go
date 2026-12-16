@@ -24,7 +24,7 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/fleet"
-	"github.com/jeremytondo/atelier/internal/integrations/mise"
+
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/miseapi"
@@ -1536,13 +1536,13 @@ func TestSleepWithoutDiscoveryIdentityDropsObservations(t *testing.T) {
 func TestClonedHostBeforeConfirmation(t *testing.T) {
 	ws := testserver.Start(t)
 	var sends atomic.Int32
-	rpc.Register(ws.Registry(), rpc.Spec{Name: "mise.status", Summary: "fixture", Safety: rpc.ReadOnly}, func(_ context.Context, p miseapi.Params) (miseapi.Status, error) {
-		if !slices.Equal(p.Tools, []string{"node@20"}) || p.Bump {
-			return miseapi.Status{}, rpc.NewError(rpc.CodeBadRequest, "unexpected selection")
+	rpc.Register(ws.Registry(), rpc.Spec{Name: "tools.status", Summary: "fixture", Safety: rpc.ReadOnly}, func(_ context.Context, p miseapi.StatusParams) (miseapi.Report, error) {
+		if !slices.Equal(p.Tools, []string{"node@20"}) || p.IncludeLatest == nil || *p.IncludeLatest {
+			return miseapi.Report{}, rpc.NewError(rpc.CodeBadRequest, "unexpected selection")
 		}
-		return miseapi.Status{Tools: []mise.Version{{Name: "node", Current: "20.0", Requested: "20"}}, Outdated: []miseapi.Tool{{Name: "node", Current: "20.0", Requested: "20", Latest: "20.1"}}}, nil
+		return miseapi.Report{Tools: []miseapi.Row{{Installed: miseapi.Installed{Name: "node", Current: "20.0", Requested: "20"}, Allowed: "20.1"}}}, nil
 	})
-	job.RegisterStart[miseapi.Result](ws.Registry(), rpc.Spec{Name: "mise.upgrade", Summary: "fixture", Safety: rpc.Mutating}, func(context.Context, miseapi.UpgradeParams) (job.Snapshot, error) {
+	job.RegisterStart[miseapi.Result](ws.Registry(), rpc.Spec{Name: "tools.update", Summary: "fixture", Safety: rpc.Mutating}, func(context.Context, miseapi.UpgradeParams) (job.Snapshot, error) {
 		sends.Add(1)
 		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "unexpected change")
 	})
@@ -1550,7 +1550,7 @@ func TestClonedHostBeforeConfirmation(t *testing.T) {
 	original.NodeID = "nFirst"
 	h := newHarness(t, original)
 	h.waitPeer("ws1", online)
-	raw, err := h.call("fleet.tools.preview", map[string]any{"hosts": []string{"ws1"}, "tools": []string{"node@20"}})
+	raw, err := h.call("tools.preview", map[string]any{"hosts": []string{"ws1"}, "tools": []string{"node@20"}})
 	var plan fleet.Preview
 	if err != nil || json.Unmarshal(raw, &plan) != nil || len(plan.Targets) != 1 || !plan.Targets[0].Eligible {
 		t.Fatal(err, string(raw))
@@ -1559,7 +1559,7 @@ func TestClonedHostBeforeConfirmation(t *testing.T) {
 	clone.NodeID = "nClone"
 	h.src.set(nil, original, clone)
 	h.waitPeer("clone", online)
-	raw, err = h.call("fleet.tools.upgrade", fleet.Confirm{Confirm: plan.PreviewID})
+	raw, err = h.call("tools.confirm", fleet.Confirm{Confirm: plan.PreviewID})
 	var start job.Snapshot
 	if err != nil || json.Unmarshal(raw, &start) != nil {
 		t.Fatal(err, string(raw))
@@ -1586,16 +1586,17 @@ func TestUnknownSubsetDuringDiscoveryFailure(t *testing.T) {
 			var result fleet.List
 			return err == nil && json.Unmarshal(raw, &result) == nil && len(result.Peers) == 1 && result.Peers[0].Status == fleet.Unknown && result.Peers[0].Stale == stale
 		})
-		for _, method := range []string{"fleet.status", "fleet.activity", "fleet.drift", "fleet.tools.preview"} {
+		for _, method := range []string{"fleet.status", "fleet.activity", "tools.compare", "tools.preview"} {
 			raw, err := h.call(method, fleet.StatusParams{Hosts: []string{"unknown"}})
 			var rows struct {
+				Hosts   []fleet.ListEntry
 				Peers   []fleet.ListEntry
 				Targets []fleet.ListEntry
 			}
 			if err != nil || json.Unmarshal(raw, &rows) != nil {
 				t.Fatal(method, err, string(raw))
 			}
-			got := append(rows.Peers, rows.Targets...)
+			got := append(append(rows.Peers, rows.Hosts...), rows.Targets...)
 			if len(got) != 1 || got[0].Host != "unknown" || got[0].Status != fleet.Unknown || got[0].Stale != stale {
 				t.Fatal(method, string(raw))
 			}

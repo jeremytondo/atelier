@@ -87,7 +87,7 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 	if len(st.Tools) == 0 {
 		return st, nil
 	}
-	raw, err = r.Output(ctx, path, mise.GlobalOutdatedArgs(s.dir, p.Bump, names)...)
+	raw, err = r.Output(ctx, path, mise.GlobalOutdatedArgs(s.dir, false, names)...)
 	if err != nil {
 		return st, s.runErr(err)
 	}
@@ -108,7 +108,7 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 			}
 			return st, rpc.Errorf(rpc.CodeUnavailable, "unexpected tool %q in mise outdated", t.Name)
 		}
-		if !mise.ValidTool(t.Name) || t.Latest == "" || t.Requested != v.Requested || t.Current != v.Current {
+		if !mise.ValidTool(t.Name) || t.Bump != "" || t.Latest == "" || t.Requested != v.Requested || t.Current != v.Current {
 			return st, rpc.Errorf(rpc.CodeUnavailable, "inconsistent global version for %s from mise ls and mise outdated", t.Name)
 		}
 		st.Outdated = append(st.Outdated, toolOf(t))
@@ -135,7 +135,7 @@ func (s *service) run(ctx context.Context, o *job.Job, path string, upgrade Upgr
 	for _, t := range before.Outdated {
 		names = append(names, t.Name)
 	}
-	runErr := r.Run(ctx, path, mise.UpgradeArgs(s.dir, p.Bump, names)...)
+	runErr := r.Run(ctx, path, mise.UpgradeArgs(s.dir, false, names)...)
 
 	// Even a canceled or failed install may have changed some tools. Keep the
 	// exclusive job until readback ends and use names in case requests moved.

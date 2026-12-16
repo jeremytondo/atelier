@@ -34,7 +34,7 @@ For automation, use `--json` on commands that support it. Parse stdout for resul
 
 - **Fleet.** Copy exact host names from `fleet list`. Repeat `hosts=` for a subset. Omission selects all. Check every result, including unavailable, stale or truncated rows. Use `-S` for direct calls. When membership checks through a relay are required, use `atelier --host @self api call fleet.call` and keep that relay for follow-up reads.
 - **Updates.** Use `atelier update` for the selected server and `atelier --host @self fleet update` only for an authorized group. Each host follows its own channel. On Mac, installation can finish before activation. Check `atelier version --json` and `host.mac_version` on the original host for pending changes.
-- **Tools.** Preview with `atelier tools status` (`mise.status`). Use `bump=true` on upgrade only with approval to rewrite configured requests. Leave upgrade guards to the fleet coordinator.
+- **Tools.** Preview with `atelier tools status` (`tools.status`). Compare installed versions with `atelier tools compare`. Updates respect configured requests. Leave upgrade guards to the fleet coordinator.
 - **Services.** Inspect `atelier service list --json`. Missing version comparisons mean unknown. Repairing T3 interrupts running threads. Check `t3.threads` first. Open returned links in T3 Code for messages. Use `rex.sessions` to find terminal IDs before any requested focus change.
 - **OS.** Check `atelier os status --json` before staging a change. Reboot only with approval. If the local server is unavailable, `atelier --host @self os status --direct` can inspect bootc. Direct changes bypass job tracking.
 - **Mac.** Read `atelier mac window list --json` immediately before focusing a window. Pass the listed pair, for example `slot=2 id=42`. Re-list after a stale guard or partial result. Desktop deletion requires the current Desktop's ID. Check actual state before acting again.
@@ -44,14 +44,14 @@ For automation, use `--json` on commands that support it. Parse stdout for resul
 Preview on the local coordinator. Review each host ID, eligibility, configured request, installed version and allowed upgrade. Confirm that exact selection once. In this example, an offline `sleep` gets no deferred upgrade.
 
 ```sh
-atelier --host @self fleet tools preview hosts=dev hosts=sleep tools=node tools=go --json
-atelier --host @self api describe fleet.tools.upgrade
+atelier tools update node go --host dev --host sleep --preview --json
+atelier api describe tools.confirm
 # After approval, replace the example ID with the exact returned preview_id.
-atelier --host @self fleet tools upgrade confirm=preview_ABC --no-wait --json
+atelier tools update --confirm preview_ABC --no-wait --json
 # Replace job_01J below with the accepted coordinator job_id.
-atelier --host @self job wait job_id=job_01J timeout=16m --json
-atelier --host @self job get job_id=job_01J --json
-atelier --host @self fleet tools recover job_id=job_01J --json
+atelier job wait job_id=job_01J timeout=16m --json
+atelier job get job_id=job_01J --json
+atelier job recover job_01J --json
 ```
 
 Inspect every `result.targets` row even when the wait fails. A skipped host can yield exit 8 despite another host succeeding. After the coordinator job ends, recovery retries reads for confirmed jobs. For peer reads use the saved endpoint and verify the host ID. For self keep the coordinator selector. Stop on missing identity or unknown acceptance.

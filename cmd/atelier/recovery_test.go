@@ -404,10 +404,10 @@ func TestRecoveryPartial(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "partial"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	out, stderr, code := run(t, "tools", "upgrade", "bump=true", "--json")
+	out, stderr, code := run(t, "tools", "update", "--json")
 	var before job.Waited
 	oneLine(t, out, &before)
-	if code != 8 || before.State != job.Failed || !strings.Contains(out, "go install failed") || !strings.Contains(string(before.Result), "24.2") {
+	if code != 8 || before.State != job.Failed || !strings.Contains(out, "go install failed") || !strings.Contains(string(before.Result), "20.1") {
 		t.Fatal(out, stderr)
 	}
 	ts.Stop(t)

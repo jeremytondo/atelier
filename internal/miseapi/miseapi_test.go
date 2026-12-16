@@ -159,14 +159,14 @@ func (r fakeRunner) Output(ctx context.Context, name string, args ...string) (st
 
 func found() (string, error) { return misePath, nil }
 
-// start serves mise.* for a user whose home is /home/me.
+// start serves tools.* for a user whose home is /home/me.
 func start(t *testing.T, cfg miseapi.Config) *client.Client {
 	t.Helper()
 	_, c := startIn(t, home, cfg)
 	return c
 }
 
-// startIn serves mise.* for a user whose home is homeDir.
+// startIn serves tools.* for a user whose home is homeDir.
 func startIn(t *testing.T, homeDir string, cfg miseapi.Config) (*testserver.Server, *client.Client) {
 	t.Helper()
 	ts := testserver.Start(t)
@@ -175,10 +175,10 @@ func startIn(t *testing.T, homeDir string, cfg miseapi.Config) (*testserver.Serv
 	return ts, testclient.New(t, ts)
 }
 
-// startUpgrade starts mise.upgrade, and returns its job_id.
+// startUpgrade starts tools.update, and returns its job_id.
 func startUpgrade(t *testing.T, c *client.Client, params string) string {
 	t.Helper()
-	return testclient.StartJob(t, c, "mise.upgrade", params)
+	return testclient.StartJob(t, c, "tools.update", params)
 }
 
 func TestCapabilityGating(t *testing.T) {
@@ -200,7 +200,7 @@ func TestCapabilityGating(t *testing.T) {
 			if got := slices.Contains(status.Capabilities, "mise"); got != available {
 				t.Errorf("capabilities %v, want mise listed: %v", status.Capabilities, available)
 			}
-			for _, method := range []string{"mise.status", "mise.upgrade"} {
+			for _, method := range []string{"tools.status", "tools.update"} {
 				res, e := testclient.Call(t, c, method, "{}")
 				if !available {
 					if e == nil || e.Data.Code != rpc.CodeNotSupported {
@@ -211,7 +211,7 @@ func TestCapabilityGating(t *testing.T) {
 				if e != nil {
 					t.Fatalf("%s with mise = %v", method, e)
 				}
-				if method == "mise.upgrade" {
+				if method == "tools.update" {
 					var snap job.Snapshot
 					json.Unmarshal(res, &snap)
 					testclient.Wait(t, c, snap.JobID)
@@ -227,17 +227,15 @@ func TestCapabilityGating(t *testing.T) {
 func TestStatus(t *testing.T) {
 	fake := &fakeMise{before: inventory("node=26.13.1", "claude=2.1.332"), outdated: []string{outdatedJSON("node=26.13.1=26.14.0", "claude=2.1.332=2.1.334")}}
 	c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
-	res, e := testclient.Call(t, c, "mise.status", `{"tools":["node","claude@latest"],"bump":true}`)
+	res, e := testclient.Call(t, c, "tools.status", `{"tools":["node","claude@latest"]}`)
 	if e != nil {
 		t.Fatal(e)
 	}
-	want := `{"tools":[{"name":"claude","requested":"latest","current":"2.1.332"},{"name":"node","requested":"latest","current":"26.13.1"}],"outdated":[` +
-		`{"name":"claude","requested":"latest","current":"2.1.332","latest":"2.1.334","config":"/home/me/.config/mise/config.toml"},` +
-		`{"name":"node","requested":"latest","current":"26.13.1","latest":"26.14.0","config":"/home/me/.config/mise/config.toml"}]}`
+	want := `{"tools":[{"name":"claude","requested":"latest","current":"2.1.332","allowed":"2.1.334","latest":"2.1.334"},{"name":"node","requested":"latest","current":"26.13.1","allowed":"26.14.0","latest":"26.14.0"}]}`
 	if string(res) != want {
-		t.Errorf("mise.status = %s\nwant %s", res, want)
+		t.Errorf("tools.status = %s\nwant %s", res, want)
 	}
-	wantCalls := []string{misePath + " --cd /home/me ls --global --json", misePath + " --cd /home/me outdated --json --global --bump -- claude node"}
+	wantCalls := []string{misePath + " --cd /home/me ls --global --json", misePath + " --cd /home/me outdated --json --global -- claude node"}
 	if got := fake.Calls(); !slices.Equal(got, wantCalls) {
 		t.Errorf("mise ran %q, want %q", got, wantCalls)
 	}
@@ -246,8 +244,8 @@ func TestStatus(t *testing.T) {
 	fake.outdated = []string{"{}"}
 	fake.before = "{}"
 	fake.mu.Unlock()
-	if res, e := testclient.Call(t, c, "mise.status", ""); e != nil || string(res) != `{"tools":[],"outdated":[]}` {
-		t.Errorf("mise.status up to date = %s, %v", res, e)
+	if res, e := testclient.Call(t, c, "tools.status", ""); e != nil || string(res) != `{"tools":[]}` {
+		t.Errorf("tools.status up to date = %s, %v", res, e)
 	}
 }
 
@@ -261,7 +259,7 @@ func TestNoHome(t *testing.T) {
 	t.Setenv("PATH", bin)
 	fake := &fakeMise{outdated: []string{"{}"}}
 	_, c := startIn(t, "relative/home", miseapi.Config{Runner: fake.runner})
-	if _, e := testclient.Call(t, c, "mise.status", ""); e != nil {
+	if _, e := testclient.Call(t, c, "tools.status", ""); e != nil {
 		t.Fatal(e)
 	}
 	want := []string{filepath.Join(bin, "mise") + " ls --global --json", filepath.Join(bin, "mise") + " outdated --json --global"}
@@ -273,7 +271,7 @@ func TestNoHome(t *testing.T) {
 func TestBadToolNames(t *testing.T) {
 	fake := &fakeMise{outdated: []string{"{}"}}
 	c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
-	for _, method := range []string{"mise.status", "mise.upgrade"} {
+	for _, method := range []string{"tools.status", "tools.update"} {
 		for _, tool := range []string{"--bump", "-y", "node; rm -rf ~", "", "$(id)"} {
 			params, _ := json.Marshal(miseapi.Params{Tools: []string{"node", tool}})
 			_, e := testclient.Call(t, c, method, string(params))
@@ -316,7 +314,7 @@ func TestUpgradeStreams(t *testing.T) {
 	}
 	defer stream.Close()
 
-	id := startUpgrade(t, c, `{"bump":true}`)
+	id := startUpgrade(t, c, `{}`)
 	var logs []string
 	var done job.Event
 	for done.Kind != job.EventDone {
@@ -357,10 +355,10 @@ func TestUpgradeStreams(t *testing.T) {
 	}
 	wantCalls := []string{
 		misePath + " --cd /home/me ls --global --json",
-		misePath + " --cd /home/me outdated --json --global --bump",
-		misePath + " --cd /home/me --yes upgrade --global --bump -- neovim node rex",
+		misePath + " --cd /home/me outdated --json --global",
+		misePath + " --cd /home/me --yes upgrade --global -- neovim node rex",
 		misePath + " --cd /home/me ls --global --json",
-		misePath + " --cd /home/me outdated --json --global --bump",
+		misePath + " --cd /home/me outdated --json --global",
 	}
 	if got := fake.Calls(); !slices.Equal(got, wantCalls) {
 		t.Errorf("mise ran %q, want %q", got, wantCalls)
@@ -389,13 +387,13 @@ func TestOneUpgradeAtATime(t *testing.T) {
 	id := startUpgrade(t, c, "{}")
 	testutil.WaitFor(t, 5*time.Second, func() bool { return len(fake.Calls()) >= 3 })
 
-	_, e := testclient.Call(t, c, "mise.upgrade", `{"tools":["node"]}`)
+	_, e := testclient.Call(t, c, "tools.update", `{"tools":["node"]}`)
 	if e == nil || e.Data.Code != rpc.CodeUnavailable || !strings.Contains(e.Message, id) {
 		t.Errorf("a second upgrade = %v, want unavailable naming %s", e, id)
 	}
 	// Reading isn't held up.
-	if _, e := testclient.Call(t, c, "mise.status", ""); e != nil {
-		t.Errorf("mise.status during an upgrade = %v", e)
+	if _, e := testclient.Call(t, c, "tools.status", ""); e != nil {
+		t.Errorf("tools.status during an upgrade = %v", e)
 	}
 	close(fake.block)
 	if snap := testclient.Wait(t, c, id); snap.State != job.Failed || !strings.Contains(string(snap.Result), `"unchanged":[{"name":"node"`) {
@@ -485,9 +483,9 @@ esac
 	}
 	_, c := startIn(t, dir, miseapi.Config{Find: func() (string, error) { return script, nil }})
 
-	res, e := testclient.Call(t, c, "mise.status", "")
+	res, e := testclient.Call(t, c, "tools.status", "")
 	if e != nil || !strings.Contains(string(res), `"name":"node"`) {
-		t.Fatalf("mise.status = %s, %v", res, e)
+		t.Fatalf("tools.status = %s, %v", res, e)
 	}
 	id := startUpgrade(t, c, `{"tools":["node"]}`)
 	snap := testclient.Wait(t, c, id)
@@ -533,12 +531,12 @@ func TestUnknownSelectorRejectsEntireSelection(t *testing.T) {
 	for _, tc := range []struct{ params, missing string }{
 		{`{"tools":["uv"]}`, "uv"},
 		{`{"tools":["node@27"]}`, "node@27"},
-		{`{"tools":["node","node@27"],"bump":true}`, "node@27"},
+		{`{"tools":["node","node@27"]}`, "node@27"},
 		{`{"tools":["uv","node@latest"]}`, "uv"},
 	} {
 		fake := &fakeMise{outdated: []string{outdatedJSON("node=26.13.1=26.14.0")}}
 		c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
-		_, e := testclient.Call(t, c, "mise.status", tc.params)
+		_, e := testclient.Call(t, c, "tools.status", tc.params)
 		if e == nil || e.Data.Code != rpc.CodeNotFound || e.Data.Field != "tools" || !strings.Contains(e.Message, tc.missing) {
 			t.Errorf("status %s = %v", tc.params, e)
 		}
@@ -602,9 +600,9 @@ func TestReadFails(t *testing.T) {
 		return misePath, nil
 	}
 	c := start(t, miseapi.Config{Find: find, Runner: fake.runner})
-	_, e := testclient.Call(t, c, "mise.status", "")
+	_, e := testclient.Call(t, c, "tools.status", "")
 	if e == nil || e.Data.Code != rpc.CodeUnavailable || !strings.Contains(e.Message, "invalid config") {
-		t.Errorf("mise.status = %v, want unavailable with mise's message", e)
+		t.Errorf("tools.status = %v, want unavailable with mise's message", e)
 	}
 
 	fake.mu.Lock()
@@ -615,11 +613,11 @@ func TestReadFails(t *testing.T) {
 	mu.Unlock()
 	// The capability's check was kept, so the call reaches mise, which is
 	// gone; the next call is not_supported.
-	if _, e := testclient.Call(t, c, "mise.status", ""); e == nil || e.Data.Code != rpc.CodeUnavailable {
-		t.Errorf("mise.status with mise gone = %v, want unavailable", e)
+	if _, e := testclient.Call(t, c, "tools.status", ""); e == nil || e.Data.Code != rpc.CodeUnavailable {
+		t.Errorf("tools.status with mise gone = %v, want unavailable", e)
 	}
-	if _, e := testclient.Call(t, c, "mise.status", ""); e == nil || e.Data.Code != rpc.CodeNotSupported {
-		t.Errorf("mise.status after = %v, want not_supported", e)
+	if _, e := testclient.Call(t, c, "tools.status", ""); e == nil || e.Data.Code != rpc.CodeNotSupported {
+		t.Errorf("tools.status after = %v, want not_supported", e)
 	}
 }
 
@@ -631,7 +629,7 @@ func TestStatusShared(t *testing.T) {
 	results := make([]string, 3)
 	for i := range results {
 		wg.Go(func() {
-			res, e := testclient.Call(t, c, "mise.status", `{"tools":["node"]}`)
+			res, e := testclient.Call(t, c, "tools.status", `{"tools":["node"]}`)
 			if e != nil {
 				t.Error(e)
 			}
@@ -647,7 +645,7 @@ func TestStatusShared(t *testing.T) {
 	}
 	for _, res := range results {
 		if !strings.Contains(res, `"name":"node"`) {
-			t.Errorf("mise.status = %s", res)
+			t.Errorf("tools.status = %s", res)
 		}
 	}
 }
@@ -660,11 +658,11 @@ func TestStatusPanicReleasesRead(t *testing.T) {
 		return fake.runner(o)
 	}})
 	const params = `{"tools":["node"]}`
-	if _, e := testclient.Call(t, c, "mise.status", params); e == nil || e.Data.Code != rpc.CodeInternal {
+	if _, e := testclient.Call(t, c, "tools.status", params); e == nil || e.Data.Code != rpc.CodeInternal {
 		t.Fatalf("panicking read = %v, want internal", e)
 	}
 	// The same key must start a fresh read after the failed one.
-	if res, e := testclient.Call(t, c, "mise.status", params); e != nil || !strings.Contains(string(res), `"name":"node"`) {
+	if res, e := testclient.Call(t, c, "tools.status", params); e != nil || !strings.Contains(string(res), `"name":"node"`) {
 		t.Fatalf("next read = %s %v", res, e)
 	}
 }
@@ -729,9 +727,9 @@ func TestTargetedInventory(t *testing.T) {
 			fake := &fakeMise{before: withBrokenRows("1"), after: withBrokenRows("2"), outdated: []string{update, update, "{}"}}
 			c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
 			params := fmt.Sprintf(`{"tools":[%q]}`, tc.selector)
-			raw, e := testclient.Call(t, c, "mise.status", params)
-			var st miseapi.Status
-			if e != nil || json.Unmarshal(raw, &st) != nil || len(st.Tools) != 1 || st.Tools[0].Name != tc.name || len(st.Outdated) != 1 || st.Outdated[0].Latest != "2" {
+			raw, e := testclient.Call(t, c, "tools.status", params)
+			var st miseapi.Report
+			if e != nil || json.Unmarshal(raw, &st) != nil || len(st.Tools) != 1 || st.Tools[0].Name != tc.name || st.Tools[0].Allowed != "2" {
 				t.Errorf("targeted status %s %v", raw, e)
 			}
 			snap := testclient.Wait(t, c, startUpgrade(t, c, params))
@@ -767,7 +765,7 @@ func TestInvalidSelectedInventory(t *testing.T) {
 	} {
 		fake := &fakeMise{before: tc.before}
 		c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
-		if _, e := testclient.Call(t, c, "mise.status", tc.params); e == nil || e.Data.Code != rpc.CodeUnavailable {
+		if _, e := testclient.Call(t, c, "tools.status", tc.params); e == nil || e.Data.Code != rpc.CodeUnavailable {
 			t.Errorf("status %s with %s = %v", tc.params, tc.before, e)
 		}
 		snap := testclient.Wait(t, c, startUpgrade(t, c, tc.params))

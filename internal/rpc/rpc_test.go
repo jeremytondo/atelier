@@ -409,14 +409,14 @@ func TestHelpAndLLMsTxtStayInSync(t *testing.T) {
 		t.Errorf("os.update reboot param = %+v, want a described boolean", d)
 	}
 
-	Register(r, Spec{Name: "mise.status", Summary: "Show outdated tools.", Notes: []string{"Read-only."}, Safety: ReadOnly, Capability: "mise"},
+	Register(r, Spec{Name: "tools.status", Summary: "Show outdated tools.", Notes: []string{"Read-only."}, Safety: ReadOnly, Capability: "mise"},
 		func(context.Context, struct{}) ([]string, error) { return nil, nil })
-	check(t, []string{"help.all", "help.method", "mise.status", "os.update", "test.echo", "test.fail"})
+	check(t, []string{"help.all", "help.method", "os.update", "test.echo", "test.fail", "tools.status"})
 
 	if !r.Remove("os.update") {
 		t.Fatal("Remove(os.update) = false")
 	}
-	check(t, []string{"help.all", "help.method", "mise.status", "test.echo", "test.fail"})
+	check(t, []string{"help.all", "help.method", "test.echo", "test.fail", "tools.status"})
 	if e := callError(t, r, `{"jsonrpc":"2.0","id":1,"method":"os.update"}`); e.Data.Code != CodeNotFound {
 		t.Errorf("removed method: data.code = %q, want not_found", e.Data.Code)
 	}

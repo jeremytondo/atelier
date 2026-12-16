@@ -4,13 +4,13 @@
 
 [Reference](reference.md) · [CLI commands](cli.md) · [API revision](#api-revision) · [Error codes](#error-codes)
 
-**Namespaces** [`events`](#events) · [`fleet`](#fleet) · [`help`](#help) · [`host`](#host) · [`job`](#job) · [`mac`](#mac) · [`mise`](#mise) · [`os`](#os) · [`provider`](#provider) · [`rex`](#rex) · [`server`](#server) · [`service`](#service) · [`t3`](#t3)
+**Namespaces** [`events`](#events) · [`fleet`](#fleet) · [`help`](#help) · [`host`](#host) · [`job`](#job) · [`mac`](#mac) · [`os`](#os) · [`provider`](#provider) · [`rex`](#rex) · [`server`](#server) · [`service`](#service) · [`t3`](#t3) · [`tools`](#tools)
 
 ## API revision
 
 `Atelier-API-Revision: 9` · Minimum `9`
 
-**Revision required** [`fleet.tools.upgrade`](api.md#fleettoolsupgrade), [`mise.upgrade`](api.md#miseupgrade), [`os.reboot`](api.md#osreboot), [`os.rollback`](api.md#osrollback), [`os.switch`](api.md#osswitch), [`os.update`](api.md#osupdate), [`service.repair`](api.md#servicerepair), [`service.restart`](api.md#servicerestart), [`service.update`](api.md#serviceupdate)
+**Revision required** [`os.reboot`](api.md#osreboot), [`os.rollback`](api.md#osrollback), [`os.switch`](api.md#osswitch), [`os.update`](api.md#osupdate), [`service.repair`](api.md#servicerepair), [`service.restart`](api.md#servicerestart), [`service.update`](api.md#serviceupdate), [`tools.confirm`](api.md#toolsconfirm), [`tools.update`](api.md#toolsupdate)
 
 Check server.status first. Send Atelier-API-Revision: 9 on POST /rpc or the GET /ws handshake. An absent or incompatible client revision fails with not_supported before any change.
 
@@ -58,8 +58,7 @@ End a subscription this connection made.
 
 ## `fleet`
 
-- [`fleet.activity`](api.md#fleetactivity) · [`fleet.call`](api.md#fleetcall) · [`fleet.drift`](api.md#fleetdrift) · [`fleet.list`](api.md#fleetlist) · [`fleet.status`](api.md#fleetstatus)
-- [`fleet.tools.preview`](api.md#fleettoolspreview) · [`fleet.tools.recover`](api.md#fleettoolsrecover) · [`fleet.tools.upgrade`](api.md#fleettoolsupgrade)
+- [`fleet.activity`](api.md#fleetactivity) · [`fleet.call`](api.md#fleetcall) · [`fleet.list`](api.md#fleetlist) · [`fleet.status`](api.md#fleetstatus)
 
 ### `fleet.activity`
 
@@ -95,23 +94,6 @@ Relay an RPC to a named fleet member through the local server.
 
 **CLI** [`atelier api call`](cli.md#atelier-api-call)
 
-### `fleet.drift`
-
-Explain version and channel differences and each host's allowed global mise updates.
-
-`read_only` · `local_only` · `post`, `websocket` · **Capability** `fleet`
-
-| Parameter | Required | Type | Description |
-| --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
-| `tools` | No | `string[]` | Global mise tool selectors. Repeat for several. Omit for all. No bump or project tools. |
-
-**Example params** `{"hosts":["ws1","mini"],"tools":["node"]}`
-
-**Result** `peers[]`
-
-**CLI** [`atelier fleet drift`](cli.md#atelier-fleet-drift)
-
 ### `fleet.list`
 
 List the fleet's members, this machine and its peers, and whether this server is connected to each.
@@ -141,55 +123,6 @@ Snapshot every member of the fleet, this machine and its peers, or selected memb
 **Result** `peers[]`
 
 **CLI** [`atelier fleet status`](cli.md#atelier-fleet-status)
-
-### `fleet.tools.preview`
-
-Preview a one-time upgrade of selected global tools within each host's own requests.
-
-`read_only` · `local_only` · `post`, `websocket` · **Capability** `fleet`
-
-| Parameter | Required | Type | Description |
-| --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
-| `tools` | No | `string[]` | Global mise tool selectors. Repeat for several. Omit for all. No bump or project tools. |
-
-**Example params** `{"hosts":["mini","ws1"],"tools":["node"]}`
-
-**Result** `expires_at`, `preview_id`, `targets[]`
-
-**CLI** [`atelier fleet tools preview`](cli.md#atelier-fleet-tools-preview)
-
-### `fleet.tools.recover`
-
-Recheck confirmed target jobs by their saved identities without dispatching changes.
-
-`read_only` · `local_only` · `post`, `websocket` · **Capability** none
-
-| Parameter | Required | Type | Description |
-| --- | --- | --- | --- |
-| `job_id` | Yes | `string` | Original fleet.tools.upgrade job on this coordinator. |
-
-**Example params** `{"job_id":"job_01J"}`
-
-**Result** `job_id`, `preview_id`, `targets[]`
-
-**CLI** [`atelier fleet tools recover`](cli.md#atelier-fleet-tools-recover)
-
-### `fleet.tools.upgrade`
-
-Confirm one fleet tool upgrade and return the local coordinator job.
-
-`mutating` · `local_only` · `post`, `websocket` · **Capability** `fleet` · [**Revision required**](#api-revision)
-
-| Parameter | Required | Type | Description |
-| --- | --- | --- | --- |
-| `confirm` | Yes | `string` | The exact preview_id returned by fleet.tools.preview on this coordinator. One use, within ten minutes. |
-
-**Example params** `{"confirm":"preview_ABC"}`
-
-**Result** [Job snapshot](#job-snapshot)
-
-**CLI** [`atelier fleet tools upgrade`](cli.md#atelier-fleet-tools-upgrade)
 
 ## `help`
 
@@ -276,7 +209,7 @@ Describe this machine: identity, OS, role, versions and Tailscale state.
 
 ## `job`
 
-- [`job.cancel`](api.md#jobcancel) · [`job.get`](api.md#jobget) · [`job.list`](api.md#joblist) · [`job.wait`](api.md#jobwait)
+- [`job.cancel`](api.md#jobcancel) · [`job.get`](api.md#jobget) · [`job.list`](api.md#joblist) · [`job.recover`](api.md#jobrecover) · [`job.wait`](api.md#jobwait)
 
 ### `job.cancel`
 
@@ -326,6 +259,22 @@ List the jobs this server is running or has recently finished.
 **Result** `jobs[]`
 
 **CLI** [`atelier job list`](cli.md#atelier-job-list)
+
+### `job.recover`
+
+Recheck confirmed target jobs by their saved identities without dispatching changes.
+
+`read_only` · `local_only` · `post`, `websocket` · **Capability** none
+
+| Parameter | Required | Type | Description |
+| --- | --- | --- | --- |
+| `job_id` | Yes | `string` | Original tools.confirm job on this coordinator. |
+
+**Example params** `{"job_id":"job_01J"}`
+
+**Result** `job_id`, `preview_id`, `targets[]`
+
+**CLI** [`atelier job recover`](cli.md#atelier-job-recover)
 
 ### `job.wait`
 
@@ -688,45 +637,6 @@ Supply exactly one of `offset`, `slot`.
 
 **CLI** [`atelier mac window move`](cli.md#atelier-mac-window-move)
 
-## `mise`
-
-- [`mise.status`](api.md#misestatus) · [`mise.upgrade`](api.md#miseupgrade)
-
-### `mise.status`
-
-Show global mise tools and available upgrades.
-
-`read_only` · `admitted` · `post`, `websocket` · **Capability** `mise`
-
-| Parameter | Required | Type | Description |
-| --- | --- | --- | --- |
-| `bump` | No | `boolean` | Look past the configured range to the newest release overall. mise.upgrade then updates the config to match. |
-| `tools` | No | `string[]` | One or more global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20. Any unmatched selector fails the whole selection with not_found before any upgrade. |
-
-**Example params** `{"tools":["go"],"bump":true}`
-
-**Result** `outdated[]`, `tools[]`
-
-**CLI** [`atelier tools status`](cli.md#atelier-tools-status)
-
-### `mise.upgrade`
-
-Upgrade global mise tools and verify the installed versions.
-
-`mutating` · `admitted` · `post`, `websocket` · **Capability** `mise` · [**Revision required**](#api-revision)
-
-| Parameter | Required | Type | Description |
-| --- | --- | --- | --- |
-| `bump` | No | `boolean` | Look past the configured range to the newest release overall. mise.upgrade then updates the config to match. |
-| `guard` | No | `string` | Nonempty precondition supplied by the fleet coordinator binding the host, instance, selected requests, installed and allowed versions. Cannot be combined with bump. |
-| `tools` | No | `string[]` | One or more global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20. Any unmatched selector fails the whole selection with not_found before any upgrade. |
-
-**Example params** `{"tools":["node","go"],"bump":true}`
-
-**Result** [Job snapshot](#job-snapshot)
-
-**CLI** [`atelier tools upgrade`](cli.md#atelier-tools-upgrade)
-
 ## `os`
 
 - [`os.reboot`](api.md#osreboot) · [`os.rollback`](api.md#osrollback) · [`os.status`](api.md#osstatus) · [`os.switch`](api.md#osswitch) · [`os.update`](api.md#osupdate)
@@ -1061,6 +971,106 @@ List T3 Code's threads, newest first: title, project, status, model and a link t
 **Optional fields** `truncated`
 
 **CLI** [`atelier api call`](cli.md#atelier-api-call)
+
+## `tools`
+
+- [`tools.compare`](api.md#toolscompare) · [`tools.confirm`](api.md#toolsconfirm) · [`tools.list`](api.md#toolslist) · [`tools.preview`](api.md#toolspreview) · [`tools.status`](api.md#toolsstatus) · [`tools.update`](api.md#toolsupdate)
+
+### `tools.compare`
+
+Group installed global tools by request and version, without release lookups.
+
+`read_only` · `local_only` · `post`, `websocket` · **Capability** `fleet`
+
+| Parameter | Required | Type | Description |
+| --- | --- | --- | --- |
+| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
+| `tools` | No | `string[]` | Global mise tool selectors. Repeat for several. Omit for all. Project tools are excluded. |
+
+**Example params** `{"tools":["node"]}`
+
+**Result** `groups[]`, `hosts[]`, `usable`
+
+**CLI** [`atelier tools compare`](cli.md#atelier-tools-compare)
+
+### `tools.confirm`
+
+Confirm one fleet tool upgrade and return the local coordinator job.
+
+`mutating` · `local_only` · `post`, `websocket` · **Capability** `fleet` · [**Revision required**](#api-revision)
+
+| Parameter | Required | Type | Description |
+| --- | --- | --- | --- |
+| `preview_id` | Yes | `string` | The exact preview_id returned by tools.preview on this coordinator. One use, within ten minutes. |
+
+**Example params** `{"preview_id":"preview_ABC"}`
+
+**Result** [Job snapshot](#job-snapshot)
+
+**CLI** [`atelier tools update`](cli.md#atelier-tools-update)
+
+### `tools.list`
+
+List configured global requests and installed versions without a release lookup.
+
+`read_only` · `admitted` · `post`, `websocket` · **Capability** `mise`
+
+| Parameter | Required | Type | Description |
+| --- | --- | --- | --- |
+| `tools` | No | `string[]` | One or more global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20. An unmatched update selector stops the whole job before changes. |
+
+**Result** `tools[]`
+
+**CLI** [`atelier tools compare`](cli.md#atelier-tools-compare)
+
+### `tools.preview`
+
+Preview a one-time upgrade of selected global tools within each host's own requests.
+
+`read_only` · `local_only` · `post`, `websocket` · **Capability** `fleet`
+
+| Parameter | Required | Type | Description |
+| --- | --- | --- | --- |
+| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
+| `tools` | No | `string[]` | Global mise tool selectors. Repeat for several. Omit for all. Project tools are excluded. |
+
+**Example params** `{"hosts":["mini","ws1"],"tools":["node"]}`
+
+**Result** `expires_at`, `preview_id`, `targets[]`
+
+**CLI** [`atelier tools update`](cli.md#atelier-tools-update)
+
+### `tools.status`
+
+Show global tool versions, configured requests, allowed updates and latest releases.
+
+`read_only` · `admitted` · `post`, `websocket` · **Capability** `mise`
+
+| Parameter | Required | Type | Description |
+| --- | --- | --- | --- |
+| `include_latest` | No | `boolean` | Defaults to true. Set false to check allowed versions only, as for a preview. |
+| `tools` | No | `string[]` | One or more global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20. An unmatched update selector stops the whole job before changes. |
+
+**Example params** `{"tools":["node"]}`
+
+**Result** `tools[]`
+
+**CLI** [`atelier tools status`](cli.md#atelier-tools-status)
+
+### `tools.update`
+
+Upgrade global mise tools and verify the installed versions.
+
+`mutating` · `admitted` · `post`, `websocket` · **Capability** `mise` · [**Revision required**](#api-revision)
+
+| Parameter | Required | Type | Description |
+| --- | --- | --- | --- |
+| `guard` | No | `string` | Nonempty precondition supplied by the fleet coordinator binding the host, instance, selected requests, installed and allowed versions. |
+| `tools` | No | `string[]` | One or more global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20. An unmatched update selector stops the whole job before changes. |
+
+**Result** [Job snapshot](#job-snapshot)
+
+**CLI** [`atelier tools update`](cli.md#atelier-tools-update)
 
 ## Error codes
 

@@ -35,7 +35,7 @@ func TestChangeRevision(t *testing.T) {
 	}
 	target := "unix://" + local.Socket
 	changes := []struct{ method, params string }{
-		{"mise.upgrade", "{}"}, {"service.restart", `{"name":"rex"}`}, {"service.repair", `{"name":"t3"}`},
+		{"tools.update", "{}"}, {"service.restart", `{"name":"rex"}`}, {"service.repair", `{"name":"t3"}`},
 		{"os.update", "{}"}, {"os.switch", `{"channel":"dev"}`}, {"os.rollback", "{}"}, {"os.reboot", "{}"},
 	}
 	for _, tc := range []struct {
@@ -68,7 +68,7 @@ func TestChangeRevision(t *testing.T) {
 						t.Fatalf("read on %q: %+v", dst, r)
 					}
 					for _, c := range changes {
-						if tc.name == "current" && c.method != "mise.upgrade" {
+						if tc.name == "current" && c.method != "tools.update" {
 							continue
 						}
 						r := send(c.method, c.params)
@@ -168,7 +168,7 @@ func TestChangeRevisionOldServer(t *testing.T) {
 				return
 			}
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"api_revision":7,"api_min_revision":7,"host_id":%q,"instance_id":"original"}}`, req.ID, live.HostID)
-		case "mise.upgrade", "fleet.call":
+		case "tools.update", "fleet.call":
 			sent.Add(1)
 			http.Error(w, "unexpected dispatch", 500)
 		default:
@@ -185,10 +185,10 @@ func TestChangeRevisionOldServer(t *testing.T) {
 		return strings.Contains(string(r.Result), `"status":"online"`)
 	})
 	for _, args := range [][]string{
-		{"--endpoint", old.host, "api", "call", "mise.upgrade"},
-		{"--endpoint", old.host, "tools", "upgrade"},
-		{"--endpoint", old.host, "api", "call", "fleet.call", `{"host":"ws1","method":"mise.upgrade"}`},
-		{"--endpoint", relay, "api", "call", "fleet.call", `{"host":"ws1","method":"mise.upgrade"}`},
+		{"--endpoint", old.host, "api", "call", "tools.update"},
+		{"--endpoint", old.host, "tools", "update"},
+		{"--endpoint", old.host, "api", "call", "fleet.call", `{"host":"ws1","method":"tools.update"}`},
+		{"--endpoint", relay, "api", "call", "fleet.call", `{"host":"ws1","method":"tools.update"}`},
 	} {
 		out, stderr, code := run(t, args...)
 		if args[1] == old.host && (!strings.Contains(stderr, "confirm all active work has finished") || !strings.Contains(stderr, "atelier --host @self server restart") || !strings.Contains(stderr, "atelier --host @self status --json")) {
