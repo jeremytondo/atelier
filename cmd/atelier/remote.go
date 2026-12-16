@@ -129,7 +129,15 @@ func (g *globalFlags) selectServer(cmd *cobra.Command, _ []string) error {
 	if g.timeout < 0 {
 		return bad("--request-timeout cannot be negative")
 	}
+	// Revision 9 launch agents can start the new binary before their
+	// bundled (--log) or standalone (--socket) plist has been refreshed.
+	legacyHost, present := os.LookupEnv("ATELIER_HOST")
+	legacyLaunch := cmd.CommandPath() == "atelier server run" && present && legacyHost == "" &&
+		os.Getenv(client.ServerEnv) == "local" && (cmd.Flags().Changed("log") || cmd.Flags().Changed("socket"))
 	for _, env := range []string{client.ServerEnv, "ATELIER_HOST"} {
+		if legacyLaunch && env == client.ServerEnv {
+			continue
+		}
 		if os.Getenv(env) != "" {
 			return bad(env + " is obsolete. Unset it and use --host NAME or --endpoint ADDRESS")
 		}

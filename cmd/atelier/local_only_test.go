@@ -279,3 +279,26 @@ func TestBlankServerFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyLaunchAgent(t *testing.T) {
+	for _, tc := range []struct {
+		args, server, host string
+		allow              bool
+	}{
+		{"server run --log", "local", "", true},
+		{"server run --socket /isolated/server.sock", "local", "", true},
+		{"server run --log", "mini", "", false},
+		{"server run --log", "local", "mini", false},
+		{"server run --log --host mini", "local", "", false},
+		{"server run --log --request-timeout=-1s", "local", "", false},
+		{"server restart", "local", "", false},
+		{"status", "local", "", false},
+	} {
+		t.Setenv(client.ServerEnv, tc.server)
+		t.Setenv("ATELIER_HOST", tc.host)
+		ran, _, stderr, code := runStubbed(t, strings.Fields(tc.args))
+		if ran != tc.allow || (code == 0) != tc.allow {
+			t.Errorf("%+v ran %v, exit %d: %s", tc, ran, code, stderr)
+		}
+	}
+}
