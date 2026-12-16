@@ -79,7 +79,7 @@ func TestConcurrentVersionReads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		calls := 0
-		read := sharedVersions(t.Context(), func(ctx context.Context) (Report, error) {
+		read := SharedVersions(t.Context(), func(ctx context.Context) (Report, error) {
 			calls++
 			<-release
 			return Report{Versions: Versions{State: "running"}}, ctx.Err()
@@ -113,7 +113,7 @@ func TestVersionReadPanicReleasesWaiters(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		calls := 0
-		read := sharedVersions(t.Context(), func(context.Context) (Report, error) {
+		read := SharedVersions(t.Context(), func(context.Context) (Report, error) {
 			calls++
 			if calls == 1 {
 				<-release

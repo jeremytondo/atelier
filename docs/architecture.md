@@ -13,7 +13,9 @@ Every machine runs the same Go server for its user. A CLI or agent on any machin
 
 ## Fleet
 
-Each server keeps its own view of the fleet so dashboards can answer without waiting on every peer. Treat snapshots as potentially stale. Read local state in process, exclude peer fleet events to prevent loops and keep job output off the fleet stream.
+A **host** is a physical or virtual machine. Its **server** is the Atelier process, which can restart without changing host identity. An **endpoint** is one address of that server. The **fleet** consists of this host and its known **peers**, including offline machines. The **coordinator** is the host collecting results for a selection and may itself be a target.
+
+Each server keeps its own view of the fleet so dashboards can answer without waiting on every peer. Treat snapshots as potentially stale. Read local state in process, follow source events such as `host.changed` and `service.versions`, and exclude `host.list.*` and `job.log` from both local and remote inputs. Subscribe before loading `host.list` and reconcile queued changes on every connection.
 
 Use names for selection and stable host IDs for identity. Never choose between ambiguous matches or let a replacement inherit a previous machine's observations. Recheck identity and live state before acting.
 
@@ -50,6 +52,6 @@ Start server-backed capabilities as RPC methods reachable through `atelier api c
 - It needs controls for streaming or waiting.
 - It must work locally without a running server.
 
-Keep flag parsing and terminal output in the CLI. Derive validation, discovery, offline help and completion from the registry. Select ordinary RPC commands explicitly, use the schema’s exact keys for arguments and reserve flags for CLI behavior. Reject unknown fields. Keep complex input in `api call`.
+Keep flag parsing and terminal output in the CLI. Derive validation, discovery, offline help and completion from the registry. Map each command explicitly. Use a positional subject and kebab-case flags for options. Reserve bare `key=value` for arbitrary data. Keep nested JSON and exact wire keys in `api call`.
 
 Honor the selected server throughout a workflow. A failed connection must never redirect a command to another machine. Check compatibility and live capabilities over the intended transport. Give automation structured output, stable error codes and bounded waits.

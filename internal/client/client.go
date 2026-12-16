@@ -31,7 +31,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/socket"
 )
 
-// ServerEnv names the target when -S/--server isn't given.
+// ServerEnv is obsolete. Refuse it rather than accidentally running locally.
 const ServerEnv = "ATELIER_SERVER"
 
 // maxResponse bounds a response body or WebSocket message the client reads,
@@ -40,6 +40,8 @@ const maxResponse = 64 << 20
 
 // Target is a server to talk to.
 type Target struct {
+	// Optional destination constraints. They never grant access.
+	HostID, NodeID string
 	// Endpoint names the server in messages: unix:///path for a socket, or
 	// the base URL, such as http://ws1.tailnet.ts.net:8443.
 	Endpoint string
@@ -58,7 +60,7 @@ var portNumber = regexp.MustCompile(`^[0-9]{1,5}$`)
 // statusTimeout bounds reading Tailscale's status to resolve a host.
 const statusTimeout = 3 * time.Second
 
-// Resolve turns a -S/--server value into a target:
+// Resolve turns an internal server address into a target:
 //
 //   - "" or "local": this machine's server.sock, at socket.DefaultPath
 //     (which honors ATELIER_SOCKET)
@@ -79,7 +81,7 @@ func Resolve(ctx context.Context, host string) (Target, error) {
 	return resolve(ctx, host, tailscale.ReadStatus)
 }
 
-// IsLocal reports whether host, a -S/--server or $ATELIER_SERVER value, names
+// IsLocal reports whether an internal address names
 // this machine's server over its local socket: it's empty, only
 // whitespace, or local.
 func IsLocal(host string) bool {
@@ -127,7 +129,7 @@ func resolve(ctx context.Context, host string, status func(context.Context) (tai
 }
 
 func badServer(host string) error {
-	return rpc.Errorf(rpc.CodeBadRequest, "server %q: use local, unix:///path, a tailnet host name such as ws1, or an http:// URL", host)
+	return rpc.Errorf(rpc.CodeBadRequest, "server %q: use --host NAME for a host name, or --endpoint with an absolute socket path, URL, IP address, dotted name or host:port", host)
 }
 
 // splitPeer checks a host name or IP address, with an optional port, and
@@ -203,7 +205,7 @@ func New(target Target) *Client {
 		}
 	} else {
 		// Only ctx bounds connecting: drop the default transport's own dial
-		// and TLS handshake timeouts, which would override --timeout. A peer
+		// and TLS handshake timeouts, which would override --request-timeout. A peer
 		// is reached over the tailnet, never through $HTTP_PROXY, which
 		// would see plain-HTTP calls, and a peer would refuse them anyway.
 		transport = http.DefaultTransport.(*http.Transport).Clone()
@@ -225,6 +227,13 @@ func (c *Client) SetReadLimit(n int64) { c.limit = n }
 
 // Target is the server the client calls.
 func (c *Client) Target() Target { return c.target }
+
+// ForHost constrains requests to a verified destination.
+func (c *Client) ForHost(id string) *Client {
+	t := c.target
+	t.HostID = id
+	return &Client{target: t, http: c.http, limit: c.limit}
+}
 
 // Close releases the client's idle connections.
 func (c *Client) Close() { c.http.CloseIdleConnections() }
@@ -264,7 +273,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(rpc.RevisionHeader, strconv.Itoa(rpc.APIRevision))
+	c.headers(req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, c.transportError(ctx, err, connected.Load())
@@ -436,4 +445,32 @@ func (c *Client) transportError(ctx context.Context, err error, sent bool) error
 		msg += "; is it running? Check with `atelier server status`, and start it with `atelier server install` (as a service) or `atelier server run`"
 	}
 	return connectionFailure(err, rpc.NewError(rpc.CodeUnavailable, msg))
+}
+
+func (c *Client) headers(h http.Header) {
+	h.Set(rpc.RevisionHeader, strconv.Itoa(rpc.APIRevision))
+	if c.target.HostID != "" {
+		h.Set(rpc.HostHeader, c.target.HostID)
+	}
+	if c.target.NodeID != "" {
+		h.Set(rpc.NodeHeader, c.target.NodeID)
+	}
+}
+
+// Endpoint never expands a short name or consults a default.
+func Endpoint(ctx context.Context, value string) (Target, error) {
+	if strings.HasPrefix(value, "/") {
+		value = "unix://" + value
+	}
+	if strings.TrimSpace(value) != value || hostName.MatchString(value) && !strings.Contains(value, ".") {
+		return Target{}, badServer(value)
+	}
+	if !strings.Contains(value, "://") {
+		name, port, ok := splitPeer(value)
+		if !ok {
+			return Target{}, badServer(value)
+		}
+		value = "http://" + net.JoinHostPort(name, port)
+	}
+	return Resolve(ctx, value)
 }

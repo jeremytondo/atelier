@@ -72,7 +72,7 @@ func TestSurfaceAccess(t *testing.T) {
 	for name, want := range map[string]string{
 		"events.subscribe":    "`admitted` · `websocket`",
 		"events.unsubscribe":  "`admitted` · `websocket`",
-		"fleet.call":          "`local_only` · `post`, `websocket`",
+		"host.call":           "`local_only` · `post`, `websocket`",
 		"provider.register":   "`local_only` · `websocket`",
 		"provider.unregister": "`local_only` · `websocket`",
 		"server.status":       "`admitted` · `post`, `websocket`",
@@ -237,7 +237,9 @@ func TestSurfaceInvariants(t *testing.T) {
 			return
 		}
 		if cmd.Flags().Lookup("no-wait") != nil {
-			delete(needNoWait, cmd.Annotations[rpcMethod])
+			for _, name := range strings.Fields(cmd.Annotations[rpcMethod]) {
+				delete(needNoWait, name)
+			}
 		}
 		if cmd.Short == "" {
 			t.Errorf("CLI command %q has empty Short description", cmd.CommandPath())
@@ -312,7 +314,7 @@ func TestSurfaceInvariants(t *testing.T) {
 		if sub.Hidden || guideLocalCommands[sub.Name()] {
 			continue
 		}
-		cmdRe := regexp.MustCompile(`\batelier\s+(?:-S\s+\S+\s+)?` + regexp.QuoteMeta(sub.Name()) + `\b`)
+		cmdRe := regexp.MustCompile(`\batelier\s+(?:--host\s+\S+\s+)?` + regexp.QuoteMeta(sub.Name()) + `\b`)
 		if !cmdRe.MatchString(text) {
 			t.Errorf("top-level command %q isn't mentioned in cmd/atelier/skill/guide.md (document it there or add it to guideLocalCommands)", sub.Name())
 		}

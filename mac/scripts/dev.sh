@@ -25,8 +25,8 @@ export ATELIER_SOCKET="$work/server.sock"
 HOME="$work" XDG_STATE_HOME="$work/state" "$core" server run --local-only &
 server=$!
 for ((attempt=0; attempt<100; attempt++)); do
-  if [[ -S $ATELIER_SOCKET ]] && "$core" -S local status --json >/dev/null; then
-    printf 'Development server ready. From the repository root run\n  bin/atelier -S unix://%s mac window list\n' "$ATELIER_SOCKET"
+  if [[ -S $ATELIER_SOCKET ]] && "$core" --host @self status --json >/dev/null; then
+    printf 'Development server ready. From the repository root run\n  bin/atelier --endpoint unix://%s mac window list\n' "$ATELIER_SOCKET"
     "$app"
     exit 0
   fi

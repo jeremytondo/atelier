@@ -269,13 +269,13 @@ import Testing
     world.change { $0.jobs = nil }
     await updates.check()
     #expect(updates.status?.phase == .waitingForJobs([]))
-    #expect(updates.status?.summary.contains("atelier -S local status --json") == true)
+    #expect(updates.status?.summary.contains("atelier --host @self status --json") == true)
     #expect(updates.status?.canRestartNow == false)
     #expect(restarts(mac) == 0)
     world.pass(JobWait.limit)
     await updates.check()
     #expect(restarts(mac) == 0)
-    #expect(await nextNotice(notices, posted)?.contains("atelier -S local server restart") == true)
+    #expect(await nextNotice(notices, posted)?.contains("atelier --host @self server restart") == true)
     await updates.restartNow()
     #expect(restarts(mac) == 0)
     world.change { $0.connected = false }

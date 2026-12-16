@@ -1,109 +1,323 @@
 package main
 
 import (
+	"bufio"
 	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
+	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/miseapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
 func newToolsCmd(g *globalFlags) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "tools",
-		Short: "Inspect and upgrade global mise tools on the selected server",
-		RunE:  g.group,
-	}
+	root := &cobra.Command{Use: "tools", Short: "Inspect, compare and update global mise tools within configured requests", RunE: g.group}
 	methods := miseapi.CommandMethods()
-	// Only the coordinator computes a guard from a retained preview.
-	// Keep this RPC precondition out of manual upgrades and completion.
-	delete(methods["mise.upgrade"].Params.Properties, "guard")
-	validate := func(params map[string]any) error {
-		var p miseapi.Params
-		values, _ := params["tools"].([]any)
-		for _, v := range values {
-			p.Tools = append(p.Tools, v.(string))
+	fleetMethods := fleet.CommandMethods()
+	var all, preview bool
+	var confirm string
+	status := &cobra.Command{Use: "status [TOOL...] [--json]", Short: methods["tools.status"].Summary, Args: cobra.ArbitraryArgs, Annotations: map[string]string{rpcMethod: "tools.status"}, RunE: func(cmd *cobra.Command, args []string) error {
+		params, err := toolParams(args)
+		if err != nil {
+			return err
 		}
-		return p.Validate()
-	}
-	cmd.AddCommand(
-		methodCommand{
-			Method: methods["mise.status"],
-			Detail: `Shows installed versions and available updates within each request.
-Use bump=true to preview the newest releases and proposed request changes.
-This command never upgrades tools.`,
-			Example:  "  atelier tools status\n  atelier -S mini tools status tools=node bump=true --json",
-			Validate: validate,
-			Result:   g.toolsStatus,
-		}.command(g),
-		methodCommand{
-			Method: methods["mise.upgrade"],
-			Detail: `Upgrades only outdated global tools. With bump=true, mise can rewrite
-the configured requests. Preview with tools status bump=true first.
-Waits up to 15m for verification. --json prints the job.wait reply even on
-failure or cancellation. Check its result for partial changes. If contact is lost, inspect
-job list and tools status on the same server before attempting another change.`,
-			Example:  "  atelier -S mini tools upgrade tools=node tools=go",
-			Validate: validate,
-			Result:   g.toolsUpgrade,
-		}.command(g),
-	)
-	return cmd
+		return g.live(cmd, func(t *globalFlags, c *cobra.Command) (any, error) {
+			raw, err := t.invoke(c, methods["tools.status"], params)
+			if err != nil {
+				return nil, err
+			}
+			var st miseapi.Report
+			if json.Unmarshal(raw, &st) != nil || st.Tools == nil || !methods["tools.status"].Result.Matches(raw) {
+				return nil, rpc.NewError(rpc.CodeUnavailable, "incomplete tools.status reply")
+			}
+			if !g.json {
+				w := tabwriter.NewWriter(c.OutOrStdout(), 0, 0, 2, ' ', 0)
+				fmt.Fprintln(w, "TOOL\tCURRENT\tREQUEST\tALLOWED\tLATEST\tNOTE")
+				for _, v := range st.Tools {
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", terminalField(v.Name), terminalField(cmp.Or(string(v.Current), "missing")), terminalField(v.Requested), terminalField(cmp.Or(string(v.Allowed), "unknown")), terminalField(cmp.Or(string(v.Latest), "unknown")), terminalField(v.Note))
+				}
+				if len(st.Tools) == 0 {
+					fmt.Fprintln(w, "No matching global tools.")
+				}
+				if err := w.Flush(); err != nil {
+					return nil, err
+				}
+			}
+			for _, v := range st.Tools {
+				if v.Allowed == "" || v.Latest == "" {
+					return st, rpc.NewError(rpc.CodeUnavailable, "some release versions are unknown")
+				}
+			}
+			return st, nil
+		})
+	}}
+	compare := &cobra.Command{Use: "compare [TOOL...] [--all] [--json]", Args: cobra.ArbitraryArgs, Short: fleetMethods["tools.compare"].Summary, Annotations: map[string]string{rpcMethod: "tools.compare tools.list"}, RunE: func(cmd *cobra.Command, args []string) error {
+		params, err := toolParams(args)
+		if err != nil {
+			return err
+		}
+		if len(g.hosts) > 0 {
+			params["hosts"] = g.hosts
+		}
+		raw, err := g.coordinator().invoke(cmd, fleetMethods["tools.compare"], params)
+		if err != nil {
+			return coordinatorError(err)
+		}
+		var r fleet.ToolComparison
+		if json.Unmarshal(raw, &r) != nil || r.Groups == nil || len(r.Hosts) == 0 {
+			return rpc.NewError(rpc.CodeUnavailable, "invalid tools.compare response")
+		}
+		if g.json {
+			if err := printJSON(cmd.OutOrStdout(), raw); err != nil {
+				return err
+			}
+		} else {
+			showComparison(cmd.OutOrStdout(), r, all)
+		}
+		if r.Usable < len(r.Hosts) {
+			return exitError{exitCode(rpc.CodeUnavailable)}
+		}
+		return nil
+	}}
+	compare.Flags().BoolVar(&all, "all", false, "show matching tools too (JSON always includes all groups)")
+	update := &cobra.Command{Use: "update [TOOL...] [--preview | --confirm PREVIEW_ID] [--no-wait] [--json]", Args: cobra.ArbitraryArgs, Short: "Update within each configured request. Review multi-host changes first.", Long: "Use --preview for a read-only plan. Confirm it once on this coordinator within ten minutes. Without --preview a single host updates directly. A multi-host selection needs interactive approval or --confirm on a later invocation.", Annotations: map[string]string{rpcMethod: "tools.update tools.preview tools.confirm"}, RunE: func(cmd *cobra.Command, args []string) error {
+		params, err := toolParams(args)
+		if err != nil {
+			return err
+		}
+		reviewed := g.multiple() || preview || cmd.Flags().Changed("confirm")
+		if reviewed && len(g.endpoints) > 0 {
+			return rpc.NewError(rpc.CodeBadRequest, "reviewed updates use the local coordinator. Set ATELIER_SOCKET")
+		}
+		if cmd.Flags().Changed("confirm") && (confirm == "" || len(args) > 0 || len(g.hosts) > 0 || preview) {
+			return rpc.NewError(rpc.CodeBadRequest, "--confirm takes a preview ID alone. Omit tools, --host and --preview")
+		}
+		if preview && noWait(cmd) {
+			return rpc.NewError(rpc.CodeBadRequest, "--no-wait requires an accepted job. Omit --preview")
+		}
+		t, def := g, methods["tools.update"]
+		if reviewed {
+			t = g.coordinator()
+			if confirm == "" {
+				names := g.hosts
+				if names == nil {
+					names = []string{fleet.Self}
+				}
+				params["hosts"] = names
+				raw, err := t.invoke(cmd, fleetMethods["tools.preview"], params)
+				if err != nil {
+					return coordinatorError(err)
+				}
+				var plan fleet.Preview
+				if json.Unmarshal(raw, &plan) != nil || plan.PreviewID == "" || len(plan.Targets) == 0 {
+					return rpc.NewError(rpc.CodeUnavailable, "invalid tools.preview response")
+				}
+				if preview {
+					if g.json {
+						return printJSON(cmd.OutOrStdout(), raw)
+					}
+					return t.fleetPreview(cmd, plan, true)
+				}
+				if g.json || !toolsTerminal(cmd.InOrStdin()) || !toolsTerminal(cmd.OutOrStdout()) {
+					if g.json {
+						err = printValue(cmd.OutOrStdout(), struct {
+							fleet.Preview
+							Required bool `json:"confirmation_required"`
+						}{plan, true})
+					} else {
+						err = t.fleetPreview(cmd, plan, true)
+						fmt.Fprintln(cmd.OutOrStdout(), "confirmation_required")
+					}
+					if err != nil {
+						return err
+					}
+					return exitError{2}
+				}
+				if err := t.fleetPreview(cmd, plan, false); err != nil {
+					return err
+				}
+				fmt.Fprint(cmd.OutOrStdout(), "Proceed? [y/N] ")
+				answer, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+				if err != nil || !slices.Contains([]string{"y", "yes"}, strings.ToLower(strings.TrimSpace(answer))) {
+					return rpc.NewError(rpc.CodeRefused, "declined. No tools changed")
+				}
+				confirm = plan.PreviewID
+			}
+			params = map[string]any{"preview_id": confirm}
+			def = fleetMethods["tools.confirm"]
+		}
+		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		cmd.SetContext(ctx)
+		raw, err := t.invoke(cmd, def, params)
+		if err != nil {
+			return err
+		}
+		if noWait(cmd) {
+			return t.accepted(cmd, raw)
+		}
+		if reviewed {
+			return t.fleetUpgrade(cmd, nil, raw)
+		}
+		return t.toolsUpgrade(cmd, nil, raw)
+	}}
+	update.Flags().BoolVar(&preview, "preview", false, "prepare a plan without making changes")
+	update.Flags().StringVar(&confirm, "confirm", "", "confirm a saved preview on this coordinator")
+	update.Flags().Bool("no-wait", false, "return the accepted job before completion")
+	root.AddCommand(status, compare, update)
+	return root
 }
 
-func (g *globalFlags) toolsStatus(cmd *cobra.Command, params map[string]any, raw json.RawMessage) error {
-	var st miseapi.Status
-	if json.Unmarshal(raw, &st) != nil || st.Tools == nil || st.Outdated == nil {
-		return rpc.NewError(rpc.CodeUnavailable, "incomplete mise.status reply, global tool status is unknown")
-	}
-	if g.json {
-		return printJSON(cmd.OutOrStdout(), raw)
-	}
-	w := cmd.OutOrStdout()
-	if len(st.Tools) == 0 {
-		_, err := fmt.Fprintln(w, "No matching global mise tools.")
-		return err
-	}
-	updates := map[string]miseapi.Tool{}
-	for _, t := range st.Outdated {
-		updates[t.Name] = t
-	}
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	if params["bump"] == true {
-		fmt.Fprintln(tw, "TOOL\tCURRENT\tREQUEST\tLATEST\tPROPOSED REQUEST")
-	} else {
-		fmt.Fprintln(tw, "TOOL\tCURRENT\tREQUEST\tALLOWED UPDATE")
-	}
-	for _, v := range st.Tools {
-		t := updates[v.Name]
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s", v.Name, cmp.Or(v.Current, "missing"), v.Requested, orDash(t.Latest))
-		if params["bump"] == true {
-			fmt.Fprintf(tw, "\t%s", orDash(t.Bump))
+var toolsTerminal = isTerminal
+
+func toolParams(args []string) (map[string]any, error) {
+	p := map[string]any{}
+	if len(args) > 0 {
+		for _, arg := range args {
+			if strings.Contains(arg, "=") {
+				return nil, rpc.NewError(rpc.CodeBadRequest, "pass tool names directly, for example atelier tools update node")
+			}
 		}
-		fmt.Fprintln(tw)
+		if err := (miseapi.Params{Tools: args}).Validate(); err != nil {
+			return nil, err
+		}
+		p["tools"] = args
 	}
-	if len(st.Outdated) == 0 {
-		fmt.Fprintln(tw, "No outdated tools reported.")
+	return p, nil
+}
+
+func (g *globalFlags) invoke(cmd *cobra.Command, def rpc.MethodDefinition, params map[string]any) (json.RawMessage, error) {
+	raw, err := encodeParams(params)
+	if err != nil {
+		return nil, err
 	}
-	if params["bump"] != true {
-		fmt.Fprintln(tw, "Use tools status bump=true to preview changes to configured requests.")
+	if e := def.Params.ValidateParams(raw); e != nil {
+		return nil, e
 	}
-	return tw.Flush()
+	return g.callMethod(cmd, methodCommand{Method: def}, params, raw)
+}
+
+func showComparison(w io.Writer, r fleet.ToolComparison, all bool) {
+	width, _ := strconv.Atoi(os.Getenv("COLUMNS"))
+	if width <= 0 {
+		width = 80
+		if f, ok := w.(*os.File); ok {
+			if cols, _, err := term.GetSize(int(f.Fd())); err == nil {
+				width = cols
+			}
+		}
+	}
+	if r.Usable < 2 {
+		fmt.Fprintln(w, "Fewer than two usable inventories.")
+	}
+	// Identical inventories can include several requests for the same tool.
+	differs := map[string]bool{}
+	for _, group := range r.Groups {
+		if group.Count != r.Usable || !group.Configured {
+			differs[group.Name] = true
+		}
+	}
+	type row struct {
+		fields [4]string
+		hosts  []string
+	}
+	header := [4]string{"TOOL", "REQUEST", "INSTALLED", "COUNT"}
+	widths := [4]int{}
+	var rows []row
+	add := func(fields [4]string, hosts []string) {
+		for i, v := range fields {
+			widths[i] = max(widths[i], utf8.RuneCountInString(v))
+		}
+		rows = append(rows, row{fields, hosts})
+	}
+	add(header, []string{"HOSTS"})
+	for _, group := range r.Groups {
+		if !all && !differs[group.Name] {
+			continue
+		}
+		requested, installed := terminalField(group.Requested), terminalField(cmp.Or(string(group.Installed), "missing"))
+		if !group.Configured {
+			requested, installed = "unconfigured", "-"
+		}
+		add([4]string{terminalField(group.Name), requested, installed, strconv.Itoa(group.Count)}, group.Hosts)
+	}
+	if len(rows) == 1 {
+		rows = nil
+		if r.Usable >= 2 {
+			fmt.Fprintln(w, "No differences.")
+		}
+	}
+	for i, row := range rows {
+		f := row.fields
+		prefix := fmt.Sprintf("%-*s  %-*s  %-*s  %*s  ", widths[0], f[0], widths[1], f[1], widths[2], f[2], widths[3], f[3])
+		if utf8.RuneCountInString(prefix)+len("HOSTS") > width {
+			// Stack the fields when even the headings would wrap.
+			if i == 0 {
+				continue
+			}
+			for j, field := range f {
+				if len(header[j])+2+utf8.RuneCountInString(field) > width {
+					fmt.Fprintf(w, "%s\n  %s\n", header[j], field)
+				} else {
+					fmt.Fprintf(w, "%s  %s\n", header[j], field)
+				}
+			}
+			prefix = "HOSTS  "
+		}
+		printHostNames(w, prefix, row.hosts, width)
+	}
+	for _, h := range r.Hosts {
+		if h.Coverage.State != "ok" {
+			state, host := terminalField(h.Coverage.State), terminalField(h.Host)
+			if len(state)+len(host)+29 > width {
+				fmt.Fprintf(w, "%s (excluded)\n  %s\n", state, host)
+			} else {
+				fmt.Fprintf(w, "%s (excluded from comparison)  %s\n", state, host)
+			}
+		}
+	}
+}
+
+func printHostNames(w io.Writer, prefix string, hosts []string, width int) {
+	indent := strings.Repeat(" ", utf8.RuneCountInString(prefix))
+	line := prefix
+	sep := ""
+	for _, host := range hosts {
+		name := terminalField(host)
+		if utf8.RuneCountInString(line+sep+name) > width {
+			fmt.Fprintln(w, strings.TrimRight(line, " "))
+			if len(indent)+utf8.RuneCountInString(name) > width {
+				indent = "  "
+			}
+			line, sep = indent, ""
+		}
+		line += sep + name
+		sep = ", "
+	}
+	fmt.Fprintln(w, strings.TrimRight(line, " "))
 }
 
 const toolsWait = 15 * time.Minute
 
 func (g *globalFlags) toolsUpgrade(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
-	start, err := decodeSnapshot("mise.upgrade", raw)
-	if err != nil || start.JobID == "" || start.Kind != "mise.upgrade" {
-		return rpc.NewError(rpc.CodeUnavailable, "invalid mise.upgrade reply. The upgrade may have started. Check job list on the same server")
+	start, err := decodeSnapshot("tools.update", raw)
+	if err != nil || start.JobID == "" || start.Kind != "tools.update" {
+		return rpc.NewError(rpc.CodeUnavailable, "invalid tools.update reply. The upgrade may have started. Check job list on the same server")
 	}
 	raw, s, err := g.checkedWait(cmd, start, toolsWait)
 	if err != nil {

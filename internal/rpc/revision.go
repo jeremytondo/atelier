@@ -7,11 +7,13 @@ import (
 )
 
 // APIRevision grows when the API gains something clients may depend on.
-// APIMinRevision grows when a contract changes or goes away. Revision 9
-// replaces the single fleet.status filter with a shared hosts array.
+// APIMinRevision grows when a contract changes or goes away. Revision 10
+// retires fleet.* and changes tool and Atelier update contracts.
 const (
-	APIRevision    = 9
-	APIMinRevision = 9
+	APIRevision    = 10
+	APIMinRevision = 10
+	HostHeader     = "Atelier-Expected-Host"
+	NodeHeader     = "Atelier-Expected-Node"
 	RevisionHeader = "Atelier-API-Revision"
 )
 
@@ -40,3 +42,13 @@ func CheckRevision(ctx context.Context, method string) *Error {
 }
 
 var RevisionNote = fmt.Sprintf("Check server.status first. Send %s: %d on POST /rpc or the GET /ws handshake. An absent or incompatible client revision fails with not_supported before any change.", RevisionHeader, APIRevision)
+
+// ChangesState covers built-in actions outside the job acceptance protocol.
+// A generic call or relay must also check compatibility before these writes.
+func ChangesState(method string) bool {
+	switch method {
+	case "job.cancel", "rex.focus", "mac.notify", "mac.app.open", "mac.window.focus", "mac.window.cycle", "mac.window.move", "mac.window.arrange", "mac.space.focus", "mac.space.next", "mac.space.previous", "mac.space.move", "mac.space.shift", "mac.desktop.create", "mac.desktop.delete", "mac.quick_app.toggle", "mac.config.init", "mac.config.reload":
+		return true
+	}
+	return false
+}

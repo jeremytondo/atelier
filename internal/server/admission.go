@@ -304,7 +304,7 @@ func (s *Server) identify(ctx context.Context, local, remote net.Addr, deliverin
 	unavailable := func(msg string, args ...any) verdict {
 		return verdict{status: http.StatusServiceUnavailable, err: rpc.Errorf(rpc.CodeUnavailable, msg, args...)}
 	}
-	selfRefusal := "the tailnet listener refuses calls from this machine itself; use the local server.sock (atelier -S local)"
+	selfRefusal := "the tailnet listener refuses calls from this machine itself; use the local server.sock (atelier --host @self)"
 	remoteAP, err := netip.ParseAddrPort(remote.String())
 	if err != nil {
 		return refuse("the caller's address, %s, can't be read", remote)

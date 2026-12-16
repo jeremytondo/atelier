@@ -516,7 +516,7 @@ func (s *svc) miseCommand(ctx context.Context, path string, args ...string) *exe
 func (s *svc) outdated(ctx context.Context, path, tool string) (mise.Outdated, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, behindTimeout)
 	defer cancel()
-	cmd := s.miseCommand(ctx, path, mise.OutdatedArgs(s.home, false, []string{tool})...)
+	cmd := s.miseCommand(ctx, path, mise.OutdatedArgs(s.home, []string{tool})...)
 	out, err := cmd.Output()
 	if err != nil {
 		return mise.Outdated{}, false, err

@@ -38,7 +38,7 @@ type peerReply struct {
 
 func peerPOST(t *testing.T, target, method, params string) peerReply {
 	t.Helper()
-	return peerPOSTRevision(t, target, method, params, "9")
+	return peerPOSTRevision(t, target, method, params, "10")
 }
 
 func peerPOSTRevision(t *testing.T, target, method, params string, revisions ...string) peerReply {
@@ -85,7 +85,7 @@ func compiledReplies(t *testing.T, run func(*testing.T, ...string) (string, stri
 	t.Helper()
 	return func(target string, exit int, args ...string) peerReply {
 		t.Helper()
-		out, stderr, code := run(t, append([]string{"-S", target, "--json"}, args...)...)
+		out, stderr, code := run(t, append([]string{"--endpoint", target, "--json"}, args...)...)
 		if code != exit || (exit == 0 && stderr != "") || (exit != 0 && out != "") {
 			t.Fatalf("%v: exit %d (want %d), stdout %q, stderr %q", args, code, exit, out, stderr)
 		}
@@ -138,7 +138,11 @@ func TestFoundations(t *testing.T) {
 		if r.Error != nil {
 			t.Fatalf("%s: %+v", method, r.Error)
 		}
-		testutil.SameJSON(t, method, cliReply(peer, 0, args...).Result, string(r.Result))
+		got := cliReply(peer, 0, args...).Result
+		if method == "server.status" && args[0] == "status" {
+			got = hostRow(t, string(got))["server"]
+		}
+		testutil.SameJSON(t, method, got, string(r.Result))
 		return r.Result
 	}
 
@@ -161,7 +165,7 @@ func TestFoundations(t *testing.T) {
 		t.Fatal(err)
 	}
 	if who.Host != "ws1" || who.You.Admission != "tailscale_owner" || who.HostID == "" || who.HostID != status.HostID ||
-		status.InstanceID == "" || status.Revision < 9 || status.Minimum < 1 || status.Minimum > 9 || !slices.Contains(status.Capabilities, "mac") {
+		status.InstanceID == "" || status.Revision < 10 || status.Minimum < 1 || status.Minimum > 10 || !slices.Contains(status.Capabilities, "mac") {
 		t.Fatalf("unexpected peer: %+v %+v", who, status)
 	}
 

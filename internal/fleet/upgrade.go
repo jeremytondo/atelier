@@ -17,7 +17,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
-const upgradeMethod = "fleet.tools.upgrade"
+const upgradeMethod = "tools.confirm"
 
 type Preview struct {
 	PreviewID string    `json:"preview_id"`
@@ -27,18 +27,19 @@ type Preview struct {
 
 type Target struct {
 	ListEntry
+	local    bool   // explicit @self or the local fallback in @all, bound by Atelier ID
 	Tools    []Tool `json:"tools"`
 	Eligible bool   `json:"eligible" doc:"Eligible at preview time. Never promoted during confirmation."`
 	Reason   string `json:"reason,omitempty"`
 }
 
 type Confirm struct {
-	Confirm string `json:"confirm" doc:"The exact preview_id returned by fleet.tools.preview on this coordinator. One use, within ten minutes."`
+	Confirm string `json:"preview_id" doc:"The exact preview_id returned by tools.preview on this coordinator. One use, within ten minutes."`
 }
 
 func (p Confirm) Validate() error {
 	if p.Confirm == "" {
-		return rpc.NewError(rpc.CodeBadRequest, "confirm requires the preview_id from fleet.tools.preview").WithField("confirm")
+		return rpc.NewError(rpc.CodeBadRequest, "confirm requires the preview_id from tools.preview").WithField("preview_id")
 	}
 	return nil
 }
@@ -46,7 +47,7 @@ func (p Confirm) Validate() error {
 type Outcome struct {
 	Target
 	State  string          `json:"state" doc:"unsent, skipped, unchanged, acceptance_unknown, accepted, wait_interrupted, succeeded, failed, canceled or unknown."`
-	JobID  string          `json:"job_id,omitempty" doc:"Confirmed mise.upgrade job on this original host only. Verify host_id before using job.get."`
+	JobID  string          `json:"job_id,omitempty" doc:"Confirmed tools.update job on this original host only. Verify host_id before using job.get."`
 	Result *miseapi.Result `json:"result,omitempty" doc:"Observed target effects, including partial effects on failure."`
 }
 
@@ -109,22 +110,30 @@ func (s *previewStore) consume(id string) (Preview, bool) {
 	return p, ok && time.Now().Before(p.ExpiresAt)
 }
 
+type PreviewParams struct {
+	Hosts []string `json:"hosts" doc:"Select one or more distinct hosts, @self or @all."`
+	Tools []string `json:"tools,omitempty" doc:"Global mise selectors. Omit for all configured tools."`
+}
+
 func (f *manager) registerUpgrades(r *rpc.Registry) {
-	rpc.Register(r, rpc.Spec{Name: "fleet.tools.preview", Summary: "Preview a one-time upgrade of selected global tools within each host's own requests.", LocalOnly: true, Capability: capability, Safety: rpc.ReadOnly,
-		Notes:    []string{"Read-only. Confirm once on this coordinator with fleet.tools.upgrade. Up to 64 pending previews are kept in memory for ten minutes."},
-		Examples: []rpc.Example{{Title: "Preview two hosts", Params: ToolsParams{StatusParams: StatusParams{Hosts: []string{"mini", "ws1"}}, Tools: []string{"node"}}}}}, f.preview)
+	rpc.Register(r, rpc.Spec{Name: "tools.preview", Summary: "Preview a one-time upgrade of selected global tools within each host's own requests.", LocalOnly: true, Capability: capability, Safety: rpc.ReadOnly,
+		Notes:    []string{"Read-only. Confirm once on this coordinator with tools.confirm. Up to 64 pending previews are kept in memory for ten minutes."},
+		Examples: []rpc.Example{{Title: "Preview two hosts", Params: PreviewParams{Hosts: []string{"mini", "ws1"}, Tools: []string{"node"}}}}}, f.preview)
 	job.RegisterStart[Upgrade](r, rpc.Spec{Name: upgradeMethod, Summary: "Confirm one fleet tool upgrade and return the local coordinator job.", LocalOnly: true, Capability: capability, Safety: rpc.Mutating,
 		Notes: []string{
-			"Only preview-eligible targets can receive a guarded mise.upgrade. All rechecks and sends share a 30-second dispatch window. Missed targets remain unsent or skipped. A lost reply can leave acceptance_unknown. No changes are queued for later.",
-			"After an interruption, check job.wait or job.get on this coordinator. Use fleet.tools.recover only after the coordinator job ends. Never infer acceptance from similar jobs.",
+			"Only preview-eligible targets can receive a guarded tools.update. All rechecks and sends share a 30-second dispatch window. Missed targets remain unsent or skipped. A lost reply can leave acceptance_unknown. No changes are queued for later.",
+			"After an interruption, check job.wait or job.get on this coordinator. Use job.recover only after the coordinator job ends. Never infer acceptance from similar jobs.",
 		},
 		Examples: []rpc.Example{{Title: "Confirm a preview", Params: Confirm{Confirm: "preview_ABC"}, Result: job.ExampleStart(upgradeMethod)}}}, f.confirm)
-	rpc.Register(r, rpc.Spec{Name: "fleet.tools.recover", Summary: "Recheck confirmed target jobs by their saved identities without dispatching changes.", LocalOnly: true, Safety: rpc.ReadOnly,
+	rpc.Register(r, rpc.Spec{Name: "job.recover", Summary: "Recheck confirmed target jobs by their saved identities without dispatching changes.", LocalOnly: true, Safety: rpc.ReadOnly,
 		Notes:    []string{"Read-only view of a finished coordinator job. Does not overwrite the original record or retry unconfirmed changes. Missing target history leaves the outcome uncertain."},
 		Examples: []rpc.Example{{Title: "Recheck known jobs", Params: Recover{JobID: "job_01J"}}}}, f.recover)
 }
 
-func (f *manager) preview(ctx context.Context, p ToolsParams) (Preview, error) {
+func (f *manager) preview(ctx context.Context, p PreviewParams) (Preview, error) {
+	if p.Hosts == nil {
+		return Preview{}, rpc.NewError(rpc.CodeBadRequest, "tools.preview requires hosts").WithField("hosts")
+	}
 	if err := (miseapi.Params{Tools: p.Tools}).Validate(); err != nil {
 		return Preview{}, err
 	}
@@ -139,7 +148,8 @@ func (f *manager) preview(ctx context.Context, p ToolsParams) (Preview, error) {
 	pending := f.prepareReads(members, func(i int, entry ListEntry, gap string) {
 		// Never persist transport diagnostics, even on skipped rows.
 		entry.LastError = ""
-		targets[i] = Target{ListEntry: entry, Tools: []Tool{}, Reason: gap}
+		local := entry.Self && (slices.Contains(p.Hosts, Self) || p.Hosts[0] == All && entry.NodeID == "")
+		targets[i] = Target{ListEntry: entry, local: local, Tools: []Tool{}, Reason: gap}
 	})
 	err = liveReads(ctx, len(pending), func(ctx context.Context, i int) {
 		t := &targets[pending[i]]
@@ -147,7 +157,7 @@ func (f *manager) preview(ctx context.Context, p ToolsParams) (Preview, error) {
 			t.Reason = gap
 			return
 		}
-		if gap := f.fresh(ctx, t.ListEntry); gap != "" {
+		if gap := f.fresh(ctx, t.ListEntry, t.local); gap != "" {
 			t.Reason = gap
 			return
 		}
@@ -191,23 +201,26 @@ func (f *manager) unique(m ListEntry) bool {
 	return true
 }
 
-func (f *manager) fresh(ctx context.Context, m ListEntry) string {
+func (f *manager) fresh(ctx context.Context, m ListEntry, local bool) string {
 	if !f.unique(m) {
 		return "ambiguous_identity"
+	}
+	if local {
+		return ""
 	}
 	return f.binding(ctx, m)
 }
 
 func (f *manager) canUpgrade(ctx context.Context, m ListEntry) string {
 	var doc rpc.MethodDoc
-	c := f.read(ctx, m, "help.method", rpc.HelpMethodParams{Method: "mise.upgrade"}, &doc)
+	c := f.read(ctx, m, "help.method", rpc.HelpMethodParams{Method: "tools.update"}, &doc)
 	if c.State != "ok" {
 		return c.State
 	}
 	if !doc.Available || doc.UnavailableReason != "" {
 		return "upgrade_unavailable"
 	}
-	if doc.Name != "mise.upgrade" || doc.Safety != rpc.Mutating || !slices.Contains(doc.Transports, "post") ||
+	if doc.Name != "tools.update" || doc.Safety != rpc.Mutating || !slices.Contains(doc.Transports, "post") ||
 		doc.Params == nil || doc.Params.AdditionalProperties != false || doc.Result == nil ||
 		doc.Params.Properties["guard"] == nil || doc.Params.Properties["guard"].Type != "string" ||
 		doc.Result.Properties["result"] == nil || doc.Result.Properties["result"].Type != "object" {
@@ -222,7 +235,7 @@ func (f *manager) confirm(_ context.Context, p Confirm) (job.Snapshot, error) {
 	}
 	plan, ok := f.previews.consume(p.Confirm)
 	if !ok {
-		return job.Snapshot{}, rpc.NewError(rpc.CodeNotFound, "preview missing, expired or already confirmed. Check job.list on this coordinator before considering a new preview").WithField("confirm")
+		return job.Snapshot{}, rpc.NewError(rpc.CodeNotFound, "preview missing, expired or already confirmed. Check job.list on this coordinator before considering a new preview").WithField("preview_id")
 	}
 	u := Upgrade{PreviewID: plan.PreviewID, Targets: make([]Outcome, len(plan.Targets))}
 	for i, t := range plan.Targets {
@@ -322,7 +335,7 @@ func (f *manager) execute(ctx context.Context, o *job.Job, u Upgrade) (any, erro
 func (f *manager) dispatch(ctx context.Context, t *Outcome, before func() error) error {
 	skip := func(gap string) error { t.State, t.Reason = "skipped", gap; return nil }
 	m := t.ListEntry
-	if gap := f.fresh(ctx, m); gap != "" {
+	if gap := f.fresh(ctx, m, t.local); gap != "" {
 		return skip(gap)
 	}
 	if gap := f.canUpgrade(ctx, m); gap != "" {
@@ -339,7 +352,7 @@ func (f *manager) dispatch(ctx context.Context, t *Outcome, before func() error)
 	if !slices.Equal(current, t.Tools) {
 		return skip("tools_changed")
 	}
-	if gap := f.fresh(ctx, m); gap != "" {
+	if gap := f.fresh(ctx, m, t.local); gap != "" {
 		return skip(gap)
 	}
 	call, gap := f.memberCaller(m)
@@ -370,7 +383,7 @@ func (f *manager) dispatch(ctx context.Context, t *Outcome, before func() error)
 	if !f.unique(m) {
 		return skip("ambiguous_identity")
 	}
-	raw, err := call(ctx, "mise.upgrade", params)
+	raw, err := call(ctx, "tools.update", params)
 	if err != nil {
 		t.Reason = string(rpc.AsError(err).Data.Code)
 		var lost *client.LostReply
@@ -379,7 +392,7 @@ func (f *manager) dispatch(ctx context.Context, t *Outcome, before func() error)
 		}
 		return nil
 	}
-	if !job.ValidAcceptance(raw, "mise.upgrade", m.HostID) {
+	if !job.ValidAcceptance(raw, "tools.update", m.HostID) {
 		t.Reason = "invalid_reply"
 		return nil
 	}
@@ -392,13 +405,21 @@ func (f *manager) dispatch(ctx context.Context, t *Outcome, before func() error)
 // observe reads only the recorded job on the original identity. A new
 // instance may answer after restart, but a replacement must never be asked.
 func (f *manager) observe(ctx context.Context, t *Outcome, wait bool) {
+	f.observeKind(ctx, t, wait, "tools.update")
+}
+func (f *manager) observeKind(ctx context.Context, t *Outcome, wait bool, kind string) {
 	t.State, t.Reason = "wait_interrupted", "membership_changed"
-	current, ok := f.snapshot(t.Host)
+	// A local job stays on this socket and host ID across tailnet renames.
+	name := t.Host
+	if t.Self {
+		name = Self
+	}
+	current, ok := f.snapshot(name)
 	if !ok {
 		return
 	}
 	m := current.ListEntry
-	if m.NodeID != t.NodeID || m.Self != t.Self || m.Endpoint != t.Endpoint || (m.HostID != "" && m.HostID != t.HostID) {
+	if !m.Self && m.NodeID != t.NodeID || m.Self != t.Self || m.Endpoint != t.Endpoint || (m.HostID != "" && m.HostID != t.HostID) {
 		return
 	}
 	// Before hydration, a missing host ID does not prove replacement.
@@ -406,7 +427,7 @@ func (f *manager) observe(ctx context.Context, t *Outcome, wait bool) {
 		t.Reason = gap
 		return
 	}
-	if gap := f.fresh(ctx, m); gap != "" {
+	if gap := f.fresh(ctx, m, m.Self); gap != "" {
 		t.Reason = gap
 		return
 	}
@@ -434,7 +455,7 @@ func (f *manager) observe(ctx context.Context, t *Outcome, wait bool) {
 		t.Reason = c.State
 		return
 	}
-	if snap.JobID != t.JobID || snap.Kind != "mise.upgrade" || snap.HostID != t.HostID || !slices.Contains(job.States, snap.State) {
+	if snap.JobID != t.JobID || snap.Kind != kind || snap.HostID != t.HostID || !slices.Contains(job.States, snap.State) {
 		t.Reason = "invalid_reply"
 		return
 	}
@@ -487,7 +508,7 @@ func verified(tools []Tool, r miseapi.Result) bool {
 }
 
 type Recover struct {
-	JobID string `json:"job_id" doc:"Original fleet.tools.upgrade job on this coordinator."`
+	JobID string `json:"job_id" doc:"Original tools.confirm job on this coordinator."`
 }
 type Recovery struct {
 	JobID string `json:"job_id"`
@@ -499,11 +520,11 @@ func (f *manager) recover(ctx context.Context, p Recover) (Recovery, error) {
 	if err != nil {
 		return Recovery{}, err
 	}
-	if s.Kind != upgradeMethod {
-		return Recovery{}, rpc.Errorf(rpc.CodeBadRequest, "job %s is %s. Recovery requires a fleet.tools.upgrade coordinator job", s.JobID, s.Kind).WithField("job_id")
+	if s.Kind != upgradeMethod && s.Kind != "fleet.tools.upgrade" {
+		return Recovery{}, rpc.Errorf(rpc.CodeBadRequest, "job %s is %s. Recovery requires a tools.confirm coordinator job", s.JobID, s.Kind).WithField("job_id")
 	}
 	if !s.Done() {
-		return Recovery{}, rpc.NewError(rpc.CodeBadRequest, "use job.wait until this coordinator's fleet.tools.upgrade job ends")
+		return Recovery{}, rpc.NewError(rpc.CodeBadRequest, "use job.wait until this coordinator's tools.confirm job ends")
 	}
 	var result Upgrade
 	if json.Unmarshal(s.Result, &result) != nil || result.Targets == nil {
@@ -524,7 +545,11 @@ func (f *manager) recover(ctx context.Context, p Recover) (Recovery, error) {
 		}
 	}
 	err = liveReads(ctx, len(pending), func(ctx context.Context, i int) {
-		f.observe(ctx, pending[i], false)
+		kind := "tools.update"
+		if s.Kind == "fleet.tools.upgrade" {
+			kind = "mise.upgrade"
+		}
+		f.observeKind(ctx, pending[i], false, kind)
 	})
 	return Recovery{JobID: p.JobID, Upgrade: result}, err
 }

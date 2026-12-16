@@ -13,7 +13,9 @@ import (
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/host"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
+	"github.com/jeremytondo/atelier/internal/macapp"
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/serviceapi"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 	"github.com/jeremytondo/atelier/internal/version"
 )
@@ -71,7 +73,7 @@ func TestVersion(t *testing.T) {
 			info: version.Info{Version: "devel-" + sha + "-dirty", Commit: sha, Dirty: true},
 		},
 	} {
-		for _, env := range []*string{nil, ptr(""), ptr("  "), ptr("local")} {
+		for _, env := range []*string{nil, ptr("")} {
 			label := "unset"
 			if env != nil {
 				label = "ATELIER_SERVER=" + *env
@@ -85,16 +87,16 @@ func TestVersion(t *testing.T) {
 				} else {
 					t.Setenv(client.ServerEnv, *env)
 				}
-				for _, args := range [][]string{{"version"}, {"-S", "local", "version"}} {
+				for _, args := range [][]string{{"version"}, {"--host", "@self", "version"}} {
 					stdout, stderr, code := cli(t, "", args...)
 					first, _, _ := strings.Cut(stdout, "\n")
-					if code != 0 || stderr != "" || strings.Join(strings.Fields(first), " ") != "Atelier CLI "+tt.info.Version || !strings.Contains(stdout, "unavailable") || !strings.Contains(stdout, tt.image) {
+					if code != 7 || stderr != "" || strings.Join(strings.Fields(first), " ") != "Atelier CLI "+tt.info.Version || !strings.Contains(stdout, "unavailable") || !strings.Contains(stdout, tt.image) {
 						t.Errorf("atelier %v: exit %d, printed %q, %q", args, code, stdout, stderr)
 					}
 					stdout, stderr, code = cli(t, "", append(args, "--json")...)
 					var v versions
-					oneLine(t, stdout, &v)
-					if code != 0 || stderr != "" || v.Target != "local" || v.Server != nil || v.ServerError == "" ||
+					oneHost(t, stdout, &v)
+					if code != 7 || stderr != "" || v.Target != "local" || v.Server != nil || v.ServerError == "" ||
 						v.AtelierVersion != tt.info.Version || v.Commit != tt.info.Commit || v.Dirty != tt.info.Dirty || v.OSImageVersion != tt.image {
 						t.Errorf("atelier %v --json: exit %d, printed %q, %q", args, code, stdout, stderr)
 					}
@@ -155,16 +157,15 @@ func TestVersionRemote(t *testing.T) {
 					}, nil
 				},
 			})
+			versionFixture(t, ts, tt.info.Version)
 			unix := "unix://" + ts.Socket
 			for _, c := range []struct {
 				env  string
 				args []string
 			}{
-				{"", []string{"-S", unix, "version"}},
-				{"", []string{"version", "--server", unix}},
-				{"", []string{"version", "-S", "http://" + ts.Tailnet}},
-				{unix, []string{"version"}},
-				{"unix:///nonexistent/server.sock", []string{"version", "-S", unix}},
+				{"", []string{"--endpoint", unix, "version"}},
+				{"", []string{"version", "--endpoint", unix}},
+				{"", []string{"version", "--endpoint", "http://" + ts.Tailnet}},
 			} {
 				t.Setenv(client.ServerEnv, c.env)
 				stdout, stderr, code := cli(t, "", c.args...)
@@ -173,14 +174,14 @@ func TestVersionRemote(t *testing.T) {
 				}
 				stdout, stderr, code = cli(t, "", append(c.args, "--json")...)
 				var v versions
-				oneLine(t, stdout, &v)
+				oneHost(t, stdout, &v)
 				target := unix
 				if strings.Contains(strings.Join(c.args, " "), "http://") {
 					target = "http://" + ts.Tailnet
 				}
 				if code != 0 || stderr != "" || v.Target != target || v.Hostname != "ws1" || v.HostID == "" ||
 					v.AtelierVersion != "v9.9.9" || v.Commit != "local" || v.OSImageVersion != tt.image || v.Server == nil ||
-					v.Server.AtelierVersion != tt.info.Version || v.Server.Commit != tt.info.Commit || v.Server.Dirty != tt.info.Dirty || v.Server.Compatibility != "compatible" {
+					v.Server.AtelierVersion != tt.info.Version || v.Server.Commit != tt.info.Commit || v.Server.Dirty == nil || *v.Server.Dirty != tt.info.Dirty || v.Server.Compatibility != "compatible" {
 					t.Errorf("atelier %v --json: exit %d, printed %q, %q", c.args, code, stdout, stderr)
 				}
 			}
@@ -188,16 +189,16 @@ func TestVersionRemote(t *testing.T) {
 	}
 }
 
-// TestVersionLocalOverridesAtelierServer: -S local reads this machine's
+// TestVersionLocalOverridesAtelierServer: --host @self reads this machine's
 // versions, without asking the server $ATELIER_SERVER names.
 func TestVersionLocalOverridesAtelierServer(t *testing.T) {
 	fakeLocal(t, version.Info{Version: "v1.2.3", Commit: testSHA}, "", false)
 	noLocalServer(t)
 	ts := testserver.Start(t)
 	t.Setenv(client.ServerEnv, "unix://"+ts.Socket)
-	for _, args := range [][]string{{"-S", "local", "version"}, {"version", "--server=local", "--json"}} {
+	for _, args := range [][]string{{"--host", "@self", "version"}, {"version", "--host=@self", "--json"}} {
 		stdout, stderr, code := cli(t, "", args...)
-		if code != 0 || stderr != "" || !strings.Contains(stdout, "v1.2.3") || strings.Contains(stdout, "v0.4.0") {
+		if code != 2 || !strings.Contains(stderr, "ATELIER_SERVER") || stdout != "" {
 			t.Errorf("atelier %s: exit %d, printed %q, %q; want this machine's v1.2.3", strings.Join(args, " "), code, stdout, stderr)
 		}
 	}
@@ -211,6 +212,7 @@ func TestVersionHostStatusFails(t *testing.T) {
 	noLocalServer(t)
 	t.Setenv(client.ServerEnv, "")
 	ts := testserver.Start(t)
+	versionFixture(t, ts, "v0.4.0")
 	if !ts.Registry().Remove("host.status") {
 		t.Fatal("the test server has no host.status")
 	}
@@ -222,13 +224,12 @@ func TestVersionHostStatusFails(t *testing.T) {
 	unix := "unix://" + ts.Socket
 	want := exitCode(rpc.CodeNotSupported)
 
-	stdout, stderr, code := cli(t, "", "-S", unix, "version")
-	if code != want || stdout != "" || stderr != "atelier: not_supported: "+message+"\n" {
+	stdout, stderr, code := cli(t, "", "--endpoint", unix, "version")
+	if code != want || !strings.Contains(stdout, message) || stderr != "" {
 		t.Errorf("atelier version: exit %d, printed %q, %q; want not_supported, exit %d", code, stdout, stderr, want)
 	}
 
-	t.Setenv(client.ServerEnv, unix)
-	stdout, stderr, code = cli(t, "", "version", "--json")
+	stdout, stderr, code = cli(t, "", "--endpoint", unix, "version", "--json")
 	var got struct {
 		Error struct {
 			Message string `json:"message"`
@@ -237,8 +238,8 @@ func TestVersionHostStatusFails(t *testing.T) {
 			} `json:"data"`
 		} `json:"error"`
 	}
-	oneLine(t, stderr, &got)
-	if code != want || stdout != "" || got.Error.Message != message || got.Error.Data.Code != "not_supported" {
+	oneHost(t, stdout, &got)
+	if code != want || stderr != "" || got.Error.Message != message || got.Error.Data.Code != "not_supported" {
 		t.Errorf("atelier version --json: exit %d, printed %q, %q; want not_supported, exit %d", code, stdout, stderr, want)
 	}
 }
@@ -253,13 +254,12 @@ func TestVersionUnreachable(t *testing.T) {
 		env  string
 		args []string
 	}{
-		"-S":             {"", []string{"-S", gone, "version"}},
-		"ATELIER_SERVER": {gone, []string{"version"}},
+		"--endpoint": {"", []string{"--endpoint", gone, "version"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(client.ServerEnv, c.env)
 			stdout, stderr, code := cli(t, "", c.args...)
-			if code != 7 || stdout != "" || !strings.HasPrefix(stderr, "atelier: unavailable: ") {
+			if code != 7 || stderr != "" || !strings.Contains(stdout, "unavailable") {
 				t.Errorf("atelier %s: exit %d, printed %q, %q; want unavailable, exit 7", strings.Join(c.args, " "), code, stdout, stderr)
 			}
 			stdout, stderr, code = cli(t, "", append(c.args, "--json")...)
@@ -271,17 +271,17 @@ func TestVersionUnreachable(t *testing.T) {
 					} `json:"data"`
 				} `json:"error"`
 			}
-			oneLine(t, stderr, &got)
-			if code != 7 || stdout != "" || got.Error.Data.Code != "unavailable" || got.Error.Message == "" {
+			oneHost(t, stdout, &got)
+			if code != 7 || stderr != "" || got.Error.Data.Code != "unavailable" || got.Error.Message == "" {
 				t.Errorf("atelier %s --json: exit %d, printed %q, %q; want unavailable, exit 7", strings.Join(c.args, " "), code, stdout, stderr)
 			}
 		})
 	}
 	t.Run("timeout", func(t *testing.T) {
 		t.Setenv(client.ServerEnv, "")
-		stdout, stderr, code := cli(t, "", "version", "-S", gone, "--timeout", "-1s", "--json")
+		stdout, stderr, code := cli(t, "", "version", "--endpoint", gone, "--request-timeout", "-1s", "--json")
 		if code != 2 || stdout != "" || !strings.Contains(stderr, `"bad_request"`) {
-			t.Errorf("atelier version --timeout -1s: exit %d, printed %q, %q; want bad_request", code, stdout, stderr)
+			t.Errorf("atelier version --request-timeout -1s: exit %d, printed %q, %q; want bad_request", code, stdout, stderr)
 		}
 	})
 }
@@ -297,4 +297,15 @@ func TestBig(t *testing.T) {
 	if diff := cmp.Diff(want, strings.Split(strings.TrimSuffix(big("AB-"), "\n"), "\n")); diff != "" {
 		t.Errorf("big (-want +got):\n%s", diff)
 	}
+}
+
+func versionFixture(t *testing.T, ts *testserver.Server, build string) {
+	t.Helper()
+	rpc.Register(ts.Registry(), rpc.Spec{Name: "atelier.version", Summary: "Fixture", Safety: rpc.ReadOnly}, func(context.Context, struct{}) (serviceapi.AtelierVersion, error) {
+		v := serviceapi.AtelierVersion{Core: serviceapi.Versions{Installed: build, Running: build, Channel: "stable"}}
+		if testRole() == "mac" {
+			v.Mac = &macapp.Versions{State: "not_running"}
+		}
+		return v, nil
+	})
 }

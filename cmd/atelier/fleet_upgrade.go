@@ -16,61 +16,36 @@ import (
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
-func (g *globalFlags) fleetToolsCmd(defs map[string]rpc.MethodDefinition) *cobra.Command {
-	group := &cobra.Command{Use: "tools", Short: "Preview, confirm and check global mise upgrades through the local server", RunE: g.group}
-	group.AddCommand(
-		methodCommand{
-			Method:  defs["fleet.tools.preview"],
-			Detail:  "Repeat hosts= and tools= to select a subset. Omit both for all. Check every target and reason. Live reads have eight seconds. Timed-out hosts are skipped. To proceed, pass only the returned preview_id as confirm= to fleet tools upgrade on this coordinator.",
-			Example: "  atelier -S local fleet tools preview hosts=mini hosts=dev tools=node --json",
-			Result:  g.fleetPreview,
-		}.command(g),
-		methodCommand{
-			Method: defs["fleet.tools.upgrade"],
-			Validate: func(params map[string]any) error {
-				return (fleet.Confirm{Confirm: params["confirm"].(string)}).Validate()
-			},
-			Detail:  "Start with fleet tools preview. Confirm once on the same coordinator. Waits up to 16m. Exits 8 for failures or skips and 11 for uncertainty. Reopen with job wait job_id=ID timeout=16m on this coordinator. Use fleet tools recover on the finished job to recheck known target jobs without replaying changes.",
-			Example: "  atelier -S local fleet tools upgrade confirm=preview_ABC --no-wait --json",
-			Result:  g.fleetUpgrade,
-		}.command(g),
-		methodCommand{
-			Method:  defs["fleet.tools.recover"],
-			Detail:  "Use the finished coordinator job ID. Verify host_id before following a target job. This never resumes dispatch. Exits 8 for failures or skips and 11 for uncertainty.",
-			Example: "  atelier -S local fleet tools recover job_id=job_01J --json",
-			Result:  g.fleetRecover,
-		}.command(g),
-	)
-	return group
-}
-
-func (g *globalFlags) fleetPreview(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
-	var p fleet.Preview
-	if json.Unmarshal(raw, &p) != nil || p.PreviewID == "" || len(p.Targets) == 0 {
-		return rpc.NewError(rpc.CodeUnavailable, "invalid fleet preview")
-	}
-	if g.json {
-		return printJSON(cmd.OutOrStdout(), raw)
-	}
+func (g *globalFlags) fleetPreview(cmd *cobra.Command, p fleet.Preview, showConfirm bool) error {
 	w := cmd.OutOrStdout()
 	for _, t := range p.Targets {
-		fmt.Fprintf(w, "%s  host_id=%s  %s  eligible=%t  %s\n", terminalField(t.Host), terminalField(orDash(t.HostID)), memberState(t.ListEntry), t.Eligible, terminalField(t.Reason))
+		fmt.Fprintf(w, "%s  host_id=%s  %s  eligible=%t", terminalField(t.Host), terminalField(orDash(t.HostID)), memberState(t.ListEntry), t.Eligible)
+		if t.Reason != "" {
+			fmt.Fprintf(w, "  %s", terminalField(t.Reason))
+		}
+		fmt.Fprintln(w)
 		printFleetTools(w, t.Tools)
+	}
+	if !showConfirm {
+		return nil
 	}
 	if terminalField(p.PreviewID) != p.PreviewID || terminalField(g.targetName()) != g.targetName() {
 		fmt.Fprintf(w, "Preview only. Expires %s. Check the coordinator and preview ID with --json before confirming.\n", p.ExpiresAt.Format(time.RFC3339))
 		return nil
 	}
-	fmt.Fprintf(w, "Preview only. Expires %s. Confirm once on this coordinator with\natelier -S %s fleet tools upgrade confirm=%s\n", p.ExpiresAt.Format(time.RFC3339), shellArg(g.targetName()), shellArg(p.PreviewID))
+	fmt.Fprintf(w, "Preview only. Expires %s. Confirm once on this coordinator with\natelier tools update --confirm %s\n", p.ExpiresAt.Format(time.RFC3339), shellArg(p.PreviewID))
 	return nil
 }
 
 const fleetUpgradeWait = 16 * time.Minute
 
 func (g *globalFlags) fleetUpgrade(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
-	start, err := startedJob("fleet.tools.upgrade", raw)
+	start, err := startedJob("tools.confirm", raw)
 	if err != nil {
 		return err
+	}
+	if !g.json {
+		fmt.Fprintf(cmd.OutOrStdout(), "Coordinator job %s\n", terminalField(start.JobID))
 	}
 	result, s, err := g.checkedWait(cmd, start, fleetUpgradeWait)
 	if err != nil {
@@ -107,7 +82,7 @@ func (g *globalFlags) printFleetOutcomes(w io.Writer, u fleet.Upgrade) {
 		fmt.Fprintf(w, "%s  host_id=%s  %s  %s\n", terminalField(t.Host), terminalField(orDash(t.HostID)), terminalField(t.State), terminalField(t.Reason))
 		if t.JobID != "" {
 			if target := g.fleetJobTarget(t); target != "" {
-				fmt.Fprintf(w, "  Verify host_id on the original host before checking atelier -S %s job get job_id=%s and atelier -S %s tools status\n", target, shellArg(t.JobID), target)
+				fmt.Fprintf(w, "  Verify host_id on the original host before checking atelier %s job get %s and atelier %s tools status\n", target, shellArg(t.JobID), target)
 			} else {
 				fmt.Fprintf(w, "  Target job_id=%q. Verify the original endpoint and host_id before checking this job.\n", t.JobID)
 			}
@@ -130,7 +105,7 @@ func (g *globalFlags) fleetJobTarget(t fleet.Outcome) string {
 		if terminalField(g.targetName()) != g.targetName() {
 			return ""
 		}
-		return shellArg(g.targetName())
+		return g.selector()
 	}
 	u, err := url.Parse(t.Endpoint)
 	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
@@ -139,11 +114,11 @@ func (g *globalFlags) fleetJobTarget(t fleet.Outcome) string {
 	switch u.Scheme {
 	case "http", "https":
 		if u.Hostname() != "" {
-			return shellArg(t.Endpoint)
+			return "--endpoint " + shellArg(t.Endpoint)
 		}
 	case "unix":
 		if !g.remote() && strings.HasPrefix(t.Endpoint, "unix:///") {
-			return shellArg(t.Endpoint)
+			return "--endpoint " + shellArg(t.Endpoint)
 		}
 	}
 	return ""

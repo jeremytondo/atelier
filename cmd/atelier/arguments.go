@@ -13,39 +13,95 @@ import (
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
-func (m methodCommand) parse(args []string, follow bool) (map[string]any, error) {
+// The subject is the only positional field. All other scalar options
+// take their wire types, constraints and completions from the registry.
+var subjects = map[string]string{
+	"job.recover": "job_id", "job.get": "job_id", "job.wait": "job_id", "job.cancel": "job_id",
+	"service.restart": "name", "service.repair": "name", "service.logs": "name",
+	"os.switch": "channel", "mac.notify": "title", "mac.window.cycle": "direction",
+	"mac.window.arrange": "arrangement", "mac.desktop.delete": "id", "mac.quick_app.toggle": "app",
+}
+
+func flagName(key string) string { return strings.ReplaceAll(key, "_", "-") }
+
+func (m methodCommand) flags(cmd *cobra.Command) {
+	for _, k := range m.keys() {
+		if k == subjects[m.Method.Name] {
+			continue
+		}
+		name := flagName(k)
+		p := m.Method.Params.Properties[k]
+		usage := p.Description
+		if usage == "" {
+			usage = "set " + strings.ReplaceAll(k, "_", " ")
+		}
+		if len(p.Enum) > 0 {
+			usage += " (" + strings.Join(p.Enum, ", ") + ")"
+		}
+		cmd.Flags().Var(&argumentValue{kind: p.Type}, name, usage)
+		if p.Type == "boolean" {
+			cmd.Flags().Lookup(name).NoOptDefVal = "true"
+		}
+		if len(p.Enum) > 0 {
+			cmd.RegisterFlagCompletionFunc(name, cobra.FixedCompletions(p.Enum, cobra.ShellCompDirectiveNoFileComp))
+		}
+	}
+}
+
+// Preserve empty values and explicit false and validate duplicates before dispatch.
+type argumentValue struct {
+	kind   string
+	values []string
+}
+
+func (v *argumentValue) Set(s string) error { v.values = append(v.values, s); return nil }
+func (v *argumentValue) String() string     { return strings.Join(v.values, ",") }
+func (v *argumentValue) Type() string {
+	if v.kind == "boolean" {
+		return "bool"
+	}
+	return v.kind
+}
+
+func (m methodCommand) parse(cmd *cobra.Command, args []string, follow, completing bool) (map[string]any, error) {
 	params := map[string]any{}
-	s := m.Method.Params
-	for _, arg := range args {
-		key, value, ok := strings.Cut(arg, "=")
-		if !ok || key == "" {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s expects key=value arguments", m.Method.Name)
-		}
-		if m.StreamLogs && key == "follow" {
-			return nil, rpc.NewError(rpc.CodeBadRequest, "use -f to follow the log").WithField(key)
-		}
-		field := s.Properties[key]
-		if field == nil {
-			if m.Method.Name == "fleet.tools.upgrade" && (key == "hosts" || key == "tools") {
-				return nil, rpc.NewError(rpc.CodeBadRequest, "select hosts and tools with fleet tools preview, then use fleet tools upgrade confirm=PREVIEW_ID").WithField(key)
-			}
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "unknown field %q for %s", key, m.Method.Name).WithField(key)
+	subject := subjects[m.Method.Name]
+	var legacy bool
+	if len(args) == 1 {
+		key, _, assignment := strings.Cut(args[0], "=")
+		// Notification titles are arbitrary text, including URLs. Reject
+		// only assignments to the method's own former parameter names.
+		legacy = assignment && (m.Method.Name != "mac.notify" || m.Method.Params.Properties[key] != nil)
+	}
+	if len(args) > 1 || len(args) > 0 && (subject == "" || legacy) {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "use a positional subject and --flags instead of key=value. See %s --help", cmd.CommandPath())
+	}
+	for _, key := range m.keys() {
+		field := m.Method.Params.Properties[key]
+		values := args
+		if key != subject {
+			values = cmd.Flags().Lookup(flagName(key)).Value.(*argumentValue).values
 		}
 		array := field.Type == "array"
 		if array {
 			field = field.Items
-		} else if _, exists := params[key]; exists {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "duplicate field %q", key).WithField(key)
+		} else if completing && len(values) > 1 {
+			// Cobra parses options twice when completing a positional.
+			values = values[len(values)-1:]
+		} else if len(values) > 1 {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "duplicate option --%s", flagName(key)).WithField(key)
 		}
-		v, err := scalar(key, value, field)
-		if err != nil {
-			return nil, err
+		for _, value := range values {
+			v, err := scalar(key, value, field)
+			if err != nil {
+				return nil, err
+			}
+			if array {
+				list, _ := params[key].([]any)
+				v = append(list, v)
+			}
+			params[key] = v
 		}
-		if array {
-			values, _ := params[key].([]any)
-			v = append(values, v)
-		}
-		params[key] = v
 	}
 	if follow {
 		params["follow"] = true
@@ -120,7 +176,19 @@ func (m methodCommand) arguments() (string, string) {
 				detail = "Allowed values are " + strings.Join(values, ", ") + "."
 			}
 		}
-		arg := key + "=" + label + repeat
+		arg := "--" + flagName(key)
+		if key == "timeout" {
+			label = "DURATION"
+		}
+		if p.Type != "boolean" {
+			arg += " " + label + repeat
+		}
+		if key == subjects[m.Method.Name] {
+			arg = strings.ToUpper(key)
+			if p.Enum != nil {
+				detail = "Allowed values are " + strings.Join(p.Enum, ", ") + "."
+			}
+		}
 		switch {
 		case slices.Contains(s.Required, key):
 			required = append(required, arg)
@@ -160,50 +228,22 @@ func isAlternative(s *rpc.Schema, key string) bool {
 	return slices.ContainsFunc(s.OneOf, func(c rpc.PropertyChoice) bool { return c.Required[0] == key })
 }
 
-func (m methodCommand) complete(_ *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
-	s := m.Method.Params
-	seen := map[string]bool{}
-	selected := false
-	for _, arg := range args {
-		key, _, _ := strings.Cut(arg, "=")
-		seen[key] = true
-		selected = selected || isAlternative(s, key)
-	}
+func (m methodCommand) complete(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
 	var out []string
-	for _, key := range m.keys() {
-		p := s.Properties[key]
-		if selected && isAlternative(s, key) || seen[key] && p.Type != "array" {
-			continue
-		}
-		if p.Type == "array" && p.Items != nil {
-			p = p.Items
-		}
-		if !strings.Contains(prefix, "=") {
-			if strings.HasPrefix(key+"=", prefix) {
-				out = append(out, key+"=")
-			}
-			continue
-		}
-		for _, v := range choices(p) {
-			candidate := key + "=" + v
-			if !strings.HasPrefix(candidate, prefix) {
+	k := subjects[m.Method.Name]
+	if p := m.Method.Params.Properties[k]; len(args) == 0 && p != nil {
+		for _, v := range p.Enum {
+			if !strings.HasPrefix(v, prefix) {
 				continue
 			}
-			// Hide combinations already known to be invalid. Missing
-			// required fields can still be supplied after this one.
 			if m.Validate != nil {
-				params, err := m.parse(append(slices.Clone(args), candidate), false)
-				raw, _ := encodeParams(params)
-				if err == nil && s.Matches(raw) && m.Validate(params) != nil {
+				params, err := m.parse(cmd, []string{v}, false, true)
+				if err != nil || m.Validate(params) != nil {
 					continue
 				}
 			}
-			out = append(out, candidate)
+			out = append(out, v)
 		}
 	}
-	directive := cobra.ShellCompDirectiveNoFileComp
-	if !strings.Contains(prefix, "=") {
-		directive |= cobra.ShellCompDirectiveNoSpace
-	}
-	return out, directive
+	return out, cobra.ShellCompDirectiveNoFileComp
 }

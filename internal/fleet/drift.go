@@ -12,7 +12,7 @@ import (
 
 type ToolsParams struct {
 	StatusParams
-	Tools []string `json:"tools,omitempty" doc:"Global mise tool selectors. Repeat for several. Omit for all. No bump or project tools."`
+	Tools []string `json:"tools,omitempty" doc:"Global mise tool selectors. Repeat for several. Omit for all. Project tools are excluded."`
 }
 
 type Tool struct {
@@ -28,34 +28,16 @@ type Comparison struct {
 	Common  string `json:"common,omitempty" doc:"The most frequent value, when different and unique. This is never a desired version."`
 }
 
-type DriftMember struct {
-	ListEntry
-	Comparisons []Comparison `json:"comparisons"`
-	Mise        Coverage     `json:"mise"`
-	Tools       []Tool       `json:"tools"`
-}
-
-type Drift struct {
-	Peers []DriftMember `json:"peers"`
-}
-
 func (f *manager) tools(ctx context.Context, m ListEntry, selectors []string) ([]Tool, Coverage) {
-	var status miseapi.Status
+	var status miseapi.Report
 	tools := []Tool{}
-	coverage := f.read(ctx, m, "mise.status", miseapi.Params{Tools: selectors}, &status)
+	coverage := f.read(ctx, m, "tools.status", miseapi.StatusParams{Params: miseapi.Params{Tools: selectors}, IncludeLatest: new(false)}, &status)
 	if coverage.State != "ok" {
 		return tools, coverage
 	}
 	invalid := Coverage{"invalid_reply"}
-	if status.Tools == nil || status.Outdated == nil {
+	if status.Tools == nil {
 		return tools, invalid
-	}
-	updates := map[string]miseapi.Tool{}
-	for _, t := range status.Outdated {
-		if t.Latest == "" || updates[t.Name].Latest != "" || t.Bump != "" {
-			return []Tool{}, invalid
-		}
-		updates[t.Name] = t
 	}
 	selected := map[string]bool{}
 	for _, selector := range selectors {
@@ -81,42 +63,22 @@ func (f *manager) tools(ctx context.Context, m ListEntry, selectors []string) ([
 			}
 		}
 		seen[v.Name] = true
-		u, ok := updates[v.Name]
-		if ok && (u.Requested != v.Requested || u.Current != v.Current) {
-			return []Tool{}, invalid
+		if v.Allowed == "" {
+			return []Tool{}, Coverage{"allowed_unknown"}
 		}
-		delete(updates, v.Name)
-		tools = append(tools, Tool{Version: v, Allowed: u.Latest})
+		tool := Tool{Version: mise.Version{Name: v.Name, Requested: v.Requested, Current: string(v.Current)}}
+		if v.Allowed != v.Current {
+			tool.Allowed = string(v.Allowed)
+		}
+		tools = append(tools, tool)
 	}
 	for _, matched := range selected {
 		if !matched {
 			return []Tool{}, invalid
 		}
 	}
-	if len(updates) > 0 {
-		return []Tool{}, invalid
-	}
-	return tools, coverage
-}
 
-func (f *manager) drift(ctx context.Context, p ToolsParams) (Drift, error) {
-	if err := (miseapi.Params{Tools: p.Tools}).Validate(); err != nil {
-		return Drift{}, err
-	}
-	members, err := f.selectMembers(p.Hosts)
-	if err != nil {
-		return Drift{}, err
-	}
-	comparisons := Compare(members)
-	d := Drift{Peers: make([]DriftMember, len(members))}
-	pending := f.prepareReads(members, func(i int, entry ListEntry, gap string) {
-		d.Peers[i] = DriftMember{ListEntry: entry, Comparisons: comparisons[entry.Host], Mise: Coverage{gap}, Tools: []Tool{}}
-	})
-	err = liveReads(ctx, len(pending), func(ctx context.Context, i int) {
-		row := &d.Peers[pending[i]]
-		row.Tools, row.Mise = f.tools(ctx, row.ListEntry, p.Tools)
-	})
-	return d, err
+	return tools, coverage
 }
 
 var VersionParts = []string{"core", "os", "rex", "t3"}

@@ -39,8 +39,30 @@ selected server.`,
 			Method: methods["service.list"],
 			Detail: `RUNNING is the version running now, INSTALLED the one a
 restart would start, and NEEDS what the service needs, as the server says.
---json prints {"services": [...]} with unknowns left out.`,
-			Result: g.serviceList,
+--json returns services for each selected host.`,
+			Dispatch: func(cmd *cobra.Command, params map[string]any, data json.RawMessage) error {
+				return g.live(cmd, func(t *globalFlags, c *cobra.Command) (any, error) {
+					raw, err := t.callMethod(c, methodCommand{Method: methods["service.list"]}, params, data)
+					if err != nil {
+						return nil, err
+					}
+					var list serviceapi.List
+					if json.Unmarshal(raw, &list) != nil || list.Services == nil {
+						return nil, rpc.NewError(rpc.CodeUnavailable, "invalid service.list response")
+					}
+					if !g.json {
+						if err := printServiceList(c, list); err != nil {
+							return nil, err
+						}
+					}
+					for _, service := range list.Services {
+						if service.State == "unknown" {
+							return list, rpc.Errorf(rpc.CodeUnavailable, "service manager could not report the state of %s", service.Name)
+						}
+					}
+					return list, nil
+				})
+			},
 		}.command(g),
 		methodCommand{
 			Method: methods["service.restart"],
@@ -48,7 +70,7 @@ restart would start, and NEEDS what the service needs, as the server says.
 --json prints the job with the same exit codes as job wait.
 
 For atelier, wait for a replacement managed server on this host.`,
-			Example: "  atelier -S mini service restart name=rex --json",
+			Example: "  atelier --host mini service restart rex --json",
 			Validate: func(params map[string]any) error {
 				return serviceapi.RestartParams{Name: serviceapi.Name(params["name"].(string)), Force: params["force"] == true}.Validate()
 			},
@@ -60,8 +82,8 @@ For atelier, wait for a replacement managed server on this host.`,
 --json prints the job with the same exit codes as job wait.
 
 If T3 needs repair, t3 service install restarts its server and interrupts
-running threads. Use -S local to repair T3 on this machine.`,
-			Example: "  atelier -S local service repair name=t3",
+running threads. Use --host @self to repair T3 on this machine.`,
+			Example: "  atelier --host @self service repair t3",
 			Result:  g.serviceRepair,
 		}.command(g),
 		methodCommand{
@@ -69,21 +91,14 @@ running threads. Use -S local to repair T3 on this machine.`,
 			Detail: "Prints the latest lines.\n-f   " + methods["service.logs"].Params.Properties["follow"].Description + `
 Interrupting a follow asks the server to cancel the log job.
 --json prints one JSON object per line (NDJSON) with line_no, time, stream and line.`,
-			Example:    "  atelier service logs name=rex lines=20 -f",
+			Example:    "  atelier service logs rex --lines 20 -f",
 			StreamLogs: true,
 		}.command(g),
 	)
 	return cmd
 }
 
-func (g *globalFlags) serviceList(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
-	if g.json {
-		return printJSON(cmd.OutOrStdout(), raw)
-	}
-	var list serviceapi.List
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return rpc.Errorf(rpc.CodeInternal, "decoding service.list: %v", err)
-	}
+func printServiceList(cmd *cobra.Command, list serviceapi.List) error {
 	tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tUNIT\tSTATE\tPID\tSINCE\tRUNNING\tINSTALLED\tCHANNEL\tNEEDS\tERROR")
 	for _, s := range list.Services {
@@ -97,7 +112,7 @@ func (g *globalFlags) serviceList(cmd *cobra.Command, _ map[string]any, raw json
 		v := s.Versions
 		needs := strings.Join(serviceapi.Needs(v, s.Verdict), ", ")
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, s.Unit, s.State, pid, since,
-			orDash(v.Running), orDash(v.Installed), orDash(v.Channel), orDash(needs), s.Error)
+			orDash(v.Running), orDash(v.Installed), orDash(v.Channel), orDash(needs), terminalField(s.Error))
 	}
 	return tw.Flush()
 }

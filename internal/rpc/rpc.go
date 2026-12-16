@@ -386,7 +386,9 @@ func (r *Registry) check(ctx context.Context, m *Method) (string, *Error) {
 	case m.WebSocketOnly && !conn.WebSocket:
 		return "websocket_required", Errorf(CodeNotSupported, "%s only works over GET /ws", m.Name)
 	}
-	if m.RequireRevision {
+	// Even optional declarations must overlap before an action is dispatched.
+	revision, _ := ctx.Value(revisionKey{}).(int)
+	if m.RequireRevision || revision != 0 && ChangesState(m.Name) {
 		if err := CheckRevision(ctx, m.Name); err != nil {
 			return "incompatible_revision", err
 		}
@@ -447,7 +449,7 @@ func (m *Method) run(ctx context.Context, params json.RawMessage) (result any, e
 
 // describeHint points a bad_request at the method's description, so an agent
 // can correct the call in one turn. An error that already points at one,
-// such as a peer's that fleet.call passes through, is left as is.
+// such as a peer's that host.call passes through, is left as is.
 func describeHint(e *Error, method string) *Error {
 	if strings.Contains(e.Message, "; see `atelier api describe ") {
 		return e

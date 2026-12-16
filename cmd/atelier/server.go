@@ -45,7 +45,7 @@ func newServerCmd(g *globalFlags) *cobra.Command {
 }
 
 func newServerRunCmd() *cobra.Command {
-	var socketPath, serveSocket string
+	var socketPath string
 	var followFleet, localOnly, toLog bool
 	cmd := &cobra.Command{
 		Use:   "run [--socket PATH] [--local-only] [--fleet=false] [--log] [--json]",
@@ -68,7 +68,7 @@ VM or grant only mac.notify, configure ~/.config/atelier/fleet.json on each
 receiver (docs/setup.md#restricted-development-vm). Grants require stable Tailscale node IDs.
 Shared machines, web pages and calls naming another host are refused. A Tailscale Serve rule on :8443 would hide it.
 
-It also follows the tailnet's other Atelier servers for fleet.*: the known
+It follows source events from other Atelier servers to maintain host.list for known
 Linux and macOS machines this machine's tailnet owner owns, found with
 tailscale status every 30 seconds. --fleet=false turns that off.
 --local-only disables both the tailnet listener and fleet discovery. Use it
@@ -118,12 +118,8 @@ SIGINT or SIGTERM shuts the server down and removes server.sock.`,
 		},
 	}
 	cmd.Flags().StringVar(&socketPath, "socket", "", "server.sock's `path`")
-	// Services installed before the tailnet listener pass --serve-socket;
-	// it's ignored, so they still start until setup rewrites them.
-	cmd.Flags().StringVar(&serveSocket, "serve-socket", "", "ignored: the server listens on the tailnet itself")
-	_ = cmd.Flags().MarkHidden("serve-socket")
 	cmd.Flags().BoolVar(&localOnly, "local-only", false, "serve only the Unix socket and disable fleet discovery")
-	cmd.Flags().BoolVar(&followFleet, "fleet", true, "follow the tailnet's other Atelier servers for fleet.*")
+	cmd.Flags().BoolVar(&followFleet, "fleet", true, "maintain host.list from other servers on the tailnet")
 	cmd.Flags().BoolVar(&toLog, "log", false, "append the server's output to the service's log rather than stderr")
 	return cmd
 }
@@ -133,7 +129,6 @@ SIGINT or SIGTERM shuts the server down and removes server.sock.`,
 // can't be wired into the server without appearing in docs/api.md.
 func registerServerAPIs(srv *server.Server, followFleet bool) {
 	helper := macapp.Local()
-	helper.Register(srv)
 	osapi.Register(srv, osapi.Config{})
 	miseapi.Register(srv, miseapi.Config{})
 	serviceapi.Register(srv, serviceapi.Config{MacReport: helper.Report})

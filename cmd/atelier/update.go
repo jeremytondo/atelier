@@ -4,11 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -28,9 +25,15 @@ func newUpdateCmd(g *globalFlags) *cobra.Command {
 	// The CLI supplies the identity it observed, never a user override.
 	def.Params = rpc.SchemaFor[struct{}]()
 	return methodCommand{Method: def,
-		Detail:  "Only Atelier is upgraded. Wait up to 30m for installation and another 3m for Mac activation. --no-wait returns the accepted job. A successful Mac job records installation only.",
-		Example: "  atelier update\n  atelier -S macbook-air update --json",
+		Detail:  "Use --host @all or repeat --host to update peers first and the coordinator last. Only Atelier is upgraded. Wait up to 30m for installation and another 3m for Mac activation. --no-wait returns the accepted job. A successful Mac job records installation only.",
+		Example: "  atelier update\n  atelier --host macbook-air update --json",
 		Dispatch: func(cmd *cobra.Command, _ map[string]any, _ json.RawMessage) error {
+			if g.multiple() {
+				if noWait(cmd) {
+					return rpc.NewError(rpc.CodeBadRequest, "multi-host updates require verification. Remove --no-wait")
+				}
+				return g.updateFleet(cmd)
+			}
 			raw, err := g.startUpdate(cmd)
 			if err != nil {
 				return err
@@ -39,7 +42,7 @@ func newUpdateCmd(g *globalFlags) *cobra.Command {
 				return g.accepted(cmd, raw)
 			}
 			row := g.waitUpdate(cmd, raw)
-			if err := g.showUpdates(cmd, []updateRow{row}, false); err != nil {
+			if err := g.showUpdates(cmd, []updateRow{row}); err != nil {
 				return err
 			}
 			if row.Job != nil && row.Job.State != job.Succeeded && (row.Error == nil || row.Error.Data.JobID == "") {
@@ -59,7 +62,7 @@ func (g *globalFlags) startUpdate(cmd *cobra.Command) (json.RawMessage, error) {
 	}
 	method := methodCommand{Method: serviceapi.CommandMethods()[serviceapi.UpdateMethod],
 		Missing: func(*cobra.Command, string) error {
-			return rpc.NewError(rpc.CodeNotSupported, "this server needs an initial local upgrade to a build with service.update")
+			return rpc.NewError(rpc.CodeNotSupported, "this server needs an initial local upgrade to a build with atelier.update")
 		}}
 	params := map[string]any{"host_id": g.hostID}
 	data, err := encodeParams(params)
@@ -136,6 +139,16 @@ func (g *globalFlags) waitUpdate(cmd *cobra.Command, raw json.RawMessage) update
 			return r
 		}
 		r.RunningApp = install.App
+	} else {
+		var st server.Status
+		if err := g.callInto(cmd, "server.status", &st); err != nil {
+			return r.problem(err)
+		}
+		if st.HostID != g.hostID || st.Compatibility() != "compatible" || core(st.AtelierVersion) != core(install.Installed) {
+			r.Status = "pending"
+			r.Error = rpc.NewError(rpc.CodeUnavailable, "running Core build or host identity unverified. Check atelier version")
+			return r
+		}
 	}
 	r.RunningCore = install.Installed
 	return r
@@ -161,11 +174,15 @@ func (g *globalFlags) waitMacActivation(cmd *cobra.Command, install serviceapi.U
 			if st.HostID != g.hostID || st.Compatibility() != "compatible" {
 				return rpc.NewError(rpc.CodeRefused, "server identity or API changed during the Mac update")
 			}
-			var v macapp.Versions
-			err = g.callInto(cmd, "host.mac_version", &v)
+			var report serviceapi.AtelierVersion
+			err = g.callInto(cmd, "atelier.version", &report)
+			v := report.Mac
+			if err == nil && v == nil {
+				return rpc.NewError(rpc.CodeUnavailable, "missing Mac activation report")
+			}
 			if err == nil {
 				if v.Installed == nil || *v.Installed != *want {
-					return rpc.NewError(rpc.CodeUnavailable, "installed app changed during handoff. Check host.mac_version")
+					return rpc.NewError(rpc.CodeUnavailable, "installed app changed during handoff. Check atelier.version")
 				}
 				if v.State == "running" && v.Running != nil && *v.Running == *want && serviceapi.CoreVersion(st.AtelierVersion) == serviceapi.CoreVersion(install.Installed) {
 					return nil
@@ -187,80 +204,38 @@ func (g *globalFlags) waitMacActivation(cmd *cobra.Command, install serviceapi.U
 		retry = reconnect{}
 		select {
 		case <-ctx.Done():
-			return rpc.NewError(rpc.CodeTimeout, "installed. Activation unconfirmed. Check host.mac_version and server.status")
+			return rpc.NewError(rpc.CodeTimeout, "installed. Activation unconfirmed. Check atelier.version and server.status")
 		case <-time.After(2 * time.Second):
 		}
 	}
 }
 
-func (g *globalFlags) fleetUpdateCmd(list rpc.MethodDefinition) *cobra.Command {
-	cmd := methodCommand{Method: list, Validate: func(map[string]any) error {
-		if g.remote() {
-			return rpc.NewError(rpc.CodeRefused, "fleet update requires a local coordinator. Use -S local")
-		}
-		return nil
-	}, Result: g.updateFleet}.command(g)
-	cmd.Annotations[rpcMethod] += " " + serviceapi.UpdateMethod
-	cmd.Use = strings.Replace(cmd.Use, "list", "update", 1)
-	cmd.Short = "From the local coordinator, update Atelier on selected fleet members or the entire fleet by default."
-	cmd.Long = cmd.Short + "\n\nRead fleet.list locally and call service.update directly on each online member. Repeat hosts= with exact names to limit the selection. Wait for peers first, then update this machine. Offline members are never queued. Any unverified member gives a nonzero exit."
-	cmd.Example = "  atelier fleet update hosts=mini hosts=macbook-air\n  atelier -S local fleet update --json"
-	return cmd
-}
-
-func (g *globalFlags) updateFleet(cmd *cobra.Command, params map[string]any, raw json.RawMessage) error {
-	var list fleet.List
-	if json.Unmarshal(raw, &list) != nil || len(list.Peers) == 0 {
-		return rpc.NewError(rpc.CodeUnavailable, "no fleet members to update")
+func (g *globalFlags) updateFleet(cmd *cobra.Command) error {
+	targets, err := g.targets(cmd)
+	if err != nil {
+		return err
 	}
-	// Fail closed if an older coordinator ignored the requested subset.
-	if names, ok := params["hosts"].([]any); ok {
-		selected := make(map[string]bool, len(names))
-		for _, name := range names {
-			selected[name.(string)] = true
-		}
-		for _, p := range list.Peers {
-			if !selected[p.Host] {
-				return rpc.NewError(rpc.CodeRefused, "fleet.list returned a different selection")
-			}
-			delete(selected, p.Host)
-		}
-		if len(selected) != 0 {
-			return rpc.NewError(rpc.CodeRefused, "fleet.list omitted a selected host")
-		}
-	}
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	rows := make([]updateRow, len(list.Peers))
+	ctx := cmd.Context()
+	rows := make([]updateRow, len(targets))
 	counts := map[string]int{}
-	for _, p := range list.Peers {
-		counts[p.HostID]++
+	for _, t := range targets {
+		counts[t.hostID]++
 	}
-	run := func(i int, p fleet.ListEntry) {
+	run := func(i int) {
+		target := targets[i]
+		p := target.member
 		r := updateRow{Host: p.Host, HostID: p.HostID}
 		defer func() { rows[i] = r }()
-		if p.Status != fleet.Online {
-			r.Status = string(p.Status)
+		if err := target.ready(); err != nil {
+			r = r.problem(err)
+			if p.Status != fleet.Online {
+				r.Status = string(p.Status)
+			}
 			return
 		}
-		switch {
-		case ctx.Err() != nil:
-			r.Error = rpc.NewError(rpc.CodeUnavailable, "interrupted before dispatch")
-		case p.Stale:
-			r.Error = rpc.NewError(rpc.CodeRefused, "fleet discovery is stale")
-		case p.HostID == "" || counts[p.HostID] != 1:
-			r.Error = rpc.NewError(rpc.CodeRefused, "missing or ambiguous host identity")
-		case !p.Self && !strings.HasPrefix(p.Endpoint, "http://") && !strings.HasPrefix(p.Endpoint, "https://"):
-			r.Error = rpc.NewError(rpc.CodeRefused, "invalid peer endpoint")
-		}
-		if r.Error != nil {
-			r.Status = "skipped"
+		if ctx.Err() != nil || counts[p.HostID] != 1 {
+			r = r.problem(rpc.NewError(rpc.CodeRefused, "interrupted or ambiguous host identity"))
 			return
-		}
-		target := *g
-		target.hostID = p.HostID
-		if !p.Self {
-			target.server, target.target = p.Endpoint, nil
 		}
 		child := &cobra.Command{}
 		child.SetContext(ctx)
@@ -275,18 +250,32 @@ func (g *globalFlags) updateFleet(cmd *cobra.Command, params map[string]any, raw
 	// The coordinator cannot hold a parent job open while its own server
 	// drains. Leave it available until the peers have reported back.
 	var peers sync.WaitGroup
-	for i, p := range list.Peers {
+	for i, t := range targets {
+		p := t.member
 		if !p.Self {
-			peers.Go(func() { run(i, p) })
+			peers.Go(func() { run(i) })
 		}
 	}
 	peers.Wait()
-	for i, p := range list.Peers {
-		if p.Self {
-			run(i, p)
+	// Do not take down the coordinator while a dispatched peer update
+	// remains unverified. Offline or unsupported peers received no change.
+	var pending bool
+	for _, r := range rows {
+		if r.Status == "acceptance_unknown" || r.Job != nil && r.Status != "updated" && r.Status != "unchanged" {
+			pending = true
 		}
 	}
-	if err := g.showUpdates(cmd, rows, true); err != nil {
+	for i, t := range targets {
+		p := t.member
+		if p.Self {
+			if pending {
+				rows[i] = updateRow{Host: p.Host, HostID: p.HostID, Status: "skipped", Error: rpc.NewError(rpc.CodeUnavailable, "peer update not verified. Coordinator left running")}
+				continue
+			}
+			run(i)
+		}
+	}
+	if err := g.showUpdates(cmd, rows); err != nil {
 		return err
 	}
 	var failed bool
@@ -310,19 +299,9 @@ func (g *globalFlags) updateFleet(cmd *cobra.Command, params map[string]any, raw
 	return nil
 }
 
-func (g *globalFlags) showUpdates(cmd *cobra.Command, rows []updateRow, multiple bool) error {
+func (g *globalFlags) showUpdates(cmd *cobra.Command, rows []updateRow) error {
 	if g.json {
-		var value any = rows[0]
-		if multiple {
-			value = struct {
-				Peers []updateRow `json:"peers"`
-			}{rows}
-		}
-		data, err := json.Marshal(value)
-		if err != nil {
-			return err
-		}
-		return printJSON(cmd.OutOrStdout(), data)
+		return printValue(cmd.OutOrStdout(), map[string]any{"hosts": rows})
 	}
 	for _, r := range rows {
 		detail := ""

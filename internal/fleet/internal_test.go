@@ -39,9 +39,9 @@ func noPeers(context.Context) ([]Peer, error) { return nil, nil }
 
 var discard = slog.New(slog.DiscardHandler)
 
-// TestDiscoveredBeforeEvents checks fleet.* is live before its first event
+// TestDiscoveredBeforeEvents checks host.list.* is live before its first event
 // is published, so a subscriber never sees a peer it can't then ask about,
-// and that fleet.ready comes first.
+// and that host.list.ready comes first.
 func TestDiscoveredBeforeEvents(t *testing.T) {
 	type seen struct {
 		topic      string
@@ -152,7 +152,7 @@ func TestEvent(t *testing.T) {
 	}
 	s := rec.data[1].(Snapshot)
 	if s.LastEvent.Topic != "host.changed" || s.HostStatus == nil || s.HostStatus.Hostname != "ws1" {
-		t.Errorf("fleet.peer.updated for host.changed = %+v", s)
+		t.Errorf("host.list.updated for host.changed = %+v", s)
 	}
 
 	// Large data is kept as a marker.
@@ -166,7 +166,7 @@ func TestEvent(t *testing.T) {
 func TestFollowed(t *testing.T) {
 	for topic, want := range map[string]bool{
 		"job.event": true, "host.changed": true, "os.staged": true, "t3.x": true,
-		"job.log": false, "fleet.peer.updated": false, "hostile": false, "job": false, "secrets.leak": false,
+		"job.log": false, "host.list.updated": false, "hostile": false, "job": false, "secrets.leak": false,
 	} {
 		if followed(topic) != want {
 			t.Errorf("followed(%q) = %v, want %v", topic, !want, want)
@@ -282,5 +282,27 @@ func TestRelayBoundsDiscovery(t *testing.T) {
 	f.peers["ws1"] = &peer{snap: Snapshot{ListEntry: ListEntry{Host: "ws1", NodeID: "n1", Status: Online}}}
 	if _, err := f.call(t.Context(), "ws1", "host.status", nil); err == nil || !checked {
 		t.Fatal("relay did not reject failed discovery", err)
+	}
+}
+
+func TestDirectSelectionAndReservedNames(t *testing.T) {
+	st := tailscale.Status{Self: &tailscale.Node{ID: "self", DNSName: "here.test."}, Peer: map[string]*tailscale.Node{"p": {ID: "one", DNSName: "mini.test.", Online: true, TailscaleIPs: []string{"100.64.0.2"}}}}
+	if p, err := direct(st, "mini"); err != nil || p.NodeID != "one" || p.Endpoint != "http://100.64.0.2:8443" {
+		t.Fatal(p, err)
+	}
+	st.Peer["alias"] = &tailscale.Node{ID: "one", DNSName: "other.test."}
+	if _, err := direct(st, "mini"); err == nil {
+		t.Fatal("accepted duplicate node")
+	}
+	st.Peer["alias"] = &tailscale.Node{ID: "two", DNSName: "mini.test."}
+	if _, err := direct(st, "mini"); err == nil {
+		t.Fatal("accepted duplicate name")
+	}
+	f := newManager(noPeers, (&recorder{}).publish, discard)
+	f.self = &Snapshot{ListEntry: ListEntry{Self: true, Host: "all"}}
+	f.peers["all"] = &peer{snap: Snapshot{ListEntry: ListEntry{Host: "all"}}}
+	selected, err := f.selectMembers([]string{Self})
+	if err != nil || len(selected) != 1 || selected[0].Host == All || !selected[0].Self {
+		t.Fatal(selected, err)
 	}
 }

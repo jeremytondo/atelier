@@ -7,39 +7,32 @@ import (
 	"testing"
 
 	"github.com/jeremytondo/atelier/internal/fleet"
-	"github.com/jeremytondo/atelier/internal/integrations/mise"
 	"github.com/jeremytondo/atelier/internal/miseapi"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
 
-func TestFleetDriftIndependentPins(t *testing.T) {
+func TestCompareIndependentPins(t *testing.T) {
 	local, peer := fleetServer(t)
 	for machine, pin := range map[*testserver.Server]string{local: "20", peer: "22"} {
-		rpc.Register(machine.Registry(), rpc.Spec{Name: "mise.status", Safety: rpc.ReadOnly, Summary: "fixture"}, func(_ context.Context, p miseapi.Params) (miseapi.Status, error) {
-			if p.Bump || len(p.Tools) != 2 {
-				return miseapi.Status{}, rpc.NewError(rpc.CodeBadRequest, "unsafe")
-			}
-			st := miseapi.Status{Tools: []mise.Version{{Name: "node", Current: pin + ".1", Requested: pin}, {Name: "go", Current: "1.26.1", Requested: "1.26"}}, Outdated: []miseapi.Tool{}}
+		rpc.Register(machine.Registry(), rpc.Spec{Name: "tools.list", Safety: rpc.ReadOnly, Summary: "fixture"}, func(_ context.Context, p miseapi.Params) (miseapi.Inventory, error) {
+			tools := []miseapi.Installed{{Name: "node", Requested: pin, Current: miseapi.Version(pin + ".1")}}
 			if pin == "20" {
-				st.Outdated = append(st.Outdated, miseapi.Tool{Name: "go", Requested: "1.26", Current: "1.26.1", Latest: "1.26.2"})
+				tools = append(tools, miseapi.Installed{Name: "go", Requested: "1.26"})
 			}
-			return st, nil
+			return miseapi.Inventory{Tools: tools}, nil
 		})
 	}
-	dst := "unix://" + local.Socket
-	raw := peerPOST(t, dst, "fleet.drift", `{"tools":["node","go"]}`).Result
-	var d fleet.Drift
-	if json.Unmarshal(raw, &d) != nil || len(d.Peers) != 3 || d.Peers[0].Mise.State != "not_found" || d.Peers[1].Tools[0].Allowed != "" || d.Peers[2].Tools[0].Allowed != "" || d.Peers[1].Tools[1].Allowed != "1.26.2" {
-		t.Fatal(string(raw))
+	t.Setenv("ATELIER_SOCKET", local.Socket)
+	t.Setenv("COLUMNS", "40")
+	out, err, code := cli(t, "", "tools", "compare", "node", "go", "--host", "mini", "--host", "ws1")
+	if code != 0 || strings.Contains(out, "air") || !strings.Contains(out, "unconfigured") || !strings.Contains(out, "missing") || !strings.Contains(out, "20.1") || !strings.Contains(out, "22.1") {
+		t.Fatal(code, out, err)
 	}
-	out, err, code := cli(t, "", "-S", dst, "fleet", "drift", "hosts=mini", "hosts=ws1", "tools=node", "tools=go")
-	if code != 0 || strings.Contains(out, "air") || !strings.Contains(out, "1.26.2") || !strings.Contains(out, "20.1") || !strings.Contains(out, "22.1") || len(peer.Jobs().List(""))+len(local.Jobs().List("")) != 0 {
-		t.Fatalf("%d %s %s", code, out, err)
-	}
-	comparisons := fleet.Compare([]fleet.Snapshot{{ListEntry: fleet.ListEntry{Host: "one", Status: fleet.Online}, AtelierVersion: "v1"}, {ListEntry: fleet.ListEntry{Host: "two", Status: fleet.Online}, AtelierVersion: "v2"}, {ListEntry: fleet.ListEntry{Host: "stale", Status: fleet.Online, Stale: true}, AtelierVersion: "v1"}})
-	if comparisons["one"][0].Verdict != "tie" || comparisons["stale"][0].Verdict != "missing" {
-		t.Fatal(comparisons)
+	out, err, code = cli(t, "", "tools", "compare", "--json")
+	var report fleet.ToolComparison
+	if code == 0 || json.Unmarshal([]byte(out), &report) != nil || len(report.Groups) != 4 || report.Usable != 2 || len(report.Hosts) != 3 {
+		t.Fatal(code, out, err)
 	}
 }
 
@@ -56,5 +49,49 @@ func TestFleetDriftTiedLeaders(t *testing.T) {
 		if fields[0].Verdict != want || fields[0].Common != "" {
 			t.Errorf("%s: got %+v, want %s without a unique common version", host, fields[0], want)
 		}
+	}
+}
+
+func TestComparisonWrapsHostColumn(t *testing.T) {
+	r := fleet.ToolComparison{Usable: 3, Groups: []fleet.Group{
+		{Name: "node", Requested: "lts", Installed: "nightly", Configured: true, Count: 2, Hosts: []string{"macbook-air", "workstation"}},
+		{Name: "node", Requested: "20", Installed: "20.1", Configured: true, Count: 1, Hosts: []string{"mini"}},
+	}}
+	for _, width := range []string{"48", "20"} {
+		t.Setenv("COLUMNS", width)
+		var w strings.Builder
+		showComparison(&w, r, false)
+		lines := strings.Split(strings.TrimSpace(w.String()), "\n")
+		for _, line := range lines {
+			if strings.TrimRight(line, ", ") != line || width == "20" && len(line) > 20 || len(line) > 48 {
+				t.Errorf("poor wrap %q", w.String())
+				break
+			}
+		}
+		if width == "48" && (len(lines) != 4 || strings.Index(lines[0], "HOSTS") != strings.Index(lines[1], "macbook-air") || strings.Index(lines[0], "HOSTS") != strings.Index(lines[2], "workstation") || strings.Index(lines[0], "REQUEST") != strings.Index(lines[3], "20")) {
+			t.Error(w.String())
+		}
+	}
+}
+
+func TestCompareIdenticalMultiRequestTools(t *testing.T) {
+	local, peer := fleetServer(t)
+	for _, machine := range []*testserver.Server{local, peer} {
+		rpc.Register(machine.Registry(), rpc.Spec{Name: "tools.list", Safety: rpc.ReadOnly, Summary: "fixture"}, func(_ context.Context, p miseapi.Params) (miseapi.Inventory, error) {
+			return miseapi.Inventory{Tools: []miseapi.Installed{
+				{Name: "node", Requested: "20", Current: "20.1"},
+				{Name: "node", Requested: "22", Current: "22.1"},
+			}}, nil
+		})
+	}
+	t.Setenv("ATELIER_SOCKET", local.Socket)
+	args := []string{"tools", "compare", "node", "--host", "mini", "--host", "ws1"}
+	out, detail, code := cli(t, "", args...)
+	if code != 0 || !strings.Contains(out, "No differences.") || strings.Contains(out, "node") || strings.Contains(out, "HOSTS") {
+		t.Fatal(code, out, detail)
+	}
+	out, detail, code = cli(t, "", append(args, "--all")...)
+	if code != 0 || !strings.Contains(out, "20.1") || !strings.Contains(out, "22.1") {
+		t.Fatal(code, out, detail)
 	}
 }

@@ -43,24 +43,25 @@ func TestFleetActivityHandoff(t *testing.T) {
 		return []fleet.Peer{{Host: "dev", Target: "unix://" + peer.Socket}, {Host: "sleep", Offline: true}}, nil
 	}})
 	dst := "unix://" + local.Socket
+	t.Setenv("ATELIER_SOCKET", local.Socket)
 	var report fleet.Activity
 	testutil.WaitFor(t, 5*time.Second, func() bool {
-		raw := peerPOST(t, dst, "fleet.activity", "{}").Result
+		raw := peerPOST(t, dst, "host.activity", `{"hosts":["@all"]}`).Result
 		return json.Unmarshal(raw, &report) == nil && len(report.Work) == 3
 	})
-	if report.Work[0].Block != "block:2" || report.Work[1].ThreadID != "waiting-id" || report.Work[2].ThreadID != "busy" || report.Peers[0].T3.State != "refused" || report.Peers[1].T3.State != "truncated" || report.Peers[1].Rex.State != "not_found" || report.Peers[2].Rex.State != "offline" {
+	if report.Work[0].Block != "block:2" || report.Work[1].ThreadID != "waiting-id" || report.Work[2].ThreadID != "busy" || report.Hosts[0].T3.State != "refused" || report.Hosts[1].T3.State != "truncated" || report.Hosts[1].Rex.State != "not_found" || report.Hosts[2].Rex.State != "offline" {
 		t.Fatal(report)
 	}
 	for _, opt := range [][]string{nil, {"--json"}} {
-		out, err, code := cli(t, "", append([]string{"-S", dst, "fleet", "activity", "hosts=mini", "hosts=dev"}, opt...)...)
-		if code != 0 || strings.Contains(out, "private") || strings.Contains(out, "sleep") || !strings.Contains(out, "session:1") || !strings.Contains(out, "t3-thread://fixture/waiting-id") || !strings.Contains(out, "truncated") {
+		out, err, code := cli(t, "", append([]string{"activity", "--host", "mini", "--host", "dev"}, opt...)...)
+		if code == 0 || strings.Contains(out, "private") || strings.Contains(out, "sleep") || !strings.Contains(out, "session:1") || !strings.Contains(out, "t3-thread://fixture/waiting-id") || !strings.Contains(out, "truncated") {
 			t.Fatalf("%d %s %s", code, out, err)
 		}
 	}
 	if focused.Load() != 0 {
 		t.Fatal("activity moved focus")
 	}
-	if r := peerPOST(t, dst, "fleet.call", `{"host":"dev","method":"rex.focus","params":{"session":"session:1","block":"block:2"}}`); r.Error != nil || focused.Load() != 1 {
+	if r := peerPOST(t, dst, "host.call", `{"hosts":["dev"],"method":"rex.focus","params":{"session":"session:1","block":"block:2"}}`); r.Error != nil || focused.Load() != 1 {
 		t.Fatal(r)
 	}
 }
@@ -77,26 +78,27 @@ func TestFleetActivityEmptyCoverage(t *testing.T) {
 		return t3api.Threads{Threads: []t3api.Thread{}, Truncated: true}, nil
 	})
 	for _, tc := range []struct{ host, want string }{{"mini", "No active work."}, {"ws1", "Coverage is incomplete"}, {"air", "No activity sources answered"}} {
-		out, err, code := cli(t, "", "-S", "unix://"+local.Socket, "fleet", "activity", "hosts="+tc.host)
-		if code != 0 || !strings.Contains(out, tc.want) {
+		target := map[string]string{"mini": local.Socket, "ws1": peer.Socket, "air": t.TempDir() + "/gone.sock"}[tc.host]
+		out, err, code := cli(t, "", "--endpoint", "unix://"+target, "activity")
+		if (code == 0) != (tc.host == "mini") || !strings.Contains(out, tc.want) {
 			t.Errorf("%s: %d %s %s", tc.host, code, out, err)
 		}
 	}
 }
 
 func TestFleetActivityEscapesHandoff(t *testing.T) {
-	local, peer := fleetServer(t)
+	_, peer := fleetServer(t)
 	rpc.Register(peer.Registry(), rpc.Spec{Name: "t3.threads", Safety: rpc.ReadOnly, Summary: "fixture"}, func(context.Context, t3api.ThreadsParams) (t3api.Threads, error) {
 		return t3api.Threads{Threads: []t3api.Thread{{ID: "waiting\trow", Link: "link\x1b[2J\n", Status: "waiting"}}}, nil
 	})
-	args := []string{"-S", "unix://" + local.Socket, "fleet", "activity", "hosts=ws1"}
+	args := []string{"--endpoint", "unix://" + peer.Socket, "activity"}
 	out, stderr, code := cli(t, "", args...)
-	if code != 0 || strings.ContainsRune(out, '\x1b') || !strings.Contains(out, `waiting\x09row link\x1b[2J\x0a`) {
+	if code == 0 || strings.ContainsRune(out, '\x1b') || !strings.Contains(out, `waiting\x09row link\x1b[2J\x0a`) {
 		t.Fatalf("%d %q %s", code, out, stderr)
 	}
 	raw, _, code := cli(t, "", append(args, "--json")...)
 	var a fleet.Activity
-	if code != 0 || json.Unmarshal([]byte(raw), &a) != nil || len(a.Work) != 1 || a.Work[0].Link != "link\x1b[2J\n" {
+	if code == 0 || json.Unmarshal([]byte(raw), &a) != nil || len(a.Work) != 1 || a.Work[0].Link != "link\x1b[2J\n" {
 		t.Fatalf("structured handoff changed: %q", raw)
 	}
 }

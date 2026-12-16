@@ -7,7 +7,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/command"
 	"github.com/jeremytondo/atelier/internal/integrations/bootc"
 	"github.com/jeremytondo/atelier/internal/linux"
@@ -20,8 +19,8 @@ var localBootc = func(streams command.Streams) bootc.Bootc { return bootc.Bootc{
 var osTerminal = isTerminal
 
 func (g *globalFlags) directOS(cmd *cobra.Command, method string, params map[string]any) error {
-	if !client.IsLocal(g.server) {
-		return rpc.Errorf(rpc.CodeBadRequest, "--direct works on this machine only. The selected server is %q. Pass -S local to override -S or $ATELIER_SERVER", g.server)
+	if g.server != "" {
+		return rpc.Errorf(rpc.CodeBadRequest, "--direct works on this machine only. The selected server is %q. Drop --host or --endpoint", g.server)
 	}
 	if _, ok := atelierLinux(); !ok {
 		return rpc.NewError(rpc.CodeNotSupported, "this machine doesn't run Atelier OS")
@@ -78,7 +77,7 @@ func (g *globalFlags) directOS(cmd *cobra.Command, method string, params map[str
 	}
 	if !g.json {
 		if method == "os.reboot" || ui.rebooting != "" {
-			ui.Say("Reboot requested. Check what booted with atelier -S local os status --direct after reconnecting.")
+			ui.Say("Reboot requested. Check what booted with atelier --host @self os status --direct after reconnecting.")
 		}
 		return nil
 	}

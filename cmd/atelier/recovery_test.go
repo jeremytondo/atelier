@@ -37,7 +37,7 @@ func TestRecoveryBoot(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	for _, args := range [][]string{{"job", "--help"}, {"skill", "show"}} {
 		out, stderr, code := run(t, args...)
-		for _, key := range []string{"job wait job_id=", "host_id", "verification", "job list"} {
+		for _, key := range []string{"job wait ", "host_id", "verification", "job list"} {
 			if code != 0 || !strings.Contains(out, key) {
 				t.Fatalf("%v missing %q, exit %d %s", args, key, code, stderr)
 			}
@@ -62,7 +62,7 @@ func TestRecoveryBoot(t *testing.T) {
 			}
 			first := launch("", "old", fake)
 			host := "unix://" + first.Socket
-			out, stderr, code := run(t, "-S", host, "os", "update", "reboot=true", "--no-wait", "--json")
+			out, stderr, code := run(t, "--endpoint", host, "os", "update", "--reboot=true", "--no-wait", "--json")
 			var accepted struct {
 				ID    string `json:"job_id"`
 				Host  string `json:"host_id"`
@@ -77,8 +77,8 @@ func TestRecoveryBoot(t *testing.T) {
 			after := updatableOS()
 			after.status = strings.ReplaceAll(bootcJSON("stable", "v2", "", false, "v1"), "sha256:0123", tc.digest)
 			next := launch(first.Dir, "new", after)
-			id := "job_id=" + accepted.ID
-			out, stderr, code = run(t, "-S", host, "job", "wait", id, "--json")
+			id := accepted.ID
+			out, stderr, code = run(t, "--endpoint", host, "job", "wait", id, "--json")
 			if code != tc.exit || stderr != "" {
 				t.Fatalf("wait %d %s %s", code, out, stderr)
 			}
@@ -98,11 +98,11 @@ func TestRecoveryBoot(t *testing.T) {
 			}
 			reply := peerPOST(t, host, "job.wait", fmt.Sprintf(`{"job_id":%q,"timeout":"0s"}`, accepted.ID))
 			testutil.SameJSON(t, "independent client", reply.Result, out)
-			text, _, code := run(t, "-S", host, "job", "get", id)
+			text, _, code := run(t, "--endpoint", host, "job", "get", id)
 			if code != 0 || !strings.Contains(text, tc.state) || !strings.Contains(text, image) {
 				t.Fatal(text)
 			}
-			if _, _, code := run(t, "-S", "unix://"+local.Socket, "job", "get", id, "--json"); code != 3 {
+			if _, _, code := run(t, "--endpoint", "unix://"+local.Socket, "job", "get", id, "--json"); code != 3 {
 				t.Fatalf("different host returned %d", code)
 			}
 			if !slices.Equal(fake.changes(), []string{downloadOnly, applyStaged + " --apply"}) || len(after.changes())+len(trap.Calls()) != 0 {
@@ -123,7 +123,7 @@ func TestRecoveryBoot(t *testing.T) {
 				t.Fatal(err)
 			}
 			launch(first.Dir, "new", after)
-			if _, _, code := run(t, "-S", host, "job", "get", id); code != 3 {
+			if _, _, code := run(t, "--endpoint", host, "job", "get", id); code != 3 {
 				t.Fatalf("expired job returned %d", code)
 			}
 			missing := peerPOST(t, host, "job.get", fmt.Sprintf(`{"job_id":%q}`, accepted.ID))
@@ -143,7 +143,7 @@ func TestRecoveryFirstReply(t *testing.T) {
 	serveServices(t, ts, runner)
 	host := "unix://" + ts.Socket
 	for range 2 {
-		if out, err, code := run(t, "-S", host, "service", "restart", "name=rex"); code != 0 {
+		if out, err, code := run(t, "--endpoint", host, "service", "restart", "rex"); code != 0 {
 			t.Fatal(out, err)
 		}
 	}
@@ -173,7 +173,7 @@ func TestRecoveryFirstReply(t *testing.T) {
 				panic(http.ErrAbortHandler)
 			})
 			before := count()
-			args := []string{"-S", proxy.host, "service", "restart", "name=rex"}
+			args := []string{"--endpoint", proxy.host, "service", "restart", "rex"}
 			if asJSON {
 				args = append(args, "--json")
 			}
@@ -189,11 +189,11 @@ func TestRecoveryFirstReply(t *testing.T) {
 				want++
 			}
 			testutil.WaitFor(t, 3*time.Second, func() bool { return len(ts.Jobs().List(job.Running)) == 0 })
-			list, _, code := run(t, "-S", proxy.host, "job", "list", "--json")
+			list, _, code := run(t, "--endpoint", proxy.host, "job", "list", "--json")
 			if code != 0 || strings.Count(list, `"kind":"service.restart"`) != want || count() != want {
 				t.Fatalf("changes %d expected %d list %s", count(), want, list)
 			}
-			if _, _, code := run(t, "-S", proxy.host, "service", "list"); code != 0 {
+			if _, _, code := run(t, "--endpoint", proxy.host, "service", "list"); code != 0 {
 				t.Fatal("state unavailable")
 			}
 			t.Logf("after acceptance %t JSON %t. One request, %d new effects, %d similar records", after, asJSON, want-before, want)
@@ -210,7 +210,7 @@ func TestRecoveryFirstReply(t *testing.T) {
 	if err := os.Symlink(strings.TrimPrefix(proxy.host, "unix://"), path); err != nil {
 		t.Fatal(err)
 	}
-	_, detail, code := run(t, "-S", "unix://"+path, "service", "restart", "name=rex")
+	_, detail, code := run(t, "--endpoint", "unix://"+path, "service", "restart", "rex")
 	if code != 7 || !strings.Contains(detail, "acceptance unknown") || strings.Contains(detail, "atelier -S") || strings.Contains(detail, "\t") {
 		t.Fatalf("unsafe recovery hint: %d %q", code, detail)
 	}
@@ -243,7 +243,7 @@ func TestRecoveryInterrupt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer events.Close()
-	cmd := build(ctx, "-S", proxy.host, "os", "update", "--json")
+	cmd := build(ctx, "--endpoint", proxy.host, "os", "update", "--json")
 	var out, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Start(); err != nil {
@@ -275,7 +275,7 @@ func TestRecoveryInterrupt(t *testing.T) {
 	}
 	finish()
 	id := list[0].JobID
-	wait := build(ctx, "-S", proxy.host, "job", "wait", "job_id="+id, "--json")
+	wait := build(ctx, "--endpoint", proxy.host, "job", "wait", id, "--json")
 	output, err := wait.Output()
 	if err != nil || !slices.Equal(fake.changes(), []string{downloadOnly, applyStaged}) {
 		t.Fatalf("fresh wait %v %s changes %v", err, output, fake.changes())
@@ -355,7 +355,7 @@ func TestRecoveryLogGap(t *testing.T) {
 			close(burst)
 		}
 	})
-	out, stderr, code := run(t, "-S", proxy.host, "job", "logs", "job_id="+start.JobID, "-f", "--json")
+	out, stderr, code := run(t, "--endpoint", proxy.host, "job", "logs", start.JobID, "-f", "--json")
 	if code != 0 || sessions.Load() != 2 || strings.Count(out, `"line":"first"`) != 1 || !strings.Contains(out, `"line_no":151,`) || !strings.Contains(stderr, `"gap_from":2`) {
 		t.Fatalf("exit %d, %d subscriptions, %d bytes, %s", code, sessions.Load(), len(out), stderr)
 	}
@@ -390,7 +390,7 @@ func TestRecoveryChangedHost(t *testing.T) {
 		}
 		next.ServeHTTP(w, r)
 	})
-	out, stderr, code := run(t, "-S", proxy.host, "service", "restart", "name=rex", "--json")
+	out, stderr, code := run(t, "--endpoint", proxy.host, "service", "restart", "rex", "--json")
 	if code != 5 || out != "" || !strings.Contains(stderr, `"job_id":`) || !strings.Contains(stderr, "different host") || waits.Load() != 1 || mutations.Load() != 1 {
 		t.Fatalf("exit %d %s %s, %d waits %d mutations", code, out, stderr, waits.Load(), mutations.Load())
 	}
@@ -404,10 +404,10 @@ func TestRecoveryPartial(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "partial"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	out, stderr, code := run(t, "tools", "upgrade", "bump=true", "--json")
+	out, stderr, code := run(t, "tools", "update", "--json")
 	var before job.Waited
 	oneLine(t, out, &before)
-	if code != 8 || before.State != job.Failed || !strings.Contains(out, "go install failed") || !strings.Contains(string(before.Result), "24.2") {
+	if code != 8 || before.State != job.Failed || !strings.Contains(out, "go install failed") || !strings.Contains(string(before.Result), "20.1") {
 		t.Fatal(out, stderr)
 	}
 	ts.Stop(t)
@@ -416,7 +416,7 @@ func TestRecoveryPartial(t *testing.T) {
 		t.Fatalf("history contains diagnostics or unavailable: %v", err)
 	}
 	next := testserver.StartWith(t, testserver.Options{Dir: ts.Dir})
-	out, stderr, code = run(t, "job", "wait", "job_id="+before.JobID, "--json")
+	out, stderr, code = run(t, "job", "wait", before.JobID, "--json")
 	var after job.Waited
 	oneLine(t, out, &after)
 	if code != 8 || !after.Done || after.State != job.Failed || !after.LogsUnavailable || after.HostID != before.HostID || after.JobID != before.JobID {
@@ -458,7 +458,7 @@ func TestRecoverySlowBoot(t *testing.T) {
 			fake.steps[applyStaged+" --apply"] = osStep{lines: []string{"Rebooting..."}}
 			first := launch("", "old", fake)
 			host := "unix://" + first.Socket
-			args := []string{"-S", host, "os", "update", "reboot=true"}
+			args := []string{"--endpoint", host, "os", "update", "--reboot=true"}
 			if tc.json {
 				args = append(args, "--json")
 			}
@@ -529,7 +529,7 @@ func TestRecoveryWaitOutages(t *testing.T) {
 			}
 			next.ServeHTTP(w, r)
 		})
-		out, stderr, code := cli(t, "", "-S", proxy.host, "service", "restart", "name=rex", "--json")
+		out, stderr, code := cli(t, "", "--endpoint", proxy.host, "service", "restart", "rex", "--json")
 		if changes.Load() != 1 || stable && (code != 0 || waits.Load() != 3) || !stable && (code != 7 || waits.Load() != 2) {
 			t.Fatalf("stable %v exit %d waits %d %s %s", stable, code, waits.Load(), out, stderr)
 		}
@@ -546,7 +546,7 @@ func TestRecoveryTextWaitDeadline(t *testing.T) {
 	step.untilCanceled = true
 	fake.steps[downloadOnly] = step
 	osapi.Register(ts.Server, osapi.Config{Available: func() bool { return true }, Runner: fake.runner})
-	out, stderr, code := cli(t, "", "-S", "unix://"+ts.Socket, "os", "update")
+	out, stderr, code := cli(t, "", "--endpoint", "unix://"+ts.Socket, "os", "update")
 	if code != 10 || !strings.Contains(stderr, "still running") || !strings.Contains(out, "Started") || len(ts.Jobs().List(job.Running)) != 1 {
 		t.Fatalf("exit %d %s %s", code, out, stderr)
 	}
@@ -580,7 +580,7 @@ func TestRecoveryLogIdentity(t *testing.T) {
 			next.ServeHTTP(w, r)
 		})
 		var out, stderr strings.Builder
-		err := run(ctx, []string{"-S", proxy.host, "job", "logs", "job_id=" + s.JobID, "-f", "--json"}, strings.NewReader(""), &out, &stderr)
+		err := run(ctx, []string{"--endpoint", proxy.host, "job", "logs", s.JobID, "-f", "--json"}, strings.NewReader(""), &out, &stderr)
 		cancel()
 		expected := 5
 		if interrupt {
@@ -620,18 +620,18 @@ func TestRecoveryFleetFirstReply(t *testing.T) {
 			fleet.Register(relay.Server, fleet.Config{Source: func(context.Context) ([]fleet.Peer, error) {
 				return []fleet.Peer{{Host: "ws1", Target: target}}, nil
 			}})
-			host := drop(relay, "fleet.call", &relays, hop == "relay")
+			host := drop(relay, "host.call", &relays, hop == "relay")
 			testutil.WaitFor(t, 5*time.Second, func() bool {
-				r := peerPOST(t, host, "fleet.status", `{"hosts":["ws1"]}`)
+				r := peerPOST(t, host, "host.list", `{"hosts":["ws1"]}`)
 				return strings.Contains(string(r.Result), `"status":"online"`)
 			})
-			args := []string{"-S", host, "--json", "api", "call", "fleet.call", `{"host":"ws1","method":"service.restart","params":{"name":"rex"}}`}
+			args := []string{"--endpoint", host, "--json", "api", "call", "host.call", `{"hosts":["ws1"],"method":"service.restart","params":{"name":"rex"}}`}
 			out, stderr, code := cli(t, "", args...)
 			list := peer.Jobs().List("")
 			if code != 7 || out != "" || relays.Load() != 1 || mutations.Load() != 1 || len(list) != 1 {
 				t.Fatalf("%v %d %s %s effects %d", args, code, out, stderr, len(list))
 			}
-			for _, part := range []string{`"acceptance":"unknown"`, `"target":"ws1"`, `"state_check":"service list"`, "fleet.call", "job.list", "service.list"} {
+			for _, part := range []string{`"acceptance":"unknown"`, `"target":"ws1"`, `"state_check":"service list"`, "host.call", "job.list", "service.list"} {
 				if !strings.Contains(stderr, part) {
 					t.Fatal(stderr)
 				}
@@ -659,7 +659,7 @@ func TestRecoveryEventSnapshot(t *testing.T) {
 			finish()
 		}
 	})
-	out, stderr, code := cli(t, "", "-S", proxy.host, "os", "update")
+	out, stderr, code := cli(t, "", "--endpoint", proxy.host, "os", "update")
 	list := ts.Jobs().List(job.Failed)
 	if code != 8 || len(list) != 1 || list[0].LogLines == 0 {
 		t.Fatalf("%d %s %s", code, out, stderr)
@@ -708,7 +708,7 @@ func testFleetShutdown(t *testing.T, hold string) {
 	}})
 	host := "unix://" + relay.Socket
 	testutil.WaitFor(t, 5*time.Second, func() bool {
-		r := peerPOST(t, host, "fleet.status", `{"hosts":["ws1"]}`)
+		r := peerPOST(t, host, "host.list", `{"hosts":["ws1"]}`)
 		return strings.Contains(string(r.Result), `"status":"online"`)
 	})
 	// Let initial discovery finish before intercepting the identity check.
@@ -716,7 +716,7 @@ func testFleetShutdown(t *testing.T, hold string) {
 	var out, stderr strings.Builder
 	done := make(chan error, 1)
 	go func() {
-		args := []string{"-S", host, "--json", "api", "call", "fleet.call", `{"host":"ws1","method":"service.restart","params":{"name":"rex"}}`}
+		args := []string{"--endpoint", host, "--json", "api", "call", "host.call", `{"hosts":["ws1"],"method":"service.restart","params":{"name":"rex"}}`}
 		done <- run(ctx, args, strings.NewReader(""), &out, &stderr)
 	}()
 	select {

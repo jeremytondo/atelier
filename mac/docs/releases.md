@@ -33,7 +33,7 @@ Homebrew may request permission to quit the app during an upgrade. A closed app 
 
 Use [Atelier update](../../docs/setup.md#update-atelier) for a managed installation. When switching channels, replace the existing entry and apply the bootstrap packages. Both casks install `/Applications/Atelier.app`. Mise skips Homebrew's conflict checks and uninstall steps. Check the chosen channel before applying. Pruning mise tools alone leaves the cask installed.
 
-After any upgrade, run `atelier -S local doctor` and `atelier -S local version --json`. Compare the installed and running app and the server with the app's bundled Core. App and Core versions are independent. Allow active jobs to finish, then recheck any pending switch.
+After any upgrade, run `atelier --host @self doctor` and `atelier --host @self version --json`. Compare the installed and running app and the server with the app's bundled Core. App and Core versions are independent. Allow active jobs to finish, then recheck any pending switch.
 
 ## Checking a release on a Mac
 
@@ -43,7 +43,7 @@ Use a disposable Mac account and the development channel. Follow [test precautio
 2. Check `codesign --verify --deep --strict /Applications/Atelier.app` and `spctl -a -vv /Applications/Atelier.app`. Verify the expected signing team and identifiers of the app, Core and private helper. Only `atelier` should be on PATH.
 3. Open the app and verify Login Items and `launchctl print gui/$UID/dev.atelier.server`. The server path should be inside the bundle. Check local and peer [admission](../../docs/setup.md#verify-the-installation), a test notification and refusal of a call through the Mac's own tailnet address.
 4. Upgrade while running. Confirm that an active job delays the switch, the replacement opens once, Accessibility still works and the running server matches the new bundled Core. Repeat with the app closed and confirm it stays closed.
-5. On the disposable installation, check that disabling the Login Item stops the server. Before removing the cask, run `atelier -S local server uninstall` for any legacy service. Check for a leftover LaunchAgent, listener or Login Item.
+5. On the disposable installation, check that disabling the Login Item stops the server. Before removing the cask, run `atelier --host @self server uninstall` for any legacy service. Check for a leftover LaunchAgent, listener or Login Item.
 
 ## Releasing
 

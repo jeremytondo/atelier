@@ -81,7 +81,7 @@ import Testing
     let overdue = UpdateItems.items(PendingReload(jobs: nil, isOverdue: true, core: "v0.4.1"))
     #expect(overdue[1].title == "Server v0.4.1, overdue")
     #expect(overdue[1].subtitle?.contains("confirm all work has finished") == true)
-    #expect(overdue[1].subtitle?.contains("atelier -S local server restart") == true)
+    #expect(overdue[1].subtitle?.contains("atelier --host @self server restart") == true)
   }
 
   @Test func theBuildsAreThereToReadOnly() {

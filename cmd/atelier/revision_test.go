@@ -35,7 +35,7 @@ func TestChangeRevision(t *testing.T) {
 	}
 	target := "unix://" + local.Socket
 	changes := []struct{ method, params string }{
-		{"mise.upgrade", "{}"}, {"service.restart", `{"name":"rex"}`}, {"service.repair", `{"name":"t3"}`},
+		{"tools.update", "{}"}, {"service.restart", `{"name":"rex"}`}, {"service.repair", `{"name":"t3"}`},
 		{"os.update", "{}"}, {"os.switch", `{"channel":"dev"}`}, {"os.rollback", "{}"}, {"os.reboot", "{}"},
 	}
 	for _, tc := range []struct {
@@ -44,10 +44,11 @@ func TestChangeRevision(t *testing.T) {
 	}{
 		{"missing", nil},
 		{"old", []string{"7"}},
-		{"future", []string{"10"}},
+		{"future", []string{"11"}},
 		{"duplicate", []string{"9", "7"}},
 		{"malformed", []string{"9, 7"}},
-		{"current", []string{"9"}},
+		{"previous", []string{"9"}},
+		{"current", []string{"10"}},
 	} {
 		for _, transport := range []string{"post", "websocket"} {
 			t.Run(tc.name+"/"+transport, func(t *testing.T) {
@@ -62,13 +63,13 @@ func TestChangeRevision(t *testing.T) {
 						if dst == "" {
 							return call(method, params)
 						}
-						return call("fleet.call", fmt.Sprintf(`{"host":%q,"method":%q,"params":%s}`, dst, method, params))
+						return call("host.call", fmt.Sprintf(`{"hosts":[%q],"method":%q,"params":%s}`, dst, method, params))
 					}
 					if r := send("server.status", "{}"); !r.valid() || r.Error != nil {
 						t.Fatalf("read on %q: %+v", dst, r)
 					}
 					for _, c := range changes {
-						if tc.name == "current" && c.method != "mise.upgrade" {
+						if tc.name == "current" && c.method != "tools.update" {
 							continue
 						}
 						r := send(c.method, c.params)
@@ -167,8 +168,8 @@ func TestChangeRevisionOldServer(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"api_revision":7,"api_min_revision":7,"host_id":%q,"instance_id":"original"}}`, req.ID, live.HostID)
-		case "mise.upgrade", "fleet.call":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"api_revision":9,"api_min_revision":9,"host_id":%q,"instance_id":"original"}}`, req.ID, live.HostID)
+		case "tools.update", "host.call", "atelier.update", "rex.focus":
 			sent.Add(1)
 			http.Error(w, "unexpected dispatch", 500)
 		default:
@@ -181,17 +182,26 @@ func TestChangeRevisionOldServer(t *testing.T) {
 	}})
 	relay := "unix://" + local.Socket
 	testutil.WaitFor(t, 5*time.Second, func() bool {
-		r := peerPOST(t, relay, "fleet.status", `{"hosts":["ws1"]}`)
+		r := peerPOST(t, relay, "host.list", `{"hosts":["ws1"]}`)
 		return strings.Contains(string(r.Result), `"status":"online"`)
 	})
+	t.Setenv("ATELIER_SOCKET", local.Socket)
+	for _, args := range [][]string{{"hosts", "--host", "ws1", "--json"}, {"version", "--endpoint", old.host, "--json"}, {"status", "--endpoint", old.host, "--json"}} {
+		out, detail, code := cli(t, "", args...)
+		if (code == 0) != (args[0] == "hosts") || !strings.Contains(out, "incompatible") || !strings.Contains(out, live.HostID) {
+			t.Fatal(args, code, out, detail)
+		}
+	}
 	for _, args := range [][]string{
-		{"-S", old.host, "api", "call", "mise.upgrade"},
-		{"-S", old.host, "tools", "upgrade"},
-		{"-S", old.host, "api", "call", "fleet.call", `{"host":"ws1","method":"mise.upgrade"}`},
-		{"-S", relay, "api", "call", "fleet.call", `{"host":"ws1","method":"mise.upgrade"}`},
+		{"--endpoint", old.host, "update"},
+		{"--endpoint", old.host, "api", "call", "rex.focus"},
+		{"--endpoint", old.host, "api", "call", "tools.update"},
+		{"--endpoint", old.host, "tools", "update"},
+		{"--endpoint", old.host, "api", "call", "host.call", `{"hosts":["ws1"],"method":"tools.update"}`},
+		{"--endpoint", relay, "api", "call", "host.call", `{"hosts":["ws1"],"method":"tools.update"}`},
 	} {
 		out, stderr, code := run(t, args...)
-		if args[1] == old.host && (!strings.Contains(stderr, "confirm all active work has finished") || !strings.Contains(stderr, "atelier -S local server restart") || !strings.Contains(stderr, "atelier -S local status --json")) {
+		if args[1] == old.host && (!strings.Contains(stderr, "confirm all active work has finished") || !strings.Contains(stderr, "atelier --host @self server restart") || !strings.Contains(stderr, "atelier --host @self status --json")) {
 			t.Fatal(stderr)
 		}
 		if code != 4 || out != "" || !strings.Contains(stderr, "API revision") || sent.Load() != 0 {

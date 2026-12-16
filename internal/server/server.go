@@ -492,6 +492,22 @@ func (s *Server) routes() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A destination constraint can only narrow an admitted request.
+		receiver := ""
+		if who, ok := r.Context().Value(connWhoKey{}).(*connWho); ok {
+			receiver = who.verdict.binding.receiver
+		}
+		hostID := s.host.ID
+		if call, _ := CallFromContext(r.Context()); call.Caller.Admission == TailscaleNotify {
+			// A notification-only caller can pin the node, but cannot see the host ID.
+			hostID = ""
+		}
+		for key, id := range map[string]string{rpc.HostHeader: hostID, rpc.NodeHeader: receiver} {
+			if v := r.Header.Values(key); len(v) > 0 && (len(v) != 1 || v[0] != id || id == "") {
+				writeError(w, http.StatusForbidden, rpc.NewError(rpc.CodeRefused, "selected host identity changed"))
+				return
+			}
+		}
 		ctx := rpc.WithClientRevision(r.Context(), r.Header.Values(rpc.RevisionHeader))
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	})

@@ -228,7 +228,7 @@ func TestRenderLaunchdPlist(t *testing.T) {
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>ATELIER_SERVER</key>
-		<string>local</string>
+		<string></string>
 		<key>ATELIER_HOST</key>
 		<string></string>
 		<key>PATH</key>

@@ -14,7 +14,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/service"
 )
 
-const UpdateMethod = "service.update"
+const UpdateMethod = "atelier.update"
 
 type UpdateParams struct {
 	HostID string `json:"host_id" doc:"Expected stable host ID from server.status. A different machine must not accept this update."`
@@ -27,7 +27,7 @@ type UpdateResult struct {
 	Installed   string        `json:"installed" doc:"Core selected by the managed installation."`
 	Running     string        `json:"running" doc:"Core running when this job finished."`
 	PreviousApp *macapp.Build `json:"previous_app,omitempty"`
-	App         *macapp.Build `json:"app,omitempty" doc:"Installed Mac build. Verify activation separately with host.mac_version and server.status."`
+	App         *macapp.Build `json:"app,omitempty" doc:"Installed Mac build. Verify activation separately with atelier.version and server.status."`
 }
 
 func (r UpdateResult) HistoryResult() any { return r }
@@ -39,7 +39,7 @@ func (s *svc) registerUpdate(reg *rpc.Registry) {
 		Description: "Wait for active changes, then upgrade only the mise-managed Atelier app on Mac or global Atelier Core on Linux.",
 		Notes: []string{
 			"Waits up to 15 minutes for other changes. Once installation begins the job cannot be canceled. New changes must wait for it to finish.",
-			"On Linux the replacement service verifies its identity and Core version. On Mac success records installation. The signed app handoff waits for the job to end. Compare host.mac_version and server.status with the installed builds afterwards.",
+			"On Linux the replacement service verifies its identity and Core version. On Mac success records installation. The signed app handoff waits for the job to end. Compare atelier.version and server.status with the installed builds afterwards.",
 		},
 		Examples: []rpc.Example{{Title: "Update this host", Params: UpdateParams{HostID: "4362a220-5d8e-4b6a-9f0e-0c1d2e3f4a5b"}, Result: job.ExampleStart(UpdateMethod)}},
 		Safety:   rpc.Mutating, Capability: s.manager,
@@ -115,7 +115,7 @@ func (s *svc) updateCore(ctx context.Context, o *job.Job, m managed, path string
 	// Bind the restart to the version allowed by this host's global request.
 	// An unchanged installation may need to activate a previous upgrade.
 	tools := []string{before.Name}
-	data, err := s.updateMise(ctx, path, mise.GlobalOutdatedArgs(s.home, false, tools)...)
+	data, err := s.updateMise(ctx, path, mise.GlobalOutdatedArgs(s.home, tools)...)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +133,7 @@ func (s *svc) updateCore(ctx context.Context, o *job.Job, m managed, path string
 			return nil, context.Canceled
 		}
 		o.Logf("Upgrading Atelier Core from %s to %s.", before.Current, update.Latest)
-		_, installErr := s.updateMise(ctx, path, mise.UpgradeArgs(s.home, false, tools)...)
+		_, installErr := s.updateMise(ctx, path, mise.UpgradeArgs(s.home, tools)...)
 		after, err := s.globalCore(ctx, path)
 		if err != nil {
 			return nil, rpc.NewError(rpc.CodeUnavailable, "could not verify the global Core installation after upgrade")

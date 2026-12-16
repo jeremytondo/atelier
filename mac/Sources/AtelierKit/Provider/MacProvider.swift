@@ -260,8 +260,8 @@ extension MacProvider {
     -> JSONValue
   {
     let item = method["params"]?["properties"]?["methods"]?["items"]
-    guard case .int(let revision)? = status?["api_revision"], revision >= 9,
-      case .int(let minimum)? = status?["api_min_revision"], (1...9).contains(minimum),
+    guard case .int(let revision)? = status?["api_revision"], revision >= 10,
+      case .int(let minimum)? = status?["api_min_revision"], (1...10).contains(minimum),
       method["name"] == "provider.register", method["available"] == true,
       case .array(let required)? = item?["required"], required.contains("access"),
       case .array(let access)? = item?["properties"]?["access"]?["enum"],
@@ -269,7 +269,7 @@ extension MacProvider {
     else {
       throw RPCError(
         .notSupported,
-        "Mac commands require API revision 9 with provider access checks. Update Atelier. Once you confirm all work has finished, run atelier -S local server restart and check atelier -S local status --json.")
+        "Mac commands require API revision 10 with provider access checks. Update Atelier. Once you confirm all work has finished, run atelier --host @self server restart and check atelier --host @self status --json.")
     }
     return registration
   }

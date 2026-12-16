@@ -463,3 +463,16 @@ func TestRetryableConnectionErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestEndpointRequiresAddress(t *testing.T) {
+	for _, v := range []string{"mini", "local", "localhost"} {
+		if _, err := Endpoint(t.Context(), v); err == nil || !strings.Contains(err.Error(), "--host") || rpc.AsError(err).Data.Code != rpc.CodeBadRequest {
+			t.Errorf("%q: %v", v, err)
+		}
+	}
+	for _, v := range []string{"/tmp/private.sock", "unix:///tmp/private.sock", "100.64.0.2", "::1", "mini.example", "mini:8443", "http://mini"} {
+		if _, err := Endpoint(t.Context(), v); err != nil {
+			t.Errorf("%q: %v", v, err)
+		}
+	}
+}

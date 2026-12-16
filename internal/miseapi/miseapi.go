@@ -1,5 +1,5 @@
-// Package miseapi serves mise.*: the tools mise manages on this machine,
-// over the API. mise.status lists the outdated ones; mise.upgrade upgrades
+// Package miseapi serves tools.*: the tools mise manages on this machine,
+// over the API. tools.status lists the outdated ones; tools.update upgrades
 // them as a job, streaming mise's output as its log lines.
 //
 // The server has no one to answer a prompt, so mise runs with no input, and
@@ -26,14 +26,14 @@ import (
 )
 
 const (
-	// capability is mise.*'s capability, live while mise can be found.
+	// capability is tools.*'s capability, live while mise can be found.
 	capability = "mise"
 	// probeTTL is how long the server trusts where it last found mise, or
 	// that it found none, so mise installed while it runs is soon found.
 	probeTTL = 30 * time.Second
 	// probeTimeout bounds that check.
 	probeTimeout = 5 * time.Second
-	// statusTimeout bounds mise.status's read, unless the caller's deadline
+	// statusTimeout bounds tools.status's read, unless the caller's deadline
 	// is sooner.
 	statusTimeout = 15 * time.Second
 	// rereadTimeout bounds reading the outdated tools once an upgrade is
@@ -42,7 +42,7 @@ const (
 	rereadTimeout = 2 * time.Minute
 )
 
-// Config configures mise.*.
+// Config configures tools.*.
 type Config struct {
 	// Home is the user's home directory, where mise runs; it defaults to
 	// os.UserHomeDir. Without an absolute one, mise runs where the server
@@ -62,28 +62,28 @@ type Tool struct {
 	Name      string `json:"name" doc:"The tool, as mise names it, such as node or npm:prettier."`
 	Requested string `json:"requested" doc:"The version the config requests, such as lts, 20 or latest."`
 	Current   string `json:"current,omitempty" doc:"The installed version; absent when none is installed."`
-	Latest    string `json:"latest" doc:"The newest version the request allows, or the newest release overall with bump."`
-	Bump      string `json:"bump,omitempty" doc:"With bump, the request mise.upgrade with bump writes to the config, when it would change it."`
-	Config    string `json:"config,omitempty" doc:"The config file that requests the tool."`
+	Latest    string `json:"latest" doc:"The newest version the request allows."`
+
+	Config string `json:"config,omitempty" doc:"The config file that requests the tool."`
 }
 
 func toolOf(t mise.Outdated) Tool {
-	return Tool(t)
+	return Tool{Name: t.Name, Current: t.Current, Requested: t.Requested, Latest: t.Latest, Config: t.Config}
 }
 
-// Status is mise.status's result.
+// Status contains the configured versions and allowed changes used by update guards.
 type Status struct {
-	Tools    []mise.Version `json:"tools" doc:"The selected global requests and their installed versions."`
-	Outdated []Tool         `json:"outdated" doc:"The selected tools mise reports as outdated."`
+	multiple map[string]bool // mise outdated cannot distinguish requests for the same name
+	Tools    []mise.Version  `json:"tools" doc:"The selected global requests and their installed versions."`
+	Outdated []Tool          `json:"outdated" doc:"The selected tools mise reports as outdated."`
 }
 
-// Params are mise.status's and mise.upgrade's params.
+// Params are tools.status's and tools.update's params.
 type Params struct {
-	Tools []string `json:"tools,omitempty" doc:"One or more global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20. Any unmatched selector fails the whole selection with not_found before any upgrade."`
-	Bump  bool     `json:"bump,omitempty" doc:"Look past the configured range to the newest release overall. mise.upgrade then updates the config to match."`
+	Tools []string `json:"tools,omitempty" doc:"One or more global tool names, such as node or npm:prettier. Omit to select all. A selector like node@20 matches only a configured request of 20. An unmatched update selector stops the whole job before changes."`
 }
 
-// service serves mise.*.
+// service serves tools.*.
 type service struct {
 	hostID, instanceID string
 	jobs               *job.Engine
@@ -97,13 +97,13 @@ type service struct {
 	// probe checks that mise can be found.
 	probe *probe.Cached
 
-	// reads are mise.status's reads in flight, by their arguments, which
+	// reads are tools.status's reads in flight, by their arguments, which
 	// identical calls share.
 	mu    sync.Mutex
 	reads map[string]*read
 }
 
-// read is a mise.status read in flight.
+// read is a tools.status read in flight.
 type read struct {
 	done   chan struct{} // closed once status and err are set
 	status Status
@@ -116,14 +116,14 @@ func CommandMethods() map[string]rpc.MethodDefinition {
 	new(service).register(reg)
 	methods := map[string]rpc.MethodDefinition{}
 	for _, m := range reg.StaticCatalog().Methods {
-		if strings.HasPrefix(m.Name, "mise.") {
+		if strings.HasPrefix(m.Name, "tools.") {
 			methods[m.Name] = m
 		}
 	}
 	return methods
 }
 
-// Register adds mise.*, all needing its capability, mise, to srv, with mise
+// Register adds tools.*, all needing its capability, mise, to srv, with mise
 // live while it can be found.
 func Register(srv *server.Server, cfg Config) {
 	if cfg.Home == "" {
@@ -180,34 +180,16 @@ func (s *service) runErr(err error) error {
 }
 
 func (s *service) register(reg *rpc.Registry) {
-	node := Tool{Name: "node", Requested: "lts", Current: "26.13.1", Latest: "26.14.0", Config: "/home/me/.config/mise/config.toml"}
-	goTool := Tool{Name: "go", Requested: "1.26", Current: "1.26.7", Latest: "1.27.4", Bump: "1.27", Config: "/home/me/.config/mise/config.toml"}
-
-	rpc.Register(reg, rpc.Spec{
-		Name:        "mise.status",
-		Summary:     "Show global mise tools and available upgrades.",
-		Description: "Reads the selected server user's global mise requests, installed versions and available updates. With bump, preview request changes without writing them.",
-		Examples: []rpc.Example{
-			{Title: "Every tool", Params: Params{}, Result: Status{Tools: []mise.Version{{Name: node.Name, Requested: node.Requested, Current: node.Current}}, Outdated: []Tool{node}}},
-			{Title: "One tool, past its configured range", Params: Params{Tools: []string{"go"}, Bump: true}, Result: Status{Tools: []mise.Version{{Name: goTool.Name, Requested: goTool.Requested, Current: goTool.Current}}, Outdated: []Tool{goTool}}},
-			{Title: "Up to date", Params: Params{}, Result: Status{Tools: []mise.Version{{Name: "node", Requested: "lts", Current: "26.14.0"}}, Outdated: []Tool{}}},
-		},
-		Safety:     rpc.ReadOnly,
-		Capability: capability,
-	}, func(ctx context.Context, p Params) (Status, error) {
-		if err := p.Validate(); err != nil {
-			return Status{}, err
-		}
-		return s.status(ctx, p)
-	})
+	rpc.Register(reg, rpc.Spec{Name: "tools.list", Summary: "List configured global requests and installed versions without a release lookup.", Notes: []string{"Filters that match no configured request return no rows. A missing installation has a null current version."}, Examples: []rpc.Example{{Title: "Inventory", Params: Params{}}}, Safety: rpc.ReadOnly, Capability: capability}, s.list)
+	rpc.Register(reg, rpc.Spec{Name: "tools.status", Summary: "Show global tool versions, configured requests, allowed updates and latest releases.", Examples: []rpc.Example{{Title: "Pinned tool", Params: Params{Tools: []string{"node"}}, Result: Report{Tools: []Row{{Installed: Installed{Name: "node", Requested: "20", Current: "20.18.0"}, Allowed: "20.19.0", Latest: "26.15.0"}}}}}, Safety: rpc.ReadOnly, Capability: capability}, s.report)
 
 	job.RegisterStart[Result](reg, rpc.Spec{
-		Name:    "mise.upgrade",
+		Name:    "tools.update",
 		Summary: "Upgrade global mise tools and verify the installed versions.",
 		Description: "Runs `mise upgrade --global --yes` for selected outdated tools as the server user. " +
-			"Without bump, a tool stays within its configured range; with bump, it moves to the newest release and the config is updated to match.",
+			"The configured request always limits the update.",
 		Notes: []string{
-			"Returns a running job. Use job.wait or atelier job wait job_id=<job_id> timeout=15m. Follow job.log for output and job.event for completion.",
+			"Returns a running job. Use job.wait or atelier job wait <job_id> --timeout 15m. Follow job.log for output and job.event for completion.",
 			"Read result even on failure. Check upgraded and unchanged for installed versions and requests, and unverified for tools whose new state is unknown. Missing outdated means verification failed. An empty array means mise reported none.",
 			"An unsuccessful mise exit, failed verification or remaining updates fail the job. Inspect job.get with include_logs=true before another change.",
 			"One upgrade runs at a time: another while one runs fails with unavailable, naming the running job.",
@@ -215,8 +197,7 @@ func (s *service) register(reg *rpc.Registry) {
 			"job.cancel stops mise, which may leave a tool half-installed until the next upgrade.",
 		},
 		Examples: []rpc.Example{
-			{Title: "Every tool", Params: Params{}, Result: job.ExampleStart("mise.upgrade")},
-			{Title: "Two tools, past their configured ranges", Params: Params{Tools: []string{"node", "go"}, Bump: true}, Result: job.ExampleStart("mise.upgrade")},
+			{Title: "Every tool", Params: Params{}, Result: job.ExampleStart("tools.update")},
 		},
 		Safety:     rpc.Mutating,
 		Capability: capability,
@@ -245,7 +226,7 @@ func (s *service) status(ctx context.Context, p Params) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	args := mise.GlobalOutdatedArgs(s.dir, p.Bump, p.Tools)
+	args := mise.GlobalOutdatedArgs(s.dir, p.Tools)
 	key := strings.Join(append([]string{path}, args...), "\x00")
 	s.mu.Lock()
 	r := s.reads[key]
@@ -257,7 +238,7 @@ func (s *service) status(ctx context.Context, p Params) (Status, error) {
 			// Release every waiter and allow the next call to read afresh.
 			defer func() {
 				if recover() != nil {
-					r.err = rpc.NewError(rpc.CodeInternal, "mise.status panicked while reading global tools")
+					r.err = rpc.NewError(rpc.CodeInternal, "tools.status panicked while reading global tools")
 				}
 				s.mu.Lock()
 				delete(s.reads, key)
@@ -266,7 +247,7 @@ func (s *service) status(ctx context.Context, p Params) (Status, error) {
 			}()
 			rctx, cancel := context.WithTimeout(s.life, statusTimeout)
 			defer cancel()
-			r.status, r.err = s.inspect(rctx, s.runner(nil), path, p)
+			r.status, r.err = s.inspect(rctx, s.runner(nil), path, p, forReport)
 		}()
 	}
 	s.mu.Unlock()
@@ -282,14 +263,14 @@ func (s *service) status(ctx context.Context, p Params) (Status, error) {
 // time, since they'd change the same tools.
 type UpgradeParams struct {
 	Params
-	Guard *string `json:"guard,omitempty" doc:"Nonempty precondition supplied by the fleet coordinator binding the host, instance, selected requests, installed and allowed versions. Cannot be combined with bump."`
+	Guard *string `json:"guard,omitempty" doc:"Nonempty precondition supplied by the fleet coordinator binding the host, instance, selected requests, installed and allowed versions."`
 }
 
 func (s *service) upgrade(_ context.Context, p UpgradeParams) (job.Snapshot, error) {
 	if p.Guard != nil && *p.Guard == "" {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeBadRequest, "guard cannot be empty. Omit guard for an ordinary upgrade").WithField("guard")
 	}
-	if p.Guard != nil && (p.Bump || !strings.HasPrefix(*p.Guard, s.hostID+"/"+s.instanceID+"/")) {
+	if p.Guard != nil && (!strings.HasPrefix(*p.Guard, s.hostID+"/"+s.instanceID+"/")) {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "upgrade guard does not match this target or mode")
 	}
 	if err := p.Validate(); err != nil {
@@ -299,7 +280,7 @@ func (s *service) upgrade(_ context.Context, p UpgradeParams) (job.Snapshot, err
 	if err != nil {
 		return job.Snapshot{}, err
 	}
-	snap, err := s.jobs.StartExclusive("mise.upgrade", "mise", nil, func(ctx context.Context, o *job.Job) (any, error) {
+	snap, err := s.jobs.StartExclusive("tools.update", "mise", nil, func(ctx context.Context, o *job.Job) (any, error) {
 		return s.run(ctx, o, path, p)
 	})
 	return snap, err

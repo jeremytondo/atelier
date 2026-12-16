@@ -4,7 +4,7 @@ import Synchronization
 
 /// The fleet, live: this Mac and the other Atelier servers on the tailnet, as
 /// the Atelier server on this Mac follows them. On each connection to that server it
-/// subscribes to `fleet.*` and then loads `fleet.status`, which the server
+/// subscribes to `host.list.*` and then loads `host.list`, which the server
 /// answers from its cache, and from then on only the server's events change
 /// it. Nothing polls: a new snapshot is asked for only on a new connection,
 /// an event that cannot be read, or the first event after the server had no
@@ -56,7 +56,7 @@ public final class Fleet: Sendable {
     }
     guard let generation = started else { return }
     do throws(RPCError) {
-      let result = try await call("events.subscribe", ["topics": ["fleet.*"]])
+      let result = try await call("events.subscribe", ["topics": ["host.list.*"]])
       guard case .string(let id)? = result["subscription_id"] else {
         throw RPCError(
           .internal, "The Atelier server's events.subscribe answer has no subscription_id.")
@@ -76,7 +76,7 @@ public final class Fleet: Sendable {
     update { $0.reset() }
   }
 
-  /// One of the server's notifications; only `fleet.*` events matter here.
+  /// One of the server's notifications; only `host.list.*` events matter here.
   /// On the link's thread, so events are taken in the order they came.
   func received(_ method: String, _ params: JSONValue?) {
     guard method == "event", let event = FleetEvent(params: params) else { return }
@@ -84,19 +84,19 @@ public final class Fleet: Sendable {
     if next == .resync { Task { await load(generation) } }
   }
 
-  /// Loads `fleet.status`, and again for as long as what was held while
+  /// Loads `host.list`, and again for as long as what was held while
   /// loading asks for it.
   private func load(_ generation: Int) async {
     var next = FleetModel.Next.resync
     while next == .resync {
       let message: String
       do throws(RPCError) {
-        let result = try await call("fleet.status", nil)
+        let result = try await call("host.list", ["include_status": true])
         if let peers = FleetPeer.peers(inStatus: result) {
           next = update { $0.load(peers, generation: generation) }
           continue
         }
-        message = "The Atelier server's fleet.status answer could not be read."
+        message = "The Atelier server's host.list answer could not be read."
       } catch {
         message = error.message
       }

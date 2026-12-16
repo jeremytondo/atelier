@@ -30,30 +30,41 @@ import (
 // globalFlags are the root's persistent flags, which work before or after
 // any subcommand.
 type globalFlags struct {
-	server          string
-	hostID          string
-	expectReboot    bool
-	target          *client.Target // resolve once for discovery, dispatch and any follow-up
-	timeout         time.Duration
-	json            bool
-	completingShort bool
+	server       string // original selector for follow-up instructions
+	hosts        []string
+	endpoints    []string
+	member       *fleet.ListEntry
+	hostID       string
+	expectReboot bool
+	target       *client.Target // resolve once for discovery, dispatch and any follow-up
+	timeout      time.Duration
+	json         bool
 }
 
-// defaultTimeout is the default value of --timeout.
+// defaultTimeout is the default value of --request-timeout.
 const defaultTimeout = 10 * time.Second
 
 func (g *globalFlags) register(root *cobra.Command, args []string) {
-	if len(args) > 1 && (args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd) {
-		prefix := args[len(args)-1]
-		g.completingShort = strings.HasPrefix(prefix, "-") && !strings.HasPrefix(prefix, "--")
-	}
 	root.PersistentPreRunE = g.selectServer
 	flags := root.PersistentFlags()
-	flags.StringVarP(&g.server, "server", "S", "", "select one server by name, IP, HTTP(S) URL, unix:///path or local (default $"+client.ServerEnv+", else local)")
-	flags.DurationVar(&g.timeout, "timeout", defaultTimeout, "how long connecting and each call may take; 0 waits forever")
+	flags.StringArrayVar(&g.hosts, "host", nil, "host name, @self or @all (repeat for a subset)")
+	flags.StringArrayVar(&g.endpoints, "endpoint", nil, "exact socket path, address or URL for one server")
+	root.RegisterFlagCompletionFunc("host", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+		return []string{"@self", "@all"}, cobra.ShellCompDirectiveNoFileComp
+	})
+	flags.DurationVar(&g.timeout, "request-timeout", defaultTimeout, "how long connecting and each call may take; 0 waits forever")
 	flags.BoolVar(&g.json, "json", false, "print JSON, and errors as a JSON object on standard error")
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		g.json = jsonOnFlagError(cmd, args)
+		if strings.Contains(err.Error(), "--timeout") && cmd.CommandPath() != "atelier job wait" {
+			err = errors.New("use --request-timeout for the global request limit. --timeout is only for job wait")
+		}
+		if strings.Contains(err.Error(), "--bump") && cmd.CommandPath() == "atelier tools update" {
+			err = errors.New("--bump was removed. Edit the global mise request separately, then run atelier tools update")
+		}
+		if strings.Contains(err.Error(), "--server") || strings.Contains(err.Error(), "'S'") {
+			err = errors.New("-S and --server are obsolete. Use --host NAME or --endpoint ADDRESS")
+		}
 		return g.fail(cmd, usage(err))
 	})
 }
@@ -113,49 +124,102 @@ func (g *globalFlags) selectServer(cmd *cobra.Command, _ []string) error {
 		top = top.Parent()
 	}
 
-	g.server = strings.TrimSpace(g.server)
-	explicit := g.server != ""
-	if !explicit {
-		if cmd.Flags().Changed("server") {
-			return g.fail(cmd, rpc.NewError(rpc.CodeBadRequest, "--server cannot be blank. Name a server or pass -S local to run here"))
-		}
-		g.server = strings.TrimSpace(os.Getenv(client.ServerEnv))
-		if g.server == "" && strings.TrimSpace(os.Getenv("ATELIER_HOST")) != "" {
-			// Help and shell completions never act on a machine.
-			switch top.Name() {
-			case "atelier", "help", "completion", cobra.ShellCompRequestCmd:
-				return nil
-			}
-			return g.fail(cmd, rpc.NewError(rpc.CodeBadRequest, "ATELIER_HOST is obsolete. Set ATELIER_SERVER instead, unset ATELIER_HOST or pass -S local to run here"))
-		}
-	}
-	path := strings.TrimPrefix(cmd.CommandPath(), "atelier ")
-	if client.IsLocal(g.server) || !slices.ContainsFunc(localOnly, func(name string) bool {
-		return path == name || strings.HasPrefix(path, name+" ")
-	}) {
+	switch top.Name() {
+	case "atelier", "help", "completion", cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
 		return nil
 	}
-	if explicit {
-		return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only; drop -S/--server or pass -S local", cmd.CommandPath()))
+	bad := func(msg string) error { return g.fail(cmd, rpc.NewError(rpc.CodeBadRequest, msg)) }
+	if g.timeout < 0 {
+		return bad("--request-timeout cannot be negative")
 	}
-	return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only, but $%s is %q; pass -S local to run it here, or unset %s", cmd.CommandPath(), client.ServerEnv, g.server, client.ServerEnv))
+	for _, env := range []string{client.ServerEnv, "ATELIER_HOST"} {
+		if os.Getenv(env) != "" {
+			return bad(env + " is obsolete. Unset it and use --host NAME or --endpoint ADDRESS")
+		}
+	}
+	if err := fleet.ValidateNames(g.hosts); err != nil {
+		return g.fail(cmd, err)
+	}
+	path := strings.TrimPrefix(cmd.CommandPath(), "atelier ")
+	if path == "job recover" && (len(g.endpoints) != 0 || len(g.hosts) != 0 && g.hosts[0] != fleet.Self) {
+		return bad("job recover requires the original local coordinator. Run it there or set ATELIER_SOCKET to its local socket")
+	}
+	if len(g.endpoints) > 0 {
+		if len(g.endpoints) != 1 || len(g.hosts) > 0 || strings.TrimSpace(g.endpoints[0]) == "" {
+			return bad("use one nonempty --endpoint without --host")
+		}
+		if path == "hosts" || path == "tools compare" {
+			return bad(path + " needs the local coordinator. Use --host or set ATELIER_SOCKET")
+		}
+		g.server = g.endpoints[0]
+	}
+	if g.multiple() {
+		switch path {
+		case "hosts", "status", "activity", "version", "update", "service list", "tools compare", "tools status", "tools update":
+		default:
+			return bad(path + " requires a single host")
+		}
+	} else if len(g.hosts) == 1 && g.hosts[0] != fleet.Self && path != "hosts" {
+		g.server = g.hosts[0]
+	}
+	if g.server != "" && slices.ContainsFunc(localOnly, func(name string) bool { return path == name || strings.HasPrefix(path, name+" ") }) {
+		return bad(cmd.CommandPath() + " works on this machine only. Drop --host or --endpoint")
+	}
+	return nil
 }
 
-// connect returns a client for the target -S/--server, or ATELIER_SERVER,
-// names. ctx (from bounded) limits resolving the target.
+func (g *globalFlags) multiple() bool {
+	return len(g.hosts) > 1 || len(g.hosts) == 1 && g.hosts[0] == fleet.All
+}
+
+var directHost = fleet.Direct
+
+// Resolve once and pin the destination through discovery, dispatch and waits.
 func (g *globalFlags) connect(ctx context.Context) (*client.Client, error) {
 	if g.timeout < 0 {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "--timeout %s is negative; use 0 to wait forever", g.timeout)
+		return nil, rpc.NewError(rpc.CodeBadRequest, "--request-timeout cannot be negative")
 	}
-	if g.target != nil {
-		return client.New(*g.target), nil
+	if g.target == nil {
+		if g.member == nil && len(g.hosts) == 1 && g.server != "" {
+			m, err := directHost(ctx, g.server)
+			if err != nil {
+				return nil, err
+			}
+			g.member = &m
+		}
+		var t client.Target
+		var err error
+		switch {
+		case g.member != nil && !g.member.Self:
+			t, err = client.Endpoint(ctx, g.member.Endpoint)
+			if t.Socket == "" {
+				t.NodeID = g.member.NodeID
+			}
+		case len(g.endpoints) > 0:
+			t, err = client.Endpoint(ctx, g.server)
+		case g.member != nil || g.server == "":
+			t, err = client.Resolve(ctx, "")
+		default:
+			t, err = client.Resolve(ctx, g.server)
+		}
+		if err != nil {
+			return nil, err
+		}
+		g.target = &t
 	}
-	target, err := client.Resolve(ctx, g.server)
-	if err != nil {
-		return nil, err
-	}
-	g.target = &target
+	target := *g.target
+	target.HostID = g.hostID
 	return client.New(target), nil
+}
+
+func (g *globalFlags) selector() string {
+	if len(g.endpoints) != 0 {
+		return "--endpoint " + shellArg(g.server)
+	}
+	if g.server == "" {
+		return "--host @self"
+	}
+	return "--host " + shellArg(g.server)
 }
 
 // refuseJSON is the bad_request for --json on cmd, which prints only plain
@@ -180,7 +244,7 @@ func (g *globalFlags) plainText(cmd *cobra.Command, why string) {
 	}
 }
 
-// bounded is ctx limited by --timeout.
+// bounded is ctx limited by --request-timeout.
 func (g *globalFlags) bounded(ctx context.Context) (context.Context, context.CancelFunc) {
 	if g.timeout <= 0 {
 		return context.WithCancel(ctx)
@@ -188,7 +252,7 @@ func (g *globalFlags) bounded(ctx context.Context) (context.Context, context.Can
 	return context.WithTimeout(ctx, g.timeout)
 }
 
-// call makes one non-streaming call to the target, within --timeout.
+// call makes one non-streaming call to the target, within --request-timeout.
 // params marshal to a JSON object, or are nil for {}.
 func (g *globalFlags) call(cmd *cobra.Command, method string, params any) (json.RawMessage, error) {
 	return g.callWithin(cmd, 0, method, params)
@@ -226,9 +290,9 @@ func encodeParams(params any) (json.RawMessage, error) {
 }
 
 // callWithin makes one non-streaming call to the target that may take extra
-// longer than --timeout, as job.wait does by design. Resolving the target
-// and connecting to it, including TLS, still must take at most --timeout;
-// the whole call, at most --timeout plus extra.
+// longer than --request-timeout, as job.wait does by design. Resolving the target
+// and connecting to it, including TLS, still must take at most --request-timeout;
+// the whole call, at most --request-timeout plus extra.
 func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method string, params any) (json.RawMessage, error) {
 	raw, err := encodeParams(params)
 	if err != nil {
@@ -248,7 +312,15 @@ func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method
 		return nil, err
 	}
 	defer c.Close()
-	// If --timeout passes before the call has a connection, give up.
+	// Recheck the name after discovery. Keep the original connection address
+	// even when Tailscale now advertises another one for the same node.
+	if m := g.member; m != nil && (len(g.hosts) == 1 || !m.Self && m.NodeID != "" && m.DNSName != "") && (job.StartsChange(method) || rpc.ChangesState(method)) {
+		current, err := directHost(connectCtx, m.Host)
+		if err != nil || m.NodeID == "" || current.Host != m.Host || current.NodeID != m.NodeID || current.DNSName != m.DNSName || current.Self != m.Self {
+			return nil, rpc.NewError(rpc.CodeRefused, "host membership changed before dispatch. Check the selected name and host ID")
+		}
+	}
+	// If --request-timeout passes before the call has a connection, give up.
 	var connected atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
 	defer context.AfterFunc(connectCtx, func() {
@@ -262,16 +334,16 @@ func (g *globalFlags) callWithin(cmd *cobra.Command, extra time.Duration, method
 	}
 	var lost *client.LostReply
 	uncertain := errors.As(err, &lost)
-	if method == "fleet.call" {
+	if method == "host.call" {
 		var call fleet.CallParams
-		if json.Unmarshal(raw, &call) == nil && job.StartsChange(call.Method) {
+		if json.Unmarshal(raw, &call) == nil && len(call.Hosts) == 1 && job.StartsChange(call.Method) {
 			if err == nil && !job.ValidAcceptance(result, call.Method, "") {
 				err = rpc.NewError(rpc.CodeUnavailable, "invalid acceptance reply")
 				uncertain = true
 			}
 			if uncertain {
 				// At this hop the only known server identity is the relay's.
-				return nil, fleet.UnknownAcceptance(call.Host, call.Method, "", err)
+				return nil, fleet.UnknownAcceptance(call.Hosts[0], call.Method, "", err)
 			}
 		}
 	} else if job.StartsChange(method) {
@@ -292,7 +364,7 @@ func (g *globalFlags) unknownAcceptance(method string, err error) *rpc.Error {
 	target, check := g.targetName(), job.StateCheck(method)
 	hint := "Check job list and " + check + " on the original server using the original selector."
 	if terminalField(target) == target {
-		hint = fmt.Sprintf("Check atelier -S %s job list and atelier -S %s %s.", shellArg(target), shellArg(target), check)
+		hint = fmt.Sprintf("Check atelier %s job list and atelier %s %s.", g.selector(), g.selector(), check)
 	}
 	e := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. %s Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, target, hint, cause.Message)
 	e.Data.Acceptance, e.Data.Target, e.Data.HostID, e.Data.StateCheck = "unknown", target, g.hostID, check
@@ -300,7 +372,7 @@ func (g *globalFlags) unknownAcceptance(method string, err error) *rpc.Error {
 }
 
 // follow streams the events on topics. It connects and subscribes within
-// --timeout, then runs start, if not nil, within what's left of it, then
+// --request-timeout, then runs start, if not nil, within what's left of it, then
 // hands each event to each, until start or each reports done or fails, the
 // server ends the stream, which returns io.EOF, or the command is
 // interrupted, which returns nil.
@@ -368,7 +440,7 @@ var exitCodes = []struct {
 	{rpc.CodeNotFound, 3, "The method, or what it was asked about, doesn't exist. Check `atelier api list`."},
 	{rpc.CodeNotSupported, 4, "Check the API revision, transport and capabilities on that machine."},
 	{rpc.CodeRefused, 5, "Understood but not allowed, for example from this listener or caller. Don't retry as is."},
-	{rpc.CodeTimeout, 6, "No answer within `--timeout`. Before retrying a change, check whether it took effect."},
+	{rpc.CodeTimeout, 6, "No answer within `--request-timeout`. Before retrying a change, check whether it took effect."},
 	{rpc.CodeUnavailable, 7, "The server or a dependency was unreachable, or the reply was invalid. Before retrying a change, check whether it took effect."},
 }
 
@@ -380,7 +452,7 @@ var jobExits = []struct {
 	advice string
 }{
 	{job.Succeeded, 0, "The job succeeded; `result` holds what it did."},
-	{job.Failed, 8, "The job failed; `error.code` and `error.message` say why, and `atelier job logs job_id=<job_id>` shows its output."},
+	{job.Failed, 8, "The job failed; `error.code` and `error.message` say why, and `atelier job logs <job_id>` shows its output."},
 	{job.Canceled, 9, "The job stopped after a cancellation request. Inspect any partial result."},
 	{job.Running, 10, "Still running when the wait ended. Use `job wait` with the same `job_id` on the same server."},
 	{job.Unknown, 11, "The server could not verify the outcome. Inspect the same host before any further change."},

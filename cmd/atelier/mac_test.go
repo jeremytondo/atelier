@@ -17,6 +17,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/service"
+	"github.com/jeremytondo/atelier/internal/serviceapi"
 	"github.com/jeremytondo/atelier/internal/setup"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 	"github.com/jeremytondo/atelier/internal/version"
@@ -72,12 +73,13 @@ func TestMacRecoveryOffline(t *testing.T) {
 		t.Run(tc.action+"/"+tc.outcome, func(t *testing.T) {
 			_, calls := fakeMacHelper(t, `{"outcome":"`+tc.outcome+`","message":"app `+tc.outcome+`","code":"`+tc.code+`"}`)
 			t.Setenv(client.ServerEnv, "mini")
-			for _, args := range [][]string{{"mac", tc.action, "--json"}, {"-S", "mini", "mac", tc.action}, {"-S", "local", "mac", tc.action, "extra"}} {
+			for _, args := range [][]string{{"mac", tc.action, "--json"}, {"--endpoint", "mini", "mac", tc.action}, {"--host", "@self", "mac", tc.action, "extra"}} {
 				if out, _, code := cli(t, "", args...); code != 2 || out != "" || calls() != "" {
 					t.Fatalf("%v ran: %q", args, calls())
 				}
 			}
-			args := []string{"-S", "local", "mac", tc.action}
+			t.Setenv(client.ServerEnv, "")
+			args := []string{"--host", "@self", "mac", tc.action}
 			out, stderr, code := cli(t, "", args...)
 			if code != tc.exit || !strings.Contains(out+stderr, "app "+tc.outcome) {
 				t.Fatalf("%d %q %q", code, out, stderr)
@@ -114,9 +116,9 @@ func TestPackageBinaryVersion(t *testing.T) {
 	}
 
 	// The private probe never overrides flags or an explicit target.
-	for _, args := range [][]string{{"version", "--json"}, {"-S", "local", "version"}} {
+	for _, args := range [][]string{{"version", "--json"}, {"--host", "@self", "version"}} {
 		out, stderr, code = cli(t, "", args...)
-		if code != 0 || stderr != "" || !strings.Contains(out, "v0.4.0") {
+		if code == 0 || stderr != "" || !strings.Contains(out, "v0.4.0") {
 			t.Errorf("%v = %d %q %q, want full report", args, code, out, stderr)
 		}
 	}
@@ -127,11 +129,12 @@ func TestMacVersionOfflineAndTargeted(t *testing.T) {
 	fakeLocal(t, version.Info{Version: "v9.0.0"}, "caller-image", true)
 	out, stderr, code := cli(t, "", "version", "--json")
 	var v versions
-	oneLine(t, out, &v)
-	if code != 0 || stderr != "" || v.ServerError == "" || v.Mac == nil || v.Mac.Update != "in_progress" || v.Mac.Installed.Core != "v0.4.0" || v.Mac.Running.Build != "99" || strings.Contains(out, "/private") {
+	oneHost(t, out, &v)
+	if code == 0 || stderr != "" || v.ServerError == "" || v.Mac == nil || v.Mac.Update != "in_progress" || v.Mac.Installed.Core != "v0.4.0" || v.Mac.Running.Build != "99" || strings.Contains(out, "/private") {
 		t.Fatalf("offline version = %d %s %s", code, out, stderr)
 	}
 	ts := testserver.Start(t)
+	serviceapi.Register(ts.Server, serviceapi.Config{Home: t.TempDir(), Platform: service.MacOS, MacReport: helper.Report, Versions: serviceapi.VersionProbes{Build: func() string { return "v0.4.0" }}})
 	t.Setenv("ATELIER_SOCKET", ts.Socket)
 	t.Setenv("REPLY", `{"versions":{"state":"not_running","installed":{"version":"2.4","build":"102"}},"checks":[{"name":"Running app","ok":false,"detail":"Not running"}]}`)
 	out, stderr, code = cli(t, "", "version")
@@ -141,12 +144,12 @@ func TestMacVersionOfflineAndTargeted(t *testing.T) {
 	t.Setenv("REPLY", strings.Replace(nativeReport, "v0.4.0", "v0.5.0", 1))
 	out, stderr, code = cli(t, "", "version", "--json")
 	var pending versions
-	oneLine(t, out, &pending)
+	oneHost(t, out, &pending)
 	if code != 0 || stderr != "" || pending.Server == nil || pending.Server.NeedsRestart == nil || !*pending.Server.NeedsRestart || pending.Server.Compatibility != "compatible" {
 		t.Fatalf("core mismatch = %d %s %s", code, out, stderr)
 	}
 	t.Setenv("REPLY", nativeReport)
-	helper.Register(ts.Server)
+
 	macHelper = func() macapp.Helper { t.Fatal("targeted version used the caller's app"); return macapp.Helper{} }
 	raw, err := ts.Registry().Call(t.Context(), "host.status", nil)
 	if err != nil {
@@ -159,8 +162,8 @@ func TestMacVersionOfflineAndTargeted(t *testing.T) {
 	ts.Registry().Remove("host.status")
 	rpc.Register(ts.Registry(), rpc.Spec{Name: "host.status", Summary: "Mac fixture", Safety: rpc.ReadOnly}, func(context.Context, struct{}) (host.Status, error) { return h, nil })
 	target := "unix://" + ts.Socket
-	for _, args := range [][]string{{"version"}, {"version", "--json"}, {"api", "call", "host.mac_version"}} {
-		out, stderr, code = cli(t, "", append([]string{"-S", target}, args...)...)
+	for _, args := range [][]string{{"version"}, {"version", "--json"}, {"api", "call", "atelier.version"}} {
+		out, stderr, code = cli(t, "", append([]string{"--endpoint", target}, args...)...)
 		if code != 0 || stderr != "" || !strings.Contains(out, "2.4") || !strings.Contains(out, "2.3") || !strings.Contains(out, "quitting") || strings.Contains(out, "caller-image") || strings.Contains(out, "/private") || strings.Contains(out, "Accessibility") || (args[0] == "version" && !strings.Contains(out, "mini")) {
 			t.Fatalf("targeted %v = %d %s %s", args, code, out, stderr)
 		}
@@ -256,8 +259,30 @@ func TestVersionIncompatibleServer(t *testing.T) {
 	})
 	for _, args := range [][]string{{"version"}, {"version", "--json"}} {
 		out, stderr, code := cli(t, "", args...)
-		if code != 0 || stderr != "" || !strings.Contains(out, "incompatible") || !strings.Contains(out, "v9.1") {
+		if code == 0 || stderr != "" || !strings.Contains(out, "incompatible") || !strings.Contains(out, "v9.1") {
 			t.Fatalf("%v: %d %s %s", args, code, out, stderr)
+		}
+	}
+}
+
+func TestMacCoreRestartState(t *testing.T) {
+	ts := testserver.Start(t)
+	t.Setenv("ATELIER_SOCKET", ts.Socket)
+	for _, tc := range []struct {
+		installed string
+		restart   *bool
+	}{
+		{"core/v0.4.0", new(false)}, {"devel", nil}, {"v0.5.0", new(false)},
+	} {
+		ts.Registry().Remove("atelier.version")
+		rpc.Register(ts.Registry(), rpc.Spec{Name: "atelier.version", Safety: rpc.ReadOnly, Summary: "fixture"}, func(context.Context, struct{}) (serviceapi.AtelierVersion, error) {
+			return serviceapi.AtelierVersion{Core: serviceapi.Versions{Running: "v0.4.0", Installed: tc.installed, NeedsRestart: tc.restart}, Mac: &macapp.Versions{Installed: &macapp.Build{Core: tc.installed}}}, nil
+		})
+		out, detail, code := cli(t, "", "version", "--json")
+		var v versions
+		oneHost(t, out, &v)
+		if code != 0 || v.Server == nil || (v.Server.NeedsRestart == nil) != (tc.restart == nil) || v.Server.NeedsRestart != nil && *v.Server.NeedsRestart {
+			t.Errorf("%d %s %s", code, out, detail)
 		}
 	}
 }

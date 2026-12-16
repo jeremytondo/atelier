@@ -58,23 +58,23 @@ func addMacLiveCommands(parent *cobra.Command, g *globalFlags) {
 			},
 		}.command(g))
 	}
-	add(parent, "notify", `mac notify title="Build complete" body="42 tests passed"`)
-	add(app, "app.open", "-S mini mac app open bundle_id=com.apple.Safari")
+	add(parent, "notify", `mac notify "Build complete" --body "42 tests passed"`)
+	add(app, "app.open", "--host mini mac app open --bundle-id com.apple.Safari")
 	add(window, "window.list", "mac window list")
-	add(window, "window.focus", "-S mini mac window focus slot=2 --json")
-	add(window, "window.cycle", "mac window cycle direction=previous")
-	add(window, "window.move", "mac window move offset=-1")
-	add(window, "window.arrange", "mac window arrange arrangement=left")
+	add(window, "window.focus", "--host mini mac window focus --slot 2 --json")
+	add(window, "window.cycle", "mac window cycle previous")
+	add(window, "window.move", "mac window move --offset -1")
+	add(window, "window.arrange", "mac window arrange left")
 	add(space, "space.list", "mac space list")
-	add(space, "space.focus", "mac space focus desktop=2")
+	add(space, "space.focus", "mac space focus --desktop 2")
 	add(space, "space.next", "mac space next")
 	add(space, "space.previous", "mac space previous")
-	add(space, "space.move", "mac space move from=1 to=3")
-	add(space, "space.shift", "mac space shift offset=-1")
+	add(space, "space.move", "mac space move --from 1 --to 3")
+	add(space, "space.shift", "mac space shift --offset -1")
 	add(desktop, "desktop.create", "mac desktop create")
-	add(desktop, "desktop.delete", "mac desktop delete id=17")
+	add(desktop, "desktop.delete", "mac desktop delete 17")
 	add(quick, "quick_app.list", "mac quick-app list")
-	add(quick, "quick_app.toggle", `mac quick-app toggle app="Notes"`)
+	add(quick, "quick_app.toggle", `mac quick-app toggle "Notes"`)
 	for _, action := range []string{"show", "check", "path", "init", "reload"} {
 		add(config, "config."+action, "mac config "+action)
 	}
@@ -100,7 +100,7 @@ func (g *globalFlags) missingMacMethod(cmd *cobra.Command, method string) error 
 	case "mac":
 		return rpc.Errorf(rpc.CodeNotSupported, "%s is unavailable because Atelier.app is not registered. Open the app on %s and check its server connection", method, who.Host)
 	case "vm", "workstation":
-		return rpc.Errorf(rpc.CodeNotSupported, "%s requires a Mac. Select a Mac with -S and check atelier whoami on that target", method)
+		return rpc.Errorf(rpc.CodeNotSupported, "%s requires a Mac. Select a Mac with --host and check atelier whoami on that target", method)
 	}
 	return rpc.Errorf(rpc.CodeNotSupported, "%s is unavailable. Check atelier whoami and open Atelier.app on the selected Mac", method)
 }

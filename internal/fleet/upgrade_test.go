@@ -37,7 +37,7 @@ func TestRecoverTimedOutQueue(t *testing.T) {
 			t.Fatal(err)
 		}
 		params, _ := json.Marshal(Recover{JobID: start.JobID})
-		raw, err := reg.Call(t.Context(), "fleet.tools.recover", params)
+		raw, err := reg.Call(t.Context(), "job.recover", params)
 		var result Recovery
 		if err != nil || json.Unmarshal(raw, &result) != nil || len(result.Targets) != len(u.Targets) {
 			t.Fatal(err, string(raw))
@@ -137,7 +137,7 @@ func TestPreviewKeepsKnownGapsWhenQueueTimesOut(t *testing.T) {
 			f.peers[host] = &peer{snap: Snapshot{ListEntry: ListEntry{Host: host, HostID: host, Status: Online}}}
 		}
 		f.peers["sleep"] = &peer{snap: Snapshot{ListEntry: ListEntry{Host: "sleep", Status: Offline}}}
-		p, err := f.preview(t.Context(), ToolsParams{})
+		p, err := f.preview(t.Context(), PreviewParams{Hosts: []string{All}})
 		if err != nil || len(p.Targets) != 13 || p.Targets[12].Reason != "offline" || p.Targets[0].Reason != "timeout" {
 			t.Fatal(err, p.Targets)
 		}

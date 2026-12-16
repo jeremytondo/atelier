@@ -11,7 +11,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/linux"
 	"github.com/jeremytondo/atelier/internal/osapi"
@@ -29,15 +28,15 @@ func newOSCmd(g *globalFlags) *cobra.Command {
 All commands use the selected Atelier server, including local. Changes
 wait for the job. With --json they print the job as job wait does.
 Update, switch and rollback stage changes for the next boot unless
-you pass reboot=true. A disconnect cannot confirm what booted.
+you pass --reboot. A disconnect cannot confirm what booted.
 
 For local recovery without a server, add --direct to run bootc through
 sudo. Only an interactive terminal without --json can prompt for sudo.
 Check status before repeating any change.`,
 		Example: `  atelier os status
-  atelier -S ws1 os switch channel=dev
-  atelier os update reboot=true
-  atelier -S local os status --direct`,
+  atelier --host ws1 os switch dev
+  atelier os update --reboot
+  atelier --host @self os status --direct`,
 		RunE: g.group,
 	}
 	var direct bool
@@ -78,7 +77,7 @@ Check status before repeating any change.`,
 			},
 		}
 		if name == "os.switch" {
-			m.Example = "  atelier -S ws1 os switch channel=dev reboot=false"
+			m.Example = "  atelier --host ws1 os switch dev --reboot=false"
 			m.Validate = func(params map[string]any) error {
 				if _, err := linux.ParseChannel(params["channel"].(string)); err != nil {
 					return rpc.NewError(rpc.CodeBadRequest, err.Error()).WithField("channel")
@@ -103,11 +102,11 @@ after reconnecting to see what booted.`
 	return cmd
 }
 
-const directHint = "For local recovery, inspect the machine with atelier -S local os status --direct before making any changes. Run without --json on a terminal to let sudo prompt."
+const directHint = "For local recovery, inspect the machine with atelier --host @self os status --direct before making any changes. Run without --json on a terminal to let sudo prompt."
 
 func (g *globalFlags) osError(err error) error {
 	e := rpc.AsError(err)
-	if e.Data.Acceptance == "" && client.IsLocal(g.server) && (e.Data.Code == rpc.CodeUnavailable || e.Data.Code == rpc.CodeTimeout || e.Data.Code == rpc.CodeRefused) {
+	if e.Data.Acceptance == "" && g.server == "" && (e.Data.Code == rpc.CodeUnavailable || e.Data.Code == rpc.CodeTimeout || e.Data.Code == rpc.CodeRefused) {
 		return rpc.Errorf(e.Data.Code, "%s. %s", e.Message, directHint)
 	}
 	return err
@@ -161,7 +160,7 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 	if final.JobID != s.JobID || final.Kind != method {
 		return g.waitError(s, wait, rpc.NewError(rpc.CodeUnavailable, "the server returned a different job"))
 	}
-	if final.Error != nil && final.Error.Code == rpc.CodeRefused && client.IsLocal(g.server) {
+	if final.Error != nil && final.Error.Code == rpc.CodeRefused && g.server == "" {
 		final.Error.Message += ". " + directHint
 		if g.json {
 			result, err = json.Marshal(job.Waited{Snapshot: final, Done: final.Done()})
@@ -186,7 +185,7 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 		if r.Rebooting {
 			hint := "Verify the original server before checking what booted."
 			if terminalField(target) == target {
-				hint = "Check what booted with atelier -S " + shellArg(target) + " os status."
+				hint = "Check what booted with atelier " + g.selector() + " os status."
 			}
 			_, err := fmt.Fprintf(out, "Reboot requested on %s (job %s). %s\n", terminalField(target), terminalField(s.JobID), hint)
 			return err

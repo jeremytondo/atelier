@@ -1,4 +1,4 @@
-// Package fleet serves fleet.*: this machine and the other Atelier servers
+// Package fleet serves host.list and its events for this machine and the other Atelier servers
 // on the tailnet, its peers, seen from this server.
 //
 // Register follows the peers a Source finds, Tailscale's by default, keeping
@@ -6,9 +6,9 @@
 // server.status and host.status, then follows its events over /ws and folds
 // them into an in-memory cache. This machine is a member too, flagged self:
 // its snapshot is read from this server's own registry and kept current from
-// the events this server publishes. fleet.list and fleet.status answer from
+// the events this server publishes. host.list answers from
 // that cache, without touching the network, and every change to it is
-// published on the local bus as a fleet.peer.* event. fleet.call forwards
+// published on the local bus as a host.list.* event. host.call forwards
 // any method to a peer, or runs it on this server for this machine, for
 // local callers only.
 package fleet
@@ -43,25 +43,25 @@ import (
 	"github.com/jeremytondo/atelier/internal/socket"
 )
 
-// capability is fleet.*'s capability, live once the Source has answered.
+// capability is host.list.*'s capability, live once the Source has answered.
 const capability = "fleet"
 
 // The topics of the events the fleet publishes.
 const (
-	TopicAdded     = "fleet.peer.added"
-	TopicUpdated   = "fleet.peer.updated"
-	TopicRemoved   = "fleet.peer.removed"
-	TopicRestarted = "fleet.peer.restarted"
-	// TopicReady is published once, when fleet.* goes live, so a client
+	TopicAdded     = "host.list.added"
+	TopicUpdated   = "host.list.updated"
+	TopicRemoved   = "host.list.removed"
+	TopicRestarted = "host.list.restarted"
+	// TopicReady is published once, when host.list.* goes live, so a client
 	// that found it unavailable knows to ask again.
-	TopicReady = "fleet.ready"
+	TopicReady = "host.list.ready"
 )
 
 // topics are the topic filters followed on each peer. They never include
-// fleet.*: two servers that follow each other would otherwise echo each
+// host.list.*: two servers that follow each other would otherwise echo each
 // other's fleet events forever. Nor job.log: a job's log lines are for those
 // who ask the peer for them, not for every server in the fleet.
-var topics = []string{"host.*", "job.event", "os.*", "mise.*", "service.*", "rex.*", "t3.*"}
+var topics = []string{"host.changed", "job.event", "os.*", "tools.*", "service.*", "rex.*", "t3.*"}
 
 // followed reports whether topic is one of topics, so an event a peer sends
 // that wasn't asked for is dropped.
@@ -83,7 +83,7 @@ var (
 	// changed.
 	heartbeat = 30 * time.Second
 	// callTimeout bounds discovering, connecting, hydrating and each
-	// heartbeat, this machine's included. For fleet.call it bounds only
+	// heartbeat, this machine's included. For host.call it bounds only
 	// discovery. The forwarded method keeps the caller's deadline.
 	callTimeout = 10 * time.Second
 	// minBackoff and maxBackoff bound the wait before reconnecting to a
@@ -104,7 +104,7 @@ const (
 
 // Peer is a server a Source found.
 type Peer struct {
-	// Host is the peer's short name, such as ws1, which fleet.* calls it by.
+	// Host is the peer's short name, such as ws1, which host.list.* calls it by.
 	Host string
 	// DNSName is its MagicDNS name, if it has one.
 	DNSName string
@@ -219,24 +219,26 @@ type Event struct {
 	Data  json.RawMessage `json:"data" doc:"The event's payload, as the peer sent it, or {\"truncated\": true, \"bytes\": N} if it was larger than 16 KiB."`
 }
 
-// Snapshot is what this server knows about a peer: its fleet.list entry,
+// Snapshot is what this server knows about a peer: its host.list entry,
 // and more.
 type Snapshot struct {
 	ListEntry
 
+	Compatibility  string       `json:"compatibility,omitempty"`
+	APIMinRevision int          `json:"api_min_revision,omitempty"`
 	APIRevision    int          `json:"api_revision,omitempty" doc:"The API revision the peer speaks."`
 	Capabilities   []string     `json:"capabilities,omitempty" doc:"The peer's capabilities, as its server.status lists them for this server."`
 	AtelierVersion string       `json:"atelier_version,omitempty"`
 	Commit         string       `json:"commit,omitempty" doc:"The peer's full Git commit SHA, once reached and when reported."`
 	Dirty          *bool        `json:"dirty,omitempty" doc:"Whether the peer's binary was built from a working tree with uncommitted changes; present once reached on API revision 2 or newer."`
-	HostStatus     *host.Status `json:"host_status,omitempty" doc:"The peer's host.status, refreshed on each host.* event it sends."`
+	HostStatus     *host.Status `json:"host_status,omitempty" doc:"The peer's host.status, refreshed on each host.changed event it sends."`
 	// Services are what the peer's service.list says of each service's
 	// versions, refreshed by its service.versions events.
 	Services  []serviceapi.ServiceVersions `json:"services,omitempty" doc:"Each managed service's versions and t3's verdict, as the peer's service.list reports them, refreshed on each service.versions event it sends; absent for a peer without them, such as an older one."`
 	LastEvent *Event                       `json:"last_event,omitempty" doc:"The last event the peer sent."`
 }
 
-// Restarted is a fleet.peer.restarted event's data.
+// Restarted is a host.list.restarted event's data.
 type Restarted struct {
 	Host               string `json:"host"`
 	PreviousInstanceID string `json:"previous_instance_id"`
@@ -264,7 +266,7 @@ type manager struct {
 	// discoveryStale also covers requested names absent from the cache.
 	discoveryStale bool
 	// self is this machine's snapshot, nil until it's first read, after
-	// fleet.* went live. It's listed only while selfShownLocked.
+	// host.list.* went live. It's listed only while selfShownLocked.
 	self *Snapshot
 	// selfName is what the Source last said this machine is called, by
 	// its entry marked Self; empty when it said nothing.
@@ -304,8 +306,8 @@ type peer struct {
 	retryServices bool
 }
 
-// Register adds fleet.* to srv and follows the peers cfg.Source finds, until
-// srv shuts down, logging to srv's logger. fleet.*'s capability, fleet, is
+// Register adds host.list.* to srv and follows the peers cfg.Source finds, until
+// srv shuts down, logging to srv's logger. host.list.*'s capability, fleet, is
 // live once the Source has answered.
 func Register(srv *server.Server, cfg Config) {
 	if cfg.Source == nil {
@@ -326,7 +328,7 @@ func newManager(source Source, publish func(topic string, data any) error, log *
 }
 
 // run discovers peers every interval and follows them, and this machine
-// once fleet.* is live, until ctx is done, then waits for the peers'
+// once host.list.* is live, until ctx is done, then waits for the peers'
 // connections, and this machine's watch, to close.
 func (f *manager) run(ctx context.Context) {
 	defer f.followers.Wait()
@@ -390,8 +392,13 @@ func normalize(found []Peer) (Peer, map[string]Peer) {
 		}
 		switch {
 		case p.Self:
+			p.ambiguous = p.ambiguous || self.Self
 			self = p
 		case p.Host != "":
+			if p.Host == All || p.Host == Self {
+				p.Host = "@" + p.Host
+				p.ambiguous = true
+			}
 			if _, exists := want[p.Host]; exists {
 				p = Peer{Host: p.Host, ambiguous: true}
 			}
@@ -419,7 +426,7 @@ func (f *manager) binding(ctx context.Context, m ListEntry) string {
 	self, peers := normalize(found)
 	p, ok := peers[m.Host]
 	if m.Self {
-		if ok || self.ambiguous || self.Host != "" && self.Host != m.Host {
+		if ok || self.ambiguous || m.NodeID == "" || self.NodeID != m.NodeID || self.Host != m.Host || self.DNSName != m.DNSName {
 			return "membership_changed"
 		}
 		return ""
@@ -539,6 +546,9 @@ func (f *manager) addLocked(ctx context.Context, w Peer, r resolution, previous 
 		f.publishLocked(topic, p.snap)
 		return
 	}
+	if target.Socket == "" {
+		target.NodeID = w.NodeID
+	}
 	p.client = client.New(target)
 	p.client.SetReadLimit(peerReadLimit)
 	p.snap.Endpoint = target.Endpoint
@@ -566,7 +576,7 @@ func (f *manager) publishLocked(topic string, data any) {
 }
 
 // update changes p's snapshot with change, if p is still followed, and
-// publishes fleet.peer.updated if change reports it changed something.
+// publishes host.list.updated if change reports it changed something.
 func (f *manager) update(p *peer, change func(s *Snapshot) bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -669,7 +679,7 @@ func (f *manager) session(ctx context.Context, p *peer) (hydrated bool, err erro
 			continue
 		}
 		var hs *host.Status
-		if strings.HasPrefix(ev.Topic, "host.") {
+		if ev.Topic == "host.changed" {
 			cctx, cancelCall := context.WithTimeout(sctx, callTimeout)
 			current, err := callAs[host.Status](cctx, p.client.Call, "host.status")
 			cancelCall()
@@ -743,11 +753,12 @@ func refreshed(s *Snapshot, st server.Status, services []serviceapi.ServiceVersi
 		s.Services, changed = services, true
 	}
 	dirty := dirtyOf(st)
-	if !changed && s.APIRevision == st.APIRevision && slices.Equal(s.Capabilities, st.Capabilities) &&
+	if !changed && s.APIRevision == st.APIRevision && s.APIMinRevision == st.APIMinRevision && slices.Equal(s.Capabilities, st.Capabilities) &&
 		s.AtelierVersion == st.AtelierVersion && s.Commit == st.Commit && sameBoolPtr(s.Dirty, dirty) {
 		return false
 	}
 	s.APIRevision, s.Capabilities, s.AtelierVersion = st.APIRevision, slices.Clone(st.Capabilities), st.AtelierVersion
+	s.Compatibility, s.APIMinRevision = st.Compatibility(), st.APIMinRevision
 	s.Commit, s.Dirty = st.Commit, dirty
 	return true
 }
@@ -815,7 +826,7 @@ func servicesOf(ctx context.Context, st server.Status, call caller) (services []
 	return serviceapi.VersionsOf(l), false
 }
 
-// online records p's hydrated state, publishing fleet.peer.restarted first
+// online records p's hydrated state, publishing host.list.restarted first
 // if it's a new instance of a peer seen before.
 func (f *manager) online(p *peer, st server.Status, hs *host.Status, services []serviceapi.ServiceVersions, retryServices bool) {
 	f.mu.Lock()
@@ -837,6 +848,7 @@ func (f *manager) online(p *peer, st server.Status, hs *host.Status, services []
 	now := time.Now().UTC()
 	s.Status, s.LastError, s.LastSeen = Online, "", &now
 	s.HostID, s.InstanceID, s.APIRevision, s.AtelierVersion = st.HostID, st.InstanceID, st.APIRevision, st.AtelierVersion
+	s.Compatibility, s.APIMinRevision = st.Compatibility(), st.APIMinRevision
 	s.Commit, s.Dirty = st.Commit, dirtyOf(st)
 	s.Capabilities = slices.Clone(st.Capabilities)
 	s.HostStatus = hs
@@ -951,7 +963,7 @@ func (s Snapshot) clone() Snapshot {
 // followSelf keeps this machine's snapshot current until ctx is done, as a
 // peer's is: it watches this server's events, reads this machine (see
 // readSelf), then folds in each event published on topics, re-reading
-// host.status after a host.* event, and reads it again every heartbeat. A
+// host.status after a host.changed event, and reads it again every heartbeat. A
 // watch that falls behind is started again after a pause, so a burst of
 // events can't keep it reading, and this machine is read again whole.
 func (f *manager) followSelf(ctx context.Context) {
@@ -989,8 +1001,11 @@ func (f *manager) followSelfEvents(ctx context.Context, events <-chan rpc.Event,
 			if !ok {
 				return
 			}
+			if !followed(ev.Topic) {
+				continue
+			}
 			var hs *host.Status
-			if strings.HasPrefix(ev.Topic, "host.") {
+			if ev.Topic == "host.changed" {
 				cctx, cancel := context.WithTimeout(ctx, callTimeout)
 				if st, err := callAs[host.Status](cctx, f.local.call, "host.status"); err == nil {
 					hs = &st
@@ -1077,17 +1092,17 @@ func (f *manager) selfShownLocked() *Snapshot {
 		return nil
 	}
 	s := f.self.clone()
-	for f.peers[s.Host] != nil {
+	for f.peers[s.Host] != nil || s.Host == All || s.Host == Self {
 		s.Host = "@" + s.Host
 	}
 	return &s
 }
 
 // showSelfLocked publishes what changed of this machine since shown, its
-// snapshot as it was listed, or nil if it wasn't: fleet.peer.added when it
-// comes to be listed; fleet.peer.removed when it no longer is; both, for
+// snapshot as it was listed, or nil if it wasn't: host.list.added when it
+// comes to be listed; host.list.removed when it no longer is; both, for
 // its old snapshot and its new one, when its name changed, as for a peer
-// that left and came back; else fleet.peer.updated, if changed says
+// that left and came back; else host.list.updated, if changed says
 // anything did.
 func (f *manager) showSelfLocked(shown *Snapshot, changed bool) {
 	now := f.selfShownLocked()
@@ -1108,11 +1123,13 @@ func (f *manager) showSelfLocked(shown *Snapshot, changed bool) {
 }
 
 // nameSelfLocked names this machine as the Source did, if it did,
-// reporting whether its name changed.
+// reporting whether its discovery identity changed.
 func (f *manager) nameSelfLocked() bool {
 	s, n := f.self, f.selfName
+	changed := s.NodeID != n.NodeID
+	s.NodeID = n.NodeID
 	if n.Host == "" || s.Host == n.Host && s.DNSName == n.DNSName {
-		return false
+		return changed
 	}
 	s.Host, s.DNSName = n.Host, n.DNSName
 	return true
@@ -1155,7 +1172,7 @@ func localName(hs *host.Status) string {
 func (f *manager) snapshot(host string) (Snapshot, bool) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	if self := f.selfShownLocked(); self != nil && self.Host == host {
+	if self := f.selfShownLocked(); self != nil && (host == Self || self.Host == host) {
 		return *self, true
 	}
 	if p, ok := f.peers[host]; ok {
@@ -1187,14 +1204,15 @@ func (f *manager) snapshots() ([]Snapshot, bool) {
 // isn't online.
 func (f *manager) call(ctx context.Context, host, method string, params json.RawMessage) (json.RawMessage, error) {
 	change := job.StartsChange(method)
-	if change {
+	verify := change || rpc.ChangesState(method)
+	if verify {
 		if err := rpc.CheckRevision(ctx, method); err != nil {
 			return nil, err
 		}
 	}
 	f.mu.RLock()
 	shown := f.selfShownLocked()
-	self := shown != nil && shown.Host == host
+	self := shown != nil && (shown.Host == host || host == Self)
 	p, ok := f.peers[host]
 	var snap Snapshot
 	if ok {
@@ -1202,13 +1220,21 @@ func (f *manager) call(ctx context.Context, host, method string, params json.Raw
 	}
 	f.mu.RUnlock()
 	if self {
+		if verify && host != Self {
+			discovery, cancel := context.WithTimeout(ctx, callTimeout)
+			gap := f.binding(discovery, shown.ListEntry)
+			cancel()
+			if gap != "" {
+				return nil, rpc.Errorf(rpc.CodeRefused, "host membership changed: %s", gap)
+			}
+		}
 		// As over POST /rpc, so events.subscribe and provider.register
 		// can't take hold of the caller's /ws connection.
 		return f.local.call(server.WithoutWS(ctx), method, params)
 	}
 	switch {
 	case !ok:
-		return nil, rpc.Errorf(rpc.CodeNotFound, "no member %q in the fleet; see fleet.list", host).WithField("host")
+		return nil, rpc.Errorf(rpc.CodeNotFound, "no member %q in the fleet; see host.list", host).WithField("hosts")
 	case snap.Status == Ambiguous || snap.Stale:
 		return nil, rpc.NewError(rpc.CodeRefused, "ambiguous or stale fleet membership")
 	case snap.Status != Online:
@@ -1226,15 +1252,15 @@ func (f *manager) call(ctx context.Context, host, method string, params json.Raw
 			return nil, rpc.Errorf(rpc.CodeRefused, "cannot verify fleet membership: %s", gap)
 		}
 	}
-	if change || snap.NodeID != "" {
-		if err := relayIdentity(ctx, p.client.Call, snap, change); err != nil {
+	if verify || snap.NodeID != "" {
+		if err := relayIdentity(ctx, p.client.Call, snap, verify); err != nil {
 			return nil, err
 		}
 		if _, gap := f.memberCaller(snap.ListEntry); gap != "" {
 			return nil, rpc.Errorf(rpc.CodeRefused, "fleet membership changed for %s", host)
 		}
 	}
-	result, err := p.client.Call(ctx, method, params)
+	result, err := p.client.ForHost(snap.HostID).Call(ctx, method, params)
 	if change {
 		var lost *client.LostReply
 		if errors.As(err, &lost) {
@@ -1266,7 +1292,7 @@ func relayIdentity(ctx context.Context, call caller, snap Snapshot, change bool)
 			return err
 		}
 		if change && live.Compatibility() != "compatible" {
-			return rpc.Errorf(rpc.CodeNotSupported, "incompatible API revision on %s. Update before starting a job", snap.Host)
+			return rpc.Errorf(rpc.CodeNotSupported, "incompatible API revision on %s. Upgrade Atelier on that machine before making changes", snap.Host)
 		}
 		hostID, instanceID = live.HostID, live.InstanceID
 	}
@@ -1277,15 +1303,15 @@ func relayIdentity(ctx context.Context, call caller, snap Snapshot, change bool)
 }
 
 // UnknownAcceptance names the destination even when the relay itself lost
-// contact. Use fleet.call again only for reads, including for the self member.
+// contact. Use host.call again only for reads, including for the self member.
 func UnknownAcceptance(host, method, hostID string, err error) *rpc.Error {
 	cause := rpc.AsError(err)
 	check := job.StateCheck(method)
 	read := strings.Replace(check, " ", ".", 1)
-	if method == "mise.upgrade" {
-		read = "mise.status"
+	if method == "atelier.update" {
+		read = "atelier.version"
 	}
-	report := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. On the same relay, use fleet.call with host %q to check job.list and %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, host, host, read, cause.Message)
+	report := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. On the same relay, use host.call with \"hosts\":[%q] to check job.list and %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, host, host, read, cause.Message)
 	report.Data.Acceptance, report.Data.Target, report.Data.HostID, report.Data.StateCheck = "unknown", host, hostID, check
 	return report
 }

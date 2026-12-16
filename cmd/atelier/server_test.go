@@ -80,7 +80,7 @@ func TestMacDevServer(t *testing.T) {
 	}
 	const standIn = `#!/bin/bash
 set -eu
-atelier -S "unix://$ATELIER_SOCKET" status --json > "$HOME/status"
+atelier --endpoint "unix://$ATELIER_SOCKET" status --json > "$HOME/status"
 exit "$APP_EXIT"
 `
 	if err := os.WriteFile(app, []byte(standIn), 0o700); err != nil {
@@ -99,7 +99,7 @@ exit "$APP_EXIT"
 			t.Fatal(err)
 		}
 		var status server.Status
-		if json.Unmarshal(b, &status) != nil || slices.Contains(status.Capabilities, "fleet") || len(status.Listeners) != 1 || status.Listeners[0].Admission != "peer_credentials" {
+		if json.Unmarshal(hostRow(t, string(b))["server"], &status) != nil || slices.Contains(status.Capabilities, "fleet") || len(status.Listeners) != 1 || status.Listeners[0].Admission != "peer_credentials" {
 			t.Fatalf("development server: %s", b)
 		}
 		// Report this server through the service CLI without probing the

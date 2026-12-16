@@ -34,10 +34,17 @@ type Result struct {
 	VerificationError string         `json:"verification_error,omitempty"`
 }
 
+type inspection int
+
+const (
+	forReport inspection = iota
+	forUpgrade
+)
+
 // inspect resolves selectors against the global config before passing names
 // to mise. A version on mise's command line can override the request, even
 // writing a new one with --bump. Never forward it.
-func (s *service) inspect(ctx context.Context, r command.Runner, path string, p Params) (Status, error) {
+func (s *service) inspect(ctx context.Context, r command.Runner, path string, p Params, mode inspection) (Status, error) {
 	raw, err := r.Output(ctx, path, mise.GlobalArgs(s.dir)...)
 	if err != nil {
 		return Status{}, s.runErr(err)
@@ -46,7 +53,7 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 	if err != nil {
 		return Status{}, s.runErr(err)
 	}
-	st := Status{Tools: []mise.Version{}, Outdated: []Tool{}}
+	st := Status{multiple: map[string]bool{}, Tools: []mise.Version{}, Outdated: []Tool{}}
 	var names []string
 	seen := map[string]mise.Version{}
 	matched := make(map[string]bool, len(p.Tools))
@@ -67,15 +74,21 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 			if byRequest {
 				matched[exact] = true
 			}
-			names = append(names, v.Name)
 		}
+		st.Tools = append(st.Tools, v)
 		// A name-only upgrade could also touch the other request. The
 		// inventory is sorted and mise outdated reports one row per name.
 		if i > 0 && all[i-1].Name == v.Name || i+1 < len(all) && all[i+1].Name == v.Name {
-			return Status{}, rpc.Errorf(rpc.CodeUnavailable, "multiple global versions of %s, cannot verify a unique request", v.Name)
+			if mode == forUpgrade {
+				return Status{}, rpc.Errorf(rpc.CodeUnavailable, "multiple global versions of %s, cannot verify a unique request", v.Name)
+			}
+			st.multiple[v.Name] = true
+			continue
 		}
 		seen[v.Name] = v
-		st.Tools = append(st.Tools, v)
+		if len(p.Tools) > 0 {
+			names = append(names, v.Name)
+		}
 	}
 	for _, selector := range p.Tools {
 		if !matched[selector] {
@@ -84,10 +97,10 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 			return st, rpc.Errorf(rpc.CodeNotFound, "%q matches no global mise request. Check tools status without filters on this server", selector).WithField("tools")
 		}
 	}
-	if len(st.Tools) == 0 {
+	if len(seen) == 0 {
 		return st, nil
 	}
-	raw, err = r.Output(ctx, path, mise.GlobalOutdatedArgs(s.dir, p.Bump, names)...)
+	raw, err = r.Output(ctx, path, mise.GlobalOutdatedArgs(s.dir, names)...)
 	if err != nil {
 		return st, s.runErr(err)
 	}
@@ -103,12 +116,12 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 		// seen in the global inventory are in scope.
 		v, ok := seen[t.Name]
 		if !ok {
-			if strings.HasPrefix(t.Name, "skill:") {
+			if st.multiple[t.Name] || strings.HasPrefix(t.Name, "skill:") {
 				continue
 			}
 			return st, rpc.Errorf(rpc.CodeUnavailable, "unexpected tool %q in mise outdated", t.Name)
 		}
-		if !mise.ValidTool(t.Name) || t.Latest == "" || t.Requested != v.Requested || t.Current != v.Current {
+		if !mise.ValidTool(t.Name) || t.Bump != "" || t.Latest == "" || t.Requested != v.Requested || t.Current != v.Current {
 			return st, rpc.Errorf(rpc.CodeUnavailable, "inconsistent global version for %s from mise ls and mise outdated", t.Name)
 		}
 		st.Outdated = append(st.Outdated, toolOf(t))
@@ -119,7 +132,7 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 func (s *service) run(ctx context.Context, o *job.Job, path string, upgrade UpgradeParams) (any, error) {
 	p := upgrade.Params
 	r := s.runner(o)
-	before, err := s.inspect(ctx, r, path, p)
+	before, err := s.inspect(ctx, r, path, p, forUpgrade)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +148,7 @@ func (s *service) run(ctx context.Context, o *job.Job, path string, upgrade Upgr
 	for _, t := range before.Outdated {
 		names = append(names, t.Name)
 	}
-	runErr := r.Run(ctx, path, mise.UpgradeArgs(s.dir, p.Bump, names)...)
+	runErr := r.Run(ctx, path, mise.UpgradeArgs(s.dir, names)...)
 
 	// Even a canceled or failed install may have changed some tools. Keep the
 	// exclusive job until readback ends and use names in case requests moved.
@@ -147,7 +160,7 @@ func (s *service) run(ctx context.Context, o *job.Job, path string, upgrade Upgr
 			p.Tools = append(p.Tools, v.Name)
 		}
 	}
-	after, checkErr := s.inspect(rctx, r, path, p)
+	after, checkErr := s.inspect(rctx, r, path, p, forUpgrade)
 	res := compare(before, after, checkErr)
 	switch {
 	case runErr != nil && ctx.Err() != nil:
@@ -158,6 +171,21 @@ func (s *service) run(ctx context.Context, o *job.Job, path string, upgrade Upgr
 		return res, rpc.Errorf(rpc.CodeUnavailable, "upgrade verification failed. Check tools status on this server. %s", res.VerificationError)
 	case len(after.Outdated) > 0:
 		return res, rpc.NewError(rpc.CodeUnavailable, "some tools remain outdated. Check the job logs and tools status on this server")
+	}
+	// A clean outdated report alone is insufficient. A different pin can
+	// make an unexpected install appear current.
+	allowed := map[string]string{}
+	for _, v := range before.Outdated {
+		allowed[v.Name] = v.Latest
+	}
+	for _, u := range res.Upgraded {
+		if u.RequestedBefore != u.RequestedAfter || upgrade.Guard != nil && u.To != allowed[u.Name] {
+			return res, rpc.NewError(rpc.CodeUnavailable, "installed version or global request differs from the selected update")
+		}
+		delete(allowed, u.Name)
+	}
+	if len(allowed) != 0 {
+		return res, rpc.NewError(rpc.CodeUnavailable, "the selected update could not be verified")
 	}
 	return res, nil
 }

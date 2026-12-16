@@ -194,7 +194,7 @@ import Testing
     }
     #expect(clock.pauses.withLock { $0 } >= 50)
     #expect(agent.pendingReload?.jobs == nil)
-    #expect(agent.pendingReload?.summary.contains("atelier -S local server restart") == true)
+    #expect(agent.pendingReload?.summary.contains("atelier --host @self server restart") == true)
     #expect(mac.requests.isEmpty)
     agent.disconnected()
     #expect(await reloading.value == false)

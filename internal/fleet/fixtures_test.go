@@ -24,12 +24,12 @@ import (
 var updateFixtures = flag.Bool("update", false, "rewrite mac/Tests/Fixtures/fleet from what real servers send")
 
 // fixtureDir holds the fleet JSON that Atelier.app's tests decode, the
-// shapes its fleet menu reads from fleet.status and fleet.* events.
+// shapes its fleet menu reads from host.list and host.list.* events.
 var fixtureDir = filepath.Join("..", "..", "mac", "Tests", "Fixtures", "fleet")
 
 // TestMacFixtures checks the app's fleet fixtures are what a real server
 // sends: mac follows real peers, and itself, and the test subscribes to
-// fleet.* over /ws, reads fleet.status, then changes the fleet and keeps one
+// host.list.* over /ws, reads host.list, then changes the fleet and keeps one
 // event of each kind. IDs, times and temporary paths are made repeatable, and so is
 // what depends on the machine the test runs on. go test -run
 // TestMacFixtures -update rewrites them.
@@ -58,16 +58,16 @@ func TestMacFixtures(t *testing.T) {
 	// As the app does: subscribe, then read the snapshot.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	stream, err := h.client.Subscribe(ctx, []string{"fleet.*"})
+	stream, err := h.client.Subscribe(ctx, []string{"host.list.*"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { stream.Close() })
-	raw, err := h.call("fleet.status", struct{}{})
+	raw, err := h.call("host.list", fleet.ListParams{IncludeStatus: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var status fleet.Status
+	var status fleet.Inventory
 	if err := json.Unmarshal(raw, &status); err != nil {
 		t.Fatal(err)
 	}
@@ -122,8 +122,8 @@ func TestMacFixtures(t *testing.T) {
 		ids:   map[string]string{},
 		paths: strings.NewReplacer(ws1.Dir+"/", "/run/ws1/", gone+"/", "/run/ws2/", ws3.Dir+"/", "/run/ws3/"),
 	}
-	for i := range status.Peers {
-		status.Peers[i] = n.snapshot(status.Peers[i])
+	for i := range status.Hosts {
+		status.Hosts[i] = n.snapshot(status.Hosts[i])
 	}
 	notifications := make([]rpc.EventNotification, len(events))
 	for i, ev := range events {
@@ -131,7 +131,7 @@ func TestMacFixtures(t *testing.T) {
 	}
 
 	for name, v := range map[string]any{
-		// fleet.status's result, read after subscribing.
+		// host.list's result, read after subscribing.
 		"status.json": status,
 		// The subscription's events after it, in order: ws3 added, ws3
 		// online, ws1 restarted, ws1's new snapshot, ws2 removed, and mac's

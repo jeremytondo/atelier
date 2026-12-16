@@ -37,12 +37,13 @@ cd "$2"
 shift 2
 echo "$*" >> calls
 case "$*" in
+"latest node") echo 24.1 ;;
 "ls --global --json")
     if [ -f changed ] && [ -f unreadable ]; then echo "readback failed" >&2; exit 42; fi
     node=20.0; req=20; go=1.26
     if [ -f changed ]; then
         node=20.1
-        if [ -f bump ]; then node=24.2; req=24; fi
+
         if [ ! -f partial ]; then go=1.27; fi
     fi
     echo '{"node":[{"version":"'$node'","requested_version":"'$req'","installed":true,"active":true}],"go":[{"version":"'$go'","requested_version":"latest","installed":true,"active":true}],"uv":[{"version":"1","requested_version":"latest","installed":true,"active":true}]}'
@@ -80,10 +81,9 @@ func TestCompiledTools(t *testing.T) {
 	for _, tc := range []struct {
 		target, home string
 		prefix       []string
-		bump         bool
 	}{
-		{"unix://" + local.Socket, here, nil, false},
-		{"http://" + remote.Tailnet, there, []string{"-S", "http://" + remote.Tailnet}, true},
+		{"unix://" + local.Socket, here, nil},
+		{"http://" + remote.Tailnet, there, []string{"--endpoint", "http://" + remote.Tailnet}},
 	} {
 		post := func(method, params string) json.RawMessage {
 			t.Helper()
@@ -107,18 +107,20 @@ func TestCompiledTools(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		params := fmt.Sprintf(`{"tools":["node","go"],"bump":%t}`, tc.bump)
-		bump := fmt.Sprintf("bump=%t", tc.bump)
-		status := command(0, "status", "tools=node", "tools=go", bump, "--json")
-		testutil.SameJSON(t, "status", []byte(status), string(post("mise.status", params)))
-		if strings.Contains(status, `"uv"`) || strings.Contains(status, `"bump":"24"`) != tc.bump {
-			t.Fatalf("status %s", status)
+		params := `{"tools":["node","go"]}`
+		status := command(0, "status", "node", "go", "--json")
+		row := hostRow(t, status)
+		delete(row, "host")
+		data, _ := json.Marshal(row)
+		testutil.SameJSON(t, "status", data, string(post("tools.status", params)))
+		if strings.Contains(status, `"uv"`) || !strings.Contains(status, `"allowed":"20.1"`) || !strings.Contains(status, `"latest":"24.1"`) {
+			t.Fatal(status)
 		}
-		if text := command(0, "status", bump); !strings.Contains(text, "20.0") || !strings.Contains(text, "uv") || strings.Contains(text, "PROPOSED REQUEST") != tc.bump {
-			t.Fatalf("text %s", text)
+		if text := command(0, "status"); !strings.Contains(text, "20.0") || !strings.Contains(text, "uv") || !strings.Contains(text, "ALLOWED") {
+			t.Fatal(text)
 		}
 		var start job.Snapshot
-		if err := json.Unmarshal(post("mise.upgrade", params), &start); err != nil || start.JobID == "" {
+		if err := json.Unmarshal(post("tools.update", params), &start); err != nil || start.JobID == "" {
 			t.Fatal("missing job")
 		}
 		wait := post("job.wait", fmt.Sprintf(`{"job_id":%q,"timeout":"5s"}`, start.JobID))
@@ -131,15 +133,15 @@ func TestCompiledTools(t *testing.T) {
 		}
 		reset()
 		var cli job.Waited
-		oneLine(t, command(0, "upgrade", "tools=node", "tools=go", bump, "--json"), &cli)
-		if cli.State != job.Succeeded || !cli.Done || cli.Kind != "mise.upgrade" {
+		oneLine(t, command(0, "update", "node", "go", "--json"), &cli)
+		if cli.State != job.Succeeded || !cli.Done || cli.Kind != "tools.update" {
 			t.Fatalf("cli wait %+v", cli)
 		}
-		testutil.SameJSON(t, "upgrade", cli.Result, string(direct.Result))
-		if strings.Contains(string(cli.Result), `"to":"24.2"`) != tc.bump || strings.Contains(string(cli.Result), `"requested_after":"24"`) != tc.bump || strings.Contains(string(cli.Result), `"uv"`) {
+		testutil.SameJSON(t, "update", cli.Result, string(direct.Result))
+		if strings.Contains(string(cli.Result), `"to":"24.2"`) || strings.Contains(string(cli.Result), `"requested_after":"24"`) || strings.Contains(string(cli.Result), `"uv"`) {
 			t.Fatalf("upgrade %s", cli.Result)
 		}
-		text := command(0, "upgrade")
+		text := command(0, "update")
 		if !strings.Contains(text, "Nothing to upgrade") || !strings.Contains(text, "unchanged at") {
 			t.Fatalf("no-op %s", text)
 		}
@@ -158,7 +160,7 @@ func TestCompiledTools(t *testing.T) {
 			if err := os.Remove(filepath.Join(there, "changed")); err != nil {
 				t.Fatal(err)
 			}
-			args := []string{"-S", "http://" + remote.Tailnet, "tools", "upgrade", "bump=true"}
+			args := []string{"--endpoint", "http://" + remote.Tailnet, "tools", "update"}
 			if jsonMode {
 				args = append(args, "--json")
 			}
@@ -174,14 +176,14 @@ func TestCompiledTools(t *testing.T) {
 					t.Fatalf("job %s", out)
 				}
 				if problem == "partial" {
-					if !strings.Contains(w.Error.Message, "go install failed") || len(result.Upgraded) != 1 || result.Upgraded[0].To != "24.2" || len(result.Unchanged) != 2 || result.Outdated == nil || len(*result.Outdated) != 1 {
+					if !strings.Contains(w.Error.Message, "go install failed") || len(result.Upgraded) != 1 || result.Upgraded[0].To != "20.1" || len(result.Unchanged) != 2 || result.Outdated == nil || len(*result.Outdated) != 1 {
 						t.Fatalf("partial %s", out)
 					}
 				} else if result.Outdated != nil || len(result.Unverified) != 3 || !strings.Contains(result.VerificationError, "readback failed") {
 					t.Fatalf("unknown %s", out)
 				}
 			} else if problem == "partial" {
-				if !strings.Contains(out, "request 20 → 24") || !strings.Contains(out, "still outdated") || !strings.Contains(stderr, "go install failed") {
+				if !strings.Contains(out, "20.0 → 20.1") || !strings.Contains(out, "still outdated") || !strings.Contains(stderr, "go install failed") {
 					t.Fatalf("partial %q %q", out, stderr)
 				}
 			} else if !strings.Contains(out, "unknown") || !strings.Contains(stderr, "verification failed") || strings.Contains(out, "Nothing to upgrade") {
@@ -204,24 +206,26 @@ func TestToolsRejectMixedSelection(t *testing.T) {
 	home := serveTools(t, ts)
 	peer := "http://" + ts.Tailnet
 	for _, missing := range []string{"ggo", "node@24"} {
-		params := fmt.Sprintf(`{"tools":["node","go",%q],"bump":true}`, missing)
-		args := []string{"tools=node", "tools=go", "tools=" + missing, "bump=true", "--json"}
-		status := peerPOST(t, peer, "mise.status", params)
-		out, stderr, exit := run(t, append([]string{"-S", peer, "tools", "status"}, args...)...)
+		params := fmt.Sprintf(`{"tools":["node","go",%q]}`, missing)
+		args := []string{"node", "go", missing, "--json"}
+		status := peerPOST(t, peer, "tools.status", params)
+		out, stderr, exit := run(t, append([]string{"--endpoint", peer, "tools", "status"}, args...)...)
 		var cli peerReply
-		oneLine(t, stderr, &cli)
+		if err := json.Unmarshal(hostRow(t, out)["error"], &cli.Error); err != nil {
+			t.Fatal(err)
+		}
 		if !status.valid() || status.Error == nil || status.Error.Data.Code != "not_found" || status.Error.Data.Field != "tools" ||
-			exit != 3 || out != "" || cli.Error == nil || *cli.Error != *status.Error || !strings.Contains(status.Error.Message, missing) {
+			exit != 3 || stderr != "" || cli.Error == nil || *cli.Error != *status.Error || !strings.Contains(status.Error.Message, missing) {
 			t.Fatalf("status for %s: RPC %+v CLI %d %q %q", missing, status.Error, exit, out, stderr)
 		}
 
-		start := peerPOST(t, peer, "mise.upgrade", params)
+		start := peerPOST(t, peer, "tools.update", params)
 		var jobStart job.Snapshot
 		if json.Unmarshal(start.Result, &jobStart) != nil || jobStart.JobID == "" {
 			t.Fatalf("start %+v", start)
 		}
 		wait := peerPOST(t, peer, "job.wait", fmt.Sprintf(`{"job_id":%q,"timeout":"5s"}`, jobStart.JobID))
-		out, stderr, exit = run(t, append([]string{"-S", peer, "tools", "upgrade"}, args...)...)
+		out, stderr, exit = run(t, append([]string{"--endpoint", peer, "tools", "update"}, args...)...)
 		var direct, compiled job.Waited
 		oneLine(t, out, &compiled)
 		if json.Unmarshal(wait.Result, &direct) != nil || exit != 8 || stderr != "" {
@@ -243,16 +247,16 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 	run := compiledCLI(t, local.Socket)
 	t.Setenv("HOME", t.TempDir())
 	miseapi.Register(local.Server, miseapi.Config{Home: t.TempDir(), Find: func() (string, error) { return "", os.ErrNotExist }})
-	for _, verb := range []string{"upgrade", "status"} {
+	for _, verb := range []string{"update", "status"} {
 		out, stderr, code := run(t, "tools", verb, "--json")
-		if code != 4 || out != "" || !strings.Contains(stderr, "mise") {
+		if code != 4 || !strings.Contains(out+stderr, "mise") {
 			t.Fatalf("missing mise %d %q %q", code, out, stderr)
 		}
 	}
 	ts := tailnetServer(t, 1, "me@example.com")
 	home := serveTools(t, ts)
 	target := "http://" + ts.Tailnet
-	def := peerPOST(t, target, "help.method", `{"method":"mise.upgrade"}`).Result
+	def := peerPOST(t, target, "help.method", `{"method":"tools.update"}`).Result
 	status := peerPOST(t, target, "server.status", "{}").Result
 	for _, tc := range []string{"bad input", "old revision", "legacy", "missing", "lost start", "lost wait", "inconsistent wait", "wrong kind"} {
 		t.Run(tc, func(t *testing.T) {
@@ -288,9 +292,9 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 					if tc == "old revision" {
 						result = []byte(`{"api_revision":5,"api_min_revision":5}`)
 					}
-				case "mise.upgrade":
+				case "tools.update":
 					actions.Add(1)
-					if string(q.Params) != `{"bump":false,"tools":["node","go"]}` {
+					if string(q.Params) != `{"tools":["node","go"]}` {
 						t.Errorf("params %s", q.Params)
 					}
 					if tc == "lost start" {
@@ -300,7 +304,7 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 						HostID string `json:"host_id"`
 					}
 					json.Unmarshal(status, &st)
-					result = []byte(fmt.Sprintf(`{"kind":"mise.upgrade","state":"running","job_id":"job_test","host_id":%q}`, st.HostID))
+					result = []byte(fmt.Sprintf(`{"kind":"tools.update","state":"running","job_id":"job_test","host_id":%q}`, st.HostID))
 				case "job.wait":
 					switch tc {
 					case "lost wait":
@@ -311,9 +315,9 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 							HostID string `json:"host_id"`
 						}
 						json.Unmarshal(status, &st)
-						result = []byte(fmt.Sprintf(`{"job_id":"job_test","host_id":%q,"kind":"mise.upgrade","state":"succeeded","done":true,"result":{"attempted":true,"upgraded":[],"unchanged":[],"unverified":[],"outdated":[]}}`, st.HostID))
+						result = []byte(fmt.Sprintf(`{"job_id":"job_test","host_id":%q,"kind":"tools.update","state":"succeeded","done":true,"result":{"attempted":true,"upgraded":[],"unchanged":[],"unverified":[],"outdated":[]}}`, st.HostID))
 					case "inconsistent wait":
-						result = []byte(`{"job_id":"job_test","kind":"mise.upgrade","state":"running","done":true}`)
+						result = []byte(`{"job_id":"job_test","kind":"tools.update","state":"running","done":true}`)
 					case "wrong kind":
 						result = []byte(`{"job_id":"job_test","kind":"service.restart","state":"running","done":false}`)
 					default:
@@ -327,18 +331,18 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 			defer server.Close()
 			fail := func(exit int, hint string, args ...string) {
 				t.Helper()
-				out, stderr, got := run(t, append([]string{"--json", "-S", server.URL, "tools", "upgrade"}, args...)...)
+				out, stderr, got := run(t, append([]string{"--json", "--endpoint", server.URL, "tools", "update"}, args...)...)
 				var reply peerReply
 				oneLine(t, stderr, &reply)
 				if got != exit || out != "" || reply.Error == nil || !strings.Contains(reply.Error.Message, hint) {
 					t.Fatalf("%v exit %d %q %q", args, got, out, stderr)
 				}
 			}
-			args := []string{"tools=node", "tools=go", "bump=false"}
+			args := []string{"node", "go"}
 			var want int32
 			switch tc {
 			case "bad input":
-				for _, input := range []string{"tools=", "tools=--bump", "node", "bump=1", "bump=true bump=true", "--bump"} {
+				for _, input := range []string{"tools=", "tools=--bump", "tools=node", "bump=1", "bump=true bump=true", "--bump"} {
 					fail(2, "", strings.Fields(input)...)
 				}
 				if requests.Load() != 0 {
@@ -354,7 +358,7 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 				fail(7, "may have", args...)
 			case "lost wait":
 				want = 1
-				out, stderr, code := run(t, append([]string{"--json", "-S", server.URL, "tools", "upgrade"}, args...)...)
+				out, stderr, code := run(t, append([]string{"--json", "--endpoint", server.URL, "tools", "update"}, args...)...)
 				if code != 0 || waits.Load() != 2 || !strings.Contains(out, "job_test") {
 					t.Fatalf("reconnect %d %s %s", code, out, stderr)
 				}
@@ -416,7 +420,7 @@ func TestToolsExclusiveThroughReadback(t *testing.T) {
 		Runner: func(*job.Job) command.Runner { return p },
 	})
 	peer := "http://" + ts.Tailnet
-	reply := peerPOST(t, peer, "mise.upgrade", `{"tools":["node"]}`)
+	reply := peerPOST(t, peer, "tools.update", `{"tools":["node"]}`)
 	var start job.Snapshot
 	if json.Unmarshal(reply.Result, &start) != nil || start.JobID == "" {
 		t.Fatalf("start %+v", reply)
@@ -424,7 +428,7 @@ func TestToolsExclusiveThroughReadback(t *testing.T) {
 	for i := range 2 {
 		select {
 		case resume := <-p.reading:
-			out, stderr, code := run(t, "-S", peer, "tools", "upgrade", "tools=go", "--json")
+			out, stderr, code := run(t, "--endpoint", peer, "tools", "update", "go", "--json")
 			close(resume)
 			if code != 7 || out != "" || !strings.Contains(stderr, start.JobID) {
 				t.Fatalf("read %d, competing upgrade %d %q %q", i, code, out, stderr)
@@ -437,5 +441,12 @@ func TestToolsExclusiveThroughReadback(t *testing.T) {
 	var end job.Waited
 	if json.Unmarshal(reply.Result, &end) != nil || !end.Done || end.State != job.Succeeded || p.changes.Load() != 1 {
 		t.Fatalf("changes %d, wait %s", p.changes.Load(), reply.Result)
+	}
+}
+
+func TestBumpMigration(t *testing.T) {
+	_, detail, code := cli(t, "", "tools", "update", "--bump")
+	if code != 2 || !strings.Contains(detail, "global mise request") {
+		t.Fatal(code, detail)
 	}
 }

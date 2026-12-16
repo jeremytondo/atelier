@@ -49,7 +49,7 @@ var launchdPlist = template.Must(template.New("plist").Funcs(template.FuncMap{"x
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>ATELIER_SERVER</key>
-		<string>local</string>
+		<string></string>
 		<key>ATELIER_HOST</key>
 		<string></string>
 		<key>PATH</key>

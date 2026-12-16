@@ -48,14 +48,14 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 	def := m.Method
 	use, help := m.arguments()
 	if def.Access == "local_only" {
-		m.Detail = "Local only. Use the selected machine's socket (-S local on that machine). " + m.Detail
+		m.Detail = "Local only. Use the selected machine's socket (--host @self on that machine). " + m.Detail
 	}
 	var follow bool
 	if job.StartsChange(def.Name) {
 		use += " [--no-wait]"
 	}
 	if m.StreamLogs {
-		use += " [-f]"
+		use += " [--follow]"
 	}
 	cmd := &cobra.Command{
 		Use:               use + " [--json]",
@@ -66,7 +66,7 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: m.complete,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			params, err := m.parse(args, follow)
+			params, err := m.parse(cmd, args, follow, false)
 			if err != nil {
 				return err
 			}
@@ -111,12 +111,9 @@ func (m methodCommand) command(g *globalFlags) *cobra.Command {
 	if job.StartsChange(def.Name) {
 		cmd.Flags().Bool("no-wait", false, "return the accepted job immediately, before completion")
 	}
+	m.flags(cmd)
 	if m.StreamLogs {
-		// pflag requires a long name. An empty name is unreachable
-		// (-- ends flag parsing). Document -f in Use and Detail,
-		// leaving the shared completion description empty for --.
-		cmd.Flags().BoolVarP(&follow, "", "f", false, "")
-		cmd.Flags().Lookup("").Hidden = !g.completingShort
+		cmd.Flags().BoolVarP(&follow, "follow", "f", false, "follow the log until interrupted")
 	}
 	return cmd
 }
@@ -154,7 +151,7 @@ func (g *globalFlags) checkLiveMethod(cmd *cobra.Command, m methodCommand, param
 	if !live.Available || live.UnavailableReason != "" {
 		switch live.UnavailableReason {
 		case "local_only":
-			return rpc.Errorf(rpc.CodeRefused, "%s is local only. Run it on the selected machine with -S local", def.Name)
+			return rpc.Errorf(rpc.CodeRefused, "%s is local only. Run it on the selected machine with --host @self", def.Name)
 		case "incompatible_revision":
 			return rpc.Errorf(rpc.CodeNotSupported, "%s requires a compatible API revision. %s", def.Name, rpc.RevisionNote)
 		case "websocket_required":
@@ -281,23 +278,23 @@ func (g *globalFlags) cancelJob(cmd *cobra.Command, id string) {
 
 func (g *globalFlags) checkRevision(cmd *cobra.Command, method string) error {
 	var status server.Status
-	if method == "fleet.list" || method == "fleet.status" {
-		// These reads must stay independent of live capability probes.
-		var pong server.Pong
-		if err := g.callInto(cmd, "server.ping", &pong); err != nil {
-			return err
-		}
-		if !pong.Pong {
-			return rpc.NewError(rpc.CodeUnavailable, "invalid server.ping response")
-		}
-		status.APIRevision, status.APIMinRevision = pong.APIRevision, pong.APIMinRevision
-	} else if err := g.callInto(cmd, "server.status", &status); err != nil {
+	if err := g.callInto(cmd, "server.status", &status); err != nil {
 		return err
+	}
+	return g.validateRevision(status, method)
+}
+
+func (g *globalFlags) validateRevision(status server.Status, method string) error {
+	if g.hostID != "" && status.HostID != g.hostID {
+		return rpc.NewError(rpc.CodeRefused, "missing or different host identity. Check the selected server")
+	}
+	if status.HostID != "" {
+		g.hostID = status.HostID
 	}
 	if status.Compatibility() != "compatible" {
 		advice := "Update the older build"
 		if status.APIRevision > 0 && status.APIRevision < server.APIMinRevision {
-			advice += ". On the server machine, confirm all active work has finished before running atelier -S local server restart. Verify with atelier -S local status --json"
+			advice += ". Upgrade Atelier locally on the server machine, then confirm all active work has finished before running atelier --host @self server restart. Verify with atelier --host @self status --json"
 		}
 		return rpc.Errorf(rpc.CodeNotSupported, "%s requires compatible API revisions (CLI %d–%d, server %d–%d). %s", method, server.APIMinRevision, server.APIRevision, status.APIMinRevision, status.APIRevision, advice)
 	}

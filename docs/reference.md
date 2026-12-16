@@ -10,18 +10,18 @@
 
 | RPC namespace | Methods | CLI entry points |
 | --- | ---: | --- |
+| [`atelier.*`](api.md#atelier) | 2 | [`atelier update`](cli.md#atelier-update), [`atelier version`](cli.md#atelier-version) |
 | [`events.*`](api.md#events) | 2 | [`atelier events`](cli.md#atelier-events) |
-| [`fleet.*`](api.md#fleet) | 8 | [`atelier fleet`](cli.md#atelier-fleet), [`atelier api call`](cli.md#atelier-api-call) |
 | [`help.*`](api.md#help) | 2 | [`atelier api list`](cli.md#atelier-api-list), [`atelier api describe`](cli.md#atelier-api-describe) |
-| [`host.*`](api.md#host) | 2 | [`atelier version`](cli.md#atelier-version) |
-| [`job.*`](api.md#job) | 4 | [`atelier job`](cli.md#atelier-job), [`atelier job logs`](cli.md#atelier-job-logs) |
+| [`host.*`](api.md#host) | 4 | [`atelier activity`](cli.md#atelier-activity), [`atelier api call`](cli.md#atelier-api-call), [`atelier hosts`](cli.md#atelier-hosts), [`atelier version`](cli.md#atelier-version), [`atelier status`](cli.md#atelier-status) |
+| [`job.*`](api.md#job) | 5 | [`atelier job`](cli.md#atelier-job), [`atelier job logs`](cli.md#atelier-job-logs) |
 | [`mac.*`](api.md#mac) | 22 | [`atelier mac`](cli.md#atelier-mac) |
-| [`mise.*`](api.md#mise) | 2 | [`atelier tools`](cli.md#atelier-tools) |
 | [`os.*`](api.md#os) | 5 | [`atelier os`](cli.md#atelier-os) |
 | [`provider.*`](api.md#provider) | 2 | — |
-| [`rex.*`](api.md#rex) | 3 | [`atelier api call`](cli.md#atelier-api-call) |
+| [`rex.*`](api.md#rex) | 3 | [`atelier api call`](cli.md#atelier-api-call), [`atelier activity`](cli.md#atelier-activity) |
 | [`server.*`](api.md#server) | 3 | [`atelier api call`](cli.md#atelier-api-call), [`atelier version`](cli.md#atelier-version), [`atelier status`](cli.md#atelier-status), [`atelier whoami`](cli.md#atelier-whoami) |
-| [`service.*`](api.md#service) | 5 | [`atelier service`](cli.md#atelier-service), [`atelier fleet`](cli.md#atelier-fleet), [`atelier update`](cli.md#atelier-update) |
-| [`t3.*`](api.md#t3) | 3 | [`atelier api call`](cli.md#atelier-api-call) |
+| [`service.*`](api.md#service) | 4 | [`atelier service`](cli.md#atelier-service) |
+| [`t3.*`](api.md#t3) | 3 | [`atelier api call`](cli.md#atelier-api-call), [`atelier activity`](cli.md#atelier-activity) |
+| [`tools.*`](api.md#tools) | 6 | [`atelier tools compare`](cli.md#atelier-tools-compare), [`atelier tools update`](cli.md#atelier-tools-update), [`atelier tools status`](cli.md#atelier-tools-status) |
 
 [Setup](setup.md) · [Architecture and trust](architecture.md) · [Job recovery](setup.md#job-recovery)

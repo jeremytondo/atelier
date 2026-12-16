@@ -130,9 +130,9 @@ func TestServerServiceCommandErrors(t *testing.T) {
 		args []string
 		exit int
 	}{
-		"-S":                    {[]string{"-S", "ws1", "server", "status"}, 2},
-		"-S after":              {[]string{"server", "install", "-S", "ws1"}, 2},
-		"-S run":                {[]string{"server", "run", "-S", "ws1"}, 2},
+		"--endpoint":            {[]string{"--endpoint", "ws1", "server", "status"}, 2},
+		"-S after":              {[]string{"server", "install", "--endpoint", "ws1"}, 2},
+		"-S run":                {[]string{"server", "run", "--endpoint", "ws1"}, 2},
 		"unknown subcommand":    {[]string{"server", "nope"}, 2},
 		"extra argument":        {[]string{"server", "status", "nope"}, 2},
 		"logs --json":           {[]string{"server", "logs", "--json"}, 2},
@@ -240,7 +240,7 @@ func TestServerCommandsWithoutRuntimeDir(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", "")
 	t.Setenv("ATELIER_SOCKET", "")
 	t.Setenv("ATELIER_SERVER", "")
-	for _, args := range [][]string{{"status", "--json"}, {"server", "status", "--json"}, {"server", "run", "--json"}} {
+	for _, args := range [][]string{{"whoami", "--json"}, {"server", "status", "--json"}, {"server", "run", "--json"}} {
 		_, stderr, code := cli(t, "", args...)
 		var report struct{ Error *rpc.Error }
 		oneLine(t, stderr, &report)

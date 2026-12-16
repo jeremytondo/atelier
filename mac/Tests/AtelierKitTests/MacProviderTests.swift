@@ -91,12 +91,13 @@ import Testing
       nil, [:], ["api_revision": 6, "api_min_revision": 5],
       ["api_revision": 7, "api_min_revision": 7], ["api_revision": 9],
       ["api_revision": 8, "api_min_revision": 8],
-      ["api_revision": 10, "api_min_revision": 10],
+      ["api_revision": 9, "api_min_revision": 9],
+      ["api_revision": 11, "api_min_revision": 11],
     ]
     for status in incompatible {
       #expect(throws: RPCError.self) { try MacProvider.registration(for: status, method: method) }
     }
-    let status: JSONValue = ["api_revision": 9, "api_min_revision": 9]
+    let status: JSONValue = ["api_revision": 10, "api_min_revision": 10]
     #expect(throws: RPCError.self) { try MacProvider.registration(for: status, method: [:]) }
     #expect(try MacProvider.registration(for: status, method: method) == MacProvider.registration)
   }

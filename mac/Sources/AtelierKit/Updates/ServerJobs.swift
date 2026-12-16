@@ -8,7 +8,7 @@ import Synchronization
 /// do not count.
 package struct ServerJobs: Sendable {
   static let recovery =
-    "Atelier cannot read the server’s jobs. Check atelier -S local status --json. If the server is older, update Atelier, confirm all work has finished, then run atelier -S local server restart and check the revision again. For history errors see docs/setup.md."
+    "Atelier cannot read the server’s jobs. Check atelier --host @self status --json. If the server is older, update Atelier, confirm all work has finished, then run atelier --host @self server restart and check the revision again. For history errors see docs/setup.md."
 
   /// How long a server is given to answer.
   static let timeout = Duration.seconds(10)

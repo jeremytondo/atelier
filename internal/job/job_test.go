@@ -954,7 +954,7 @@ func TestHistory(t *testing.T) {
 	var last string
 	for i := range 3 {
 		now = now.Add(time.Minute)
-		s := start(t, e, "mise.upgrade", func(ctx context.Context, o *Job) (any, error) {
+		s := start(t, e, "tools.update", func(ctx context.Context, o *Job) (any, error) {
 			b, err := os.ReadFile(path)
 			if err != nil || !strings.Contains(string(b), o.ID()) {
 				t.Error("missing acceptance before change", err)
@@ -1087,7 +1087,7 @@ func TestHistoryShutdown(t *testing.T) {
 				t.Fatal(err)
 			}
 			ready := make(chan struct{})
-			s := start(t, e, "mise.upgrade", func(ctx context.Context, o *Job) (any, error) {
+			s := start(t, e, "tools.update", func(ctx context.Context, o *Job) (any, error) {
 				close(ready)
 				<-ctx.Done()
 				return observed{1}, tc.err
@@ -1137,7 +1137,7 @@ func TestHistoryShutdownDuringCommit(t *testing.T) {
 		}
 		return time.Now()
 	}
-	s := start(t, e, "mise.upgrade", func(context.Context, *Job) (any, error) { return observed{1}, nil })
+	s := start(t, e, "tools.update", func(context.Context, *Job) (any, error) { return observed{1}, nil })
 	e.Wait()
 	if ctx.Err() == nil {
 		t.Fatal("shutdown did not overlap completion")
@@ -1160,7 +1160,7 @@ func TestCheckpointFailureAfterDispatch(t *testing.T) {
 	if err := e.Restore(path, "host", func(error) {}); err != nil {
 		t.Fatal(err)
 	}
-	s := start(t, e, "fleet.tools.upgrade", func(ctx context.Context, o *Job) (any, error) {
+	s := start(t, e, "tools.confirm", func(ctx context.Context, o *Job) (any, error) {
 		if err := os.Remove(path); err != nil {
 			return nil, err
 		}
@@ -1179,7 +1179,7 @@ func TestWaitForIdle(t *testing.T) {
 	e, _ := newTestEngine(t)
 	hold, release := make(chan struct{}), make(chan struct{})
 	idle := make(chan struct{})
-	prior := start(t, e, "mise.upgrade", func(ctx context.Context, o *Job) (any, error) {
+	prior := start(t, e, "tools.update", func(ctx context.Context, o *Job) (any, error) {
 		select {
 		case <-hold:
 		case <-ctx.Done():
@@ -1211,10 +1211,10 @@ func TestWaitForIdle(t *testing.T) {
 		t.Fatal("did not drain")
 	}
 	fn := func(context.Context, *Job) (any, error) { return nil, nil }
-	if _, err := e.Start("mise.upgrade", fn); err == nil {
+	if _, err := e.Start("tools.update", fn); err == nil {
 		t.Fatal("admitted a change during update")
 	}
 	close(release)
 	await(t, e, update.JobID)
-	await(t, e, start(t, e, "mise.upgrade", fn).JobID)
+	await(t, e, start(t, e, "tools.update", fn).JobID)
 }

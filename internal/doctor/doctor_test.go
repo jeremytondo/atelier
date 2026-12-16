@@ -207,7 +207,7 @@ func TestRunFindsT3NeedingRepair(t *testing.T) {
 			return t3.ServiceStatus{Verdict: verdict}, nil
 		}
 		got := byName(Run(context.Background(), f.cfg))["t3"]
-		if !got.OK || strings.Contains(got.Detail, "atelier -S local service repair name=t3") != noted {
+		if !got.OK || strings.Contains(got.Detail, "atelier --host @self service repair t3") != noted {
 			t.Errorf("%s: t3 = %+v", verdict, got)
 		}
 	}
