@@ -225,9 +225,12 @@ func showComparison(w io.Writer, r fleet.ToolComparison, all bool) {
 	if r.Usable < 2 {
 		fmt.Fprintln(w, "Fewer than two usable inventories.")
 	}
-	counts := map[string]int{}
+	// Identical inventories can include several requests for the same tool.
+	differs := map[string]bool{}
 	for _, group := range r.Groups {
-		counts[group.Name]++
+		if group.Count != r.Usable || !group.Configured {
+			differs[group.Name] = true
+		}
 	}
 	type row struct {
 		fields [4]string
@@ -244,7 +247,7 @@ func showComparison(w io.Writer, r fleet.ToolComparison, all bool) {
 	}
 	add(header, []string{"HOSTS"})
 	for _, group := range r.Groups {
-		if !all && counts[group.Name] == 1 && group.Configured {
+		if !all && !differs[group.Name] {
 			continue
 		}
 		requested, installed := terminalField(group.Requested), terminalField(cmp.Or(string(group.Installed), "missing"))
@@ -253,8 +256,11 @@ func showComparison(w io.Writer, r fleet.ToolComparison, all bool) {
 		}
 		add([4]string{terminalField(group.Name), requested, installed, strconv.Itoa(group.Count)}, group.Hosts)
 	}
-	if len(rows) == 1 && r.Usable >= 2 {
-		fmt.Fprintln(w, "No differences.")
+	if len(rows) == 1 {
+		rows = nil
+		if r.Usable >= 2 {
+			fmt.Fprintln(w, "No differences.")
+		}
 	}
 	for i, row := range rows {
 		f := row.fields

@@ -968,10 +968,12 @@ func TestDuplicateRequestCannotBeReviewed(t *testing.T) {
 	if code != 7 || !strings.Contains(out, "20.0") || !strings.Contains(out, "NOTE") || !strings.Contains(out, "multiple") {
 		t.Errorf("%d %s %s", code, out, detail)
 	}
-	out, detail, code = cli(t, "", "tools", "update", "node@20", "--preview", "--json")
 	var p fleet.Preview
-	if code != 0 || json.Unmarshal([]byte(out), &p) != nil || len(p.Targets) != 1 || p.Targets[0].Eligible {
-		t.Fatal(code, out, detail)
+	for _, filter := range []string{"node", "node@20"} {
+		out, detail, code = cli(t, "", "tools", "update", filter, "--preview", "--json")
+		if code != 0 || json.Unmarshal([]byte(out), &p) != nil || len(p.Targets) != 1 || p.Targets[0].Eligible || p.Targets[0].Reason != "allowed_unknown" {
+			t.Fatal(code, out, detail)
+		}
 	}
 	out, detail, code = cli(t, "", "tools", "update", "--confirm", p.PreviewID)
 	if code != jobExit(job.Failed) || len(local.Jobs().List("")) != 1 {

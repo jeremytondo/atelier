@@ -115,7 +115,7 @@ func (s *svc) updateCore(ctx context.Context, o *job.Job, m managed, path string
 	// Bind the restart to the version allowed by this host's global request.
 	// An unchanged installation may need to activate a previous upgrade.
 	tools := []string{before.Name}
-	data, err := s.updateMise(ctx, path, mise.GlobalOutdatedArgs(s.home, false, tools)...)
+	data, err := s.updateMise(ctx, path, mise.GlobalOutdatedArgs(s.home, tools)...)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +133,7 @@ func (s *svc) updateCore(ctx context.Context, o *job.Job, m managed, path string
 			return nil, context.Canceled
 		}
 		o.Logf("Upgrading Atelier Core from %s to %s.", before.Current, update.Latest)
-		_, installErr := s.updateMise(ctx, path, mise.UpgradeArgs(s.home, false, tools)...)
+		_, installErr := s.updateMise(ctx, path, mise.UpgradeArgs(s.home, tools)...)
 		after, err := s.globalCore(ctx, path)
 		if err != nil {
 			return nil, rpc.NewError(rpc.CodeUnavailable, "could not verify the global Core installation after upgrade")

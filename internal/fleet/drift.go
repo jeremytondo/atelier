@@ -64,7 +64,7 @@ func (f *manager) tools(ctx context.Context, m ListEntry, selectors []string) ([
 		}
 		seen[v.Name] = true
 		if v.Allowed == "" {
-			return []Tool{}, invalid
+			return []Tool{}, Coverage{"allowed_unknown"}
 		}
 		tool := Tool{Version: mise.Version{Name: v.Name, Requested: v.Requested, Current: string(v.Current)}}
 		if v.Allowed != v.Current {

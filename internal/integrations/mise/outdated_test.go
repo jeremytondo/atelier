@@ -86,11 +86,11 @@ func TestArgs(t *testing.T) {
 	for _, tt := range []struct {
 		got, want []string
 	}{
-		{OutdatedArgs("/home/me", false, nil), []string{"--cd", "/home/me", "outdated", "--json"}},
-		{OutdatedArgs("/home/me", true, []string{"node"}), []string{"--cd", "/home/me", "outdated", "--json", "--bump", "--", "node"}},
-		{OutdatedArgs("", false, nil), []string{"outdated", "--json"}},
-		{UpgradeArgs("/home/me", false, nil), []string{"--cd", "/home/me", "--yes", "upgrade", "--global"}},
-		{UpgradeArgs("/home/me", true, []string{"node", "go@1.27"}), []string{"--cd", "/home/me", "--yes", "upgrade", "--global", "--bump", "--", "node", "go@1.27"}},
+		{OutdatedArgs("/home/me", nil), []string{"--cd", "/home/me", "outdated", "--json"}},
+		{OutdatedArgs("/home/me", []string{"node"}), []string{"--cd", "/home/me", "outdated", "--json", "--", "node"}},
+		{OutdatedArgs("", nil), []string{"outdated", "--json"}},
+		{UpgradeArgs("/home/me", nil), []string{"--cd", "/home/me", "--yes", "upgrade", "--global"}},
+		{UpgradeArgs("/home/me", []string{"node", "go@1.27"}), []string{"--cd", "/home/me", "--yes", "upgrade", "--global", "--", "node", "go@1.27"}},
 	} {
 		if !slices.Equal(tt.got, tt.want) {
 			t.Errorf("args = %q, want %q", tt.got, tt.want)

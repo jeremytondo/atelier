@@ -73,3 +73,25 @@ func TestComparisonWrapsHostColumn(t *testing.T) {
 		}
 	}
 }
+
+func TestCompareIdenticalMultiRequestTools(t *testing.T) {
+	local, peer := fleetServer(t)
+	for _, machine := range []*testserver.Server{local, peer} {
+		rpc.Register(machine.Registry(), rpc.Spec{Name: "tools.list", Safety: rpc.ReadOnly, Summary: "fixture"}, func(_ context.Context, p miseapi.Params) (miseapi.Inventory, error) {
+			return miseapi.Inventory{Tools: []miseapi.Installed{
+				{Name: "node", Requested: "20", Current: "20.1"},
+				{Name: "node", Requested: "22", Current: "22.1"},
+			}}, nil
+		})
+	}
+	t.Setenv("ATELIER_SOCKET", local.Socket)
+	args := []string{"tools", "compare", "node", "--host", "mini", "--host", "ws1"}
+	out, detail, code := cli(t, "", args...)
+	if code != 0 || !strings.Contains(out, "No differences.") || strings.Contains(out, "node") || strings.Contains(out, "HOSTS") {
+		t.Fatal(code, out, detail)
+	}
+	out, detail, code = cli(t, "", append(args, "--all")...)
+	if code != 0 || !strings.Contains(out, "20.1") || !strings.Contains(out, "22.1") {
+		t.Fatal(code, out, detail)
+	}
+}

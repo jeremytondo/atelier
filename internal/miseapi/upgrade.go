@@ -100,7 +100,7 @@ func (s *service) inspect(ctx context.Context, r command.Runner, path string, p 
 	if len(seen) == 0 {
 		return st, nil
 	}
-	raw, err = r.Output(ctx, path, mise.GlobalOutdatedArgs(s.dir, false, names)...)
+	raw, err = r.Output(ctx, path, mise.GlobalOutdatedArgs(s.dir, names)...)
 	if err != nil {
 		return st, s.runErr(err)
 	}
@@ -148,7 +148,7 @@ func (s *service) run(ctx context.Context, o *job.Job, path string, upgrade Upgr
 	for _, t := range before.Outdated {
 		names = append(names, t.Name)
 	}
-	runErr := r.Run(ctx, path, mise.UpgradeArgs(s.dir, false, names)...)
+	runErr := r.Run(ctx, path, mise.UpgradeArgs(s.dir, names)...)
 
 	// Even a canceled or failed install may have changed some tools. Keep the
 	// exclusive job until readback ends and use names in case requests moved.

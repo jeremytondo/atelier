@@ -226,7 +226,7 @@ func (s *service) status(ctx context.Context, p Params) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	args := mise.GlobalOutdatedArgs(s.dir, false, p.Tools)
+	args := mise.GlobalOutdatedArgs(s.dir, p.Tools)
 	key := strings.Join(append([]string{path}, args...), "\x00")
 	s.mu.Lock()
 	r := s.reads[key]
