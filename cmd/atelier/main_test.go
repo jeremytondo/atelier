@@ -181,7 +181,7 @@ func TestVersionRemote(t *testing.T) {
 				}
 				if code != 0 || stderr != "" || v.Target != target || v.Hostname != "ws1" || v.HostID == "" ||
 					v.AtelierVersion != "v9.9.9" || v.Commit != "local" || v.OSImageVersion != tt.image || v.Server == nil ||
-					v.Server.AtelierVersion != tt.info.Version || v.Server.Commit != tt.info.Commit || v.Server.Dirty != tt.info.Dirty || v.Server.Compatibility != "compatible" {
+					v.Server.AtelierVersion != tt.info.Version || v.Server.Commit != tt.info.Commit || v.Server.Dirty == nil || *v.Server.Dirty != tt.info.Dirty || v.Server.Compatibility != "compatible" {
 					t.Errorf("atelier %v --json: exit %d, printed %q, %q", c.args, code, stdout, stderr)
 				}
 			}

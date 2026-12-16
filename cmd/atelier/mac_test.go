@@ -264,3 +264,25 @@ func TestVersionIncompatibleServer(t *testing.T) {
 		}
 	}
 }
+
+func TestMacCoreRestartState(t *testing.T) {
+	ts := testserver.Start(t)
+	t.Setenv("ATELIER_SOCKET", ts.Socket)
+	for _, tc := range []struct {
+		installed string
+		restart   *bool
+	}{
+		{"core/v0.4.0", new(false)}, {"devel", nil}, {"v0.5.0", new(false)},
+	} {
+		ts.Registry().Remove("atelier.version")
+		rpc.Register(ts.Registry(), rpc.Spec{Name: "atelier.version", Safety: rpc.ReadOnly, Summary: "fixture"}, func(context.Context, struct{}) (serviceapi.AtelierVersion, error) {
+			return serviceapi.AtelierVersion{Core: serviceapi.Versions{Running: "v0.4.0", Installed: tc.installed, NeedsRestart: tc.restart}, Mac: &macapp.Versions{Installed: &macapp.Build{Core: tc.installed}}}, nil
+		})
+		out, detail, code := cli(t, "", "version", "--json")
+		var v versions
+		oneHost(t, out, &v)
+		if code != 0 || v.Server == nil || (v.Server.NeedsRestart == nil) != (tc.restart == nil) || v.Server.NeedsRestart != nil && *v.Server.NeedsRestart {
+			t.Errorf("%d %s %s", code, out, detail)
+		}
+	}
+}

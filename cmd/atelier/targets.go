@@ -186,7 +186,7 @@ func (g *globalFlags) ready() error {
 	case m.Stale || m.Status == fleet.Ambiguous:
 		return rpc.NewError(rpc.CodeRefused, "stale or ambiguous membership")
 	case m.Status != fleet.Online:
-		return rpc.Errorf(rpc.CodeUnavailable, "%s %s", m.Status, m.LastError)
+		return rpc.NewError(rpc.CodeUnavailable, strings.TrimSpace(string(m.Status)+" "+m.LastError))
 	case m.HostID == "" || !m.Self && (!strings.HasPrefix(m.Endpoint, "http://") && !strings.HasPrefix(m.Endpoint, "https://") && !strings.HasPrefix(m.Endpoint, "unix:///")):
 		return rpc.NewError(rpc.CodeRefused, "missing identity or invalid peer endpoint")
 	}
@@ -200,35 +200,45 @@ func (g *globalFlags) live(cmd *cobra.Command, read func(*globalFlags, *cobra.Co
 	if err != nil {
 		return err
 	}
-	rows := make([]map[string]any, len(targets))
+	var rows []map[string]any
+	if g.json {
+		rows = make([]map[string]any, len(targets))
+	}
+	problems := make([]*rpc.Error, len(targets))
 	texts := make([]strings.Builder, len(targets))
 	err = fanout.Each(cmd.Context(), 12, len(targets), func(ctx context.Context, i int) error {
 		t := &targets[i]
 		child := &cobra.Command{}
 		child.SetContext(ctx)
 		child.SetOut(&texts[i])
-		row := map[string]any{}
+		var data any
 		err := t.ready()
 		if err == nil {
-			var data any
 			data, err = read(t, child)
-			if data != nil {
-				raw, e := json.Marshal(data)
-				if e != nil {
-					return e
-				}
-				var fields map[string]json.RawMessage
-				if e = json.Unmarshal(raw, &fields); e != nil {
-					return e
-				}
-				for k, v := range fields {
-					row[k] = v
-				}
+		}
+		if err != nil {
+			problems[i] = rpc.AsError(err)
+		}
+		if !g.json {
+			return nil
+		}
+		row := map[string]any{}
+		if data != nil {
+			raw, err := json.Marshal(data)
+			if err != nil {
+				return err
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				return err
+			}
+			for k, v := range fields {
+				row[k] = v
 			}
 		}
 		row["host"] = t.label()
-		if err != nil {
-			row["error"] = rpc.AsError(err)
+		if problems[i] != nil {
+			row["error"] = problems[i]
 		}
 		rows[i] = row
 		return nil
@@ -242,13 +252,12 @@ func (g *globalFlags) live(cmd *cobra.Command, read func(*globalFlags, *cobra.Co
 		}
 	}
 	code := 0
-	for i, row := range rows {
-		problem, _ := row["error"].(*rpc.Error)
+	for i, problem := range problems {
 		if problem != nil && code == 0 {
 			code = exitCode(problem.Data.Code)
 		}
 		if !g.json {
-			if len(rows) > 1 || targets[i].member != nil {
+			if len(targets) > 1 || targets[i].member != nil {
 				fmt.Fprintln(cmd.OutOrStdout(), terminalField(targets[i].label()))
 			}
 			fmt.Fprint(cmd.OutOrStdout(), texts[i].String())

@@ -805,3 +805,13 @@ func TestMultipleGlobalRequests(t *testing.T) {
 		}
 	}
 }
+
+func TestMissingInstallationNote(t *testing.T) {
+	fake := &fakeMise{before: `{"go":[{"requested_version":"latest","installed":false}]}`, outdated: []string{outdatedJSON("go==2")}}
+	c := start(t, miseapi.Config{Find: found, Runner: fake.runner})
+	raw, err := testclient.Call(t, c, "tools.status", "{}")
+	var r miseapi.Report
+	if err != nil || json.Unmarshal(raw, &r) != nil || len(r.Tools) != 1 || r.Tools[0].Note != "missing installation." || r.Tools[0].Allowed != "2" {
+		t.Fatal(err, string(raw))
+	}
+}

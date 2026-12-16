@@ -21,6 +21,7 @@ type versions struct {
 	AtelierVersion string               `json:"atelier_version"`
 	Commit         string               `json:"commit,omitempty"`
 	Dirty          bool                 `json:"dirty"`
+	Access         string               `json:"access,omitempty"`
 	Target         string               `json:"target"`
 	Hostname       string               `json:"hostname,omitempty"`
 	HostID         string               `json:"host_id,omitempty"`
@@ -33,9 +34,9 @@ type versions struct {
 }
 
 type serverBuild struct {
-	AtelierVersion string `json:"atelier_version"`
+	AtelierVersion string `json:"atelier_version,omitempty"`
 	Commit         string `json:"commit,omitempty"`
-	Dirty          bool   `json:"dirty"`
+	Dirty          *bool  `json:"dirty,omitempty"`
 	APIRevision    int    `json:"api_revision"`
 	APIMinRevision int    `json:"api_min_revision"`
 	Compatibility  string `json:"compatibility"`
@@ -95,8 +96,13 @@ func (g *globalFlags) versions(cmd *cobra.Command) (versions, error) {
 		}
 		v.HostID, g.hostID = s.HostID, s.HostID
 		v.Server = &serverBuild{
-			AtelierVersion: s.AtelierVersion, Commit: s.Commit, Dirty: s.Dirty,
+			AtelierVersion: s.AtelierVersion, Commit: s.Commit,
 			APIRevision: s.APIRevision, APIMinRevision: s.APIMinRevision, Compatibility: s.Compatibility(),
+		}
+		if s.HostID == "" && s.APIRevision > 0 {
+			v.Access = "limited"
+		} else {
+			v.Server.Dirty = &s.Dirty
 		}
 	}
 	if local {
@@ -109,7 +115,7 @@ func (g *globalFlags) versions(cmd *cobra.Command) (versions, error) {
 			if err != nil {
 				v.MacError = err.Error()
 			} else {
-				v.addMac(report.Versions)
+				v.Mac = &report.Versions
 			}
 		}
 	}
@@ -118,6 +124,9 @@ func (g *globalFlags) versions(cmd *cobra.Command) (versions, error) {
 	}
 	if s.Compatibility() != "compatible" {
 		return v, rpc.NewError(rpc.CodeNotSupported, "incompatible API. Upgrade Atelier on that machine")
+	}
+	if v.Access == "limited" {
+		return v, rpc.NewError(rpc.CodeRefused, "limited access. Server builds are unavailable to this caller")
 	}
 	var report serviceapi.AtelierVersion
 	if err := g.callInto(cmd, atelierVersionMethod, &report); err != nil {
@@ -129,7 +138,7 @@ func (g *globalFlags) versions(cmd *cobra.Command) (versions, error) {
 	v.Core = &report.Core
 	v.Server.NeedsRestart = report.Core.NeedsRestart
 	if report.Mac != nil {
-		v.addMac(*report.Mac)
+		v.Mac = report.Mac
 		v.MacError = ""
 	}
 	if report.MacError != "" {
@@ -155,14 +164,6 @@ func (g *globalFlags) versions(cmd *cobra.Command) (versions, error) {
 	return v, nil
 }
 
-func (v *versions) addMac(m macapp.Versions) {
-	v.Mac = &m
-	if v.Server != nil && m.Installed != nil && m.Installed.Core != "" {
-		pending := m.Installed.Core != v.Server.AtelierVersion
-		v.Server.NeedsRestart = &pending
-	}
-}
-
 func (v versions) text() string {
 	rows := [][2]string{{"Atelier CLI", v.AtelierVersion}}
 	add := func(k, value string) { rows = append(rows, [2]string{k, value}) }
@@ -173,14 +174,19 @@ func (v versions) text() string {
 	if v.Hostname != "" {
 		target += " (" + v.Hostname + ")"
 	}
-	add("Target", target)
+	add("Target", terminalField(target))
 	if v.Server == nil {
 		add("Atelier server", "unavailable: "+v.ServerError)
 	} else {
 		s := v.Server
-		add("Atelier server", s.AtelierVersion)
+		if v.Access != "" {
+			add("Access", v.Access)
+		}
+		if s.AtelierVersion != "" {
+			add("Atelier server", terminalField(s.AtelierVersion))
+		}
 		if s.Commit != "" {
-			add("Server commit", formatCommit(s.Commit, s.Dirty))
+			add("Server commit", formatCommit(s.Commit, s.Dirty != nil && *s.Dirty))
 		}
 		if s.NeedsRestart != nil && *s.NeedsRestart {
 			add("Server restart", "pending to load the installed Core")

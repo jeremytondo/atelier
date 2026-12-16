@@ -690,4 +690,11 @@ func TestRestrictedStatusUnsafeSelector(t *testing.T) {
 	if code != 0 || strings.Contains(out, "\x1b") || strings.Contains(out, "atelier -S") || !strings.Contains(out, "api list") {
 		t.Fatalf("restricted status: %d %q %q", code, out, detail)
 	}
+	for _, format := range [][]string{nil, {"--json"}} {
+		out, detail, code := cli(t, "", append([]string{"--endpoint", "unix://" + socket, "version"}, format...)...)
+		if code != 5 || !strings.Contains(out, "limited") || !strings.Contains(out, "10") || strings.Contains(out, "Atelier server") || strings.Contains(out, `"atelier_version":""`) {
+			t.Errorf("limited version %d %q %q", code, out, detail)
+		}
+	}
+
 }

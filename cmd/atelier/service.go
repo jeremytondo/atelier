@@ -51,8 +51,13 @@ restart would start, and NEEDS what the service needs, as the server says.
 						return nil, rpc.NewError(rpc.CodeUnavailable, "invalid service.list response")
 					}
 					if !g.json {
-						if err := t.serviceList(c, params, raw); err != nil {
+						if err := printServiceList(c, list); err != nil {
 							return nil, err
+						}
+					}
+					for _, service := range list.Services {
+						if service.State == "unknown" {
+							return list, rpc.Errorf(rpc.CodeUnavailable, "service manager could not report the state of %s", service.Name)
 						}
 					}
 					return list, nil
@@ -93,14 +98,7 @@ Interrupting a follow asks the server to cancel the log job.
 	return cmd
 }
 
-func (g *globalFlags) serviceList(cmd *cobra.Command, _ map[string]any, raw json.RawMessage) error {
-	if g.json {
-		return printJSON(cmd.OutOrStdout(), raw)
-	}
-	var list serviceapi.List
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return rpc.Errorf(rpc.CodeInternal, "decoding service.list: %v", err)
-	}
+func printServiceList(cmd *cobra.Command, list serviceapi.List) error {
 	tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tUNIT\tSTATE\tPID\tSINCE\tRUNNING\tINSTALLED\tCHANNEL\tNEEDS\tERROR")
 	for _, s := range list.Services {
@@ -114,7 +112,7 @@ func (g *globalFlags) serviceList(cmd *cobra.Command, _ map[string]any, raw json
 		v := s.Versions
 		needs := strings.Join(serviceapi.Needs(v, s.Verdict), ", ")
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, s.Unit, s.State, pid, since,
-			orDash(v.Running), orDash(v.Installed), orDash(v.Channel), orDash(needs), s.Error)
+			orDash(v.Running), orDash(v.Installed), orDash(v.Channel), orDash(needs), terminalField(s.Error))
 	}
 	return tw.Flush()
 }

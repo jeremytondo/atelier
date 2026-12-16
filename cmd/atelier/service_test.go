@@ -136,3 +136,22 @@ func TestServiceHelpAndCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceListCoverage(t *testing.T) {
+	for _, state := range []string{"unknown", "unsupported"} {
+		ts := startServer(t)
+		serveList(ts, serviceapi.List{Services: []serviceapi.Service{
+			{Name: "atelier", State: "running"},
+			{Name: "rex", State: state, Error: "manager detail"},
+		}})
+		for _, format := range [][]string{nil, {"--json"}} {
+			out, detail, code := cli(t, "", append([]string{"--endpoint", "unix://" + ts.Socket, "service", "list"}, format...)...)
+			if (code != 0) != (state == "unknown") || !strings.Contains(out, "running") || !strings.Contains(out, state) || !strings.Contains(out, "manager detail") {
+				t.Errorf("%s: %d %s %s", state, code, out, detail)
+			}
+			if len(format) > 0 && (hostRow(t, out)["error"] != nil) != (state == "unknown") {
+				t.Errorf("wrong coverage %s", out)
+			}
+		}
+	}
+}
