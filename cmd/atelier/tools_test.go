@@ -13,13 +13,76 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jeremytondo/atelier/internal/command"
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/miseapi"
+	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
+
+func TestToolsStatusLongVersions(t *testing.T) {
+	const rex = "1.0.1+fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0"
+	const core = "0.5.1-dev.265+d31e9a3"
+	row := func(name string, version miseapi.Version) miseapi.Row {
+		return miseapi.Row{
+			Installed: miseapi.Installed{Name: name, Requested: "latest", Current: version},
+			Allowed:   version, Latest: version,
+		}
+	}
+	report := miseapi.Report{Tools: []miseapi.Row{
+		row("bat", "0.27.0"), row("github:jeremytondo/atelier", core), row("http:rex", rex),
+	}}
+	ts := startServer(t)
+	rpc.Register(ts.Registry(), rpc.Spec{Name: "tools.status", Safety: rpc.ReadOnly, Summary: "fixture"},
+		func(context.Context, miseapi.StatusParams) (miseapi.Report, error) { return report, nil })
+	t.Setenv("ATELIER_SOCKET", ts.Socket)
+	t.Setenv("COLUMNS", "120")
+	out, detail, code := cli(t, "", "tools", "status")
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if code != 0 || len(lines) != 4 || strings.Contains(out, "NOTE") || strings.Count(out, core) != 3 ||
+		strings.Count(out, "1.0.1+fd6318a…") != 3 || strings.Index(lines[0], "CURRENT") != strings.Index(lines[1], "0.27.0") {
+		t.Fatalf("exit %d: %s\n%s", code, detail, out)
+	}
+	for _, width := range []int{120, 80, 48, 24} {
+		t.Setenv("COLUMNS", fmt.Sprint(width))
+		out, detail, code := cli(t, "", "tools", "status")
+		if code != 0 || !strings.Contains(out, "http:rex") || !strings.Contains(out, "0.27.0") {
+			t.Fatal(code, detail, out)
+		}
+		for line := range strings.Lines(out) {
+			line = strings.TrimSuffix(line, "\n")
+			if utf8.RuneCountInString(line) > width || strings.TrimRight(line, " ") != line || line == "" {
+				t.Errorf("bad line at width %d: %q", width, line)
+			}
+		}
+	}
+	out, detail, code = cli(t, "", "tools", "status", "--json")
+	if code != 0 || strings.Count(out, rex) != 3 {
+		t.Fatal(code, detail, out)
+	}
+}
+
+func TestToolStatusPreservesDistinctBuilds(t *testing.T) {
+	const current = "1.0.1+fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0"
+	const next = "1.0.1+fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb1"
+	tool := miseapi.Row{
+		Installed: miseapi.Installed{Name: "http:rex", Requested: "latest", Current: current},
+		Allowed:   next, Latest: next,
+	}
+	fields := toolStatusFields(tool)
+	if fields[1] != current || fields[3] != next || fields[4] != next {
+		t.Fatal(fields)
+	}
+	tool.Note = "first line\nsecond line\tstill a note"
+	var out strings.Builder
+	showToolStatus(&out, miseapi.Report{Tools: []miseapi.Row{tool}}, 80)
+	if !strings.Contains(out.String(), `  NOTE  first line\x0asecond line\x09still a note`) {
+		t.Fatal(out.String())
+	}
+}
 
 // A home owns both the fake program and its state. Refuse any invocation
 // outside that home or without the global scope, including readbacks.

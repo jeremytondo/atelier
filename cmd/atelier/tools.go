@@ -8,11 +8,11 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
-	"text/tabwriter"
 	"time"
 	"unicode/utf8"
 
@@ -36,6 +36,8 @@ func newToolsCmd(g *globalFlags) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		// Measure the terminal before live buffers each host's output.
+		width := toolsWidth(cmd.OutOrStdout())
 		return g.live(cmd, func(t *globalFlags, c *cobra.Command) (any, error) {
 			raw, err := t.invoke(c, methods["tools.status"], params)
 			if err != nil {
@@ -46,17 +48,7 @@ func newToolsCmd(g *globalFlags) *cobra.Command {
 				return nil, rpc.NewError(rpc.CodeUnavailable, "incomplete tools.status reply")
 			}
 			if !g.json {
-				w := tabwriter.NewWriter(c.OutOrStdout(), 0, 0, 2, ' ', 0)
-				fmt.Fprintln(w, "TOOL\tCURRENT\tREQUEST\tALLOWED\tLATEST\tNOTE")
-				for _, v := range st.Tools {
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", terminalField(v.Name), terminalField(cmp.Or(string(v.Current), "missing")), terminalField(v.Requested), terminalField(cmp.Or(string(v.Allowed), "unknown")), terminalField(cmp.Or(string(v.Latest), "unknown")), terminalField(v.Note))
-				}
-				if len(st.Tools) == 0 {
-					fmt.Fprintln(w, "No matching global tools.")
-				}
-				if err := w.Flush(); err != nil {
-					return nil, err
-				}
+				showToolStatus(c.OutOrStdout(), st, width)
 			}
 			for _, v := range st.Tools {
 				if v.Allowed == "" || v.Latest == "" {
@@ -212,16 +204,121 @@ func (g *globalFlags) invoke(cmd *cobra.Command, def rpc.MethodDefinition, param
 	return g.callMethod(cmd, methodCommand{Method: def}, params, raw)
 }
 
-func showComparison(w io.Writer, r fleet.ToolComparison, all bool) {
-	width, _ := strconv.Atoi(os.Getenv("COLUMNS"))
-	if width <= 0 {
-		width = 80
-		if f, ok := w.(*os.File); ok {
-			if cols, _, err := term.GetSize(int(f.Fd())); err == nil {
-				width = cols
-			}
+func toolsWidth(w io.Writer) int {
+	if width, _ := strconv.Atoi(os.Getenv("COLUMNS")); width > 0 {
+		return width
+	}
+	if f, ok := w.(*os.File); ok {
+		if cols, _, err := term.GetSize(int(f.Fd())); err == nil && cols > 0 {
+			return cols
 		}
 	}
+	return 80
+}
+
+// A full commit after the version can otherwise widen three columns at once.
+var longBuildHash = regexp.MustCompile(`\+([[:xdigit:]]{40}|[[:xdigit:]]{64})$`)
+
+func toolStatusFields(tool miseapi.Row) [5]string {
+	full := [5]string{
+		terminalField(tool.Name),
+		terminalField(cmp.Or(string(tool.Current), "missing")),
+		terminalField(tool.Requested),
+		terminalField(cmp.Or(string(tool.Allowed), "unknown")),
+		terminalField(cmp.Or(string(tool.Latest), "unknown")),
+	}
+	short := full
+	for _, i := range []int{1, 3, 4} {
+		if hash := longBuildHash.FindString(full[i]); hash != "" {
+			short[i] = strings.TrimSuffix(full[i], hash) + hash[:8] + "…"
+		}
+		// Never make two different builds in a row look identical.
+		if j := slices.Index(short[:i], short[i]); j >= 0 && full[j] != full[i] {
+			return full
+		}
+	}
+	return short
+}
+
+func showToolStatus(w io.Writer, report miseapi.Report, width int) {
+	if len(report.Tools) == 0 {
+		fmt.Fprintln(w, "No matching global tools.")
+		return
+	}
+	header := [5]string{"TOOL", "CURRENT", "REQUEST", "ALLOWED", "LATEST"}
+	rows := make([][5]string, len(report.Tools))
+	var widths [5]int
+	for i, label := range header {
+		widths[i] = len(label)
+	}
+	for i, tool := range report.Tools {
+		rows[i] = toolStatusFields(tool)
+		for j, value := range rows[i] {
+			widths[j] = max(widths[j], utf8.RuneCountInString(value))
+		}
+	}
+
+	// Stack narrow reports instead of splitting most versions across lines.
+	total := 2 * (len(header) - 1)
+	for _, n := range widths {
+		total += n
+	}
+	stack := total > width && width < 60
+	if !stack {
+		for total > width {
+			widest := slices.Max(widths[:])
+			widths[slices.Index(widths[:], widest)]--
+			total--
+		}
+		printToolRow(w, header[:], widths[:])
+	}
+	for i, row := range rows {
+		if stack {
+			for j, value := range row {
+				printToolRow(w, []string{header[j], value}, []int{7, max(1, width-9)})
+			}
+		} else {
+			printToolRow(w, row[:], widths[:])
+		}
+		if note := report.Tools[i].Note; note != "" {
+			printToolRow(w, []string{"  NOTE", terminalField(note)}, []int{6, max(1, width-8)})
+		}
+	}
+}
+
+func printToolRow(w io.Writer, fields []string, widths []int) {
+	for more := true; more; {
+		more = false
+		var line strings.Builder
+		for i, field := range fields {
+			part, rest := splitToolCell(field, widths[i])
+			fmt.Fprintf(&line, "%-*s  ", widths[i], part)
+			fields[i] = rest
+			more = more || rest != ""
+		}
+		fmt.Fprintln(w, strings.TrimRight(line.String(), " "))
+	}
+}
+
+// Prefer a word or build boundary when wrapping a long cell.
+func splitToolCell(s string, width int) (string, string) {
+	for i := range s {
+		if width == 0 {
+			if j := strings.LastIndexAny(s[:i], " +/:"); j > 0 {
+				i = j
+				if s[j] == ':' || s[j] == '/' {
+					i++
+				}
+			}
+			return s[:i], strings.TrimLeft(s[i:], " ")
+		}
+		width--
+	}
+	return s, ""
+}
+
+func showComparison(w io.Writer, r fleet.ToolComparison, all bool) {
+	width := toolsWidth(w)
 	if r.Usable < 2 {
 		fmt.Fprintln(w, "Fewer than two usable inventories.")
 	}
