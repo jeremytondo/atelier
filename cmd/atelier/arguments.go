@@ -16,7 +16,7 @@ import (
 // The subject is the only positional field. All other scalar options
 // take their wire types, constraints and completions from the registry.
 var subjects = map[string]string{
-	"job.get": "job_id", "job.wait": "job_id", "job.cancel": "job_id",
+	"job.recover": "job_id", "job.get": "job_id", "job.wait": "job_id", "job.cancel": "job_id",
 	"service.restart": "name", "service.repair": "name", "service.logs": "name",
 	"os.switch": "channel", "mac.notify": "title", "mac.window.cycle": "direction",
 	"mac.window.arrange": "arrangement", "mac.desktop.delete": "id", "mac.quick_app.toggle": "app",
@@ -66,7 +66,14 @@ func (v *argumentValue) Type() string {
 func (m methodCommand) parse(cmd *cobra.Command, args []string, follow, completing bool) (map[string]any, error) {
 	params := map[string]any{}
 	subject := subjects[m.Method.Name]
-	if len(args) > 1 || len(args) > 0 && (subject == "" || strings.Contains(args[0], "=")) {
+	var legacy bool
+	if len(args) == 1 {
+		key, _, assignment := strings.Cut(args[0], "=")
+		// Notification titles are arbitrary text, including URLs. Reject
+		// only assignments to the method's own former parameter names.
+		legacy = assignment && (m.Method.Name != "mac.notify" || m.Method.Params.Properties[key] != nil)
+	}
+	if len(args) > 1 || len(args) > 0 && (subject == "" || legacy) {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "use a positional subject and --flags instead of key=value. See %s --help", cmd.CommandPath())
 	}
 	for _, key := range m.keys() {

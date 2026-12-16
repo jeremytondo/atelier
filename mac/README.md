@@ -25,7 +25,7 @@ Allow the Login Item for the bundled server. Open **Setup…** in the menu bar t
 
 Use `atelier --host @self mac config init` to write a commented starter if missing. The running app reads `~/.config/atelier/config-next.toml` unless launched with `ATELIER_CONFIG`. Use `atelier --host @self mac config path` to find the active file.
 
-Bindings use native command names. For example, the shortcut for `atelier mac window focus slot=1` uses `windows select 1`. Use `unbind` to remove a default.
+Bindings use native command names. For example, the shortcut for `atelier mac window focus --slot 1` uses `windows select 1`. Use `unbind` to remove a default.
 
 ```toml
 theme = "dark"

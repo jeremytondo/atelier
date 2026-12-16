@@ -683,3 +683,15 @@ func TestLostWaitPreservesJSON(t *testing.T) {
 		t.Fatalf("lost wait text: %d %q", code, detail)
 	}
 }
+
+func TestRecoverRejectsLegacySyntaxBeforeLookup(t *testing.T) {
+	noLocalServer(t)
+	_, detail, code := cli(t, "", "job", "recover", "job_id=job_123")
+	if code != 2 || !strings.Contains(detail, "positional") {
+		t.Error(code, detail)
+	}
+	_, detail, code = cli(t, "", "job", "recover", "job_123", "--endpoint", "/tmp/unreachable.sock")
+	if code != 2 || !strings.Contains(detail, "original local coordinator") || strings.Contains(detail, "--host") {
+		t.Error(code, detail)
+	}
+}

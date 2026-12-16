@@ -8,7 +8,7 @@ import (
 
 // APIRevision grows when the API gains something clients may depend on.
 // APIMinRevision grows when a contract changes or goes away. Revision 10
-// retires host.list.* and changes tool and Atelier update contracts.
+// retires fleet.* and changes tool and Atelier update contracts.
 const (
 	APIRevision    = 10
 	APIMinRevision = 10

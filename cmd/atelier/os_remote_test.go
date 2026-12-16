@@ -21,9 +21,11 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/command"
+	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/integrations/bootc"
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/osapi"
+	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
@@ -802,5 +804,24 @@ func TestOSRemoteErrors(t *testing.T) {
 	stdout, stderr, code = cli(t, "", "--endpoint", "unix://"+t.TempDir()+"/server.sock", "os", "status")
 	if code != 7 || stdout != "" || !strings.Contains(stderr, "unavailable") {
 		t.Errorf("os with no server: exit %d, stdout %q, stderr %q; want 7", code, stdout, stderr)
+	}
+}
+
+func TestRebootHintUsesOriginalRoute(t *testing.T) {
+	ts := testserver.Start(t)
+	t.Setenv("ATELIER_SOCKET", ts.Socket)
+	old := directHost
+	defer func() { directHost = old }()
+	directHost = func(context.Context, string) (fleet.ListEntry, error) {
+		return fleet.ListEntry{Host: "mini", NodeID: "nMini", Endpoint: "unix://" + ts.Socket, Status: fleet.Online}, nil
+	}
+	job.RegisterStart[osapi.Result](ts.Registry(), rpc.Spec{Name: "os.reboot", Safety: rpc.Mutating, Summary: "fixture"}, func(context.Context, struct{}) (job.Snapshot, error) {
+		return ts.Jobs().Start("os.reboot", func(context.Context, *job.Job) (any, error) { return osapi.Result{Rebooting: true}, nil })
+	})
+	for _, route := range []string{"--host @self", "--host mini", "--endpoint unix://" + ts.Socket} {
+		out, detail, code := cli(t, "", append(strings.Fields(route), "os", "reboot")...)
+		if code != 0 || !strings.Contains(out, "atelier "+route+" os status") {
+			t.Errorf("%s: %d %s %s", route, code, out, detail)
+		}
 	}
 }

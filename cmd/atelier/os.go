@@ -185,7 +185,7 @@ func (g *globalFlags) waitOS(cmd *cobra.Command, method string, raw json.RawMess
 		if r.Rebooting {
 			hint := "Verify the original server before checking what booted."
 			if terminalField(target) == target {
-				hint = "Check what booted with atelier --endpoint " + shellArg(target) + " os status."
+				hint = "Check what booted with atelier " + g.selector() + " os status."
 			}
 			_, err := fmt.Fprintf(out, "Reboot requested on %s (job %s). %s\n", terminalField(target), terminalField(s.JobID), hint)
 			return err

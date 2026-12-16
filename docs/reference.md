@@ -14,7 +14,7 @@
 | [`events.*`](api.md#events) | 2 | [`atelier events`](cli.md#atelier-events) |
 | [`help.*`](api.md#help) | 2 | [`atelier api list`](cli.md#atelier-api-list), [`atelier api describe`](cli.md#atelier-api-describe) |
 | [`host.*`](api.md#host) | 4 | [`atelier activity`](cli.md#atelier-activity), [`atelier api call`](cli.md#atelier-api-call), [`atelier hosts`](cli.md#atelier-hosts), [`atelier version`](cli.md#atelier-version), [`atelier status`](cli.md#atelier-status) |
-| [`job.*`](api.md#job) | 5 | [`atelier job`](cli.md#atelier-job), [`atelier job logs`](cli.md#atelier-job-logs), [`atelier job recover`](cli.md#atelier-job-recover) |
+| [`job.*`](api.md#job) | 5 | [`atelier job`](cli.md#atelier-job), [`atelier job logs`](cli.md#atelier-job-logs) |
 | [`mac.*`](api.md#mac) | 22 | [`atelier mac`](cli.md#atelier-mac) |
 | [`os.*`](api.md#os) | 5 | [`atelier os`](cli.md#atelier-os) |
 | [`provider.*`](api.md#provider) | 2 | — |

@@ -75,6 +75,8 @@ func TestMacCommands(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	peer := "http://" + ts.Tailnet
 	cases := []macCall{
+		{[]string{"notify", "Build = OK"}, "mac.notify", `{"title":"Build = OK"}`, `{"delivered":true}`, "Notification"},
+		{[]string{"notify", "https://example.test/?x=1"}, "mac.notify", `{"title":"https://example.test/?x=1"}`, `{"delivered":true}`, "Notification"},
 		{[]string{"notify", "001", "--body=a=b c"}, "mac.notify", `{"title":"001","body":"a=b c"}`, `{"delivered":false,"reason":"notifications off"}`, "notifications off"},
 		{[]string{"app", "open", "--bundle-id=com.apple.Safari"}, "mac.app.open", `{"bundle_id":"com.apple.Safari"}`, `{"opened":true,"name":"Safari"}`, "Opened Safari"},
 		{[]string{"window", "list"}, "mac.window.list", "{}", `{"on_desktop":true,"windows":[{"id":42,"slot":2,"title":"Document","app":"Text","visible":true,"focused":true}]}`, "slot=2 id=42"},
@@ -338,5 +340,15 @@ func TestPrintLargeDesktopIDs(t *testing.T) {
 	err := printMacResult(&out, "desktop.delete", json.RawMessage(`{"id":9007199254740993,"destination_id":9007199254740995}`), false)
 	if err != nil || out.String() != "Deleted Desktop id=9007199254740993. Windows moved to Desktop id=9007199254740995.\n" {
 		t.Fatalf("large IDs: %q, %v", out.String(), err)
+	}
+}
+
+func TestLegacySubjectAssignments(t *testing.T) {
+	noLocalServer(t)
+	for _, args := range []string{"mac notify title=hello", "mac notify body=text", "service restart name=rex", "mac desktop delete id=1", "mac desktop delete 1=2", "job get job_id=job_123"} {
+		_, detail, code := cli(t, "", strings.Fields(args)...)
+		if code != 2 || !strings.Contains(detail, "positional") {
+			t.Error(args, code, detail)
+		}
 	}
 }

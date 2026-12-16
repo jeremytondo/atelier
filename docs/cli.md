@@ -405,11 +405,15 @@ Print a job's log, or follow it until the job ends
 
 ### `atelier job recover`
 
-Recheck saved target jobs on this coordinator without repeating changes
+Recheck confirmed target jobs by their saved identities without dispatching changes.
 
 **Usage** `atelier job recover JOB_ID [--json]`
 
 **Local only**
+
+| Argument | Required | Type | Description |
+| --- | --- | --- | --- |
+| `job_id` | Yes | `string` | Original tools.confirm job on this coordinator. |
 
 **Related RPC** [`job.recover`](api.md#jobrecover)
 

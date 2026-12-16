@@ -149,11 +149,14 @@ func (g *globalFlags) selectServer(cmd *cobra.Command, _ []string) error {
 		return g.fail(cmd, err)
 	}
 	path := strings.TrimPrefix(cmd.CommandPath(), "atelier ")
+	if path == "job recover" && (len(g.endpoints) != 0 || len(g.hosts) != 0 && g.hosts[0] != fleet.Self) {
+		return bad("job recover requires the original local coordinator. Run it there or set ATELIER_SOCKET to its local socket")
+	}
 	if len(g.endpoints) > 0 {
 		if len(g.endpoints) != 1 || len(g.hosts) > 0 || strings.TrimSpace(g.endpoints[0]) == "" {
 			return bad("use one nonempty --endpoint without --host")
 		}
-		if path == "hosts" || path == "tools compare" || path == "job recover" {
+		if path == "hosts" || path == "tools compare" {
 			return bad(path + " needs the local coordinator. Use --host or set ATELIER_SOCKET")
 		}
 		g.server = g.endpoints[0]
@@ -166,9 +169,6 @@ func (g *globalFlags) selectServer(cmd *cobra.Command, _ []string) error {
 		}
 	} else if len(g.hosts) == 1 && g.hosts[0] != fleet.Self && path != "hosts" {
 		g.server = g.hosts[0]
-	}
-	if path == "job recover" && g.server != "" {
-		return bad("job recover requires the original local coordinator")
 	}
 	if g.server != "" && slices.ContainsFunc(localOnly, func(name string) bool { return path == name || strings.HasPrefix(path, name+" ") }) {
 		return bad(cmd.CommandPath() + " works on this machine only. Drop --host or --endpoint")

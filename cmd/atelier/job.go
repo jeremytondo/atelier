@@ -78,17 +78,11 @@ Similar jobs or missing history cannot identify a request. Do not replay it.`,
 		}
 		cmd.AddCommand(m.command(g))
 	}
-	cmd.AddCommand(newJobLogsCmd(g), &cobra.Command{Use: "recover JOB_ID [--json]", Short: "Recheck saved target jobs on this coordinator without repeating changes", Args: cobra.ExactArgs(1), Annotations: map[string]string{rpcMethod: "job.recover"}, RunE: func(cmd *cobra.Command, args []string) error {
-		if err := job.ValidateID(args[0]); err != nil {
-			return err
-		}
-		params := map[string]any{"job_id": args[0]}
-		raw, err := g.invoke(cmd, fleet.CommandMethods()["job.recover"], params)
-		if err != nil {
-			return err
-		}
-		return g.fleetRecover(cmd, params, raw)
-	}})
+	cmd.AddCommand(newJobLogsCmd(g), methodCommand{
+		Method: fleet.CommandMethods()["job.recover"],
+		Detail: "Use the original local coordinator. Recovery never repeats a change.",
+		Result: g.fleetRecover,
+	}.command(g))
 	return cmd
 }
 
