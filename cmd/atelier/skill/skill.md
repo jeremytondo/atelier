@@ -1,6 +1,6 @@
 # Atelier agent guide
 
-This guide ships with `atelier` ({{version}}). Make changes only when the user asks.
+This guide ships with `atelier` ({{version}}).
 
 ## Target and identity
 
