@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -30,13 +29,21 @@ type ListEntry struct {
 }
 
 // List is fleet.list's result.
+type ListParams struct {
+	StatusParams
+	IncludeStatus bool `json:"include_status,omitempty" doc:"Include cached snapshots, never a live probe."`
+}
+type Inventory struct {
+	Hosts []Snapshot `json:"hosts" doc:"Selected hosts, including this server when selected. Offline entries retain last known facts."`
+}
+
 type List struct {
 	Peers []ListEntry `json:"peers" doc:"The fleet's members, this machine and its peers, sorted by host."`
 }
 
 // StatusParams is fleet.status's params.
 type StatusParams struct {
-	Hosts []string `json:"hosts,omitempty" doc:"Distinct case-sensitive names from fleet.list. Use the displayed host even for self. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail."`
+	Hosts []string `json:"hosts,omitempty" doc:"Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail."`
 }
 
 // Status is fleet.status's result.
@@ -78,6 +85,15 @@ func (f *manager) register(r *rpc.Registry) {
 	eventsNote := "Changes to the cache are published as events: fleet.peer.added, fleet.peer.updated and fleet.peer.removed carry the member's full snapshot, as fleet.status returns it; fleet.peer.restarted carries {host, previous_instance_id, instance_id} when a peer's instance_id changes, before the fleet.peer.updated with its new snapshot; fleet.ready is published once, with no data, when fleet.* goes live. Subscribe to fleet.* over GET /ws."
 	selfNote := "This machine is flagged self and starts connecting until its first local read. If its hostname conflicts with a discovered peer, its display name gains an @ prefix. Renames and replacements publish removal and addition. Offline members retain observations while their discovery identity is unchanged. discovery_stale marks peers and unknown names after a failed poll. Self remains a local observation."
 
+	rpc.Register(r, rpc.Spec{Name: "host.list", Summary: "Read saved host information without contacting any host.", Description: "Omit hosts for all known machines. Include status for saved observations and timestamps.", Notes: []string{selfNote, eventsNote}, Examples: []rpc.Example{{Title: "Saved details", Params: ListParams{IncludeStatus: true}, Result: Inventory{Hosts: []Snapshot{selfExample, example}}}}, Safety: rpc.ReadOnly, Capability: capability}, func(_ context.Context, p ListParams) (Inventory, error) {
+		snaps, err := f.selectMembers(p.Hosts)
+		if !p.IncludeStatus {
+			for i, s := range snaps {
+				snaps[i] = Snapshot{ListEntry: s.ListEntry}
+			}
+		}
+		return Inventory{Hosts: snaps}, err
+	})
 	rpc.Register(r, rpc.Spec{
 		Name:        "fleet.list",
 		Summary:     "List the fleet's members, this machine and its peers, and whether this server is connected to each.",
@@ -170,39 +186,9 @@ func CommandMethods() map[string]rpc.MethodDefinition {
 	new(manager).register(r)
 	defs := map[string]rpc.MethodDefinition{}
 	for _, m := range r.StaticCatalog().Methods {
-		if strings.HasPrefix(m.Name, "fleet.") {
+		if strings.HasPrefix(m.Name, "fleet.") || m.Name == "host.list" {
 			defs[m.Name] = m
 		}
 	}
 	return defs
-}
-
-func (f *manager) selectMembers(names []string) ([]Snapshot, error) {
-	all, stale := f.snapshots()
-	if names == nil {
-		return all, nil
-	}
-	if len(names) == 0 {
-		return nil, rpc.NewError(rpc.CodeBadRequest, "hosts cannot be empty").WithField("hosts")
-	}
-	byName := map[string]Snapshot{}
-	for _, s := range all {
-		byName[s.Host] = s
-	}
-	names = slices.Sorted(slices.Values(names))
-	selected := make([]Snapshot, 0, len(names))
-	for i, name := range names {
-		if name == "" || strings.TrimSpace(name) != name || i > 0 && names[i-1] == name {
-			return nil, rpc.NewError(rpc.CodeBadRequest, "hosts must be distinct nonempty names").WithField("hosts")
-		}
-		s, found := byName[name]
-		if !found {
-			s = Snapshot{ListEntry: ListEntry{Host: name, Status: Unknown, Stale: stale}}
-		}
-		if s.Status == Ambiguous {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "ambiguous fleet name %q", name).WithField("hosts")
-		}
-		selected = append(selected, s)
-	}
-	return selected, nil
 }

@@ -83,7 +83,7 @@ func TestCompiledTools(t *testing.T) {
 		bump         bool
 	}{
 		{"unix://" + local.Socket, here, nil, false},
-		{"http://" + remote.Tailnet, there, []string{"-S", "http://" + remote.Tailnet}, true},
+		{"http://" + remote.Tailnet, there, []string{"--endpoint", "http://" + remote.Tailnet}, true},
 	} {
 		post := func(method, params string) json.RawMessage {
 			t.Helper()
@@ -158,7 +158,7 @@ func TestCompiledTools(t *testing.T) {
 			if err := os.Remove(filepath.Join(there, "changed")); err != nil {
 				t.Fatal(err)
 			}
-			args := []string{"-S", "http://" + remote.Tailnet, "tools", "upgrade", "bump=true"}
+			args := []string{"--endpoint", "http://" + remote.Tailnet, "tools", "upgrade", "bump=true"}
 			if jsonMode {
 				args = append(args, "--json")
 			}
@@ -207,7 +207,7 @@ func TestToolsRejectMixedSelection(t *testing.T) {
 		params := fmt.Sprintf(`{"tools":["node","go",%q],"bump":true}`, missing)
 		args := []string{"tools=node", "tools=go", "tools=" + missing, "bump=true", "--json"}
 		status := peerPOST(t, peer, "mise.status", params)
-		out, stderr, exit := run(t, append([]string{"-S", peer, "tools", "status"}, args...)...)
+		out, stderr, exit := run(t, append([]string{"--endpoint", peer, "tools", "status"}, args...)...)
 		var cli peerReply
 		oneLine(t, stderr, &cli)
 		if !status.valid() || status.Error == nil || status.Error.Data.Code != "not_found" || status.Error.Data.Field != "tools" ||
@@ -221,7 +221,7 @@ func TestToolsRejectMixedSelection(t *testing.T) {
 			t.Fatalf("start %+v", start)
 		}
 		wait := peerPOST(t, peer, "job.wait", fmt.Sprintf(`{"job_id":%q,"timeout":"5s"}`, jobStart.JobID))
-		out, stderr, exit = run(t, append([]string{"-S", peer, "tools", "upgrade"}, args...)...)
+		out, stderr, exit = run(t, append([]string{"--endpoint", peer, "tools", "upgrade"}, args...)...)
 		var direct, compiled job.Waited
 		oneLine(t, out, &compiled)
 		if json.Unmarshal(wait.Result, &direct) != nil || exit != 8 || stderr != "" {
@@ -327,7 +327,7 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 			defer server.Close()
 			fail := func(exit int, hint string, args ...string) {
 				t.Helper()
-				out, stderr, got := run(t, append([]string{"--json", "-S", server.URL, "tools", "upgrade"}, args...)...)
+				out, stderr, got := run(t, append([]string{"--json", "--endpoint", server.URL, "tools", "upgrade"}, args...)...)
 				var reply peerReply
 				oneLine(t, stderr, &reply)
 				if got != exit || out != "" || reply.Error == nil || !strings.Contains(reply.Error.Message, hint) {
@@ -354,7 +354,7 @@ func TestToolsPreflightAndLostReplies(t *testing.T) {
 				fail(7, "may have", args...)
 			case "lost wait":
 				want = 1
-				out, stderr, code := run(t, append([]string{"--json", "-S", server.URL, "tools", "upgrade"}, args...)...)
+				out, stderr, code := run(t, append([]string{"--json", "--endpoint", server.URL, "tools", "upgrade"}, args...)...)
 				if code != 0 || waits.Load() != 2 || !strings.Contains(out, "job_test") {
 					t.Fatalf("reconnect %d %s %s", code, out, stderr)
 				}
@@ -424,7 +424,7 @@ func TestToolsExclusiveThroughReadback(t *testing.T) {
 	for i := range 2 {
 		select {
 		case resume := <-p.reading:
-			out, stderr, code := run(t, "-S", peer, "tools", "upgrade", "tools=go", "--json")
+			out, stderr, code := run(t, "--endpoint", peer, "tools", "upgrade", "tools=go", "--json")
 			close(resume)
 			if code != 7 || out != "" || !strings.Contains(stderr, start.JobID) {
 				t.Fatalf("read %d, competing upgrade %d %q %q", i, code, out, stderr)

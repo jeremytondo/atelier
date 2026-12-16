@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 
 	"github.com/coder/websocket"
 
@@ -30,7 +29,7 @@ type Stream struct {
 // Close, or until the server ends it.
 func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error) {
 	header := http.Header{}
-	header.Set(rpc.RevisionHeader, strconv.Itoa(rpc.APIRevision))
+	c.headers(header)
 	conn, resp, err := websocket.Dial(ctx, c.target.base+"/ws", &websocket.DialOptions{HTTPClient: c.http, HTTPHeader: header})
 	if err != nil {
 		if resp != nil {

@@ -85,7 +85,7 @@ func compiledReplies(t *testing.T, run func(*testing.T, ...string) (string, stri
 	t.Helper()
 	return func(target string, exit int, args ...string) peerReply {
 		t.Helper()
-		out, stderr, code := run(t, append([]string{"-S", target, "--json"}, args...)...)
+		out, stderr, code := run(t, append([]string{"--endpoint", target, "--json"}, args...)...)
 		if code != exit || (exit == 0 && stderr != "") || (exit != 0 && out != "") {
 			t.Fatalf("%v: exit %d (want %d), stdout %q, stderr %q", args, code, exit, out, stderr)
 		}
@@ -138,7 +138,11 @@ func TestFoundations(t *testing.T) {
 		if r.Error != nil {
 			t.Fatalf("%s: %+v", method, r.Error)
 		}
-		testutil.SameJSON(t, method, cliReply(peer, 0, args...).Result, string(r.Result))
+		got := cliReply(peer, 0, args...).Result
+		if method == "server.status" && args[0] == "status" {
+			got = hostRow(t, string(got))["server"]
+		}
+		testutil.SameJSON(t, method, got, string(r.Result))
 		return r.Result
 	}
 

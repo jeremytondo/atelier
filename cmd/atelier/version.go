@@ -50,7 +50,7 @@ const (
 func newVersionCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Annotations: map[string]string{rpcMethod: serverStatusMethod + " " + hostStatusMethod + " " + macVersionMethod},
-		Use:         "version [-S SERVER] [--json]",
+		Use:         "version [--json]",
 		Short:       "Show the CLI build and the selected machine's server, OS and Mac app builds",
 		Long: `Show this CLI's build, then the target's running server and API compatibility,
 OS image and Mac app builds when applicable. Local reports retain available

@@ -47,7 +47,7 @@ func fleetCoordinator(t *testing.T, dir string, source fleet.Source) *testserver
 
 func fleetPlan(t *testing.T, target string) fleet.Preview {
 	t.Helper()
-	out, err, code := cli(t, "", "-S", target, "fleet", "tools", "preview", "hosts=dev", "hosts=sleep", "tools=node", "tools=go", "--json")
+	out, err, code := cli(t, "", "--endpoint", target, "fleet", "tools", "preview", "hosts=dev", "hosts=sleep", "tools=node", "tools=go", "--json")
 	var p fleet.Preview
 	if code != 0 || json.Unmarshal([]byte(out), &p) != nil || p.PreviewID == "" || len(p.Targets) != 2 || !p.Targets[0].Eligible || p.Targets[1].Eligible || p.Targets[1].Reason != "offline" {
 		t.Fatalf("preview %d %s %s", code, out, err)
@@ -144,7 +144,7 @@ func TestFleetToolConfirmation(t *testing.T) {
 				proxy.close()
 			}
 			wake.Store(true)
-			args := []string{"-S", host, "fleet", "tools", "upgrade", "confirm=" + p.PreviewID, "--json"}
+			args := []string{"--endpoint", host, "fleet", "tools", "upgrade", "confirm=" + p.PreviewID, "--json"}
 			if scenario != "mixed" {
 				args = append(args, "--no-wait")
 			}
@@ -232,7 +232,7 @@ func TestFleetToolConfirmation(t *testing.T) {
 				t.Fatal(string(r.Result))
 			}
 			if scenario == "mixed" {
-				text, err, code := cli(t, "", "-S", host, "job", "get", "job_id="+s.JobID)
+				text, err, code := cli(t, "", "--endpoint", host, "job", "get", "job_id="+s.JobID)
 				if code != 0 || !strings.Contains(text, got.JobID) || !strings.Contains(text, "20.1") || !strings.Contains(text, "offline") {
 					t.Fatal(text, err)
 				}
@@ -257,7 +257,7 @@ func interruptConfirmation(t *testing.T, local *testserver.Server, previewID str
 	binary := buildCLI(t, local.Socket)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	cmd := binary(ctx, "-S", proxy.host, "fleet", "tools", "upgrade", "confirm="+previewID, "--json")
+	cmd := binary(ctx, "--endpoint", proxy.host, "fleet", "tools", "upgrade", "confirm="+previewID, "--json")
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -352,7 +352,7 @@ func TestFleetSubsetAfterInterrupt(t *testing.T) {
 		{host, "fleet.tools.recover", id, []string{"fleet", "tools", "recover"}, 8},
 		{dest, "job.get", changed.JobID, []string{"job", "get"}, 0},
 	} {
-		args := append([]string{"-S", read.target, "--json"}, read.args...)
+		args := append([]string{"--endpoint", read.target, "--json"}, read.args...)
 		out, detail, code := cli(t, "", append(args, "job_id="+read.id)...)
 		raw := peerPOST(t, read.target, read.method, fmt.Sprintf(`{"job_id":%q}`, read.id))
 		if code != read.exit || detail != "" || raw.Error != nil {
@@ -434,13 +434,13 @@ func TestFleetInterruptedCLI(t *testing.T) {
 		t.Fatal(string(wait.Result))
 	}
 	for _, cmd := range [][]string{{"job", "get"}, {"fleet", "tools", "recover"}} {
-		args := append([]string{"-S", host}, cmd...)
+		args := append([]string{"--endpoint", host}, cmd...)
 		text, err, code := cli(t, "", append(args, "job_id="+id)...)
 		want := 0
 		if cmd[0] == "fleet" {
 			want = jobExit(job.Failed)
 		}
-		if code != want || !strings.Contains(text, "atelier -S "+host+" job get job_id="+u.Targets[1].JobID) || strings.Contains(text, "atelier -S local") {
+		if code != want || !strings.Contains(text, "atelier --endpoint "+host+" job get job_id="+u.Targets[1].JobID) || strings.Contains(text, "atelier --host @self") {
 			t.Fatal(code, text, err)
 		}
 	}
@@ -455,11 +455,11 @@ func TestFleetInterruptedCLI(t *testing.T) {
 			t.Fatal(string(raw))
 		}
 	}
-	if out, err, code := cli(t, "", "-S", host, "fleet", "tools", "recover", "job_id="+u.Targets[1].JobID); code != 2 || !strings.Contains(err, "is mise.upgrade") || strings.Contains(err, "job.wait") {
+	if out, err, code := cli(t, "", "--endpoint", host, "fleet", "tools", "recover", "job_id="+u.Targets[1].JobID); code != 2 || !strings.Contains(err, "is mise.upgrade") || strings.Contains(err, "job.wait") {
 		t.Fatal(out, err, code)
 	}
 	// A second preview of those tools accounts for two current hosts.
-	text, errText, code := cli(t, "", "-S", host, "fleet", "tools", "preview", "hosts=dev", "hosts=mini")
+	text, errText, code := cli(t, "", "--endpoint", host, "fleet", "tools", "preview", "hosts=dev", "hosts=mini")
 	if code != 0 || strings.Count(text, "eligible=false  current") != 2 || !strings.Contains(text, "confirm=preview_") {
 		t.Fatal(text, errText)
 	}
@@ -467,12 +467,12 @@ func TestFleetInterruptedCLI(t *testing.T) {
 	if json.Unmarshal(peerPOST(t, host, "fleet.tools.preview", `{"hosts":["dev","mini"]}`).Result, &plan) != nil {
 		t.Fatal("preview")
 	}
-	out, detail, code := cli(t, "", "-S", host, "fleet", "tools", "upgrade", "confirm="+plan.PreviewID, "--json")
+	out, detail, code := cli(t, "", "--endpoint", host, "fleet", "tools", "upgrade", "confirm="+plan.PreviewID, "--json")
 	var current job.Snapshot
 	if code != 0 || json.Unmarshal([]byte(out), &current) != nil {
 		t.Fatal(code, out, detail)
 	}
-	out, detail, code = cli(t, "", "-S", host, "fleet", "tools", "recover", "job_id="+current.JobID, "--json")
+	out, detail, code = cli(t, "", "--endpoint", host, "fleet", "tools", "recover", "job_id="+current.JobID, "--json")
 	if code != 0 || strings.Count(out, `"state":"unchanged"`) != 2 {
 		t.Fatal(code, out, detail)
 	}
@@ -631,13 +631,13 @@ func TestFleetGrantWithdrawnAfterAcceptance(t *testing.T) {
 	if json.Unmarshal(r.Result, &p) != nil || len(p.Targets) != 1 || !p.Targets[0].Eligible || len(p.Targets[0].Tools) != 1 {
 		t.Fatal(string(r.Result), r.Error)
 	}
-	out, stderr, code := cli(t, "", "-S", host, "fleet", "tools", "upgrade", "confirm="+p.PreviewID, "--json")
+	out, stderr, code := cli(t, "", "--endpoint", host, "fleet", "tools", "upgrade", "confirm="+p.PreviewID, "--json")
 	var s job.Snapshot
 	var u fleet.Upgrade
 	if json.Unmarshal([]byte(out), &s) != nil || json.Unmarshal(s.Result, &u) != nil || len(u.Targets) != 1 || u.Targets[0].State != "acceptance_unknown" || u.Targets[0].JobID != "" || code != jobExit(job.Unknown) {
 		t.Fatalf("got %d %s %s", code, out, stderr)
 	}
-	if _, _, code = cli(t, "", "-S", host, "fleet", "tools", "recover", "job_id="+s.JobID); code != jobExit(job.Unknown) || sends.Load() != 1 || len(vm.Jobs().List("")) != 1 {
+	if _, _, code = cli(t, "", "--endpoint", host, "fleet", "tools", "recover", "job_id="+s.JobID); code != jobExit(job.Unknown) || sends.Load() != 1 || len(vm.Jobs().List("")) != 1 {
 		t.Fatal(code, sends.Load())
 	}
 }
@@ -682,15 +682,15 @@ func TestFleetJobGuidanceUsesSavedEndpoint(t *testing.T) {
 			if s, err := local.Jobs().Await(t.Context(), start.JobID, 2*time.Second); err != nil || !s.Done() {
 				t.Fatal(s, err)
 			}
-			out, stderr, code := cli(t, "", "-S", dst, "job", "get", "job_id="+start.JobID)
-			if code != 0 || !strings.Contains(out, "job_peer") || strings.Contains(out, "atelier -S local ") {
+			out, stderr, code := cli(t, "", "--endpoint", dst, "job", "get", "job_id="+start.JobID)
+			if code != 0 || !strings.Contains(out, "job_peer") || strings.Contains(out, "atelier --host @self ") {
 				t.Fatal(code, out, stderr)
 			}
 			if tc.want == "" {
 				if strings.Contains(out, "atelier -S") {
 					t.Fatal(out)
 				}
-			} else if !strings.Contains(out, "atelier -S "+tc.want+" job get job_id=job_peer") || !strings.Contains(out, "atelier -S "+tc.want+" tools status") {
+			} else if !strings.Contains(out, "atelier --endpoint "+tc.want+" job get job_id=job_peer") || !strings.Contains(out, "atelier --endpoint "+tc.want+" tools status") {
 				t.Fatal(out)
 			}
 		})
@@ -698,7 +698,7 @@ func TestFleetJobGuidanceUsesSavedEndpoint(t *testing.T) {
 }
 
 func TestFleetUpgradeCommands(t *testing.T) {
-	t.Setenv("ATELIER_SERVER", "unix://"+t.TempDir()+"/missing.sock")
+	t.Setenv("ATELIER_SOCKET", t.TempDir()+"/missing.sock")
 	for _, tc := range []struct {
 		action, arg        string
 		selection, confirm bool
@@ -772,12 +772,12 @@ func TestFleetUpgradeQuotedCoordinator(t *testing.T) {
 		return []fleet.Peer{{Host: "sleep", NodeID: "sleep", Offline: true}}, nil
 	})
 	target := "unix://" + local.Socket
-	args := []string{"-S", target, "fleet", "tools"}
+	args := []string{"--endpoint", target, "fleet", "tools"}
 	if r := peerPOST(t, target, "fleet.tools.upgrade", `{"confirm":""}`); r.Error == nil || r.Error.Data.Code != "bad_request" || r.Error.Data.Field != "confirm" || len(local.Jobs().List("")) != 0 {
 		t.Fatalf("empty confirmation: %s %v", r.Result, r.Error)
 	}
 	out, stderr, code := cli(t, "", append(args, "preview", "hosts=sleep")...)
-	hint := "atelier -S '" + target + "' "
+	hint := "atelier --endpoint '" + target + "' "
 	_, id, found := strings.Cut(out, hint+"fleet tools upgrade confirm=")
 	if code != 0 || !found {
 		t.Fatal(code, out, stderr)
@@ -806,8 +806,8 @@ func TestFleetGuide(t *testing.T) {
 	local := fleetCoordinator(t, "", func(context.Context) ([]fleet.Peer, error) {
 		return []fleet.Peer{{Host: "dev", NodeID: "nDev", Target: "unix://" + dev.Socket}, {Host: "sleep", NodeID: "nSleep", Offline: true}}, nil
 	})
-	run := compiledCLI(t, local.Socket, "ATELIER_SERVER=unix:///missing.sock")
-	guide, detail, exit := run(t, "-S", "local", "skill", "show")
+	run := compiledCLI(t, local.Socket)
+	guide, detail, exit := run(t, "--host", "@self", "skill", "show")
 	if exit != 0 {
 		t.Fatal(detail)
 	}
@@ -827,7 +827,7 @@ func TestFleetGuide(t *testing.T) {
 	var accepted job.Snapshot
 	example := func(command string, exit int) string {
 		t.Helper()
-		if len(lines) == 0 || lines[0] != "atelier -S local "+command {
+		if len(lines) == 0 || lines[0] != "atelier --host @self "+command {
 			t.Fatalf("expected %q next, remaining commands %q", command, lines)
 		}
 		line := lines[0]

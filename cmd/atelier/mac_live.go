@@ -59,9 +59,9 @@ func addMacLiveCommands(parent *cobra.Command, g *globalFlags) {
 		}.command(g))
 	}
 	add(parent, "notify", `mac notify title="Build complete" body="42 tests passed"`)
-	add(app, "app.open", "-S mini mac app open bundle_id=com.apple.Safari")
+	add(app, "app.open", "--host mini mac app open bundle_id=com.apple.Safari")
 	add(window, "window.list", "mac window list")
-	add(window, "window.focus", "-S mini mac window focus slot=2 --json")
+	add(window, "window.focus", "--host mini mac window focus slot=2 --json")
 	add(window, "window.cycle", "mac window cycle direction=previous")
 	add(window, "window.move", "mac window move offset=-1")
 	add(window, "window.arrange", "mac window arrange arrangement=left")

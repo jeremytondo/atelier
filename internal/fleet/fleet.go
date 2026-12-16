@@ -392,6 +392,10 @@ func normalize(found []Peer) (Peer, map[string]Peer) {
 		case p.Self:
 			self = p
 		case p.Host != "":
+			if p.Host == All || p.Host == Self {
+				p.Host = "@" + p.Host
+				p.ambiguous = true
+			}
 			if _, exists := want[p.Host]; exists {
 				p = Peer{Host: p.Host, ambiguous: true}
 			}
@@ -538,6 +542,9 @@ func (f *manager) addLocked(ctx context.Context, w Peer, r resolution, previous 
 		f.peers[w.Host] = p
 		f.publishLocked(topic, p.snap)
 		return
+	}
+	if target.Socket == "" {
+		target.NodeID = w.NodeID
 	}
 	p.client = client.New(target)
 	p.client.SetReadLimit(peerReadLimit)
@@ -1077,7 +1084,7 @@ func (f *manager) selfShownLocked() *Snapshot {
 		return nil
 	}
 	s := f.self.clone()
-	for f.peers[s.Host] != nil {
+	for f.peers[s.Host] != nil || s.Host == All || s.Host == Self {
 		s.Host = "@" + s.Host
 	}
 	return &s

@@ -269,7 +269,7 @@ extension MacProvider {
     else {
       throw RPCError(
         .notSupported,
-        "Mac commands require API revision 9 with provider access checks. Update Atelier. Once you confirm all work has finished, run atelier -S local server restart and check atelier -S local status --json.")
+        "Mac commands require API revision 9 with provider access checks. Update Atelier. Once you confirm all work has finished, run atelier --host @self server restart and check atelier --host @self status --json.")
     }
     return registration
   }

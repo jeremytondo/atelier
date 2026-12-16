@@ -6,14 +6,14 @@
 
 [RPC methods](api.md) · [API revision](api.md#api-revision) · [Error codes](api.md#error-codes)
 
-## 63 methods in 13 namespaces
+## 64 methods in 13 namespaces
 
 | RPC namespace | Methods | CLI entry points |
 | --- | ---: | --- |
 | [`events.*`](api.md#events) | 2 | [`atelier events`](cli.md#atelier-events) |
 | [`fleet.*`](api.md#fleet) | 8 | [`atelier fleet`](cli.md#atelier-fleet), [`atelier api call`](cli.md#atelier-api-call) |
 | [`help.*`](api.md#help) | 2 | [`atelier api list`](cli.md#atelier-api-list), [`atelier api describe`](cli.md#atelier-api-describe) |
-| [`host.*`](api.md#host) | 2 | [`atelier version`](cli.md#atelier-version) |
+| [`host.*`](api.md#host) | 3 | [`atelier hosts`](cli.md#atelier-hosts), [`atelier version`](cli.md#atelier-version), [`atelier status`](cli.md#atelier-status) |
 | [`job.*`](api.md#job) | 4 | [`atelier job`](cli.md#atelier-job), [`atelier job logs`](cli.md#atelier-job-logs) |
 | [`mac.*`](api.md#mac) | 22 | [`atelier mac`](cli.md#atelier-mac) |
 | [`mise.*`](api.md#mise) | 2 | [`atelier tools`](cli.md#atelier-tools) |

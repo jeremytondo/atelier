@@ -121,12 +121,11 @@ func TestCompiledOS(t *testing.T) {
 					out, stderr, code = run(t, args...)
 				case "peer":
 					selected = remoteFake
-					out, stderr, code = run(t, append([]string{"-S", there}, args...)...)
+					out, stderr, code = run(t, append([]string{"--endpoint", there}, args...)...)
 				case "direct":
 					selected = direct
-					t.Setenv(client.ServerEnv, there)
 					t.Setenv("ATELIER_SOCKET", local.Socket)
-					out, stderr, code = cli(t, "y\n", append(append([]string{"-S", "local"}, args...), "--direct")...)
+					out, stderr, code = cli(t, "y\n", append(append([]string{"--host", "@self"}, args...), "--direct")...)
 				}
 				wantExit := exit
 				if route == "direct" {
@@ -166,13 +165,13 @@ func TestOSDirectSelection(t *testing.T) {
 				if viaEnv {
 					t.Setenv(client.ServerEnv, target)
 				} else {
-					t.Setenv(client.ServerEnv, "local")
-					args = append(args, "-S", target)
+					t.Setenv(client.ServerEnv, "")
+					args = append(args, "--endpoint", target)
 				}
 				out, stderr, code := cli(t, "", args...)
 				var e jsonError
 				oneLine(t, stderr, &e)
-				if code != 2 || out != "" || e.Error.Data.Code != "bad_request" || !strings.Contains(e.Error.Message, "--direct") || !strings.Contains(e.Error.Message, target) {
+				if code != 2 || out != "" || e.Error.Data.Code != "bad_request" || viaEnv && !strings.Contains(e.Error.Message, "ATELIER_SERVER") || !viaEnv && (!strings.Contains(e.Error.Message, "--direct") || !strings.Contains(e.Error.Message, target)) {
 					t.Errorf("%v: exit %d, %q %q", args, code, out, stderr)
 				}
 			}
@@ -288,20 +287,19 @@ func TestOSDirectPrivileges(t *testing.T) {
 
 func TestOSLocalRecoveryHints(t *testing.T) {
 	here, direct := updatableOS(), updatableOS()
-	ts, host := osServer(t, true, here)
+	ts, _ := osServer(t, true, here)
 	t.Setenv("ATELIER_SOCKET", ts.Socket)
-	t.Setenv(client.ServerEnv, host)
 	localOS(t, direct)
 	here.statusErr = errors.New("sudo: a password is required")
-	out, stderr, code := cli(t, "", "-S", "local", "os", "update", "--json")
+	out, stderr, code := cli(t, "", "--host", "@self", "os", "update", "--json")
 	var e jsonError
 	oneLine(t, stderr, &e)
-	if code != 5 || out != "" || !strings.Contains(e.Error.Message, "atelier -S local os status --direct") {
+	if code != 5 || out != "" || !strings.Contains(e.Error.Message, "atelier --host @self os status --direct") {
 		t.Errorf("denied: %d %q %q", code, out, stderr)
 	}
 	here.statusErr = nil
 	here.steps[rebootNow] = osStep{err: errors.New("sudo: a password is required")}
-	out, stderr, code = cli(t, "", "-S", "local", "os", "reboot", "--json")
+	out, stderr, code = cli(t, "", "--host", "@self", "os", "reboot", "--json")
 	var w job.Waited
 	oneLine(t, out, &w)
 	if code != 8 || stderr != "" || w.Error == nil || w.Error.Code != "refused" || !strings.Contains(w.Error.Message, "--direct") {
@@ -310,7 +308,7 @@ func TestOSLocalRecoveryHints(t *testing.T) {
 	ts.Stop(t)
 	t.Setenv(client.ServerEnv, "")
 	out, stderr, code = cli(t, "", "os", "update")
-	if code != 7 || out != "" || !strings.Contains(stderr, "atelier -S local os status --direct") {
+	if code != 7 || out != "" || !strings.Contains(stderr, "atelier --host @self os status --direct") {
 		t.Errorf("offline: %d %q %q", code, out, stderr)
 	}
 	if len(direct.Calls()) != 0 || !slices.Equal(here.changes(), []string{rebootNow}) {
@@ -337,7 +335,7 @@ func TestOSOfflineUsage(t *testing.T) {
 		"os", "os channel", "os channel dev", "os update --reboot", "os rollback --reboot",
 		"os switch dev", "os switch", "os switch channel=stabel", "os switch channel=dev channel=stable",
 		"os update reboot=yes", "os update reboot=false reboot=true", "os status reboot=true", "os reboot reboot=false",
-		"-S local os switch channel=bad --direct", "-S local os rollback --direct --reboot",
+		"--host @self os switch channel=bad --direct", "--host @self os rollback --direct --reboot",
 	} {
 		out, stderr, code := cli(t, "", append(strings.Fields(bad), "--json")...)
 		var e jsonError
@@ -399,8 +397,7 @@ func TestOSLostMutationReply(t *testing.T) {
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, req.ID, result)
 	}))
 	defer srv.Close()
-	t.Setenv(client.ServerEnv, srv.URL)
-	out, stderr, code := cli(t, "", "os", "update", "reboot=false", "--json")
+	out, stderr, code := cli(t, "", "--endpoint", srv.URL, "os", "update", "reboot=false", "--json")
 	var e jsonError
 	oneLine(t, stderr, &e)
 	if code != 7 || out != "" || !strings.Contains(e.Error.Message, "may have") || strings.Contains(e.Error.Message, "--direct") || calls.Load() != 1 || len(fake.Calls()) != 0 || len(direct.Calls()) != 0 {
@@ -416,7 +413,7 @@ func TestOSLostAfterRebootLog(t *testing.T) {
 		fake.steps[applyStaged+" --apply"] = osStep{release: release}
 		ts, host := osServer(t, true, fake)
 		t.Cleanup(func() { close(release) })
-		args := []string{"-S", host, "os", "update", "reboot=true"}
+		args := []string{"--endpoint", host, "os", "update", "reboot=true"}
 		if asJSON {
 			args = append(args, "--json")
 		}
@@ -429,7 +426,7 @@ func TestOSLostAfterRebootLog(t *testing.T) {
 		ts.Stop(t)
 		select {
 		case err := <-done:
-			if err != (exitError{7}) || !strings.Contains(stderr.String(), "outcome is unknown") || !strings.Contains(stderr.String(), "atelier -S "+host+" os status") || (asJSON && out.String() != "") || !slices.Equal(fake.changes(), []string{downloadOnly, applyStaged + " --apply"}) {
+			if err != (exitError{7}) || !strings.Contains(stderr.String(), "outcome is unknown") || !strings.Contains(stderr.String(), "atelier --endpoint "+host+" os status") || (asJSON && out.String() != "") || !slices.Equal(fake.changes(), []string{downloadOnly, applyStaged + " --apply"}) {
 				t.Errorf("json=%t: %v %q %q, ran %q", asJSON, err, out.String(), stderr.String(), fake.Calls())
 			}
 		case <-time.After(5 * time.Second):

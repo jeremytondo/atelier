@@ -30,7 +30,10 @@ import (
 // globalFlags are the root's persistent flags, which work before or after
 // any subcommand.
 type globalFlags struct {
-	server          string
+	server          string // original selector for follow-up instructions
+	hosts           []string
+	endpoints       []string
+	member          *fleet.ListEntry
 	hostID          string
 	expectReboot    bool
 	target          *client.Target // resolve once for discovery, dispatch and any follow-up
@@ -49,11 +52,18 @@ func (g *globalFlags) register(root *cobra.Command, args []string) {
 	}
 	root.PersistentPreRunE = g.selectServer
 	flags := root.PersistentFlags()
-	flags.StringVarP(&g.server, "server", "S", "", "select one server by name, IP, HTTP(S) URL, unix:///path or local (default $"+client.ServerEnv+", else local)")
+	flags.StringArrayVar(&g.hosts, "host", nil, "host name, @self or @all (repeat for a subset)")
+	flags.StringArrayVar(&g.endpoints, "endpoint", nil, "exact socket path, address or URL for one server")
+	root.RegisterFlagCompletionFunc("host", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+		return []string{"@self", "@all"}, cobra.ShellCompDirectiveNoFileComp
+	})
 	flags.DurationVar(&g.timeout, "timeout", defaultTimeout, "how long connecting and each call may take; 0 waits forever")
 	flags.BoolVar(&g.json, "json", false, "print JSON, and errors as a JSON object on standard error")
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		g.json = jsonOnFlagError(cmd, args)
+		if strings.Contains(err.Error(), "--server") || strings.Contains(err.Error(), "'S'") {
+			err = errors.New("-S and --server are obsolete. Use --host NAME or --endpoint ADDRESS")
+		}
 		return g.fail(cmd, usage(err))
 	})
 }
@@ -113,49 +123,96 @@ func (g *globalFlags) selectServer(cmd *cobra.Command, _ []string) error {
 		top = top.Parent()
 	}
 
-	g.server = strings.TrimSpace(g.server)
-	explicit := g.server != ""
-	if !explicit {
-		if cmd.Flags().Changed("server") {
-			return g.fail(cmd, rpc.NewError(rpc.CodeBadRequest, "--server cannot be blank. Name a server or pass -S local to run here"))
-		}
-		g.server = strings.TrimSpace(os.Getenv(client.ServerEnv))
-		if g.server == "" && strings.TrimSpace(os.Getenv("ATELIER_HOST")) != "" {
-			// Help and shell completions never act on a machine.
-			switch top.Name() {
-			case "atelier", "help", "completion", cobra.ShellCompRequestCmd:
-				return nil
-			}
-			return g.fail(cmd, rpc.NewError(rpc.CodeBadRequest, "ATELIER_HOST is obsolete. Set ATELIER_SERVER instead, unset ATELIER_HOST or pass -S local to run here"))
-		}
-	}
-	path := strings.TrimPrefix(cmd.CommandPath(), "atelier ")
-	if client.IsLocal(g.server) || !slices.ContainsFunc(localOnly, func(name string) bool {
-		return path == name || strings.HasPrefix(path, name+" ")
-	}) {
+	switch top.Name() {
+	case "atelier", "help", "completion", cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
 		return nil
 	}
-	if explicit {
-		return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only; drop -S/--server or pass -S local", cmd.CommandPath()))
+	bad := func(msg string) error { return g.fail(cmd, rpc.NewError(rpc.CodeBadRequest, msg)) }
+	for _, env := range []string{client.ServerEnv, "ATELIER_HOST"} {
+		if os.Getenv(env) != "" {
+			return bad(env + " is obsolete. Unset it and use --host NAME or --endpoint ADDRESS")
+		}
 	}
-	return g.fail(cmd, rpc.Errorf(rpc.CodeBadRequest, "%s works on this machine only, but $%s is %q; pass -S local to run it here, or unset %s", cmd.CommandPath(), client.ServerEnv, g.server, client.ServerEnv))
+	if err := fleet.ValidateNames(g.hosts); err != nil {
+		return g.fail(cmd, err)
+	}
+	path := strings.TrimPrefix(cmd.CommandPath(), "atelier ")
+	if len(g.endpoints) > 0 {
+		if len(g.endpoints) != 1 || len(g.hosts) > 0 || strings.TrimSpace(g.endpoints[0]) == "" {
+			return bad("use one nonempty --endpoint without --host")
+		}
+		if path == "hosts" || path == "tools compare" || path == "job recover" {
+			return bad(path + " needs the local coordinator. Use --host or set ATELIER_SOCKET")
+		}
+		g.server = g.endpoints[0]
+	}
+	if g.multiple() {
+		switch path {
+		case "hosts", "status", "service list":
+		default:
+			return bad(path + " requires a single host")
+		}
+	} else if len(g.hosts) == 1 && g.hosts[0] != fleet.Self && path != "hosts" {
+		g.server = g.hosts[0]
+	}
+	if g.server != "" && slices.ContainsFunc(localOnly, func(name string) bool { return path == name || strings.HasPrefix(path, name+" ") }) {
+		return bad(cmd.CommandPath() + " works on this machine only. Drop --host or --endpoint")
+	}
+	return nil
 }
 
-// connect returns a client for the target -S/--server, or ATELIER_SERVER,
-// names. ctx (from bounded) limits resolving the target.
+func (g *globalFlags) multiple() bool {
+	return len(g.hosts) > 1 || len(g.hosts) == 1 && g.hosts[0] == fleet.All
+}
+
+var directHost = fleet.Direct
+
+// Resolve once and pin the destination through discovery, dispatch and waits.
 func (g *globalFlags) connect(ctx context.Context) (*client.Client, error) {
 	if g.timeout < 0 {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "--timeout %s is negative; use 0 to wait forever", g.timeout)
+		return nil, rpc.NewError(rpc.CodeBadRequest, "--timeout cannot be negative")
 	}
-	if g.target != nil {
-		return client.New(*g.target), nil
+	if g.target == nil {
+		if g.member == nil && len(g.hosts) == 1 && g.server != "" {
+			m, err := directHost(ctx, g.server)
+			if err != nil {
+				return nil, err
+			}
+			g.member = &m
+		}
+		var t client.Target
+		var err error
+		switch {
+		case g.member != nil && !g.member.Self:
+			t, err = client.Endpoint(ctx, g.member.Endpoint)
+			if t.Socket == "" {
+				t.NodeID = g.member.NodeID
+			}
+		case len(g.endpoints) > 0:
+			t, err = client.Endpoint(ctx, g.server)
+		case g.member != nil || g.server == "":
+			t, err = client.Resolve(ctx, "")
+		default:
+			t, err = client.Resolve(ctx, g.server)
+		}
+		if err != nil {
+			return nil, err
+		}
+		g.target = &t
 	}
-	target, err := client.Resolve(ctx, g.server)
-	if err != nil {
-		return nil, err
-	}
-	g.target = &target
+	target := *g.target
+	target.HostID = g.hostID
 	return client.New(target), nil
+}
+
+func (g *globalFlags) selector() string {
+	if len(g.endpoints) != 0 {
+		return "--endpoint " + shellArg(g.server)
+	}
+	if g.server == "" {
+		return "--host @self"
+	}
+	return "--host " + shellArg(g.server)
 }
 
 // refuseJSON is the bad_request for --json on cmd, which prints only plain
@@ -292,7 +349,7 @@ func (g *globalFlags) unknownAcceptance(method string, err error) *rpc.Error {
 	target, check := g.targetName(), job.StateCheck(method)
 	hint := "Check job list and " + check + " on the original server using the original selector."
 	if terminalField(target) == target {
-		hint = fmt.Sprintf("Check atelier -S %s job list and atelier -S %s %s.", shellArg(target), shellArg(target), check)
+		hint = fmt.Sprintf("Check atelier %s job list and atelier %s %s.", g.selector(), g.selector(), check)
 	}
 	e := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. %s Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, target, hint, cause.Message)
 	e.Data.Acceptance, e.Data.Target, e.Data.HostID, e.Data.StateCheck = "unknown", target, g.hostID, check

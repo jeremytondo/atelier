@@ -69,7 +69,7 @@ Find waiting T3 threads and blocked or errored Rex agents before other active wo
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct case-sensitive names from fleet.list. Use the displayed host even for self. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail. |
+| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
 
 **Example params** `{"hosts":["mini","ws1"]}`
 
@@ -103,7 +103,7 @@ Explain version and channel differences and each host's allowed global mise upda
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct case-sensitive names from fleet.list. Use the displayed host even for self. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail. |
+| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
 | `tools` | No | `string[]` | Global mise tool selectors. Repeat for several. Omit for all. No bump or project tools. |
 
 **Example params** `{"hosts":["ws1","mini"],"tools":["node"]}`
@@ -120,7 +120,7 @@ List the fleet's members, this machine and its peers, and whether this server is
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct case-sensitive names from fleet.list. Use the displayed host even for self. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail. |
+| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
 
 **Result** `peers[]`
 
@@ -134,7 +134,7 @@ Snapshot every member of the fleet, this machine and its peers, or selected memb
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct case-sensitive names from fleet.list. Use the displayed host even for self. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail. |
+| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
 
 **Example params** `{"hosts":["ws1"]}`
 
@@ -150,7 +150,7 @@ Preview a one-time upgrade of selected global tools within each host's own reque
 
 | Parameter | Required | Type | Description |
 | --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct case-sensitive names from fleet.list. Use the displayed host even for self. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail. |
+| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
 | `tools` | No | `string[]` | Global mise tool selectors. Repeat for several. Omit for all. No bump or project tools. |
 
 **Example params** `{"hosts":["mini","ws1"],"tools":["node"]}`
@@ -227,7 +227,24 @@ Describe one method.
 
 ## `host`
 
-- [`host.mac_version`](api.md#hostmac_version) · [`host.status`](api.md#hoststatus)
+- [`host.list`](api.md#hostlist) · [`host.mac_version`](api.md#hostmac_version) · [`host.status`](api.md#hoststatus)
+
+### `host.list`
+
+Read saved host information without contacting any host.
+
+`read_only` · `admitted` · `post`, `websocket` · **Capability** `fleet`
+
+| Parameter | Required | Type | Description |
+| --- | --- | --- | --- |
+| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
+| `include_status` | No | `boolean` | Include cached snapshots, never a live probe. |
+
+**Example params** `{"include_status":true}`
+
+**Result** `hosts[]`
+
+**CLI** [`atelier hosts`](cli.md#atelier-hosts)
 
 ### `host.mac_version`
 
@@ -255,7 +272,7 @@ Describe this machine: identity, OS, role, versions and Tailscale state.
 
 **Optional fields** `os_image_version`
 
-**CLI** [`atelier version`](cli.md#atelier-version)
+**CLI** [`atelier version`](cli.md#atelier-version), [`atelier status`](cli.md#atelier-status)
 
 ## `job`
 

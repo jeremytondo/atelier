@@ -63,7 +63,7 @@ func TestCompiledService(t *testing.T) {
 		local, remote int
 	}{
 		{"unix://" + local.Socket, nil, 2, 0},
-		{"http://" + remote.Tailnet, []string{"-S", "http://" + remote.Tailnet}, 2, 2},
+		{"http://" + remote.Tailnet, []string{"--endpoint", "http://" + remote.Tailnet}, 2, 2},
 	} {
 		post := func(method, params string) json.RawMessage {
 			t.Helper()
@@ -83,7 +83,10 @@ func TestCompiledService(t *testing.T) {
 			oneLine(t, out, &raw)
 			return raw
 		}
-		testutil.SameJSON(t, "list", command("list"), string(post("service.list", "{}")))
+		row := hostRow(t, string(command("list")))
+		delete(row, "host")
+		b, _ := json.Marshal(row)
+		testutil.SameJSON(t, "list", b, string(post("service.list", "{}")))
 		for _, action := range []struct{ verb, name string }{{"restart", "rex"}, {"repair", "t3"}} {
 			var start struct {
 				ID string `json:"job_id"`
@@ -134,7 +137,7 @@ func TestServicePreflight(t *testing.T) {
 	run := compiledCLI(t, filepath.Join(testutil.SocketDir(t), "unused.sock"))
 	fail := func(target string, exit int, code string, args ...string) string {
 		t.Helper()
-		out, stderr, got := run(t, append(append([]string{"-S", target, "service"}, args...), "--json")...)
+		out, stderr, got := run(t, append(append([]string{"--endpoint", target, "service"}, args...), "--json")...)
 		var reply peerReply
 		oneLine(t, stderr, &reply)
 		if got != exit || out != "" || reply.Error == nil || reply.Error.Data.Code != code || reply.Error.Message == "" {
@@ -266,7 +269,7 @@ func TestServiceFollow(t *testing.T) {
 	serveServices(t, ts, j)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	cmd := build(ctx, "service", "logs", "name=rex", "lines=20", "-f", "--json", "-S", "http://"+ts.Tailnet)
+	cmd := build(ctx, "service", "logs", "name=rex", "lines=20", "-f", "--json", "--endpoint", "http://"+ts.Tailnet)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

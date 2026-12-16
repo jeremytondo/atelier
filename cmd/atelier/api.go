@@ -19,62 +19,11 @@ import (
 
 const serverStatusMethod = "server.status"
 
-func newStatusCmd(g *globalFlags) *cobra.Command {
-	return &cobra.Command{
-		Annotations: map[string]string{rpcMethod: serverStatusMethod},
-		Use:         "status [-S SERVER] [--json]",
-		Short:       "Describe the server: versions, identity, capabilities and listeners",
-		Long: `Calls server.status on the selected Atelier server.
---json prints the result as the API returns it.`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			s, printed, err := callOrPrint[server.Status](g, cmd, serverStatusMethod, nil)
-			if printed || err != nil {
-				return err
-			}
-			revision := fmt.Sprintf("%d (oldest supported %d)", s.APIRevision, s.APIMinRevision)
-			if s.HostID == "" && s.APIRevision > 0 {
-				// The notification grant exposes only the revision range.
-				hint := "Check api list on the same server for permitted methods."
-				if target := g.targetName(); terminalField(target) == target {
-					hint = fmt.Sprintf("Check atelier -S %s api list for permitted methods.", shellArg(target))
-				}
-				_, err = fmt.Fprintf(cmd.OutOrStdout(), "API revision  %s\nHost identity unavailable. %s\n", revision, hint)
-				return err
-			}
-			rows := [][2]string{
-				{"Atelier server", s.AtelierVersion},
-			}
-			if s.Commit != "" {
-				rows = append(rows, [2]string{"Commit", formatCommit(s.Commit, s.Dirty)})
-			}
-			rows = append(rows,
-				[2]string{"API revision", revision},
-				[2]string{"Host ID", s.HostID},
-				[2]string{"Instance ID", s.InstanceID},
-				[2]string{"PID", fmt.Sprint(s.PID)},
-				[2]string{"Started", s.StartedAt.Format(time.RFC3339)},
-				[2]string{"Capabilities", strings.Join(s.Capabilities, ", ")},
-			)
-			for _, l := range s.Listeners {
-				detail := string(l.Admission)
-				if l.Primary {
-					detail += ", primary"
-				}
-				rows = append(rows, [2]string{"Listener", fmt.Sprintf("%s (%s)", l.Endpoint, detail)})
-			}
-			rows = append(rows, [2]string{"You", describeCaller(s.You)})
-			_, err = fmt.Fprint(cmd.OutOrStdout(), columns(rows))
-			return err
-		},
-	}
-}
-
 func newWhoamiCmd(g *globalFlags) *cobra.Command {
 	const method = "server.whoami"
 	return &cobra.Command{
 		Annotations: map[string]string{rpcMethod: method},
-		Use:         "whoami [-S SERVER] [--json]",
+		Use:         "whoami [--json]",
 		Short:       "Show which machine you're talking to, its role, and who you are",
 		Long: `Calls server.whoami: the machine's hostname, host_id, role and capabilities,
 and how the server admitted you. Run it first, to be sure you're on the
@@ -202,7 +151,7 @@ read from standard input with -. Without params, it sends {}.
 
 The result is printed as JSON: indented on a terminal, on one line when piped.
 A failed call prints the error on standard error and exits with the code its
-error.data.code maps to. See atelier -S local skill show.`,
+error.data.code maps to. See atelier --host @self skill show.`,
 		Example: `  atelier api call server.ping
   atelier api call help.method '{"method": "host.status"}'
   atelier api call help.method @params.json

@@ -49,7 +49,7 @@ func TestFleetCommands(t *testing.T) {
 
 	// This machine comes first, marked, though air sorts before it; the
 	// peers follow in order.
-	stdout, stderr, code := cli(t, "", "-S", host, "fleet", "list")
+	stdout, stderr, code := cli(t, "", "--endpoint", host, "fleet", "list")
 	lines := strings.Split(stdout, "\n")
 	if code != 0 || len(lines) < 4 || !strings.HasPrefix(lines[0], "HOST") ||
 		!strings.HasPrefix(lines[1], "mini (this machine)") || !strings.Contains(lines[1], "online") || !strings.Contains(lines[1], "local") ||
@@ -57,7 +57,7 @@ func TestFleetCommands(t *testing.T) {
 		t.Errorf("fleet list = %d %q %q", code, stdout, stderr)
 	}
 	// The API sorts by host alone, with this machine flagged.
-	stdout, _, code = cli(t, "", "-S", host, "fleet", "list", "--json")
+	stdout, _, code = cli(t, "", "--endpoint", host, "fleet", "list", "--json")
 	var list fleet.List
 	if code != 0 {
 		t.Fatalf("fleet list --json: exit %d", code)
@@ -67,7 +67,7 @@ func TestFleetCommands(t *testing.T) {
 		t.Errorf("fleet list --json = %s", stdout)
 	}
 
-	stdout, stderr, code = cli(t, "", "-S", host, "fleet", "status", "hosts=ws1", "--json")
+	stdout, stderr, code = cli(t, "", "--endpoint", host, "fleet", "status", "hosts=ws1", "--json")
 	var st fleet.Status
 	if code != 0 {
 		t.Fatalf("fleet status --json: exit %d: %s", code, stderr)
@@ -76,34 +76,34 @@ func TestFleetCommands(t *testing.T) {
 	if len(st.Peers) != 1 || st.Peers[0].Host != "ws1" || st.Peers[0].HostStatus == nil || st.Peers[0].HostStatus.Hostname != "ws1" {
 		t.Errorf("fleet status --json = %s", stdout)
 	}
-	stdout, _, code = cli(t, "", "-S", host, "fleet", "status")
+	stdout, _, code = cli(t, "", "--endpoint", host, "fleet", "status")
 	if rows := strings.Split(stdout, "\n"); code != 0 || !strings.Contains(stdout, testRole()) || len(rows) < 3 ||
 		!strings.HasPrefix(rows[1], "mini (this machine)") || !strings.HasPrefix(rows[2], "air ") {
 		t.Errorf("fleet status = %d %q", code, stdout)
 	}
 	// This machine, asked for alone, is marked too.
-	stdout, _, code = cli(t, "", "-S", host, "fleet", "status", "hosts=mini")
+	stdout, _, code = cli(t, "", "--endpoint", host, "fleet", "status", "hosts=mini")
 	if rows := strings.Split(stdout, "\n"); code != 0 || len(rows) < 3 || !strings.HasPrefix(rows[1], "mini (this machine)") || strings.Contains(stdout, "ws1") {
 		t.Errorf("fleet status mini = %d %q", code, stdout)
 	}
-	if _, stderr, code = cli(t, "", "-S", host, "fleet", "status", "hosts=nope"); code != 0 {
+	if _, stderr, code = cli(t, "", "--endpoint", host, "fleet", "status", "hosts=nope"); code != 0 {
 		t.Errorf("fleet status nope = %d %q, want an unknown row", code, stderr)
 	}
 
 	for _, member := range []string{"ws1", "mini"} {
-		out, detail, exit := cli(t, "", "-S", host, "api", "call", "fleet.call", `{"host":"`+member+`","method":"server.whoami"}`)
+		out, detail, exit := cli(t, "", "--endpoint", host, "api", "call", "fleet.call", `{"host":"`+member+`","method":"server.whoami"}`)
 		var who struct{ Host string }
 		if exit != 0 || json.Unmarshal([]byte(out), &who) != nil || who.Host != member {
 			t.Errorf("relay to %s: %d %s %s", member, exit, out, detail)
 		}
 	}
 	// Retired syntax cannot reach the relay, even for an otherwise valid change.
-	out, detail, exit := cli(t, "", "-S", "unix://"+t.TempDir()+"/missing.sock", "--json", "fleet", "call", "ws1", "service.restart", `{"name":"rex"}`)
+	out, detail, exit := cli(t, "", "--endpoint", "unix://"+t.TempDir()+"/missing.sock", "--json", "fleet", "call", "ws1", "service.restart", `{"name":"rex"}`)
 	if exit != exitCode(rpc.CodeBadRequest) || out != "" || !strings.Contains(detail, "fleet --help") {
 		t.Errorf("retired relay shortcut: %d %s %s", exit, out, detail)
 	}
 	// The peer's error exits with its code.
-	_, stderr, code = cli(t, `{"host":"ws1","method":"server.ping","params":{"x":1}}`, "-S", host, "--json", "api", "call", "fleet.call", "-")
+	_, stderr, code = cli(t, `{"host":"ws1","method":"server.ping","params":{"x":1}}`, "--endpoint", host, "--json", "api", "call", "fleet.call", "-")
 	if code != exitCode(rpc.CodeBadRequest) || !strings.Contains(stderr, `"field":"x"`) {
 		t.Errorf("relay with a bad param = %d %q", code, stderr)
 	}
@@ -121,7 +121,7 @@ func TestMemberName(t *testing.T) {
 		{"local", "ws1", "box (this machine)", "air"},
 		{"unix:///run/user/1000/atelier/server.sock", "", "box (this machine)", "air"},
 		{"ws1", "", "box (server)", "air"},
-		{"", "ws1", "box (server)", "air"},
+
 		{"http://ws1.tailnet.ts.net:8443", "", "box (server)", "air"},
 	} {
 		t.Setenv("ATELIER_SERVER", tt.env)
@@ -162,7 +162,7 @@ func TestFleetCacheRejectsOldServer(t *testing.T) {
 		}{true}, nil
 	})
 	for _, verb := range []string{"list", "status"} {
-		out, stderr, code := cli(t, "", "-S", "unix://"+local.Socket, "fleet", verb, "hosts=ws1")
+		out, stderr, code := cli(t, "", "--endpoint", "unix://"+local.Socket, "fleet", verb, "hosts=ws1")
 		if code != exitCode(rpc.CodeNotSupported) || out != "" || !strings.Contains(stderr, "compatible API") {
 			t.Fatal(verb, code, out, stderr)
 		}

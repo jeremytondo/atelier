@@ -29,7 +29,7 @@ func newUpdateCmd(g *globalFlags) *cobra.Command {
 	def.Params = rpc.SchemaFor[struct{}]()
 	return methodCommand{Method: def,
 		Detail:  "Only Atelier is upgraded. Wait up to 30m for installation and another 3m for Mac activation. --no-wait returns the accepted job. A successful Mac job records installation only.",
-		Example: "  atelier update\n  atelier -S macbook-air update --json",
+		Example: "  atelier update\n  atelier --host macbook-air update --json",
 		Dispatch: func(cmd *cobra.Command, _ map[string]any, _ json.RawMessage) error {
 			raw, err := g.startUpdate(cmd)
 			if err != nil {
@@ -196,7 +196,7 @@ func (g *globalFlags) waitMacActivation(cmd *cobra.Command, install serviceapi.U
 func (g *globalFlags) fleetUpdateCmd(list rpc.MethodDefinition) *cobra.Command {
 	cmd := methodCommand{Method: list, Validate: func(map[string]any) error {
 		if g.remote() {
-			return rpc.NewError(rpc.CodeRefused, "fleet update requires a local coordinator. Use -S local")
+			return rpc.NewError(rpc.CodeRefused, "fleet update requires a local coordinator. Use --host @self")
 		}
 		return nil
 	}, Result: g.updateFleet}.command(g)
@@ -204,7 +204,7 @@ func (g *globalFlags) fleetUpdateCmd(list rpc.MethodDefinition) *cobra.Command {
 	cmd.Use = strings.Replace(cmd.Use, "list", "update", 1)
 	cmd.Short = "From the local coordinator, update Atelier on selected fleet members or the entire fleet by default."
 	cmd.Long = cmd.Short + "\n\nRead fleet.list locally and call service.update directly on each online member. Repeat hosts= with exact names to limit the selection. Wait for peers first, then update this machine. Offline members are never queued. Any unverified member gives a nonzero exit."
-	cmd.Example = "  atelier fleet update hosts=mini hosts=macbook-air\n  atelier -S local fleet update --json"
+	cmd.Example = "  atelier fleet update hosts=mini hosts=macbook-air\n  atelier --host @self fleet update --json"
 	return cmd
 }
 

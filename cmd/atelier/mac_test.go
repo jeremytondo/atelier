@@ -72,12 +72,13 @@ func TestMacRecoveryOffline(t *testing.T) {
 		t.Run(tc.action+"/"+tc.outcome, func(t *testing.T) {
 			_, calls := fakeMacHelper(t, `{"outcome":"`+tc.outcome+`","message":"app `+tc.outcome+`","code":"`+tc.code+`"}`)
 			t.Setenv(client.ServerEnv, "mini")
-			for _, args := range [][]string{{"mac", tc.action, "--json"}, {"-S", "mini", "mac", tc.action}, {"-S", "local", "mac", tc.action, "extra"}} {
+			for _, args := range [][]string{{"mac", tc.action, "--json"}, {"--endpoint", "mini", "mac", tc.action}, {"--host", "@self", "mac", tc.action, "extra"}} {
 				if out, _, code := cli(t, "", args...); code != 2 || out != "" || calls() != "" {
 					t.Fatalf("%v ran: %q", args, calls())
 				}
 			}
-			args := []string{"-S", "local", "mac", tc.action}
+			t.Setenv(client.ServerEnv, "")
+			args := []string{"--host", "@self", "mac", tc.action}
 			out, stderr, code := cli(t, "", args...)
 			if code != tc.exit || !strings.Contains(out+stderr, "app "+tc.outcome) {
 				t.Fatalf("%d %q %q", code, out, stderr)
@@ -114,7 +115,7 @@ func TestPackageBinaryVersion(t *testing.T) {
 	}
 
 	// The private probe never overrides flags or an explicit target.
-	for _, args := range [][]string{{"version", "--json"}, {"-S", "local", "version"}} {
+	for _, args := range [][]string{{"version", "--json"}, {"--host", "@self", "version"}} {
 		out, stderr, code = cli(t, "", args...)
 		if code != 0 || stderr != "" || !strings.Contains(out, "v0.4.0") {
 			t.Errorf("%v = %d %q %q, want full report", args, code, out, stderr)
@@ -160,7 +161,7 @@ func TestMacVersionOfflineAndTargeted(t *testing.T) {
 	rpc.Register(ts.Registry(), rpc.Spec{Name: "host.status", Summary: "Mac fixture", Safety: rpc.ReadOnly}, func(context.Context, struct{}) (host.Status, error) { return h, nil })
 	target := "unix://" + ts.Socket
 	for _, args := range [][]string{{"version"}, {"version", "--json"}, {"api", "call", "host.mac_version"}} {
-		out, stderr, code = cli(t, "", append([]string{"-S", target}, args...)...)
+		out, stderr, code = cli(t, "", append([]string{"--endpoint", target}, args...)...)
 		if code != 0 || stderr != "" || !strings.Contains(out, "2.4") || !strings.Contains(out, "2.3") || !strings.Contains(out, "quitting") || strings.Contains(out, "caller-image") || strings.Contains(out, "/private") || strings.Contains(out, "Accessibility") || (args[0] == "version" && !strings.Contains(out, "mini")) {
 			t.Fatalf("targeted %v = %d %s %s", args, code, out, stderr)
 		}

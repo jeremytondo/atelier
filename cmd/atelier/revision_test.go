@@ -185,13 +185,13 @@ func TestChangeRevisionOldServer(t *testing.T) {
 		return strings.Contains(string(r.Result), `"status":"online"`)
 	})
 	for _, args := range [][]string{
-		{"-S", old.host, "api", "call", "mise.upgrade"},
-		{"-S", old.host, "tools", "upgrade"},
-		{"-S", old.host, "api", "call", "fleet.call", `{"host":"ws1","method":"mise.upgrade"}`},
-		{"-S", relay, "api", "call", "fleet.call", `{"host":"ws1","method":"mise.upgrade"}`},
+		{"--endpoint", old.host, "api", "call", "mise.upgrade"},
+		{"--endpoint", old.host, "tools", "upgrade"},
+		{"--endpoint", old.host, "api", "call", "fleet.call", `{"host":"ws1","method":"mise.upgrade"}`},
+		{"--endpoint", relay, "api", "call", "fleet.call", `{"host":"ws1","method":"mise.upgrade"}`},
 	} {
 		out, stderr, code := run(t, args...)
-		if args[1] == old.host && (!strings.Contains(stderr, "confirm all active work has finished") || !strings.Contains(stderr, "atelier -S local server restart") || !strings.Contains(stderr, "atelier -S local status --json")) {
+		if args[1] == old.host && (!strings.Contains(stderr, "confirm all active work has finished") || !strings.Contains(stderr, "atelier --host @self server restart") || !strings.Contains(stderr, "atelier --host @self status --json")) {
 			t.Fatal(stderr)
 		}
 		if code != 4 || out != "" || !strings.Contains(stderr, "API revision") || sent.Load() != 0 {

@@ -119,8 +119,8 @@ func TestMacCommands(t *testing.T) {
 				if reply.Error == nil || reply.Error.Data.Code != "refused" {
 					t.Fatalf("peer write allowed: %+v", reply)
 				}
-				out, stderr, exit := run(t, append([]string{"-S", peer, "mac"}, c.command...)...)
-				if exit != 5 || out != "" || !strings.Contains(stderr, "-S local") {
+				out, stderr, exit := run(t, append([]string{"--endpoint", peer, "mac"}, c.command...)...)
+				if exit != 5 || out != "" || !strings.Contains(stderr, "--host @self") {
 					t.Fatalf("denied %s: %d %q %q", c.method, exit, out, stderr)
 				}
 			}
@@ -130,7 +130,7 @@ func TestMacCommands(t *testing.T) {
 			if !reply.valid() || reply.Error != nil {
 				t.Fatalf("%s: %v", c.method, reply.Error)
 			}
-			args := append([]string{"-S", target, "mac"}, c.command...)
+			args := append([]string{"--endpoint", rpcTarget, "mac"}, c.command...)
 			out, stderr, exit := run(t, append(args, "--json")...)
 			if exit != 0 || stderr != "" {
 				t.Fatalf("%v: %d %q %q", args, exit, out, stderr)
@@ -145,7 +145,7 @@ func TestMacCommands(t *testing.T) {
 	}
 	// On a lost mutation reply the connection ends without an answer.
 	macScript(t, ts.Socket, []macCall{{method: "mac.window.focus", params: `{"slot":2}`}})
-	out, stderr, exit := run(t, "-S", peer, "mac", "window", "focus", "slot=2", "--json")
+	out, stderr, exit := run(t, "--endpoint", peer, "mac", "window", "focus", "slot=2", "--json")
 	if exit != 7 || out != "" || !strings.Contains(stderr, "may have taken effect") {
 		t.Fatalf("disconnect: %d %q %q", exit, out, stderr)
 	}
@@ -180,7 +180,7 @@ func TestMacNativeFailures(t *testing.T) {
 		if !raw.valid() || raw.Error == nil || raw.Error.Data.Code != tc.code || raw.Error.Code != tc.number || raw.Error.Message != tc.message {
 			t.Fatalf("%s: RPC error %+v", tc.method, raw.Error)
 		}
-		args := append([]string{"-S", tc.target, "mac"}, strings.Fields(tc.command)...)
+		args := append([]string{"--endpoint", tc.target, "mac"}, strings.Fields(tc.command)...)
 		out, stderr, exit := run(t, append(args, "--json")...)
 		var result peerReply
 		oneLine(t, stderr, &result)
@@ -229,7 +229,7 @@ func TestNullableWindowFocus(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 	}))
 	defer ts.Close()
-	out, stderr, exit := run(t, "-S", ts.URL, "mac", "window", "focus", "slot=2")
+	out, stderr, exit := run(t, "--endpoint", ts.URL, "mac", "window", "focus", "slot=2")
 	if exit != 4 || out != "" || !strings.Contains(stderr, "changed result") || actions.Load() != 0 {
 		t.Fatalf("nullable focus: %d %q %q, %d calls", exit, out, stderr, actions.Load())
 	}
@@ -269,7 +269,7 @@ func TestMissingMac(t *testing.T) {
 			}
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,%s}`, req.ID, response)
 		}))
-		out, stderr, exit := run(t, "mac", "window", "focus", "slot=2", "-S", ts.URL, "--json")
+		out, stderr, exit := run(t, "mac", "window", "focus", "slot=2", "--endpoint", ts.URL, "--json")
 		ts.Close()
 		if exit != 4 || out != "" || !strings.Contains(stderr, tc.hint) || actions.Load() != 0 {
 			t.Errorf("%+v: %d %q %q", tc, exit, out, stderr)
@@ -314,7 +314,7 @@ func TestMacReportsAndGuards(t *testing.T) {
 	}
 	for _, c := range []macCall{partial, invalid} {
 		reply := peerPOST(t, peer, c.method, "{}")
-		args := append([]string{"-S", peer, "mac"}, c.command...)
+		args := append([]string{"--endpoint", peer, "mac"}, c.command...)
 		out, stderr, exit := run(t, append(args, "--json")...)
 		if exit != 1 || stderr != "" || reply.Error != nil {
 			t.Fatalf("%s: %d %q %q %+v", c.method, exit, out, stderr, reply)
@@ -325,7 +325,7 @@ func TestMacReportsAndGuards(t *testing.T) {
 		}
 	}
 	offline := "unix://" + filepath.Join(testutil.SocketDir(t), "offline.sock")
-	if _, _, exit := run(t, "-S", offline, "mac", "config", "init"); exit != 7 {
+	if _, _, exit := run(t, "--endpoint", offline, "mac", "config", "init"); exit != 7 {
 		t.Errorf("offline init exit %d", exit)
 	}
 	if _, err := os.Stat(file); !os.IsNotExist(err) {

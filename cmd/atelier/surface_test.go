@@ -312,7 +312,7 @@ func TestSurfaceInvariants(t *testing.T) {
 		if sub.Hidden || guideLocalCommands[sub.Name()] {
 			continue
 		}
-		cmdRe := regexp.MustCompile(`\batelier\s+(?:-S\s+\S+\s+)?` + regexp.QuoteMeta(sub.Name()) + `\b`)
+		cmdRe := regexp.MustCompile(`\batelier\s+(?:--host\s+\S+\s+)?` + regexp.QuoteMeta(sub.Name()) + `\b`)
 		if !cmdRe.MatchString(text) {
 			t.Errorf("top-level command %q isn't mentioned in cmd/atelier/skill/guide.md (document it there or add it to guideLocalCommands)", sub.Name())
 		}

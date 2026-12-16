@@ -12,6 +12,8 @@ import (
 const (
 	APIRevision    = 9
 	APIMinRevision = 9
+	HostHeader     = "Atelier-Expected-Host"
+	NodeHeader     = "Atelier-Expected-Node"
 	RevisionHeader = "Atelier-API-Revision"
 )
 

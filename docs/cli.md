@@ -12,7 +12,8 @@
 | [`atelier os`](cli.md#atelier-os) | Show and manage a machine's Atelier OS system |
 | [`atelier version`](cli.md#atelier-version) | Show the CLI build and the selected machine's server, OS and Mac app builds |
 | [`atelier server`](cli.md#atelier-server) | Run the Atelier server, which serves the API on this machine, or manage its service |
-| [`atelier status`](cli.md#atelier-status) | Describe the server: versions, identity, capabilities and listeners |
+| [`atelier hosts`](cli.md#atelier-hosts) | List saved host information without waiting for live checks |
+| [`atelier status`](cli.md#atelier-status) | Check Atelier, API compatibility and connectivity live |
 | [`atelier whoami`](cli.md#atelier-whoami) | Show which machine you're talking to, its role, and who you are |
 | [`atelier api`](cli.md#atelier-api) | Explore and call the server's API |
 | [`atelier events`](cli.md#atelier-events) | Stream live events from the server until interrupted |
@@ -31,8 +32,9 @@
 
 | Flag | Description |
 | --- | --- |
+| `--endpoint` `stringArray` | exact socket path, address or URL for one server |
+| `--host` `stringArray` | host name, @self or @all (repeat for a subset) |
 | `--json` | print JSON, and errors as a JSON object on standard error |
-| `-S`, `--server` `string` | select one server by name, IP, HTTP(S) URL, unix:///path or local (default $ATELIER_SERVER, else local) |
 | `--timeout` `duration` | how long connecting and each call may take; 0 waits forever (default `10s`) |
 
 **Local only** `setup`, `server`, `doctor`, `skill`, `mac quit`, `mac restart`
@@ -59,9 +61,9 @@ Show and manage a machine's Atelier OS system
 
 ```sh
 atelier os status
-atelier -S ws1 os switch channel=dev
+atelier --host ws1 os switch channel=dev
 atelier os update reboot=true
-atelier -S local os status --direct
+atelier --host @self os status --direct
 ```
 
 | Flag | Description |
@@ -99,7 +101,7 @@ Switch the channel this machine follows, as a job.
 **Usage** `atelier os switch channel=STRING [reboot=true|false] [--no-wait] [--json] [--direct]`
 
 ```sh
-atelier -S ws1 os switch channel=dev reboot=false
+atelier --host ws1 os switch channel=dev reboot=false
 ```
 
 | Argument | Required | Type | Description |
@@ -145,7 +147,7 @@ Reboot the machine now, as a job, into whatever is staged for the next boot.
 
 Show the CLI build and the selected machine's server, OS and Mac app builds
 
-**Usage** `atelier version [-S SERVER] [--json]`
+**Usage** `atelier version [--json]`
 
 **Related RPC** [`server.status`](api.md#serverstatus), [`host.status`](api.md#hoststatus), [`host.mac_version`](api.md#hostmac_version)
 
@@ -225,19 +227,35 @@ Show the service's log
 | `-f`, `--follow` | keep showing new lines as they come |
 | `-n`, `--lines` `int` | how many of the last lines to show (default `100`) |
 
+## `atelier hosts`
+
+List saved host information without waiting for live checks
+
+**Usage** `atelier hosts [--verbose] [--json]`
+
+| Flag | Description |
+| --- | --- |
+| `--verbose` | include last known details and timestamps |
+
+**Related RPC** [`host.list`](api.md#hostlist)
+
 ## `atelier status`
 
-Describe the server: versions, identity, capabilities and listeners
+Check Atelier, API compatibility and connectivity live
 
-**Usage** `atelier status [-S SERVER] [--json]`
+**Usage** `atelier status [--verbose] [--json]`
 
-**Related RPC** [`server.status`](api.md#serverstatus)
+| Flag | Description |
+| --- | --- |
+| `--verbose` | include identity, process, listeners, capabilities and caller |
+
+**Related RPC** [`server.status`](api.md#serverstatus), [`host.status`](api.md#hoststatus)
 
 ## `atelier whoami`
 
 Show which machine you're talking to, its role, and who you are
 
-**Usage** `atelier whoami [-S SERVER] [--json]`
+**Usage** `atelier whoami [--json]`
 
 **Related RPC** [`server.whoami`](api.md#serverwhoami)
 
@@ -295,9 +313,9 @@ List, inspect, follow or cancel jobs on the selected server
 [`cancel`](#atelier-job-cancel) · [`get`](#atelier-job-get) · [`list`](#atelier-job-list) · [`wait`](#atelier-job-wait) · [`logs`](#atelier-job-logs)
 
 ```sh
-atelier -S ws1 job list state=running
-atelier -S ws1 job wait job_id=job_01J... timeout=15m --json
-atelier -S ws1 job logs job_id=job_01J... -f
+atelier --host ws1 job list state=running
+atelier --host ws1 job wait job_id=job_01J... timeout=15m --json
+atelier --host ws1 job logs job_id=job_01J... -f
 ```
 
 ### `atelier job cancel`
@@ -373,10 +391,10 @@ Inspect the fleet and update Atelier or coordinate tool upgrades
 [`tools`](#atelier-fleet-tools) · [`update`](#atelier-fleet-update) · [`activity`](#atelier-fleet-activity) · [`drift`](#atelier-fleet-drift) · [`list`](#atelier-fleet-list) · [`status`](#atelier-fleet-status)
 
 ```sh
-atelier -S local fleet list
-atelier -S ws1 whoami
-atelier -S ws1 api describe service.restart
-atelier -S local fleet tools preview hosts=ws1 hosts=mini tools=node
+atelier --host @self fleet list
+atelier --host ws1 whoami
+atelier --host ws1 api describe service.restart
+atelier --host @self fleet tools preview hosts=ws1 hosts=mini tools=node
 ```
 
 ### `atelier fleet tools`
@@ -392,14 +410,14 @@ Preview a one-time upgrade of selected global tools within each host's own reque
 **Usage** `atelier fleet tools preview [hosts=STRING...] [tools=STRING...] [--json]`
 
 ```sh
-atelier -S local fleet tools preview hosts=mini hosts=dev tools=node --json
+atelier --host @self fleet tools preview hosts=mini hosts=dev tools=node --json
 ```
 
 **Local only**
 
 | Argument | Required | Type | Description |
 | --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct case-sensitive names from fleet.list. Use the displayed host even for self. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail. |
+| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
 | `tools` | No | `string[]` | Global mise tool selectors. Repeat for several. Omit for all. No bump or project tools. |
 
 **Related RPC** [`fleet.tools.preview`](api.md#fleettoolspreview)
@@ -411,7 +429,7 @@ Confirm one fleet tool upgrade and return the local coordinator job.
 **Usage** `atelier fleet tools upgrade confirm=STRING [--no-wait] [--json]`
 
 ```sh
-atelier -S local fleet tools upgrade confirm=preview_ABC --no-wait --json
+atelier --host @self fleet tools upgrade confirm=preview_ABC --no-wait --json
 ```
 
 **Local only**
@@ -433,7 +451,7 @@ Recheck confirmed target jobs by their saved identities without dispatching chan
 **Usage** `atelier fleet tools recover job_id=STRING [--json]`
 
 ```sh
-atelier -S local fleet tools recover job_id=job_01J --json
+atelier --host @self fleet tools recover job_id=job_01J --json
 ```
 
 **Local only**
@@ -452,12 +470,12 @@ From the local coordinator, update Atelier on selected fleet members or the enti
 
 ```sh
 atelier fleet update hosts=mini hosts=macbook-air
-atelier -S local fleet update --json
+atelier --host @self fleet update --json
 ```
 
 | Argument | Required | Type | Description |
 | --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct case-sensitive names from fleet.list. Use the displayed host even for self. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail. |
+| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
 
 **Related RPC** [`fleet.list`](api.md#fleetlist), [`service.update`](api.md#serviceupdate)
 
@@ -475,7 +493,7 @@ atelier fleet activity hosts=ws1 hosts=mini
 
 | Argument | Required | Type | Description |
 | --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct case-sensitive names from fleet.list. Use the displayed host even for self. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail. |
+| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
 
 **Related RPC** [`fleet.activity`](api.md#fleetactivity)
 
@@ -493,7 +511,7 @@ atelier fleet drift hosts=mini hosts=ws1 tools=node
 
 | Argument | Required | Type | Description |
 | --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct case-sensitive names from fleet.list. Use the displayed host even for self. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail. |
+| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
 | `tools` | No | `string[]` | Global mise tool selectors. Repeat for several. Omit for all. No bump or project tools. |
 
 **Related RPC** [`fleet.drift`](api.md#fleetdrift)
@@ -510,7 +528,7 @@ atelier fleet list hosts=mini hosts=ws1 --json
 
 | Argument | Required | Type | Description |
 | --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct case-sensitive names from fleet.list. Use the displayed host even for self. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail. |
+| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
 
 **Related RPC** [`fleet.list`](api.md#fleetlist)
 
@@ -526,7 +544,7 @@ atelier fleet status hosts=mini hosts=ws1 --json
 
 | Argument | Required | Type | Description |
 | --- | --- | --- | --- |
-| `hosts` | No | `string[]` | Distinct case-sensitive names from fleet.list. Use the displayed host even for self. Omit for all. Unknown names get an unknown row. Empty and ambiguous selections fail. |
+| `hosts` | No | `string[]` | Distinct names from host.list. @self means this machine and @all must stand alone. Empty and ambiguous selections fail. |
 
 **Related RPC** [`fleet.status`](api.md#fleetstatus)
 
@@ -551,7 +569,7 @@ Restart one of the user services Atelier manages (atelier, rex or t3), as a job.
 **Usage** `atelier service restart name=atelier|rex|t3 [force=true|false] [--no-wait] [--json]`
 
 ```sh
-atelier -S mini service restart name=rex --json
+atelier --host mini service restart name=rex --json
 ```
 
 | Argument | Required | Type | Description |
@@ -572,7 +590,7 @@ Repair t3's service, as T3's own status says to, as a job.
 **Usage** `atelier service repair name=t3 [--no-wait] [--json]`
 
 ```sh
-atelier -S local service repair name=t3
+atelier --host @self service repair name=t3
 ```
 
 | Argument | Required | Type | Description |
@@ -616,7 +634,7 @@ Show global mise tools and available upgrades.
 
 ```sh
 atelier tools status
-atelier -S mini tools status tools=node bump=true --json
+atelier --host mini tools status tools=node bump=true --json
 ```
 
 | Argument | Required | Type | Description |
@@ -633,7 +651,7 @@ Upgrade global mise tools and verify the installed versions.
 **Usage** `atelier tools upgrade [bump=true|false] [tools=STRING...] [--no-wait] [--json]`
 
 ```sh
-atelier -S mini tools upgrade tools=node tools=go
+atelier --host mini tools upgrade tools=node tools=go
 ```
 
 | Argument | Required | Type | Description |
@@ -655,7 +673,7 @@ Update Atelier on its configured release channel.
 
 ```sh
 atelier update
-atelier -S macbook-air update --json
+atelier --host macbook-air update --json
 ```
 
 | Flag | Description |
@@ -695,7 +713,7 @@ Launch a Mac app, or reopen it if it's running.
 **Usage** `atelier mac app open (bundle_id=STRING | name=STRING) [--json]`
 
 ```sh
-atelier -S mini mac app open bundle_id=com.apple.Safari
+atelier --host mini mac app open bundle_id=com.apple.Safari
 ```
 
 Supply exactly one of `bundle_id`, `name`.
@@ -732,7 +750,7 @@ Bring the current Desktop's window in a numbered slot forward.
 **Usage** `atelier mac window focus slot=INTEGER [id=INTEGER] [--json]`
 
 ```sh
-atelier -S mini mac window focus slot=2 --json
+atelier --host mini mac window focus slot=2 --json
 ```
 
 | Argument | Required | Type | Description |

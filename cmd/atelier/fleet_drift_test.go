@@ -33,7 +33,7 @@ func TestFleetDriftIndependentPins(t *testing.T) {
 	if json.Unmarshal(raw, &d) != nil || len(d.Peers) != 3 || d.Peers[0].Mise.State != "not_found" || d.Peers[1].Tools[0].Allowed != "" || d.Peers[2].Tools[0].Allowed != "" || d.Peers[1].Tools[1].Allowed != "1.26.2" {
 		t.Fatal(string(raw))
 	}
-	out, err, code := cli(t, "", "-S", dst, "fleet", "drift", "hosts=mini", "hosts=ws1", "tools=node", "tools=go")
+	out, err, code := cli(t, "", "--endpoint", dst, "fleet", "drift", "hosts=mini", "hosts=ws1", "tools=node", "tools=go")
 	if code != 0 || strings.Contains(out, "air") || !strings.Contains(out, "1.26.2") || !strings.Contains(out, "20.1") || !strings.Contains(out, "22.1") || len(peer.Jobs().List(""))+len(local.Jobs().List("")) != 0 {
 		t.Fatalf("%d %s %s", code, out, err)
 	}

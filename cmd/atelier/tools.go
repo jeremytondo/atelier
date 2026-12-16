@@ -39,7 +39,7 @@ func newToolsCmd(g *globalFlags) *cobra.Command {
 			Detail: `Shows installed versions and available updates within each request.
 Use bump=true to preview the newest releases and proposed request changes.
 This command never upgrades tools.`,
-			Example:  "  atelier tools status\n  atelier -S mini tools status tools=node bump=true --json",
+			Example:  "  atelier tools status\n  atelier --host mini tools status tools=node bump=true --json",
 			Validate: validate,
 			Result:   g.toolsStatus,
 		}.command(g),
@@ -50,7 +50,7 @@ the configured requests. Preview with tools status bump=true first.
 Waits up to 15m for verification. --json prints the job.wait reply even on
 failure or cancellation. Check its result for partial changes. If contact is lost, inspect
 job list and tools status on the same server before attempting another change.`,
-			Example:  "  atelier -S mini tools upgrade tools=node tools=go",
+			Example:  "  atelier --host mini tools upgrade tools=node tools=go",
 			Validate: validate,
 			Result:   g.toolsUpgrade,
 		}.command(g),

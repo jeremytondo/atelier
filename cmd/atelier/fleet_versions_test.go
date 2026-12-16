@@ -67,7 +67,7 @@ func TestFleetStatusVersions(t *testing.T) {
 	}
 
 	host := "unix://" + local.Socket
-	stdout, stderr, code := cli(t, "", "-S", host, "fleet", "status")
+	stdout, stderr, code := cli(t, "", "--endpoint", host, "fleet", "status")
 	if code != 0 {
 		t.Fatalf("fleet status: exit %d: %s", code, stderr)
 	}
@@ -94,7 +94,7 @@ func TestFleetStatusVersions(t *testing.T) {
 	}
 
 	// One peer, asked for alone, comes without this machine.
-	stdout, _, code = cli(t, "", "-S", host, "--json", "fleet", "status", "hosts=air")
+	stdout, _, code = cli(t, "", "--endpoint", host, "--json", "fleet", "status", "hosts=air")
 	if code != 0 || strings.Contains(stdout, `"self"`) || strings.Contains(stdout, `"mini"`) || !strings.Contains(stdout, `"needs_restart":true`) {
 		t.Errorf("fleet status air --json = %d %s", code, stdout)
 	}
@@ -188,18 +188,18 @@ esac
 	})
 
 	h := "unix://" + local.Socket
-	_, stderr, code := cli(t, "", "-S", h, "api", "call", "fleet.call", `{"host":"ws1","method":"service.repair","params":{"name":"rex"}}`)
+	_, stderr, code := cli(t, "", "--endpoint", h, "api", "call", "fleet.call", `{"host":"ws1","method":"service.repair","params":{"name":"rex"}}`)
 	if code != exitCode(rpc.CodeRefused) {
 		t.Errorf("repairing ws1's rex = %d %s, want refused", code, stderr)
 	}
-	stdout, stderr, code := cli(t, "", "-S", h, "api", "call", "fleet.call", `{"host":"ws1","method":"service.repair","params":{"name":"t3"}}`)
+	stdout, stderr, code := cli(t, "", "--endpoint", h, "api", "call", "fleet.call", `{"host":"ws1","method":"service.repair","params":{"name":"t3"}}`)
 	var started struct {
 		JobID string `json:"job_id"`
 	}
 	if code != 0 || json.Unmarshal([]byte(stdout), &started) != nil || started.JobID == "" {
 		t.Fatalf("relayed service.repair = %d %q %q", code, stdout, stderr)
 	}
-	stdout, stderr, code = cli(t, "", "-S", h, "--timeout", "30s", "api", "call", "fleet.call", `{"host":"ws1","method":"job.wait","params":{"job_id":"`+started.JobID+`","timeout":"20s"}}`)
+	stdout, stderr, code = cli(t, "", "--endpoint", h, "--timeout", "30s", "api", "call", "fleet.call", `{"host":"ws1","method":"job.wait","params":{"job_id":"`+started.JobID+`","timeout":"20s"}}`)
 	if code != 0 || !strings.Contains(stdout, `"state":"succeeded"`) || !strings.Contains(stdout, `"repaired":true`) {
 		t.Fatalf("job.wait = %d %q %q", code, stdout, stderr)
 	}

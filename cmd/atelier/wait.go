@@ -136,7 +136,7 @@ func (g *globalFlags) waitHint(s job.Snapshot) string {
 	if terminalField(s.JobID) != s.JobID || terminalField(target) != target {
 		return "Check the original server and job ID with --json before waiting."
 	}
-	hint := "Check atelier -S " + shellArg(target) + " job wait job_id=" + shellArg(s.JobID)
+	hint := "Check atelier " + g.selector() + " job wait job_id=" + shellArg(s.JobID)
 	var wait time.Duration
 	switch s.Kind {
 	case "service.update":
@@ -179,7 +179,7 @@ func (g *globalFlags) waitError(start job.Snapshot, wait time.Duration, err erro
 		if start.Kind == "" && wait > 0 {
 			hint += waitTimeout(wait)
 		}
-		hint += " or atelier -S " + shellArg(target) + " " + check
+		hint += " or atelier " + g.selector() + " " + check
 	}
 	var report *rpc.Error
 	if errors.Is(err, context.Canceled) {

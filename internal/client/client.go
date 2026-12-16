@@ -31,7 +31,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/socket"
 )
 
-// ServerEnv names the target when -S/--server isn't given.
+// ServerEnv is obsolete. Refuse it rather than accidentally running locally.
 const ServerEnv = "ATELIER_SERVER"
 
 // maxResponse bounds a response body or WebSocket message the client reads,
@@ -40,6 +40,8 @@ const maxResponse = 64 << 20
 
 // Target is a server to talk to.
 type Target struct {
+	// Optional destination constraints. They never grant access.
+	HostID, NodeID string
 	// Endpoint names the server in messages: unix:///path for a socket, or
 	// the base URL, such as http://ws1.tailnet.ts.net:8443.
 	Endpoint string
@@ -264,7 +266,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(rpc.RevisionHeader, strconv.Itoa(rpc.APIRevision))
+	c.headers(req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, c.transportError(ctx, err, connected.Load())
@@ -436,4 +438,32 @@ func (c *Client) transportError(ctx context.Context, err error, sent bool) error
 		msg += "; is it running? Check with `atelier server status`, and start it with `atelier server install` (as a service) or `atelier server run`"
 	}
 	return connectionFailure(err, rpc.NewError(rpc.CodeUnavailable, msg))
+}
+
+func (c *Client) headers(h http.Header) {
+	h.Set(rpc.RevisionHeader, strconv.Itoa(rpc.APIRevision))
+	if c.target.HostID != "" {
+		h.Set(rpc.HostHeader, c.target.HostID)
+	}
+	if c.target.NodeID != "" {
+		h.Set(rpc.NodeHeader, c.target.NodeID)
+	}
+}
+
+// Endpoint never expands a short name or consults a default.
+func Endpoint(ctx context.Context, value string) (Target, error) {
+	if strings.HasPrefix(value, "/") {
+		value = "unix://" + value
+	}
+	if IsLocal(value) || strings.TrimSpace(value) != value {
+		return Target{}, badServer(value)
+	}
+	if !strings.Contains(value, "://") {
+		name, port, ok := splitPeer(value)
+		if !ok {
+			return Target{}, badServer(value)
+		}
+		value = "http://" + net.JoinHostPort(name, port)
+	}
+	return Resolve(ctx, value)
 }

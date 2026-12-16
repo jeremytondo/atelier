@@ -27,16 +27,16 @@ snapshots. The self flag marks that server. Use exact, case-sensitive
 names from fleet list for hosts=. Omit hosts to select every member.
 
 Activity, drift, update and tools require the coordinator's own socket. Use
--S local on that machine. Check coverage even on exit 0. Live reads
+--host @self on that machine. Check coverage even on exit 0. Live reads
 have eight seconds per report.
 
 To work on one peer, verify its endpoint and host_id with -S before
 acting. For explicit relay through the local coordinator, see
-atelier -S local api describe fleet.call.`,
-		Example: `  atelier -S local fleet list
-  atelier -S ws1 whoami
-  atelier -S ws1 api describe service.restart
-  atelier -S local fleet tools preview hosts=ws1 hosts=mini tools=node`,
+atelier --host @self api describe fleet.call.`,
+		Example: `  atelier --host @self fleet list
+  atelier --host ws1 whoami
+  atelier --host ws1 api describe service.restart
+  atelier --host @self fleet tools preview hosts=ws1 hosts=mini tools=node`,
 		RunE: g.group,
 	}
 	methods := fleet.CommandMethods()

@@ -284,3 +284,25 @@ func TestRelayBoundsDiscovery(t *testing.T) {
 		t.Fatal("relay did not reject failed discovery", err)
 	}
 }
+
+func TestDirectSelectionAndReservedNames(t *testing.T) {
+	st := tailscale.Status{Self: &tailscale.Node{ID: "self", DNSName: "here.test."}, Peer: map[string]*tailscale.Node{"p": {ID: "one", DNSName: "mini.test.", Online: true, TailscaleIPs: []string{"100.64.0.2"}}}}
+	if p, err := direct(st, "mini"); err != nil || p.NodeID != "one" || p.Endpoint != "http://100.64.0.2:8443" {
+		t.Fatal(p, err)
+	}
+	st.Peer["alias"] = &tailscale.Node{ID: "one", DNSName: "other.test."}
+	if _, err := direct(st, "mini"); err == nil {
+		t.Fatal("accepted duplicate node")
+	}
+	st.Peer["alias"] = &tailscale.Node{ID: "two", DNSName: "mini.test."}
+	if _, err := direct(st, "mini"); err == nil {
+		t.Fatal("accepted duplicate name")
+	}
+	f := newManager(noPeers, (&recorder{}).publish, discard)
+	f.self = &Snapshot{ListEntry: ListEntry{Self: true, Host: "all"}}
+	f.peers["all"] = &peer{snap: Snapshot{ListEntry: ListEntry{Host: "all"}}}
+	selected, err := f.selectMembers([]string{Self})
+	if err != nil || len(selected) != 1 || selected[0].Host == All || !selected[0].Self {
+		t.Fatal(selected, err)
+	}
+}

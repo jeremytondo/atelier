@@ -61,9 +61,9 @@ func newRootCmd(args []string) *cobra.Command {
 		Use:   "atelier",
 		Short: "The Atelier CLI and server",
 		Long: `The Atelier CLI manages machines through their Atelier servers.
-Select one server with -S or --server before or after the command.
-The default is $ATELIER_SERVER, then local. Use -S local to override it.
-Use fleet to inspect several machines through the selected server.`,
+Commands run here by default. Use --host NAME, repeat it for a subset,
+or select @self or @all. Hosts and tools compare default to all machines.
+Use --endpoint for one exact address and ATELIER_SOCKET for a local socket.`,
 		// Errors surface once, prefixed "atelier:" in main.
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -83,7 +83,7 @@ Use fleet to inspect several machines through the selected server.`,
 	g.register(root, args)
 	root.AddCommand(newSetupCmd(g))
 	g.attach(root,
-		newOSCmd(g), newVersionCmd(g), newServerCmd(g), newStatusCmd(g), newWhoamiCmd(g),
+		newOSCmd(g), newVersionCmd(g), newServerCmd(g), newHostsCmd(g), newStatusCmd(g), newWhoamiCmd(g),
 		newAPICmd(g), newEventsCmd(g), newJobCmd(g), newFleetCmd(g), newServiceCmd(g),
 		newToolsCmd(g), newUpdateCmd(g), macCmd(g), newDoctorCmd(g), newSkillCmd(g),
 	)

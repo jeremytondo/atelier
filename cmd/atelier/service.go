@@ -39,8 +39,25 @@ selected server.`,
 			Method: methods["service.list"],
 			Detail: `RUNNING is the version running now, INSTALLED the one a
 restart would start, and NEEDS what the service needs, as the server says.
---json prints {"services": [...]} with unknowns left out.`,
-			Result: g.serviceList,
+--json returns services for each selected host.`,
+			Dispatch: func(cmd *cobra.Command, params map[string]any, data json.RawMessage) error {
+				return g.live(cmd, func(t *globalFlags, c *cobra.Command) (any, error) {
+					raw, err := t.callMethod(c, methodCommand{Method: methods["service.list"]}, params, data)
+					if err != nil {
+						return nil, err
+					}
+					var list serviceapi.List
+					if json.Unmarshal(raw, &list) != nil || list.Services == nil {
+						return nil, rpc.NewError(rpc.CodeUnavailable, "invalid service.list response")
+					}
+					if !g.json {
+						if err := t.serviceList(c, params, raw); err != nil {
+							return nil, err
+						}
+					}
+					return list, nil
+				})
+			},
 		}.command(g),
 		methodCommand{
 			Method: methods["service.restart"],
@@ -48,7 +65,7 @@ restart would start, and NEEDS what the service needs, as the server says.
 --json prints the job with the same exit codes as job wait.
 
 For atelier, wait for a replacement managed server on this host.`,
-			Example: "  atelier -S mini service restart name=rex --json",
+			Example: "  atelier --host mini service restart name=rex --json",
 			Validate: func(params map[string]any) error {
 				return serviceapi.RestartParams{Name: serviceapi.Name(params["name"].(string)), Force: params["force"] == true}.Validate()
 			},
@@ -60,8 +77,8 @@ For atelier, wait for a replacement managed server on this host.`,
 --json prints the job with the same exit codes as job wait.
 
 If T3 needs repair, t3 service install restarts its server and interrupts
-running threads. Use -S local to repair T3 on this machine.`,
-			Example: "  atelier -S local service repair name=t3",
+running threads. Use --host @self to repair T3 on this machine.`,
+			Example: "  atelier --host @self service repair name=t3",
 			Result:  g.serviceRepair,
 		}.command(g),
 		methodCommand{

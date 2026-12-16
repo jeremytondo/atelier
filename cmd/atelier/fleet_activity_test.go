@@ -52,7 +52,7 @@ func TestFleetActivityHandoff(t *testing.T) {
 		t.Fatal(report)
 	}
 	for _, opt := range [][]string{nil, {"--json"}} {
-		out, err, code := cli(t, "", append([]string{"-S", dst, "fleet", "activity", "hosts=mini", "hosts=dev"}, opt...)...)
+		out, err, code := cli(t, "", append([]string{"--endpoint", dst, "fleet", "activity", "hosts=mini", "hosts=dev"}, opt...)...)
 		if code != 0 || strings.Contains(out, "private") || strings.Contains(out, "sleep") || !strings.Contains(out, "session:1") || !strings.Contains(out, "t3-thread://fixture/waiting-id") || !strings.Contains(out, "truncated") {
 			t.Fatalf("%d %s %s", code, out, err)
 		}
@@ -77,7 +77,7 @@ func TestFleetActivityEmptyCoverage(t *testing.T) {
 		return t3api.Threads{Threads: []t3api.Thread{}, Truncated: true}, nil
 	})
 	for _, tc := range []struct{ host, want string }{{"mini", "No active work."}, {"ws1", "Coverage is incomplete"}, {"air", "No activity sources answered"}} {
-		out, err, code := cli(t, "", "-S", "unix://"+local.Socket, "fleet", "activity", "hosts="+tc.host)
+		out, err, code := cli(t, "", "--endpoint", "unix://"+local.Socket, "fleet", "activity", "hosts="+tc.host)
 		if code != 0 || !strings.Contains(out, tc.want) {
 			t.Errorf("%s: %d %s %s", tc.host, code, out, err)
 		}
@@ -89,7 +89,7 @@ func TestFleetActivityEscapesHandoff(t *testing.T) {
 	rpc.Register(peer.Registry(), rpc.Spec{Name: "t3.threads", Safety: rpc.ReadOnly, Summary: "fixture"}, func(context.Context, t3api.ThreadsParams) (t3api.Threads, error) {
 		return t3api.Threads{Threads: []t3api.Thread{{ID: "waiting\trow", Link: "link\x1b[2J\n", Status: "waiting"}}}, nil
 	})
-	args := []string{"-S", "unix://" + local.Socket, "fleet", "activity", "hosts=ws1"}
+	args := []string{"--endpoint", "unix://" + local.Socket, "fleet", "activity", "hosts=ws1"}
 	out, stderr, code := cli(t, "", args...)
 	if code != 0 || strings.ContainsRune(out, '\x1b') || !strings.Contains(out, `waiting\x09row link\x1b[2J\x0a`) {
 		t.Fatalf("%d %q %s", code, out, stderr)

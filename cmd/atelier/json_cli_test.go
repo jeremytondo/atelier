@@ -67,7 +67,7 @@ func TestCompiledJSON(t *testing.T) {
 		{"--nope skill setup --role --json", true},
 		{"skill --agent --json setup --nope", false},
 		{"skill --agent -- setup --nope --json", true},
-		{"--nope -S setup skill setup --agent --json", false},
+		{"--nope --endpoint setup skill setup --agent --json", false},
 		{"job --nope list --state --json", true},
 		{"--=broken --json", true},
 		{"--timeout invalid --json status", true},
@@ -81,14 +81,14 @@ func TestCompiledJSON(t *testing.T) {
 		{"--json=false status --nope --json=1", true},
 		{"status --nope -- --json", false},
 		{"status -- --json", false},
-		{"status --nope -S --json", false},
-		{"status --nope --server --json", false},
+		{"status --nope --endpoint --json", false},
+		{"status --nope --endpoint --json", false},
 		{"events --nope --topic --json", false},
 		{"server logs -fn --json", false},
 		{"server logs -ninvalid --json", true},
 		{"setup --nope --role --json", false},
-		{"--json status --nope --server --json=false", true},
-		{"status --nope --server -- --json", true},
+		{"--json status --nope --endpoint --json=false", true},
+		{"status --nope --endpoint -- --json", true},
 	} {
 		t.Run(tt.args, func(t *testing.T) {
 			args := strings.Fields(tt.args)

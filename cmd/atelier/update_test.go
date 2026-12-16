@@ -53,7 +53,7 @@ func TestUpdatePreflightAndReconnect(t *testing.T) {
 				}
 				next.ServeHTTP(w, r)
 			})
-			args := []string{"-S", proxy.host, "update", "--json"}
+			args := []string{"--endpoint", proxy.host, "update", "--json"}
 			if tc == "no wait" {
 				args = append(args, "--no-wait")
 			}
@@ -109,7 +109,7 @@ func TestUpdateMacActivation(t *testing.T) {
 				}
 				return v, nil
 			})
-			out, stderr, code := cli(t, "", "-S", "http://"+ts.Tailnet, "update", "--json")
+			out, stderr, code := cli(t, "", "--endpoint", "http://"+ts.Tailnet, "update", "--json")
 			var got updateRow
 			if json.Unmarshal([]byte(out), &got) != nil || got.HostID != ts.HostID() || calls.Load() != 1 || tc == "activated" && (got.Status != "updated" || got.RunningApp == nil || *got.RunningApp != next || got.RunningCore != next.Core || code != 0) || tc != "activated" && (got.Status != "pending" || code == 0) {
 				t.Fatalf("exit %d %s %s", code, out, stderr)
@@ -125,14 +125,14 @@ func TestFleetUpdate(t *testing.T) {
 	remoteCalls := serveUpdate(t, peer, sameCore)
 	local := fleetCoordinator(t, "", func(context.Context) ([]fleet.Peer, error) {
 		return []fleet.Peer{
-			{Host: "dev", NodeID: "one", Target: "http://" + peer.Tailnet},
-			{Host: "old", NodeID: "two", Target: "http://" + old.Tailnet},
+			{Host: "dev", NodeID: "nWS1", Target: "http://" + peer.Tailnet},
+			{Host: "old", Target: "http://" + old.Tailnet},
 			{Host: "sleep", NodeID: "three", Offline: true, Target: "http://" + peer.Tailnet},
 		}, nil
 	})
 	localCalls := serveUpdate(t, local, sameCore)
 	host := "unix://" + local.Socket
-	out, stderr, code := cli(t, "", "-S", host, "fleet", "update", "--json")
+	out, stderr, code := cli(t, "", "--endpoint", host, "fleet", "update", "--json")
 	var result struct{ Peers []updateRow }
 	if json.Unmarshal([]byte(out), &result) != nil || code == 0 || remoteCalls.Load() != 1 || localCalls.Load() != 1 || len(result.Peers) != 4 {
 		t.Fatalf("local %d remote %d exit %d %s %s", localCalls.Load(), remoteCalls.Load(), code, out, stderr)
@@ -142,11 +142,11 @@ func TestFleetUpdate(t *testing.T) {
 			t.Fatalf("row %+v", r)
 		}
 	}
-	out, stderr, code = cli(t, "", "-S", host, "fleet", "update", "hosts=dev")
+	out, stderr, code = cli(t, "", "--endpoint", host, "fleet", "update", "hosts=dev")
 	if code != 0 || !strings.Contains(out, "unchanged") || remoteCalls.Load() != 2 || localCalls.Load() != 1 {
 		t.Fatalf("selection exit %d %s %s", code, out, stderr)
 	}
-	_, _, code = cli(t, "", "-S", "http://"+peer.Tailnet, "fleet", "update")
+	_, _, code = cli(t, "", "--endpoint", "http://"+peer.Tailnet, "fleet", "update")
 	if code == 0 || remoteCalls.Load() != 2 {
 		t.Fatal("allowed a remote coordinator")
 	}

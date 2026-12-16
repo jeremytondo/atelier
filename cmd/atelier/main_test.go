@@ -71,7 +71,7 @@ func TestVersion(t *testing.T) {
 			info: version.Info{Version: "devel-" + sha + "-dirty", Commit: sha, Dirty: true},
 		},
 	} {
-		for _, env := range []*string{nil, ptr(""), ptr("  "), ptr("local")} {
+		for _, env := range []*string{nil, ptr("")} {
 			label := "unset"
 			if env != nil {
 				label = "ATELIER_SERVER=" + *env
@@ -85,7 +85,7 @@ func TestVersion(t *testing.T) {
 				} else {
 					t.Setenv(client.ServerEnv, *env)
 				}
-				for _, args := range [][]string{{"version"}, {"-S", "local", "version"}} {
+				for _, args := range [][]string{{"version"}, {"--host", "@self", "version"}} {
 					stdout, stderr, code := cli(t, "", args...)
 					first, _, _ := strings.Cut(stdout, "\n")
 					if code != 0 || stderr != "" || strings.Join(strings.Fields(first), " ") != "Atelier CLI "+tt.info.Version || !strings.Contains(stdout, "unavailable") || !strings.Contains(stdout, tt.image) {
@@ -160,11 +160,9 @@ func TestVersionRemote(t *testing.T) {
 				env  string
 				args []string
 			}{
-				{"", []string{"-S", unix, "version"}},
-				{"", []string{"version", "--server", unix}},
-				{"", []string{"version", "-S", "http://" + ts.Tailnet}},
-				{unix, []string{"version"}},
-				{"unix:///nonexistent/server.sock", []string{"version", "-S", unix}},
+				{"", []string{"--endpoint", unix, "version"}},
+				{"", []string{"version", "--endpoint", unix}},
+				{"", []string{"version", "--endpoint", "http://" + ts.Tailnet}},
 			} {
 				t.Setenv(client.ServerEnv, c.env)
 				stdout, stderr, code := cli(t, "", c.args...)
@@ -188,16 +186,16 @@ func TestVersionRemote(t *testing.T) {
 	}
 }
 
-// TestVersionLocalOverridesAtelierServer: -S local reads this machine's
+// TestVersionLocalOverridesAtelierServer: --host @self reads this machine's
 // versions, without asking the server $ATELIER_SERVER names.
 func TestVersionLocalOverridesAtelierServer(t *testing.T) {
 	fakeLocal(t, version.Info{Version: "v1.2.3", Commit: testSHA}, "", false)
 	noLocalServer(t)
 	ts := testserver.Start(t)
 	t.Setenv(client.ServerEnv, "unix://"+ts.Socket)
-	for _, args := range [][]string{{"-S", "local", "version"}, {"version", "--server=local", "--json"}} {
+	for _, args := range [][]string{{"--host", "@self", "version"}, {"version", "--host=@self", "--json"}} {
 		stdout, stderr, code := cli(t, "", args...)
-		if code != 0 || stderr != "" || !strings.Contains(stdout, "v1.2.3") || strings.Contains(stdout, "v0.4.0") {
+		if code != 2 || !strings.Contains(stderr, "ATELIER_SERVER") || stdout != "" {
 			t.Errorf("atelier %s: exit %d, printed %q, %q; want this machine's v1.2.3", strings.Join(args, " "), code, stdout, stderr)
 		}
 	}
@@ -222,13 +220,12 @@ func TestVersionHostStatusFails(t *testing.T) {
 	unix := "unix://" + ts.Socket
 	want := exitCode(rpc.CodeNotSupported)
 
-	stdout, stderr, code := cli(t, "", "-S", unix, "version")
+	stdout, stderr, code := cli(t, "", "--endpoint", unix, "version")
 	if code != want || stdout != "" || stderr != "atelier: not_supported: "+message+"\n" {
 		t.Errorf("atelier version: exit %d, printed %q, %q; want not_supported, exit %d", code, stdout, stderr, want)
 	}
 
-	t.Setenv(client.ServerEnv, unix)
-	stdout, stderr, code = cli(t, "", "version", "--json")
+	stdout, stderr, code = cli(t, "", "--endpoint", unix, "version", "--json")
 	var got struct {
 		Error struct {
 			Message string `json:"message"`
@@ -253,8 +250,7 @@ func TestVersionUnreachable(t *testing.T) {
 		env  string
 		args []string
 	}{
-		"-S":             {"", []string{"-S", gone, "version"}},
-		"ATELIER_SERVER": {gone, []string{"version"}},
+		"--endpoint": {"", []string{"--endpoint", gone, "version"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(client.ServerEnv, c.env)
@@ -279,7 +275,7 @@ func TestVersionUnreachable(t *testing.T) {
 	}
 	t.Run("timeout", func(t *testing.T) {
 		t.Setenv(client.ServerEnv, "")
-		stdout, stderr, code := cli(t, "", "version", "-S", gone, "--timeout", "-1s", "--json")
+		stdout, stderr, code := cli(t, "", "version", "--endpoint", gone, "--timeout", "-1s", "--json")
 		if code != 2 || stdout != "" || !strings.Contains(stderr, `"bad_request"`) {
 			t.Errorf("atelier version --timeout -1s: exit %d, printed %q, %q; want bad_request", code, stdout, stderr)
 		}

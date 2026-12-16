@@ -22,7 +22,7 @@ func (g *globalFlags) fleetToolsCmd(defs map[string]rpc.MethodDefinition) *cobra
 		methodCommand{
 			Method:  defs["fleet.tools.preview"],
 			Detail:  "Repeat hosts= and tools= to select a subset. Omit both for all. Check every target and reason. Live reads have eight seconds. Timed-out hosts are skipped. To proceed, pass only the returned preview_id as confirm= to fleet tools upgrade on this coordinator.",
-			Example: "  atelier -S local fleet tools preview hosts=mini hosts=dev tools=node --json",
+			Example: "  atelier --host @self fleet tools preview hosts=mini hosts=dev tools=node --json",
 			Result:  g.fleetPreview,
 		}.command(g),
 		methodCommand{
@@ -31,13 +31,13 @@ func (g *globalFlags) fleetToolsCmd(defs map[string]rpc.MethodDefinition) *cobra
 				return (fleet.Confirm{Confirm: params["confirm"].(string)}).Validate()
 			},
 			Detail:  "Start with fleet tools preview. Confirm once on the same coordinator. Waits up to 16m. Exits 8 for failures or skips and 11 for uncertainty. Reopen with job wait job_id=ID timeout=16m on this coordinator. Use fleet tools recover on the finished job to recheck known target jobs without replaying changes.",
-			Example: "  atelier -S local fleet tools upgrade confirm=preview_ABC --no-wait --json",
+			Example: "  atelier --host @self fleet tools upgrade confirm=preview_ABC --no-wait --json",
 			Result:  g.fleetUpgrade,
 		}.command(g),
 		methodCommand{
 			Method:  defs["fleet.tools.recover"],
 			Detail:  "Use the finished coordinator job ID. Verify host_id before following a target job. This never resumes dispatch. Exits 8 for failures or skips and 11 for uncertainty.",
-			Example: "  atelier -S local fleet tools recover job_id=job_01J --json",
+			Example: "  atelier --host @self fleet tools recover job_id=job_01J --json",
 			Result:  g.fleetRecover,
 		}.command(g),
 	)
@@ -61,7 +61,7 @@ func (g *globalFlags) fleetPreview(cmd *cobra.Command, _ map[string]any, raw jso
 		fmt.Fprintf(w, "Preview only. Expires %s. Check the coordinator and preview ID with --json before confirming.\n", p.ExpiresAt.Format(time.RFC3339))
 		return nil
 	}
-	fmt.Fprintf(w, "Preview only. Expires %s. Confirm once on this coordinator with\natelier -S %s fleet tools upgrade confirm=%s\n", p.ExpiresAt.Format(time.RFC3339), shellArg(g.targetName()), shellArg(p.PreviewID))
+	fmt.Fprintf(w, "Preview only. Expires %s. Confirm once on this coordinator with\natelier --endpoint %s fleet tools upgrade confirm=%s\n", p.ExpiresAt.Format(time.RFC3339), shellArg(g.targetName()), shellArg(p.PreviewID))
 	return nil
 }
 
@@ -107,7 +107,7 @@ func (g *globalFlags) printFleetOutcomes(w io.Writer, u fleet.Upgrade) {
 		fmt.Fprintf(w, "%s  host_id=%s  %s  %s\n", terminalField(t.Host), terminalField(orDash(t.HostID)), terminalField(t.State), terminalField(t.Reason))
 		if t.JobID != "" {
 			if target := g.fleetJobTarget(t); target != "" {
-				fmt.Fprintf(w, "  Verify host_id on the original host before checking atelier -S %s job get job_id=%s and atelier -S %s tools status\n", target, shellArg(t.JobID), target)
+				fmt.Fprintf(w, "  Verify host_id on the original host before checking atelier --endpoint %s job get job_id=%s and atelier --endpoint %s tools status\n", target, shellArg(t.JobID), target)
 			} else {
 				fmt.Fprintf(w, "  Target job_id=%q. Verify the original endpoint and host_id before checking this job.\n", t.JobID)
 			}

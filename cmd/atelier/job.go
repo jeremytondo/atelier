@@ -35,9 +35,9 @@ compare host_id with atelier status on that target. Check verification for
 the boot or replacement server. If the first reply was lost, acceptance is
 unknown. Inspect job list and service list, tools status or os status there.
 Similar jobs or missing history cannot identify a request. Do not replay it.`,
-		Example: `  atelier -S ws1 job list state=running
-  atelier -S ws1 job wait job_id=job_01J... timeout=15m --json
-  atelier -S ws1 job logs job_id=job_01J... -f`,
+		Example: `  atelier --host ws1 job list state=running
+  atelier --host ws1 job wait job_id=job_01J... timeout=15m --json
+  atelier --host ws1 job logs job_id=job_01J... -f`,
 		RunE: g.group,
 	}
 	reg := rpc.New(nil)
@@ -293,7 +293,7 @@ func (g *globalFlags) logError(id string, err error) *rpc.Error {
 	target := g.targetName()
 	report := rpc.Errorf(cause.Data.Code, "cannot read logs for job %s on %s (%s).", id, target, cause.Message)
 	if terminalField(id) == id && terminalField(target) == target {
-		report.Message += " Check atelier -S " + shellArg(target) + " job get job_id=" + shellArg(id)
+		report.Message += " Check atelier " + g.selector() + " job get job_id=" + shellArg(id)
 	}
 	report.Data.JobID, report.Data.Target, report.Data.HostID = id, target, g.hostID
 	return report

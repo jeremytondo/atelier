@@ -62,7 +62,7 @@ func TestServiceCommands(t *testing.T) {
 	})
 	host := "unix://" + ts.Socket
 
-	stdout, stderr, code := cli(t, "", "-S", host, "service", "list")
+	stdout, stderr, code := cli(t, "", "--endpoint", host, "service", "list")
 	if code != 0 || !strings.Contains(stdout, "t3code.service") || !strings.Contains(stdout, "4242") {
 		t.Errorf("service list = %d %q %q", code, stdout, stderr)
 	}
@@ -72,43 +72,42 @@ func TestServiceCommands(t *testing.T) {
 		t.Errorf("service list's versions = %q", stdout)
 	}
 	// Only t3 has a repair; asking for another's runs nothing.
-	if _, stderr, code := cli(t, "", "-S", host, "service", "repair", "name=rex"); code != exitCode(rpc.CodeBadRequest) || !strings.Contains(stderr, "t3") {
+	if _, stderr, code := cli(t, "", "--endpoint", host, "service", "repair", "name=rex"); code != exitCode(rpc.CodeBadRequest) || !strings.Contains(stderr, "t3") {
 		t.Errorf("service repair name=rex = %d %q, want bad_request", code, stderr)
 	}
-	stdout, stderr, code = cli(t, "", "-S", host, "service", "restart", "name=rex")
+	stdout, stderr, code = cli(t, "", "--endpoint", host, "service", "restart", "name=rex")
 	if code != 0 || stdout != "Restarted rex.service: active (pid 4242)\n" {
 		t.Errorf("service restart name=rex = %d %q %q", code, stdout, stderr)
 	}
-	if _, stderr, code = cli(t, "", "-S", host, "service", "restart", "name=sshd"); code != exitCode(rpc.CodeBadRequest) {
+	if _, stderr, code = cli(t, "", "--endpoint", host, "service", "restart", "name=sshd"); code != exitCode(rpc.CodeBadRequest) {
 		t.Errorf("service restart name=sshd = %d %q, want bad_request", code, stderr)
 	}
 	// Restarting the server says so on stdout, or prints only the job with
 	// --json.
-	stdout, stderr, code = cli(t, "", "-S", host, "--json", "service", "restart", "name=atelier", "--no-wait")
+	stdout, stderr, code = cli(t, "", "--endpoint", host, "--json", "service", "restart", "name=atelier", "--no-wait")
 	var snap struct {
 		JobID string `json:"job_id"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &snap); code != 0 || err != nil || snap.JobID == "" {
 		t.Errorf("service restart name=atelier --json = %d %q %q", code, stdout, stderr)
 	}
-	if _, stderr, code = cli(t, "", "-S", host, "job", "cancel", "job_id="+snap.JobID); code != 0 {
+	if _, stderr, code = cli(t, "", "--endpoint", host, "job", "cancel", "job_id="+snap.JobID); code != 0 {
 		t.Errorf("job cancel = %d %q", code, stderr)
 	}
 	t.Setenv("ATELIER_SOCKET", ts.Socket)
-	t.Setenv("ATELIER_SERVER", "unix://"+t.TempDir()+"/peer.sock")
-	stdout, stderr, code = cli(t, "", "-S", "local", "service", "restart", "name=atelier", "--no-wait")
+	stdout, stderr, code = cli(t, "", "--host", "@self", "service", "restart", "name=atelier", "--no-wait")
 	if code != 0 || !strings.HasPrefix(stdout, "Accepted service.restart as job job_") || strings.Contains(stdout, "{") || stderr != "" ||
-		!strings.Contains(stdout, "atelier -S local job wait job_id=") {
+		!strings.Contains(stdout, "atelier --host @self job wait job_id=") {
 		t.Errorf("service restart name=atelier = %d %q %q", code, stdout, stderr)
 	}
 	runner.mu.Lock()
 	runner.unreadable, runner.calls = true, nil
 	runner.mu.Unlock()
-	stdout, stderr, code = cli(t, "", "-S", host, "service", "restart", "name=rex")
+	stdout, stderr, code = cli(t, "", "--endpoint", host, "service", "restart", "name=rex")
 	if code != 0 || !strings.HasPrefix(stdout, "Restarted rex.service: unknown: ") || !strings.Contains(stdout, "Failed to connect to bus") {
 		t.Errorf("service restart name=rex, unreadable after = %d %q %q", code, stdout, stderr)
 	}
-	stdout, stderr, code = cli(t, "", "-S", host, "service", "logs", "name=rex", "lines=5")
+	stdout, stderr, code = cli(t, "", "--endpoint", host, "service", "logs", "name=rex", "lines=5")
 	if code != 0 || stdout != "journalctl --user --unit rex.service --no-pager --lines 5\n" {
 		t.Errorf("service logs name=rex = %d %q %q", code, stdout, stderr)
 	}
