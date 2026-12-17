@@ -174,10 +174,7 @@ func start(t *testing.T, platform service.Platform, runner *fakeRunner, delay ti
 // machine.
 func startWith(t *testing.T, runner *fakeRunner, cfg serviceapi.Config) env {
 	t.Helper()
-	home := cfg.Home
-	if home == "" {
-		home = t.TempDir()
-	}
+	home := t.TempDir()
 	e := env{runner: runner, home: home}
 	e.ts = testserver.Start(t)
 	cfg.Home, cfg.UID, cfg.Runner = home, new(uid), runner

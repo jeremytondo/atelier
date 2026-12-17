@@ -506,8 +506,7 @@ func (s *svc) checkBehind(ctx context.Context) bool {
 func (s *svc) miseCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = s.home
-	cmd.Env = append(cmd.Environ(), mise.GlobalEnv(s.home)...)
-	cmd.Env = append(cmd.Env, "MISE_USE_VERSIONS_HOST=0")
+	cmd.Env = append(cmd.Environ(), "MISE_USE_VERSIONS_HOST=0")
 	cmd.WaitDelay = time.Second
 	return cmd
 }
