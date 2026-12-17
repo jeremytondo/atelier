@@ -4,29 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 )
-
-// GlobalEnv keeps mise's skill records consistent across working directories.
-// mise 2026.12.8 keys them by config path. On systems with /home -> /var/home,
-// a global upgrade re-execs from / and can prune skills fetched from home.
-// Match the physical home path without changing HOME or custom config roots.
-func GlobalEnv(home string) []string {
-	if !filepath.IsAbs(home) || os.Getenv("MISE_CONFIG_DIR") != "" {
-		return nil
-	}
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" && xdg != filepath.Join(home, ".config") {
-		return nil
-	}
-	physical, err := filepath.EvalSymlinks(home)
-	if err != nil || physical == filepath.Clean(home) {
-		return nil
-	}
-	return []string{"MISE_CONFIG_DIR=" + filepath.Join(physical, ".config", "mise")}
-}
 
 // Version is a global configuration request and the version serving it.
 // A missing install still has a request and can appear in mise outdated.

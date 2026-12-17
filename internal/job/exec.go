@@ -18,18 +18,14 @@ import (
 // Runner is a command.Runner that runs programs in Job: Run as Exec does, so
 // their output streams as Job's log lines, and Output as command.Output does,
 // so Job may be nil when only reading.
-type Runner struct {
-	Job *Job
-	// Env is added to the inherited environment for both reads and writes.
-	Env []string
-}
+type Runner struct{ Job *Job }
 
 func (r Runner) Run(ctx context.Context, name string, args ...string) error {
-	return r.Job.exec(ctx, r.Env, name, args...)
+	return r.Job.Exec(ctx, name, args...)
 }
 
-func (r Runner) Output(ctx context.Context, name string, args ...string) (string, error) {
-	return command.Streams{Env: r.Env}.Capture(ctx, name, args...)
+func (Runner) Output(ctx context.Context, name string, args ...string) (string, error) {
+	return command.Output(ctx, name, args...)
 }
 
 // execGrace is how long a program has to exit after SIGTERM, and its
@@ -45,19 +41,12 @@ const execGrace = 5 * time.Second
 // for it. A program that fails returns an error naming it, with its exit
 // status and the last line it wrote to stderr.
 func (o *Job) Exec(ctx context.Context, name string, args ...string) error {
-	return o.exec(ctx, nil, name, args...)
-}
-
-func (o *Job) exec(ctx context.Context, env []string, name string, args ...string) error {
 	cmdline := strings.Join(append([]string{filepath.Base(name)}, args...), " ")
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%s: %w", cmdline, err)
 	}
 	o.Log(Info, "$ "+cmdline)
 	cmd := exec.Command(name, args...)
-	if len(env) > 0 {
-		cmd.Env = append(cmd.Environ(), env...)
-	}
 	stdout := &lineWriter{o: o, stream: Stdout}
 	stderr := &lineWriter{o: o, stream: Stderr}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
