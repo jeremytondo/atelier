@@ -6,7 +6,7 @@ import shutil
 import sqlite3
 import tempfile
 import threading
-from contextlib import closing
+from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -50,21 +50,27 @@ def check_inactive(path):
     raise AssertionError(f"unexpected writer at {path}")
 
 
-def events(path):
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+def events(path, *, standalone=False):
+    # Only a completed snapshot can safely ignore SQLite journals.
+    options = "?mode=ro&immutable=1" if standalone else "?mode=ro"
+    with closing(sqlite3.connect(path.as_uri() + options, uri=True)) as db:
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         return [row[0] for row in db.execute("SELECT name FROM events ORDER BY rowid")]
 
 
+@contextmanager
 def snapshot_of(source):
     # Keep the database and its journals together. Export committed state only.
-    snapshot = source.parent.parent / "snapshot.db"
-    with database(source) as reader, closing(sqlite3.connect(snapshot)) as copy:
-        reader.backup(copy)
-    return snapshot
+    with tempfile.NamedTemporaryFile(dir=source.parent.parent, suffix=".db") as snapshot:
+        with database(source) as reader, closing(sqlite3.connect(snapshot.name)) as copy:
+            reader.backup(copy)
+        yield Path(snapshot.name)
 
 
 def promote(part, target):
+    # Old WAL or journal files could change a verified database on first open.
+    if any(entry != part for entry in target.parent.iterdir()):
+        raise FileExistsError("destination must contain only the staged snapshot")
     with part.open("rb") as file:
         os.fsync(file.fileno())
     part.replace(target)
@@ -99,9 +105,11 @@ def transfer(snapshot, target, expected, interrupt=False):
     received = part.read_bytes()
     print(f"{snapshot.parent.name} -> {target.parent.name}  "
           f"{len(received)}/{len(data)} bytes in {elapsed * 1000:.2f} ms")
+    if interrupt:
+        assert len(received) == len(data) // 2
     if hashlib.sha256(received).hexdigest() != digest:
         raise ValueError("snapshot checksum mismatch")
-    assert events(part) == expected
+    assert events(part, standalone=True) == expected
     print(f"verified SHA-256 {digest} and SQLite contents")
     promote(part, target)
 
@@ -113,7 +121,8 @@ def move(source, target, interrupt=False):
     try:
         check_inactive(source)
         db = stopped / source.name
-        transfer(snapshot_of(db), target, events(db), interrupt)
+        with snapshot_of(db) as snapshot:
+            transfer(snapshot, target, events(db), interrupt)
     except Exception:
         # A failure after rename (e.g. directory sync) must not start two writers.
         if not target.exists():
@@ -135,11 +144,10 @@ def check(root):
     # Take an online backup while another connection has an uncommitted write.
     with database(source) as writer:
         writer.execute("INSERT INTO events VALUES ('during-backup', NULL)")
-        snapshot = snapshot_of(source)
-        saved_digest = hashlib.sha256(snapshot.read_bytes()).digest()
-        transfer(snapshot, backup, ["initial"])
+        with snapshot_of(source) as snapshot:
+            saved_digest = hashlib.sha256(snapshot.read_bytes()).digest()
+            transfer(snapshot, backup, ["initial"])
         writer.commit()
-    snapshot.unlink()
 
     start = perf_counter()
     try:
@@ -148,7 +156,6 @@ def check(root):
         assert str(error) == "snapshot checksum mismatch"
     else:
         raise AssertionError("accepted a truncated transfer")
-    assert target.with_suffix(".part").stat().st_size == snapshot.stat().st_size // 2
     check_inactive(target)
     write(source, "after-interruption")
     print(f"interrupted, source resumed in {(perf_counter() - start) * 1000:.2f} ms")
@@ -172,7 +179,7 @@ def check(root):
     write(target, "after-restore")
     downtime = perf_counter() - start
     assert events(target) == ["initial", "after-restore"]
-    assert events(backup) == ["initial"]
+    assert events(backup, standalone=True) == ["initial"]
     lost = [name for name in committed if name not in restored]
     assert lost == ["during-backup", "after-interruption", "on-Z4"]
     print(f"recovery downtime {downtime * 1000:.2f} ms, {len(lost)} lost writes {lost}")
