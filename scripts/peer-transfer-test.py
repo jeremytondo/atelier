@@ -51,9 +51,28 @@ def check_inactive(path):
 
 
 def events(path):
-    with database(path) as db:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         return [row[0] for row in db.execute("SELECT name FROM events ORDER BY rowid")]
+
+
+def snapshot_of(source):
+    # Keep the database and its journals together. Export committed state only.
+    snapshot = source.parent.parent / "snapshot.db"
+    with database(source) as reader, closing(sqlite3.connect(snapshot)) as copy:
+        reader.backup(copy)
+    return snapshot
+
+
+def promote(part, target):
+    with part.open("rb") as file:
+        os.fsync(file.fileno())
+    part.replace(target)
+    directory = os.open(target.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def transfer(snapshot, target, expected, interrupt=False):
@@ -84,38 +103,39 @@ def transfer(snapshot, target, expected, interrupt=False):
         raise ValueError("snapshot checksum mismatch")
     assert events(part) == expected
     print(f"verified SHA-256 {digest} and SQLite contents")
-    part.replace(target)
+    promote(part, target)
 
 
 def move(source, target, interrupt=False):
-    # All app connections are closed. Withhold the active filename until
-    # promotion succeeds or the source needs to resume after a failure.
-    stopped = source.with_name("stopped.db")
-    source.rename(stopped)
+    # All app connections are closed. Fence the entire state directory.
+    stopped = source.parent.with_name("stopped")
+    source.parent.rename(stopped)
     try:
         check_inactive(source)
-        transfer(stopped, target, events(stopped), interrupt)
+        db = stopped / source.name
+        transfer(snapshot_of(db), target, events(db), interrupt)
     except Exception:
-        stopped.rename(source)
+        # A failure after rename (e.g. directory sync) must not start two writers.
+        if not target.exists():
+            stopped.rename(source.parent)
         raise
 
 
 def check(root):
-    source = root / "workstation" / "live.db"
+    source = root / "workstation" / "active" / "live.db"
     target = root / "Z4" / "live.db"
     backup = root / "backup" / "saved.db"
     for path in (source, target, backup):
-        path.parent.mkdir()
+        path.parent.mkdir(parents=True)
     with closing(sqlite3.connect(source)) as db:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
         db.execute("CREATE TABLE events (name TEXT UNIQUE, data BLOB)")
     write(source, "initial")
 
     # Take an online backup while another connection has an uncommitted write.
-    snapshot = source.with_name("snapshot.db")
     with database(source) as writer:
         writer.execute("INSERT INTO events VALUES ('during-backup', NULL)")
-        with database(source) as reader, closing(sqlite3.connect(snapshot)) as copy:
-            reader.backup(copy)
+        snapshot = snapshot_of(source)
         saved_digest = hashlib.sha256(snapshot.read_bytes()).digest()
         transfer(snapshot, backup, ["initial"])
         writer.commit()
@@ -128,7 +148,7 @@ def check(root):
         assert str(error) == "snapshot checksum mismatch"
     else:
         raise AssertionError("accepted a truncated transfer")
-    assert target.with_suffix(".part").stat().st_size == source.stat().st_size // 2
+    assert target.with_suffix(".part").stat().st_size == snapshot.stat().st_size // 2
     check_inactive(target)
     write(source, "after-interruption")
     print(f"interrupted, source resumed in {(perf_counter() - start) * 1000:.2f} ms")
@@ -142,7 +162,7 @@ def check(root):
     assert committed == ["initial", "during-backup", "after-interruption", "on-Z4"]
     print(f"move downtime {downtime * 1000:.2f} ms, 0 lost writes")
 
-    shutil.rmtree(source.parent)
+    shutil.rmtree(root / "workstation")
     start = perf_counter()
     shutil.rmtree(target.parent)
     target.parent.mkdir()
