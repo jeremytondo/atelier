@@ -14,6 +14,8 @@ from time import perf_counter
 
 
 class Snapshot(BaseHTTPRequestHandler):
+    timeout = 5
+
     def do_GET(self):
         if self.path != "/snapshot":
             self.send_error(404)
