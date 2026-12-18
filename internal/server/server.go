@@ -13,7 +13,8 @@
 // machine's own tailnet address.
 //
 // Both serve the same routes: POST /rpc, GET /ws, GET /api/help, GET
-// /llms.txt and GET /healthz.
+// /llms.txt and GET /healthz. Fleet servers also accept GET /transfer
+// for the management side of a single transfer.
 package server
 
 import (
@@ -90,18 +91,19 @@ type Config struct {
 
 // Server is the Atelier daemon.
 type Server struct {
-	reg         *rpc.Registry
-	host        *host.Host
-	log         *slog.Logger
-	uid         int
-	instanceID  string
-	pid         int
-	startedAt   time.Time
-	listeners   []Listener
-	bus         *bus
-	jobs        *job.Engine
-	historyPath string
-	policyPath  string
+	reg          *rpc.Registry
+	host         *host.Host
+	log          *slog.Logger
+	uid          int
+	instanceID   string
+	pid          int
+	startedAt    time.Time
+	listeners    []Listener
+	bus          *bus
+	jobs         *job.Engine
+	historyPath  string
+	policyPath   string
+	transferHome string
 
 	tailnet      tailnetListener
 	tailnetAddrs func(ctx context.Context) ([]netip.Addr, error)
@@ -469,6 +471,9 @@ func (s *Server) Run(ctx context.Context) error {
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
+	if s.transferHome != "" {
+		mux.HandleFunc("GET /transfer", s.handleTransfer)
+	}
 	mux.HandleFunc("POST /rpc", s.handleRPC)
 	mux.HandleFunc("GET /ws", s.handleWS)
 	mux.HandleFunc("GET /api/help", func(w http.ResponseWriter, r *http.Request) {

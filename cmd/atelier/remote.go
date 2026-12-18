@@ -114,7 +114,7 @@ func scanJSONFlags(cmd *cobra.Command, args []string) (bool, *cobra.Command) {
 
 // localOnly names the commands that always act on this machine, including
 // all their subcommands. The generated reference uses the same list.
-var localOnly = []string{"setup", "server", "doctor", "skill", "mac quit", "mac restart"}
+var localOnly = []string{"cp", "setup", "server", "doctor", "skill", "mac quit", "mac restart"}
 
 // selectServer runs after flag parsing and before any command can act,
 // including commands such as os that can bypass the server entirely.

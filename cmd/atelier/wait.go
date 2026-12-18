@@ -149,6 +149,8 @@ func (g *globalFlags) waitHint(s job.Snapshot) string {
 		wait = toolsWait
 	case "os.reboot":
 		wait = rebootWait
+	case "transfer.start":
+		wait = job.MaxWait
 	case "tools.confirm", "fleet.tools.upgrade":
 		wait = fleetUpgradeWait
 	case "os.update", "os.rollback", "os.switch":

@@ -41,6 +41,7 @@ func TestSurfaceAccess(t *testing.T) {
 	}{
 		"events.subscribe":    {access: "admitted", transports: []string{"websocket"}},
 		"events.unsubscribe":  {access: "admitted", transports: []string{"websocket"}},
+		"transfer.start":      {access: "local_only", transports: []string{"post", "websocket"}},
 		"host.call":           {access: "local_only", transports: []string{"post", "websocket"}},
 		"provider.register":   {access: "local_only", transports: []string{"websocket"}},
 		"provider.unregister": {access: "local_only", transports: []string{"websocket"}},

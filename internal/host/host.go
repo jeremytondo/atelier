@@ -254,6 +254,11 @@ func (h *Host) Tailnet(ctx context.Context) (Tailnet, error) {
 	}
 }
 
+// TailscaleStatus returns fresh discovery data for a pinned transfer.
+func (h *Host) TailscaleStatus(ctx context.Context) (tailscale.Status, error) {
+	return h.probes.Tailscale(ctx)
+}
+
 // ReadTailnet reads the current self identity without trusting cached tags.
 func (h *Host) ReadTailnet(ctx context.Context) (Tailnet, error) {
 	status, err := h.probes.Tailscale(ctx)

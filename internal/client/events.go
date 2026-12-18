@@ -163,3 +163,12 @@ func (s *Stream) Ping(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Transfer opens the job-scoped control channel with the same identity
+// constraints and transport as a normal RPC. It never carries file data.
+func (c *Client) Transfer(ctx context.Context) (*websocket.Conn, error) {
+	header := http.Header{}
+	c.headers(header)
+	conn, _, err := websocket.Dial(ctx, c.target.base+"/transfer", &websocket.DialOptions{HTTPClient: c.http, HTTPHeader: header})
+	return conn, err
+}

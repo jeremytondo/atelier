@@ -41,6 +41,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/serviceapi"
 	"github.com/jeremytondo/atelier/internal/socket"
+	"github.com/jeremytondo/atelier/internal/transfer"
 )
 
 // capability is host.list.*'s capability, live once the Source has answered.
@@ -191,6 +192,8 @@ func peersOf(st tailscale.Status) []Peer {
 
 // Config configures the fleet.
 type Config struct {
+	// Home defaults to the current user’s home. Tests isolate each host.
+	Home string
 	// Source finds the peers: the tailnet's, from tailscale status, by
 	// default.
 	Source Source
@@ -247,6 +250,8 @@ type Restarted struct {
 
 // manager follows a server's peers, and this machine.
 type manager struct {
+	network transfer.Network
+	socket  string
 	jobs    *job.Engine
 	source  Source
 	log     *slog.Logger
@@ -315,6 +320,11 @@ func Register(srv *server.Server, cfg Config) {
 	}
 	f := newManager(cfg.Source, srv.Publish, srv.Logger())
 	f.jobs = srv.Jobs()
+	if cfg.Home == "" {
+		cfg.Home, _ = os.UserHomeDir()
+	}
+	f.network = srv.EnableTransfers(cfg.Home)
+	f.socket = srv.Listeners()[0].Path
 	f.local = &localServer{hostname: srv.Hostname(), call: srv.Registry().Call, watch: srv.Watch}
 	srv.AddCapability(capability, func(context.Context) bool { return f.discovered.Load() })
 	f.register(srv.Registry())
