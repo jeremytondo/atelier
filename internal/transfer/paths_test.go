@@ -3,6 +3,8 @@ package transfer
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,7 +38,11 @@ func TestPathsFailClosed(t *testing.T) {
 			t.Fatalf("approved %s", name)
 		}
 	}
-	if _, err := approve(home, path, false, false, true); err == nil {
+	ordinary := home + "/inbox/ordinary"
+	if err := os.WriteFile(ordinary, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := approve(home, ordinary, false, false, true); err == nil {
 		t.Fatal("read without approval")
 	}
 	policy := home + "/.config/atelier/transfers.json"
@@ -79,7 +85,11 @@ func TestLateDestination(t *testing.T) {
 		if err := os.WriteFile(path, []byte("raced"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.publish(); err == nil {
+		_, seal, err := walk(t.Context(), s.dir, resultName, nil, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.publish(t.Context(), seal); err == nil {
 			t.Fatal("accepted late destination")
 		}
 		s.cleanup()
@@ -90,29 +100,165 @@ func TestLateDestination(t *testing.T) {
 }
 
 func TestRejectInvalidStream(t *testing.T) {
-	for _, name := range []string{"..", "../../outside", "/absolute", "a/../b", ".", "file\x00name", "truncated"} {
-		home := receiver(t)
-		target, err := approve(home, "~/inbox/tree", true, false, true)
+	for _, name := range []string{"..", "../../outside", "/absolute", "a/../b", ".", "file\x00name"} {
+		checkRejectedStream(t, name, []byte("abcde"), denied)
+	}
+}
+
+func TestTruncatedStream(t *testing.T) {
+	checkRejectedStream(t, "regular", []byte("ab"), interrupted)
+}
+
+func checkRejectedStream(t *testing.T, name string, payload []byte, want failure) {
+	t.Helper()
+	home := receiver(t)
+	target, err := approve(home, "~/inbox/tree", true, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.parent.Close()
+	s, err := target.stage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stream bytes.Buffer
+	binary.Write(&stream, binary.BigEndian, header{1, -1})
+	stream.WriteString(".")
+	binary.Write(&stream, binary.BigEndian, header{uint16(len(name)), 5})
+	stream.WriteString(name)
+	stream.Write(payload)
+	if len(payload) == 5 {
+		binary.Write(&stream, binary.BigEndian, header{})
+	}
+	if err := s.receive(&counter{Reader: &stream, update: func(int64) error { return nil }}, true); err != want {
+		t.Fatalf("received %q: %v, want %v", name, err, want)
+	}
+	s.cleanup()
+	if entries, err := os.ReadDir(home + "/inbox"); err != nil || len(entries) > 0 {
+		t.Fatalf("left staged or escaped file for %q", name)
+	}
+}
+
+func TestHomeAlias(t *testing.T) {
+	home := receiver(t)
+	physical, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(home, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(home+"/inbox", home+"/inbox/alias"); err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{"~", alias, physical} {
+		target, err := approve(alias, prefix+"/inbox/file", true, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer target.parent.Close()
-		s, err := target.stage()
-		if err != nil {
+		target.parent.Close()
+		if _, err := approve(alias, prefix+"/inbox/alias/file", true, false, false); err != denied {
+			t.Fatalf("accepted nested alias via %q", prefix)
+		}
+	}
+}
+
+func TestRollbackSecondWriter(t *testing.T) {
+	for _, when := range []string{"before", "during"} {
+		t.Run(when, func(t *testing.T) {
+			home := receiver(t)
+			path := home + "/inbox/file"
+			if err := os.WriteFile(path, []byte("first"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			target, err := approve(home, path, true, true, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer target.parent.Close()
+			s, err := target.stage()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.write(bytes.NewBufferString("incoming"), resultName, 8); err != nil {
+				t.Fatal(err)
+			}
+			f, err := openEntry(s.dir, resultName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			info, err := f.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Simulate an unexpected first writer entering just before publication.
+			if err := os.Rename(path, path+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("raced"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			swap := func() error { return promote(int(s.dir.Fd()), int(s.parent.Fd()), s.name, true) }
+			if err := swap(); err != nil {
+				t.Fatal(err)
+			}
+			replace := func() {
+				if err := os.Rename(path, path+".moved"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("second"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if when == "before" {
+				replace()
+			}
+			if err := s.rollback(info, func() error {
+				if when == "before" {
+					t.Fatal("exchanged unrelated destination")
+				}
+				replace()
+				return swap()
+			}); err != uncertain {
+				t.Fatalf("rollback: %v", err)
+			}
+			s.cleanup()
+			other := filepath.Join(home, "inbox", s.temp, resultName)
+			if when == "during" {
+				path, other = other, path
+			}
+			for name, want := range map[string]string{path: "second", other: "raced"} {
+				if b, err := os.ReadFile(name); err != nil || string(b) != want {
+					t.Fatalf("lost %s writer: %q %v", want, b, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCleanupLargeTree(t *testing.T) {
+	home := receiver(t)
+	target, err := approve(home, "~/inbox/tree", true, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.parent.Close()
+	s, err := target.stage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.write(nil, resultName, -1); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 375 {
+		if err := s.write(bytes.NewReader(nil), fmt.Sprintf("%s/%d", resultName, i), 0); err != nil {
 			t.Fatal(err)
 		}
-		var stream bytes.Buffer
-		binary.Write(&stream, binary.BigEndian, header{1, -1})
-		stream.WriteString(".")
-		binary.Write(&stream, binary.BigEndian, header{uint16(len(name)), 5})
-		stream.WriteString(name)
-		stream.WriteString("ab")
-		if err := s.receive(&counter{Reader: &stream, update: func(int64) error { return nil }}, true); err == nil {
-			t.Fatalf("accepted %q", name)
-		}
-		s.cleanup()
-		if entries, err := os.ReadDir(home + "/inbox"); err != nil || len(entries) > 0 {
-			t.Fatalf("left staged or escaped file for %q", name)
-		}
+	}
+	s.cleanup()
+	if entries, err := os.ReadDir(home + "/inbox"); err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
 	}
 }

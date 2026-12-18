@@ -2,6 +2,7 @@
 package transfer
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -137,6 +138,15 @@ func approve(home, path string, write, overwrite, recursive bool) (*target, erro
 	if !ok {
 		rel, ok = strings.CutPrefix(path, home+"/")
 	}
+	if !ok {
+		// The configured home may itself be an alias (e.g. /home for
+		// /var/home). Resolve only that trusted prefix, never the request.
+		physical, err := filepath.EvalSymlinks(home)
+		if err != nil || physical == "/" {
+			return nil, denied
+		}
+		rel, ok = strings.CutPrefix(path, physical+"/")
+	}
 	if !ok || !valid(rel) || strings.HasPrefix(strings.ToLower(rel)+"/", ".config/atelier/") {
 		return nil, denied
 	}
@@ -169,7 +179,7 @@ func approve(home, path string, write, overwrite, recursive bool) (*target, erro
 		parent.Close()
 		return nil, exists
 	}
-	if t.previous.IsDir() && !recursive {
+	if !write && t.previous.IsDir() && !recursive {
 		parent.Close()
 		return nil, needRecursive
 	}
@@ -231,40 +241,61 @@ func remove(parent *os.File, name string) {
 		return
 	}
 	defer d.Close()
-	for {
-		names, err := d.Readdirnames(128)
-		for _, child := range names {
-			remove(d, child)
-		}
-		if err != nil {
-			break
-		}
+	// Deleting entries can invalidate directory offsets. Snapshot the names first.
+	names, _ := d.Readdirnames(-1)
+	for _, child := range names {
+		remove(d, child)
 	}
 	unix.Unlinkat(int(parent.Fd()), name, unix.AT_REMOVEDIR)
 }
 
-func (s *stage) publish() error {
-	if err := promote(int(s.dir.Fd()), int(s.parent.Fd()), s.name, s.previous != nil); err != nil {
+// Hold the verified inode through both exchanges so that inode reuse
+// cannot make a different writer's file look like the staged result.
+func (s *stage) publish(ctx context.Context, seal [32]byte) error {
+	incoming, err := openEntry(s.dir, resultName)
+	if err != nil {
+		return mismatch
+	}
+	defer incoming.Close()
+	info, err := incoming.Stat()
+	if err != nil {
+		return mismatch
+	}
+	if _, current, err := walk(ctx, s.dir, resultName, info, nil); err != nil || current != seal {
+		return mismatch
+	}
+	if ctx.Err() != nil {
+		return interrupted
+	}
+	swap := func() error { return promote(int(s.dir.Fd()), int(s.parent.Fd()), s.name, s.previous != nil) }
+	if err := swap(); err != nil {
 		return failed
 	}
-	// Exchange cannot condition on an inode. Never delete an object
-	// substituted between the final check and the atomic swap.
-	if s.previous != nil {
-		old, err := openEntry(s.dir, resultName)
-		if err == nil {
-			info, statErr := old.Stat()
-			old.Close()
-			if statErr == nil && same(s.previous, info) {
-				return s.sync()
-			}
-		}
-		if promote(int(s.dir.Fd()), int(s.parent.Fd()), s.name, true) != nil {
-			s.preserve = true
-			return uncertain
-		}
-		return denied
+	if s.previous != nil && !matches(s.dir, resultName, s.previous) {
+		return s.rollback(info, swap)
 	}
 	return s.sync()
+}
+
+func matches(parent *os.File, name string, expected os.FileInfo) bool {
+	f, err := openEntry(parent, name)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	actual, err := f.Stat()
+	return err == nil && same(expected, actual)
+}
+
+// Exchange cannot condition on an inode. Check both before the rollback
+// and after it. If another writer won either race, leave the private
+// directory for recovery instead of deleting an unknown object.
+func (s *stage) rollback(incoming os.FileInfo, swap func() error) error {
+	if !matches(s.parent, s.name, incoming) || swap() != nil || !matches(s.dir, resultName, incoming) {
+		s.preserve = true
+		return uncertain
+	}
+	return denied
 }
 
 func (s *stage) sync() error {

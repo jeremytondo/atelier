@@ -217,15 +217,7 @@ func (e Endpoint) run(ctx context.Context, cancel context.CancelFunc, c *websock
 	if err := recheck(ctx); err != nil {
 		return err
 	}
-	// Recheck the entire tree after the coordinator round trip. This
-	// also detects an exchanged staged file, even if the size is unchanged.
-	if _, current, err := walk(ctx, s.dir, resultName, nil, nil); err != nil || current != seal {
-		return mismatch
-	}
-	if ctx.Err() != nil {
-		return interrupted
-	}
-	if err := s.publish(); err != nil {
+	if err := s.publish(ctx, seal); err != nil {
 		return err
 	}
 	return send(ctx, c, message{Published: true})
