@@ -42,8 +42,8 @@ Use --no-wait --json to get host_id and job_id, then job get, logs, wait or canc
 			params := map[string]any{"recursive": recursive, "overwrite": overwrite}
 			for i, k := range []string{"source", "destination"} {
 				v := args[i]
-				if v == "" || !utf8.ValidString(v) || strings.Contains("/"+v+"/", "/../") {
-					return rpc.NewError(rpc.CodeBadRequest, "use a nonempty UTF-8 path without ..").WithField(k)
+				if v == "" || !utf8.ValidString(v) {
+					return rpc.NewError(rpc.CodeBadRequest, "use a nonempty UTF-8 path").WithField(k)
 				}
 				if host, path := fleet.SplitTransferPath(v); host == fleet.Self && path == v && !strings.HasPrefix(path, "~/") {
 					abs, err := filepath.Abs(v)
@@ -51,6 +51,8 @@ Use --no-wait --json to get host_id and job_id, then job get, logs, wait or canc
 						return rpc.NewError(rpc.CodeBadRequest, "cannot resolve local path")
 					}
 					v = abs
+				} else if strings.Contains("/"+path+"/", "/../") {
+					return rpc.NewError(rpc.CodeBadRequest, "use a peer or home-relative path without ..").WithField(k)
 				}
 				params[k] = v
 			}

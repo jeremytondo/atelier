@@ -173,6 +173,40 @@ func TestCopy(t *testing.T) {
 	checkEvents()
 	run(true, "cp", "vm4:~/inbox/sample.bin", "./returned.bin")
 	check("returned.bin", secret)
+	write("../outbox/"+secret, secret)
+	checkEvents = watchJobs("workstation")
+	run(true, "cp", "../outbox/"+secret, "vm4:~/inbox/from-parent")
+	check(vm+"/inbox/from-parent", secret)
+	run(true, "cp", "vm4:~/inbox/from-parent", "../inbox/"+secret)
+	check(secret, secret)
+	checkEvents()
+	write("../"+secret, "protected")
+	if err := os.Symlink(ws, "../outbox/link"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ from, to, reason string }{
+		{"../" + secret, "vm4:~/inbox/escape", "source path is not approved"},
+		{"vm4:~/inbox/from-parent", "../" + secret, "destination path is not approved"},
+		{"../outbox/link/" + secret, "vm4:~/inbox/escape", "source path or tree entry is unsafe"},
+		{"~/inbox/../outbox/" + secret, "vm4:~/inbox/escape", "bad_request"},
+		{"sample.bin", "vm4:~/inbox/../inbox/" + secret, "bad_request"},
+	} {
+		if out := run(false, "cp", "--overwrite", tc.from, tc.to); !strings.Contains(out, tc.reason) {
+			t.Fatalf("expected %s, got %s", tc.reason, out)
+		}
+	}
+	check("../"+secret, "protected")
+	if _, err := os.Stat(vm + "/inbox/escape"); !os.IsNotExist(err) {
+		t.Fatal("escaped through a local path")
+	}
+	var strict job.Snapshot
+	raw := run(true, "api", "call", "transfer.start", `{"source":"~/inbox/../inbox/sample.bin","destination":"vm4:~/inbox/escape"}`)
+	if err := json.Unmarshal([]byte(raw), &strict); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(false, "job", "wait", strict.JobID); !strings.Contains(out, `"code":"refused"`) {
+		t.Fatalf("RPC path was not refused: %s", out)
+	}
 	write("returned.bin", "old")
 	run(false, "cp", "vm4:~/inbox/sample.bin", "./returned.bin")
 	check("returned.bin", "old")
