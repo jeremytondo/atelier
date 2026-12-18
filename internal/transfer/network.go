@@ -108,18 +108,23 @@ func connect(ctx context.Context, addrs pair, ln net.Listener, cert tls.Certific
 	var c *tls.Conn
 	if ln != nil {
 		closeListener := context.AfterFunc(setup, func() { ln.Close() })
-		raw, err := ln.Accept()
-		closeListener()
-		ln.Close()
-		if err != nil {
-			return nil, interrupted
+		defer closeListener()
+		// An unrelated connection cannot consume the export or extend
+		// the setup deadline. Only the selected node gets a TLS handshake.
+		for {
+			raw, err := ln.Accept()
+			if err != nil {
+				return nil, interrupted
+			}
+			if raw.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap() != addrs.peer.Unmap() {
+				raw.Close()
+				continue
+			}
+			ln.Close()
+			config.ClientAuth = tls.RequireAnyClientCert
+			c = tls.Server(raw, config)
+			break
 		}
-		if raw.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap() != addrs.peer.Unmap() {
-			raw.Close()
-			return nil, identity
-		}
-		config.ClientAuth = tls.RequireAnyClientCert
-		c = tls.Server(raw, config)
 	} else {
 		d := net.Dialer{LocalAddr: net.TCPAddrFromAddrPort(netip.AddrPortFrom(addrs.local, 0))}
 		raw, err := d.DialContext(setup, "tcp", netip.AddrPortFrom(addrs.peer, port).String())
@@ -149,8 +154,11 @@ func (c *bulkConn) guard() error {
 	if time.Since(c.checked) < 10*time.Second {
 		return nil
 	}
+	if err := c.check(); err != nil {
+		return err
+	}
 	c.checked = time.Now()
-	return c.check()
+	return nil
 }
 
 func (c *bulkConn) Read(p []byte) (int, error) {
