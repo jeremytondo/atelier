@@ -98,7 +98,7 @@ func (w *walker) visit(parent *os.File, name, rel string, previous os.FileInfo) 
 	}
 	f, err := openEntry(parent, name)
 	if err != nil {
-		return denied
+		return pathFailure(err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
@@ -222,6 +222,10 @@ func (s *stage) write(r io.Reader, path string, size int64) error {
 		}
 		if _, err := io.CopyN(f, r, size); err != nil {
 			f.Close()
+			var disk *os.PathError
+			if errors.As(err, &disk) || errors.Is(err, io.ErrShortWrite) {
+				return failed
+			}
 			return streamError(err)
 		}
 		err = f.Sync()

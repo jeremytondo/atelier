@@ -22,7 +22,7 @@ func TestUnsupportedTransferPeer(t *testing.T) {
 	c := client.New(target)
 	defer c.Close()
 	p := Participant{Dial: c.Transfer}
-	_, _, err = p.prepare(t.Context(), "peer", false, false, false)
+	_, _, err = p.prepare(t.Context(), "peer", source, false, false)
 	if err == nil || rpc.AsError(err).Data.Code != rpc.CodeNotSupported || strings.Contains(err.Error(), "private peer detail") {
 		t.Fatalf("unexpected handshake diagnostic: %v", err)
 	}

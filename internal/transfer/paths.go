@@ -83,32 +83,32 @@ func regular(info os.FileInfo) bool {
 	return info.Mode().IsRegular() && info.Sys().(*syscall.Stat_t).Nlink == 1
 }
 
-func allowed(home *os.File, rel string, write bool) bool {
+func authorize(home *os.File, rel string, write bool) error {
 	config, err := directory(home, ".config/atelier")
 	if err != nil {
-		return false
+		return policyUnavailable
 	}
 	defer config.Close()
 	f, err := openEntry(config, "transfers.json")
 	if err != nil {
-		return false
+		return policyUnavailable
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !regular(info) || info.Mode().Perm()&0077 != 0 || int(info.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
-		return false
+		return policyUnavailable
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 16385))
 	var p policy
 	if err != nil || len(data) > 16384 || schema.ValidateParams(data) != nil || json.Unmarshal(data, &p) != nil {
-		return false
+		return policyUnavailable
 	}
 
 	for _, list := range [][]string{p.Read, p.Write} {
 		for _, root := range list {
 			dir, ok := strings.CutPrefix(root, "~/")
 			if !ok || !valid(dir) {
-				return false
+				return policyUnavailable
 			}
 		}
 	}
@@ -118,10 +118,17 @@ func allowed(home *os.File, rel string, write bool) bool {
 	}
 	for _, root := range roots {
 		if strings.HasPrefix(rel, root[2:]+"/") {
-			return true
+			return nil
 		}
 	}
-	return false
+	return unapproved
+}
+
+func pathFailure(err error) failure {
+	if errors.Is(err, unix.ENOENT) {
+		return missing
+	}
+	return denied
 }
 
 type target struct {
@@ -149,7 +156,10 @@ func approve(home, path string, write, overwrite, recursive bool) (*target, erro
 		}
 		rel, ok = strings.CutPrefix(path, physical+"/")
 	}
-	if !ok || !valid(rel) || strings.HasPrefix(strings.ToLower(rel)+"/", ".config/atelier/") {
+	if !ok {
+		return nil, unapproved
+	}
+	if !valid(rel) || strings.HasPrefix(strings.ToLower(rel)+"/", ".config/atelier/") {
 		return nil, denied
 	}
 	root, err := os.Open(home)
@@ -157,12 +167,12 @@ func approve(home, path string, write, overwrite, recursive bool) (*target, erro
 		return nil, denied
 	}
 	defer root.Close()
-	if !allowed(root, rel, write) {
-		return nil, denied
+	if err := authorize(root, rel, write); err != nil {
+		return nil, err
 	}
 	parent, err := directory(root, filepath.Dir(rel))
 	if err != nil {
-		return nil, denied
+		return nil, pathFailure(err)
 	}
 	t := &target{
 		home: home, path: path, write: write, overwrite: overwrite, recursive: recursive,
@@ -178,7 +188,7 @@ func approve(home, path string, write, overwrite, recursive bool) (*target, erro
 	}
 	if err != nil || (!regular(t.previous) && !t.previous.IsDir()) {
 		parent.Close()
-		return nil, denied
+		return nil, pathFailure(err)
 	}
 	if write && !overwrite {
 		parent.Close()

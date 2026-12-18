@@ -25,43 +25,60 @@ type failure string
 func (e failure) Error() string { return string(e) }
 
 const (
-	denied        failure = "path"
-	exists        failure = "exists"
-	wrongType     failure = "type"
-	needRecursive failure = "recursive"
-	identity      failure = "identity"
-	sourceChanged failure = "source_changed"
-	portBusy      failure = "port_busy"
-	interrupted   failure = "interrupted"
-	mismatch      failure = "checksum"
-	failed        failure = "stage"
-	uncertain     failure = "publication"
+	denied            failure = "path"
+	policyUnavailable failure = "policy"
+	unapproved        failure = "unapproved"
+	missing           failure = "missing"
+	exists            failure = "exists"
+	wrongType         failure = "type"
+	needRecursive     failure = "recursive"
+	identity          failure = "identity"
+	sourceChanged     failure = "source_changed"
+	portBusy          failure = "port_busy"
+	interrupted       failure = "interrupted"
+	mismatch          failure = "checksum"
+	failed            failure = "stage"
+	uncertain         failure = "publication"
 )
 
-func (e failure) report() error {
+// The coordinator supplies the role from the connection, never from the peer.
+type role string
+
+const (
+	source      role = "source"
+	destination role = "destination"
+)
+
+func (side role) report(e failure) error {
 	switch e {
+	case policyUnavailable:
+		return rpc.Errorf(rpc.CodeRefused, "%s policy is missing or invalid. Check transfers.json and mode 0600", side)
+	case unapproved:
+		return rpc.Errorf(rpc.CodeRefused, "%s path is not approved by transfers.json", side)
+	case missing:
+		return rpc.Errorf(rpc.CodeRefused, "%s path or parent is missing", side)
 	case denied:
-		return rpc.NewError(rpc.CodeRefused, "unapproved, missing or unsafe path or tree entry. Check transfers.json, parent directories, links and special files")
+		return rpc.Errorf(rpc.CodeRefused, "%s path or tree entry is unsafe or inaccessible. Check links, mounts and special files", side)
 	case exists:
-		return rpc.NewError(rpc.CodeRefused, "destination exists. Set overwrite to replace it")
+		return rpc.Errorf(rpc.CodeRefused, "%s exists. Set overwrite to replace it", side)
 	case wrongType:
-		return rpc.NewError(rpc.CodeRefused, "overwrite requires two files or two directories")
+		return rpc.Errorf(rpc.CodeRefused, "%s type differs. Overwrite requires two files or two directories", side)
 	case needRecursive:
-		return rpc.NewError(rpc.CodeRefused, "directory requires recursive=true (-r)")
+		return rpc.Errorf(rpc.CodeRefused, "%s directory requires recursive=true (-r)", side)
 	case identity:
-		return rpc.NewError(rpc.CodeRefused, "transfer identity or access changed")
+		return rpc.Errorf(rpc.CodeRefused, "%s identity or access changed", side)
 	case sourceChanged:
-		return rpc.NewError(rpc.CodeRefused, "source changed during transfer. Keep source files stable until the copy finishes")
+		return rpc.Errorf(rpc.CodeRefused, "%s changed during transfer. Keep source files stable until the copy finishes", side)
 	case portBusy:
-		return rpc.Errorf(rpc.CodeUnavailable, "TCP port %d is in use on the source. Check for another transfer", Port)
+		return rpc.Errorf(rpc.CodeUnavailable, "TCP port %d is in use on the %s. Check for another transfer", Port, side)
 	case mismatch:
-		return rpc.NewError(rpc.CodeRefused, "SHA-256 checksum mismatch")
+		return rpc.Errorf(rpc.CodeRefused, "%s SHA-256 checksum mismatch", side)
 	case failed:
-		return rpc.NewError(rpc.CodeUnavailable, "cannot stage or publish the copy")
+		return rpc.Errorf(rpc.CodeUnavailable, "%s cannot stage, sync or publish the copy. Check disk space and permissions", side)
 	case uncertain:
 		return job.ErrUnverified
 	default:
-		return rpc.Errorf(rpc.CodeUnavailable, "transfer interrupted. Check both peers and TCP %d on the source", Port)
+		return rpc.Errorf(rpc.CodeUnavailable, "%s transfer interrupted. Check both peers and TCP %d on the source", side, Port)
 	}
 }
 

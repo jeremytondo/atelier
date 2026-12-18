@@ -303,6 +303,7 @@ func TestApprovalAfterVerification(t *testing.T) {
 				}
 				dirs = append(dirs, moved)
 			case "revoke":
+				want = policyUnavailable
 				if err := os.Remove(home + "/.config/atelier/transfers.json"); err != nil {
 					t.Fatal(err)
 				}

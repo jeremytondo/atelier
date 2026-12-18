@@ -19,26 +19,36 @@ type Participant struct {
 	Check                func(context.Context) bool
 }
 
-func (p Participant) prepare(ctx context.Context, peer string, receive, recursive, overwrite bool) (*websocket.Conn, pin, error) {
+func (p Participant) prepare(ctx context.Context, peer string, side role, recursive, overwrite bool) (*websocket.Conn, pin, error) {
 	c, err := p.Dial(ctx)
 	if err != nil {
 		code := rpc.AsError(err).Data.Code
 		if err == identity || code == rpc.CodeRefused {
-			return nil, pin{}, identity.report()
+			return nil, pin{}, side.report(identity)
 		}
 		if code == rpc.CodeNotSupported {
-			return nil, pin{}, rpc.NewError(rpc.CodeNotSupported, "peer does not support transfers. Check its Atelier version and enable fleet")
+			return nil, pin{}, rpc.Errorf(rpc.CodeNotSupported, "%s does not support transfers. Check its Atelier version and enable fleet", side)
 		}
-		return nil, pin{}, interrupted.report()
+		return nil, pin{}, side.report(interrupted)
 	}
 	c.SetReadLimit(4096)
 	var m message
-	r := request{p.Instance, p.Node, peer, p.Path, receive, recursive, overwrite}
+	r := request{p.Instance, p.Node, peer, p.Path, side == destination, recursive, overwrite}
 	if wsjson.Write(ctx, c, r) != nil || wsjson.Read(ctx, c, &m) != nil || m.Ready == (pin{}) || m.Error != "" {
 		c.CloseNow()
-		return nil, pin{}, m.Error.report()
+		return nil, pin{}, side.report(m.Error)
 	}
 	return c, m.Ready, nil
+}
+
+func checkBoth(ctx context.Context, src, dst Participant) error {
+	if !src.Check(ctx) {
+		return source.report(identity)
+	}
+	if !dst.Check(ctx) {
+		return destination.report(identity)
+	}
+	return nil
 }
 
 func Copy(ctx context.Context, o *job.Job, src, dst Participant, recursive, overwrite bool) (any, error) {
@@ -48,24 +58,27 @@ func Copy(ctx context.Context, o *job.Job, src, dst Participant, recursive, over
 	defer stop()
 	o.Logf("Checking both hosts and approved paths.")
 	o.Progress("Authorizing copy", nil)
-	if !src.Check(setup) || !dst.Check(setup) {
-		return nil, identity.report()
+	if err := checkBoth(setup, src, dst); err != nil {
+		return nil, err
 	}
-	receiver, receiverPin, err := dst.prepare(setup, src.Node, true, recursive, overwrite)
+	receiver, receiverPin, err := dst.prepare(setup, src.Node, destination, recursive, overwrite)
 	if err != nil {
 		return nil, err
 	}
 	defer receiver.CloseNow()
-	sender, senderPin, err := src.prepare(setup, dst.Node, false, recursive, false)
+	sender, senderPin, err := src.prepare(setup, dst.Node, source, recursive, false)
 	if err != nil {
 		return nil, err
 	}
 	defer sender.CloseNow()
-	if !src.Check(setup) || !dst.Check(setup) {
-		return nil, identity.report()
+	if err := checkBoth(setup, src, dst); err != nil {
+		return nil, err
 	}
-	if send(setup, sender, message{Ready: receiverPin}) != nil || send(setup, receiver, message{Ready: senderPin}) != nil {
-		return nil, interrupted.report()
+	if send(setup, sender, message{Ready: receiverPin}) != nil {
+		return nil, source.report(interrupted)
+	}
+	if send(setup, receiver, message{Ready: senderPin}) != nil {
+		return nil, destination.report(interrupted)
 	}
 	stop()
 	o.Logf("Transferring directly from source to destination.")
@@ -73,7 +86,7 @@ func Copy(ctx context.Context, o *job.Job, src, dst Participant, recursive, over
 	// Neither the data stream nor its filenames pass through this job.
 	received, reason := completion(ctx, receiver, o)
 	if reason != "" && reason != interrupted {
-		return nil, reason.report()
+		return nil, destination.report(reason)
 	}
 	// Closing a refused source tree looks like premature EOF at the
 	// receiver. Give the sender a bounded chance to explain the failure.
@@ -85,16 +98,16 @@ func Copy(ctx context.Context, o *job.Job, src, dst Participant, recursive, over
 	}
 	sent, sourceErr := completion(senderCtx, sender, nil)
 	if sourceErr != "" {
-		return nil, sourceErr.report()
+		return nil, source.report(sourceErr)
 	}
 	if reason != "" {
-		return nil, reason.report()
+		return nil, destination.report(reason)
 	}
 	if received != sent {
-		return nil, mismatch.report()
+		return nil, destination.report(mismatch)
 	}
-	if !src.Check(ctx) || !dst.Check(ctx) {
-		return nil, identity.report()
+	if err := checkBoth(ctx, src, dst); err != nil {
+		return nil, err
 	}
 	if !o.TrySetUncancelable() {
 		return nil, context.Canceled
@@ -107,7 +120,7 @@ func Copy(ctx context.Context, o *job.Job, src, dst Participant, recursive, over
 		return nil, job.ErrUnverified
 	}
 	if reply.Error != "" {
-		return nil, reply.Error.report()
+		return nil, destination.report(reply.Error)
 	}
 	if !reply.Published {
 		return nil, job.ErrUnverified

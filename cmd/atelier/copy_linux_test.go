@@ -203,18 +203,44 @@ func TestCopy(t *testing.T) {
 	if err := os.Symlink("nested/a file", "tree/"+secret); err != nil {
 		t.Fatal(err)
 	}
-	if out := run(false, "cp", "-r", "tree", "vm4:~/inbox/unsafe"); !strings.Contains(out, `"code":"refused"`) {
+	checkEvents = watchJobs("workstation")
+	out := run(false, "cp", "-r", "tree", "vm4:~/inbox/unsafe")
+	if !strings.Contains(out, `"code":"refused"`) || !strings.Contains(out, "source path or tree entry is unsafe") {
 		t.Fatalf("missing refusal: %s", out)
 	}
+	var refusal job.Snapshot
+	if err := json.Unmarshal([]byte(out), &refusal); err != nil {
+		t.Fatal(err)
+	}
+	run(true, "job", "logs", refusal.JobID)
+	checkEvents()
 	if err := os.Remove("tree/" + secret); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(vm, vm+"/inbox/link"); err != nil {
 		t.Fatal(err)
 	}
-	run(false, "cp", "sample.bin", "vm4:~/inbox/link/escaped")
-	run(false, "cp", "sample.bin", "vm4:~/outbox/forbidden")
-	run(false, "cp", "vm4:~/inbox/link/host_id", "read")
+	for _, tc := range []struct{ from, to, reason string }{
+		{"sample.bin", "vm4:~/inbox/link/escaped", "destination path or tree entry is unsafe"},
+		{"sample.bin", "vm4:~/outbox/forbidden", "destination path is not approved"},
+		{"vm4:~/inbox/link/host_id", "read", "source path or tree entry is unsafe"},
+		{"vm4:~/inbox/" + secret, "read", "source path or parent is missing"},
+		{"sample.bin", "vm4:~/inbox/" + secret + "/file", "destination path or parent is missing"},
+	} {
+		if out := run(false, "cp", tc.from, tc.to); !strings.Contains(out, `"code":"refused"`) || !strings.Contains(out, tc.reason) {
+			t.Fatalf("expected %s, got %s", tc.reason, out)
+		}
+	}
+	policy := vm + "/.config/atelier/transfers.json"
+	if err := os.Rename(policy, policy+".disabled"); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(false, "cp", "sample.bin", "vm4:~/inbox/"+secret); !strings.Contains(out, "destination policy is missing or invalid") {
+		t.Fatalf("missing policy diagnostic: %s", out)
+	}
+	if err := os.Rename(policy+".disabled", policy); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(vm + "/escaped"); !os.IsNotExist(err) {
 		t.Fatal("escaped")
 	}
