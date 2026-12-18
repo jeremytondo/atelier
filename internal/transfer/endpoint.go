@@ -124,7 +124,7 @@ func (e Endpoint) run(ctx context.Context, cancel context.CancelFunc, c *websock
 		return err
 	}
 	defer t.parent.Close()
-	recheck := func(ctx context.Context) error {
+	checkAccess := func(ctx context.Context) error {
 		if !e.Check(ctx) {
 			return identity
 		}
@@ -132,7 +132,7 @@ func (e Endpoint) run(ctx context.Context, cancel context.CancelFunc, c *websock
 		if err != nil || fresh != addresses {
 			return identity
 		}
-		return t.recheck()
+		return nil
 	}
 	cert, key, err := certificate()
 	if err != nil {
@@ -176,17 +176,22 @@ func (e Endpoint) run(ctx context.Context, cancel context.CancelFunc, c *websock
 	defer data.Close()
 	abort := context.AfterFunc(ctx, func() { data.Close() })
 	defer abort()
-	data.check = func() error { return recheck(ctx) }
+	data.check = func() error {
+		if err := checkAccess(ctx); err != nil {
+			return err
+		}
+		return t.recheck()
+	}
 	if err := data.guard(); err != nil {
 		return err
 	}
 	if !r.Receive {
-		result, _, err := walk(ctx, t.parent, t.name, t.previous, data)
+		result, err := walk(ctx, t.parent, t.name, t.previous, data)
 		if err != nil {
 			return err
 		}
 		data.Close()
-		if err := recheck(ctx); err != nil {
+		if err := data.check(); err != nil {
 			return err
 		}
 		return send(ctx, c, message{Complete: &result})
@@ -205,7 +210,7 @@ func (e Endpoint) run(ctx context.Context, cancel context.CancelFunc, c *websock
 	if err := send(ctx, c, message{Progress: progress.total, Verifying: true}); err != nil {
 		return err
 	}
-	result, seal, err := walk(ctx, s.dir, resultName, nil, io.Discard)
+	result, err := s.verify(ctx)
 	if err != nil {
 		return err
 	}
@@ -220,10 +225,10 @@ func (e Endpoint) run(ctx context.Context, cancel context.CancelFunc, c *websock
 			return mismatch
 		}
 	}
-	if err := recheck(ctx); err != nil {
+	if err := checkAccess(ctx); err != nil {
 		return err
 	}
-	if err := s.publish(ctx, seal); err != nil {
+	if err := s.publish(ctx); err != nil {
 		return err
 	}
 	return send(ctx, c, message{Published: true})

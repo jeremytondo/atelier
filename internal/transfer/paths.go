@@ -223,9 +223,10 @@ func (t *target) recheck() error {
 // name. For a replacement the old tree lands here in the same atomic swap.
 type stage struct {
 	*target
-	temp     string
-	dir      *os.File
-	preserve bool
+	temp      string
+	dir, root *os.File
+	verified  os.FileInfo
+	preserve  bool
 }
 
 const resultName = "result"
@@ -245,6 +246,9 @@ func (t *target) stage() (*stage, error) {
 
 func (s *stage) cleanup() {
 	defer s.dir.Close()
+	if s.root != nil {
+		s.root.Close()
+	}
 	if s.preserve {
 		return
 	}
@@ -269,27 +273,36 @@ func remove(parent *os.File, name string) {
 	unix.Unlinkat(int(parent.Fd()), name, unix.AT_REMOVEDIR)
 }
 
-// Hold the verified inode through both exchanges so that inode reuse
-// cannot make a different writer's file look like the staged result.
-func (s *stage) publish(ctx context.Context, seal [32]byte) error {
-	incoming, err := openEntry(s.dir, resultName)
+// Pin the staged root from readback through promotion and any rollback.
+// Its descendants stay inside the private 0700 staging directory.
+func (s *stage) verify(ctx context.Context) (manifest, error) {
+	root, err := openEntry(s.dir, resultName)
 	if err != nil {
-		return mismatch
+		return manifest{}, mismatch
 	}
-	defer incoming.Close()
-	info, err := incoming.Stat()
+	s.root = root
+	info, err := root.Stat()
 	if err != nil {
+		return manifest{}, mismatch
+	}
+	result, err := walk(ctx, s.dir, resultName, info, nil)
+	if err != nil {
+		return manifest{}, err
+	}
+	if s.dir.Sync() != nil {
+		return manifest{}, failed
+	}
+	s.verified = info
+	return result, nil
+}
+
+func (s *stage) publish(ctx context.Context) error {
+	current, err := s.root.Stat()
+	if err != nil || !stable(s.verified, current) || !matches(s.dir, resultName, current) {
 		return mismatch
 	}
-	_, current, err := walk(ctx, s.dir, resultName, info, nil)
-	if err == interrupted {
-		return interrupted
-	}
-	if err != nil || current != seal {
-		return mismatch
-	}
-	// The scan may take time. Resolve the approved path again locally
-	// in case the pinned parent moved or access changed during the walk.
+	// Reopen the approved path locally after verification and all network
+	// checks in case the pinned parent moved or access changed.
 	if err := s.recheck(); err != nil {
 		return err
 	}
@@ -301,7 +314,7 @@ func (s *stage) publish(ctx context.Context, seal [32]byte) error {
 		return failed
 	}
 	if s.previous != nil && !matches(s.dir, resultName, s.previous) {
-		return s.rollback(info, swap)
+		return s.rollback(s.verified, swap)
 	}
 	return s.sync()
 }

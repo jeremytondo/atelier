@@ -5,10 +5,8 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 )
 
@@ -87,11 +85,11 @@ func TestLateDestination(t *testing.T) {
 		if err := os.WriteFile(path, []byte("raced"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		_, seal, err := walk(t.Context(), s.dir, resultName, nil, io.Discard)
+		_, err = s.verify(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.publish(t.Context(), seal); err == nil {
+		if err := s.publish(t.Context()); err == nil {
 			t.Fatal("accepted late destination")
 		}
 		s.cleanup()
@@ -265,20 +263,8 @@ func TestCleanupLargeTree(t *testing.T) {
 	}
 }
 
-// The first cancellation check in the final walk marks the point after
-// endpoint approval but before the staged tree has been scanned.
-type scanContext struct {
-	context.Context
-	onVisit func()
-}
-
-func (c *scanContext) Err() error {
-	c.onVisit()
-	return c.Context.Err()
-}
-
-func TestApprovalDuringFinalScan(t *testing.T) {
-	for _, change := range []string{"relocate", "revoke", "cancel"} {
+func TestApprovalAfterVerification(t *testing.T) {
+	for _, change := range []string{"relocate", "revoke", "cancel", "replace", "modify"} {
 		t.Run(change, func(t *testing.T) {
 			home := receiver(t)
 			parent := home + "/inbox"
@@ -294,7 +280,7 @@ func TestApprovalDuringFinalScan(t *testing.T) {
 			if err := s.write(bytes.NewBufferString("data"), resultName, 4); err != nil {
 				t.Fatal(err)
 			}
-			_, seal, err := walk(t.Context(), s.dir, resultName, nil, io.Discard)
+			_, err = s.verify(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -305,27 +291,37 @@ func TestApprovalDuringFinalScan(t *testing.T) {
 			defer cancel()
 			dirs := []string{parent}
 			want := denied
-			scan := &scanContext{Context: ctx, onVisit: sync.OnceFunc(func() {
-				switch change {
-				case "relocate":
-					moved := home + "/outside"
-					if err := os.Rename(parent, moved); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Mkdir(parent, 0700); err != nil {
-						t.Fatal(err)
-					}
-					dirs = append(dirs, moved)
-				case "revoke":
-					if err := os.Remove(home + "/.config/atelier/transfers.json"); err != nil {
-						t.Fatal(err)
-					}
-				case "cancel":
-					cancel()
-					want = interrupted
+
+			switch change {
+			case "relocate":
+				moved := home + "/outside"
+				if err := os.Rename(parent, moved); err != nil {
+					t.Fatal(err)
 				}
-			})}
-			err = s.publish(scan, seal)
+				if err := os.Mkdir(parent, 0700); err != nil {
+					t.Fatal(err)
+				}
+				dirs = append(dirs, moved)
+			case "revoke":
+				if err := os.Remove(home + "/.config/atelier/transfers.json"); err != nil {
+					t.Fatal(err)
+				}
+			case "replace", "modify":
+				path := filepath.Join(parent, s.temp, resultName)
+				if change == "replace" {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(path, []byte("changed"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				want = mismatch
+			case "cancel":
+				cancel()
+				want = interrupted
+			}
+			err = s.publish(ctx)
 			s.cleanup()
 			if err != want {
 				t.Fatalf("publish returned %v, want %v", err, want)

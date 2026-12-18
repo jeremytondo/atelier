@@ -39,10 +39,10 @@ type manifest struct {
 // contents). The coordinator can authenticate even a large tree using
 // constant space. The receiver runs the same walk on the staged files.
 type walker struct {
-	ctx       context.Context
-	wire      io.Writer
-	sum, seal hash.Hash
-	result    manifest
+	ctx    context.Context
+	wire   io.Writer
+	sum    hash.Hash
+	result manifest
 }
 
 // Retain local authorization failures returned by bulkConn.guard. All
@@ -55,29 +55,35 @@ func streamError(err error) failure {
 	return interrupted
 }
 
-// walk sends source bytes and computes their manifest when given a wire.
-// On the receiver, io.Discard reads staged bytes to compute both manifest
-// and metadata seal. A nil wire recomputes only the seal before promotion.
-func walk(ctx context.Context, parent *os.File, name string, previous os.FileInfo, wire io.Writer) (manifest, [32]byte, error) {
+// A nil wire verifies staged contents on disk. Both walks hash the same
+// headers, names and file digests, but only the sender writes the stream.
+func walk(ctx context.Context, parent *os.File, name string, previous os.FileInfo, wire io.Writer) (manifest, error) {
 	w := walker{ctx: ctx, wire: wire, sum: sha256.New()}
-	if wire == io.Discard || wire == nil {
-		w.seal = sha256.New()
-	}
 	if err := w.visit(parent, name, ".", previous); err != nil {
-		return manifest{}, [32]byte{}, err
+		return manifest{}, err
+	}
+	if wire != nil {
+		if err := binary.Write(wire, binary.BigEndian, header{}); err != nil {
+			return manifest{}, streamError(err)
+		}
 	}
 	copy(w.result.Digest[:], w.sum.Sum(nil))
-	var seal [32]byte
-	if w.seal != nil {
-		copy(seal[:], w.seal.Sum(nil))
-	} else if err := binary.Write(wire, binary.BigEndian, header{}); err != nil {
-		return manifest{}, seal, streamError(err)
+	return w.result, nil
+}
+
+func stable(a, b os.FileInfo) bool {
+	return same(a, b) && changeTime(a.Sys().(*syscall.Stat_t)) == changeTime(b.Sys().(*syscall.Stat_t))
+}
+
+func (w *walker) output(h hash.Hash) io.Writer {
+	if w.wire == nil {
+		return h
 	}
-	return w.result, seal, nil
+	return io.MultiWriter(w.wire, h)
 }
 
 func (w *walker) changed() failure {
-	if w.seal != nil {
+	if w.wire == nil {
 		return mismatch
 	}
 	return sourceChanged
@@ -99,29 +105,14 @@ func (w *walker) visit(parent *os.File, name, rel string, previous os.FileInfo) 
 	if err != nil || !info.IsDir() && !regular(info) {
 		return denied
 	}
-	if previous != nil && !same(info, previous) {
+	if previous != nil && !stable(info, previous) {
 		return w.changed()
 	}
 	h := header{uint16(len(rel)), info.Size()}
 	if info.IsDir() {
 		h.Size = -1
 	}
-	// ctime, unlike mtime, cannot be restored by a writer. Hash
-	// identities in traversal order so a final check costs no file reads.
-	stat := info.Sys().(*syscall.Stat_t)
-	ctime := changeTime(stat)
-	var out io.Writer
-	if w.seal != nil {
-		if binary.Write(w.seal, binary.BigEndian, [4]uint64{uint64(stat.Dev), stat.Ino, uint64(ctime.Sec), uint64(ctime.Nsec)}) != nil {
-			return failed
-		}
-		out = w.seal
-		if w.wire != nil {
-			out = io.MultiWriter(out, w.sum)
-		}
-	} else {
-		out = io.MultiWriter(w.sum, w.wire)
-	}
+	out := w.output(w.sum)
 	if err := binary.Write(out, binary.BigEndian, h); err != nil {
 		return streamError(err)
 	}
@@ -139,9 +130,14 @@ func (w *walker) visit(parent *os.File, name, rel string, previous os.FileInfo) 
 				return err
 			}
 		}
-	} else if w.wire != nil {
+		// Sync each staged directory once, after its children, including
+		// empty directories that never received a file.
+		if w.wire == nil && f.Sync() != nil {
+			return failed
+		}
+	} else {
 		digest := sha256.New()
-		if _, err := io.CopyN(io.MultiWriter(w.wire, digest), cancelReader{w.ctx, f}, h.Size); err != nil {
+		if _, err := io.CopyN(w.output(digest), cancelReader{w.ctx, f}, h.Size); err != nil {
 			if err == io.EOF {
 				if current, statErr := f.Stat(); statErr == nil && !same(info, current) {
 					return w.changed()
@@ -157,7 +153,7 @@ func (w *walker) visit(parent *os.File, name, rel string, previous os.FileInfo) 
 	if err != nil {
 		return denied
 	}
-	if !same(info, after) || ctime != changeTime(after.Sys().(*syscall.Stat_t)) {
+	if !stable(info, after) {
 		return w.changed()
 	}
 	return nil
@@ -232,9 +228,6 @@ func (s *stage) write(r io.Reader, path string, size int64) error {
 		if f.Close() != nil || err != nil {
 			return failed
 		}
-	}
-	if parent.Sync() != nil {
-		return failed
 	}
 	return nil
 }

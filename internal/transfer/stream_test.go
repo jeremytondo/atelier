@@ -68,7 +68,7 @@ func TestRecheckDuringStream(t *testing.T) {
 		}
 		access = reason
 		c.checked = c.checked.Add(-11 * time.Second)
-		if _, _, err := walk(t.Context(), dir, "file", nil, c); err != reason {
+		if _, err := walk(t.Context(), dir, "file", nil, c); err != reason {
 			t.Fatalf("send: %v", err)
 		}
 		var prefix bytes.Buffer
@@ -111,7 +111,7 @@ func TestSourceChangedDuringCopy(t *testing.T) {
 				t.Fatal(err)
 			}
 		})}
-		if _, _, err := walk(t.Context(), dir, "file", nil, wire); err != sourceChanged {
+		if _, err := walk(t.Context(), dir, "file", nil, wire); err != sourceChanged {
 			t.Fatalf("truncated to %d: %v", size, err)
 		}
 	}
