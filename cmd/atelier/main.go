@@ -85,7 +85,7 @@ Use --endpoint for one exact address and ATELIER_SOCKET for a local socket.`,
 	g.attach(root,
 		newOSCmd(g), newVersionCmd(g), newServerCmd(g), newHostsCmd(g), newStatusCmd(g), newWhoamiCmd(g),
 		newAPICmd(g), newEventsCmd(g), newJobCmd(g), newActivityCmd(g), newServiceCmd(g),
-		newToolsCmd(g), newUpdateCmd(g), macCmd(g), newDoctorCmd(g), newSkillCmd(g),
+		newCopyCmd(g), newToolsCmd(g), newUpdateCmd(g), macCmd(g), newDoctorCmd(g), newSkillCmd(g),
 	)
 	g.attachBuiltins(root)
 	return root

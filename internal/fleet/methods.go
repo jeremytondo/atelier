@@ -49,6 +49,7 @@ type CallParams struct {
 }
 
 func (f *manager) register(r *rpc.Registry) {
+	f.registerTransfers(r)
 	f.registerUpgrades(r)
 	rpc.Register(r, rpc.Spec{Name: "tools.compare", Summary: "Group installed global tools by request and version, without release lookups.", Description: "Omit hosts for all. Read each inventory coverage before comparing. Missing installations and unconfigured tools are distinct.", LocalOnly: true, Safety: rpc.ReadOnly, Capability: capability, Examples: []rpc.Example{{Title: "Compare Node", Params: ToolsParams{Tools: []string{"node"}}}}}, f.compareTools)
 	rpc.Register(r, rpc.Spec{Name: "host.activity", Summary: "Find waiting T3 threads and blocked or errored Rex agents before other active work.", Description: "Local coordinator only. Omit hosts for this machine. Check each source state for missing or truncated coverage. Open a T3 link or explicitly call rex.focus with session and block on the named host. Reading never focuses anything.", LocalOnly: true, Safety: rpc.ReadOnly, Capability: capability, Examples: []rpc.Example{{Title: "Two machines", Params: StatusParams{Hosts: []string{"mini", "ws1"}}}}}, f.activity)
@@ -130,7 +131,7 @@ func CommandMethods() map[string]rpc.MethodDefinition {
 	new(manager).register(r)
 	defs := map[string]rpc.MethodDefinition{}
 	for _, m := range r.StaticCatalog().Methods {
-		if strings.HasPrefix(m.Name, "host.") || strings.HasPrefix(m.Name, "tools.") || m.Name == "job.recover" {
+		if strings.HasPrefix(m.Name, "host.") || strings.HasPrefix(m.Name, "tools.") || m.Name == "job.recover" || m.Name == TransferMethod {
 			defs[m.Name] = m
 		}
 	}
