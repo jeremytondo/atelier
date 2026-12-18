@@ -125,9 +125,11 @@ func allowed(home *os.File, rel string, write bool) bool {
 }
 
 type target struct {
-	parent   *os.File
-	name     string
-	previous os.FileInfo
+	home, path                  string
+	write, overwrite, recursive bool
+	parent                      *os.File
+	name                        string
+	previous                    os.FileInfo
 }
 
 func approve(home, path string, write, overwrite, recursive bool) (*target, error) {
@@ -162,7 +164,10 @@ func approve(home, path string, write, overwrite, recursive bool) (*target, erro
 	if err != nil {
 		return nil, denied
 	}
-	t := &target{parent: parent, name: filepath.Base(rel)}
+	t := &target{
+		home: home, path: path, write: write, overwrite: overwrite, recursive: recursive,
+		parent: parent, name: filepath.Base(rel),
+	}
 	f, err := openEntry(parent, t.name)
 	if write && errors.Is(err, unix.ENOENT) {
 		return t, nil
@@ -197,6 +202,18 @@ func (t *target) unchanged(other *target) bool {
 	a, e := t.parent.Stat()
 	b, f := other.parent.Stat()
 	return e == nil && f == nil && os.SameFile(a, b) && same(t.previous, other.previous)
+}
+
+func (t *target) recheck() error {
+	next, err := approve(t.home, t.path, t.write, t.overwrite, t.recursive)
+	if err != nil {
+		return err
+	}
+	defer next.parent.Close()
+	if !t.unchanged(next) {
+		return denied
+	}
+	return nil
 }
 
 // A private sibling keeps the entire staging tree off the destination
@@ -261,8 +278,17 @@ func (s *stage) publish(ctx context.Context, seal [32]byte) error {
 	if err != nil {
 		return mismatch
 	}
-	if _, current, err := walk(ctx, s.dir, resultName, info, nil); err != nil || current != seal {
+	_, current, err := walk(ctx, s.dir, resultName, info, nil)
+	if err == interrupted {
+		return interrupted
+	}
+	if err != nil || current != seal {
 		return mismatch
+	}
+	// The scan may take time. Resolve the approved path again locally
+	// in case the pinned parent moved or access changed during the walk.
+	if err := s.recheck(); err != nil {
+		return err
 	}
 	if ctx.Err() != nil {
 		return interrupted
@@ -300,6 +326,8 @@ func (s *stage) rollback(incoming os.FileInfo, swap func() error) error {
 
 func (s *stage) sync() error {
 	if s.parent.Sync() != nil {
+		// The exchange may not be durable. Keep the old destination.
+		s.preserve = s.previous != nil
 		return uncertain
 	}
 	return nil

@@ -2,11 +2,13 @@ package transfer
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -260,5 +262,112 @@ func TestCleanupLargeTree(t *testing.T) {
 	s.cleanup()
 	if entries, err := os.ReadDir(home + "/inbox"); err != nil || len(entries) != 0 {
 		t.Fatal(entries, err)
+	}
+}
+
+// The first cancellation check in the final walk marks the point after
+// endpoint approval but before the staged tree has been scanned.
+type scanContext struct {
+	context.Context
+	onVisit func()
+}
+
+func (c *scanContext) Err() error {
+	c.onVisit()
+	return c.Context.Err()
+}
+
+func TestApprovalDuringFinalScan(t *testing.T) {
+	for _, change := range []string{"relocate", "revoke", "cancel"} {
+		t.Run(change, func(t *testing.T) {
+			home := receiver(t)
+			parent := home + "/inbox"
+			dst, err := approve(home, "~/inbox/file", true, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dst.parent.Close()
+			s, err := dst.stage()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.write(bytes.NewBufferString("data"), resultName, 4); err != nil {
+				t.Fatal(err)
+			}
+			_, seal, err := walk(t.Context(), s.dir, resultName, nil, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := dst.recheck(); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			dirs := []string{parent}
+			want := denied
+			scan := &scanContext{Context: ctx, onVisit: sync.OnceFunc(func() {
+				switch change {
+				case "relocate":
+					moved := home + "/outside"
+					if err := os.Rename(parent, moved); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(parent, 0700); err != nil {
+						t.Fatal(err)
+					}
+					dirs = append(dirs, moved)
+				case "revoke":
+					if err := os.Remove(home + "/.config/atelier/transfers.json"); err != nil {
+						t.Fatal(err)
+					}
+				case "cancel":
+					cancel()
+					want = interrupted
+				}
+			})}
+			err = s.publish(scan, seal)
+			s.cleanup()
+			if err != want {
+				t.Fatalf("publish returned %v, want %v", err, want)
+			}
+			for _, dir := range dirs {
+				if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+					t.Fatalf("unexpected contents in %s: %v %v", dir, entries, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPreserveOverwriteOnSyncFailure(t *testing.T) {
+	home := receiver(t)
+	path := home + "/inbox/file"
+	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dst, err := approve(home, path, true, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := dst.stage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.write(bytes.NewBufferString("new"), resultName, 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := promote(int(s.dir.Fd()), int(dst.parent.Fd()), dst.name, true); err != nil {
+		t.Fatal(err)
+	}
+	// Force Sync to fail while cleanup still has the staging descriptor.
+	dst.parent.Close()
+	if err := s.sync(); err != uncertain {
+		t.Fatalf("sync returned %v", err)
+	}
+	s.cleanup()
+	for name, want := range map[string]string{path: "new", filepath.Join(home, "inbox", s.temp, resultName): "old"} {
+		if b, err := os.ReadFile(name); err != nil || string(b) != want {
+			t.Fatalf("lost %s file: %q %v", want, b, err)
+		}
 	}
 }

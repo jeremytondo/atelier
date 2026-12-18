@@ -124,15 +124,7 @@ func (e Endpoint) run(ctx context.Context, cancel context.CancelFunc, c *websock
 		if err != nil || fresh != addresses {
 			return identity
 		}
-		next, err := approve(e.Home, r.Path, r.Receive, r.Overwrite, r.Recursive)
-		if err != nil {
-			return err
-		}
-		defer next.parent.Close()
-		if !t.unchanged(next) {
-			return denied
-		}
-		return nil
+		return t.recheck()
 	}
 	cert, key, err := certificate()
 	if err != nil {

@@ -55,10 +55,11 @@ func streamError(err error) failure {
 	return interrupted
 }
 
+// walk sends source bytes and computes their manifest when given a wire.
+// On the receiver, io.Discard reads staged bytes to compute both manifest
+// and metadata seal. A nil wire recomputes only the seal before promotion.
 func walk(ctx context.Context, parent *os.File, name string, previous os.FileInfo, wire io.Writer) (manifest, [32]byte, error) {
 	w := walker{ctx: ctx, wire: wire, sum: sha256.New()}
-	// The receiving side seals the staged objects during readback and
-	// compares their identities again just before publication.
 	if wire == io.Discard || wire == nil {
 		w.seal = sha256.New()
 	}
@@ -76,7 +77,10 @@ func walk(ctx context.Context, parent *os.File, name string, previous os.FileInf
 }
 
 func (w *walker) visit(parent *os.File, name, rel string, previous os.FileInfo) error {
-	if w.ctx.Err() != nil || rel != "." && !valid(rel) {
+	if w.ctx.Err() != nil {
+		return interrupted
+	}
+	if rel != "." && !valid(rel) {
 		return denied
 	}
 	f, err := openEntry(parent, name)
