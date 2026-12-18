@@ -169,6 +169,9 @@ func (s *Stream) Ping(ctx context.Context) error {
 func (c *Client) Transfer(ctx context.Context) (*websocket.Conn, error) {
 	header := http.Header{}
 	c.headers(header)
-	conn, _, err := websocket.Dial(ctx, c.target.base+"/transfer", &websocket.DialOptions{HTTPClient: c.http, HTTPHeader: header})
+	conn, resp, err := websocket.Dial(ctx, c.target.base+"/transfer", &websocket.DialOptions{HTTPClient: c.http, HTTPHeader: header})
+	if err != nil && resp != nil && resp.StatusCode == http.StatusForbidden {
+		return nil, rpc.NewError(rpc.CodeRefused, "transfer access refused")
+	}
 	return conn, err
 }

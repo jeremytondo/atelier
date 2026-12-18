@@ -9,6 +9,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
 // Participant is selected before the coordinator accepts a job.
@@ -21,6 +22,9 @@ type Participant struct {
 func (p Participant) prepare(ctx context.Context, peer string, receive, recursive, overwrite bool) (*websocket.Conn, pin, error) {
 	c, err := p.Dial(ctx)
 	if err != nil {
+		if err == identity || rpc.AsError(err).Data.Code == rpc.CodeRefused {
+			return nil, pin{}, identity.report()
+		}
 		return nil, pin{}, interrupted.report()
 	}
 	c.SetReadLimit(4096)
@@ -63,31 +67,26 @@ func Copy(ctx context.Context, o *job.Job, src, dst Participant, recursive, over
 	o.Logf("Transferring directly from source to destination.")
 	o.Progress("Copying", nil)
 	// Neither the data stream nor its filenames pass through this job.
-	var results [2]manifest
-	for i, c := range []*websocket.Conn{receiver, sender} {
-		for {
-			var m message
-			if wsjson.Read(ctx, c, &m) != nil {
-				return nil, interrupted.report()
-			}
-			if m.Error != "" {
-				return nil, m.Error.report()
-			}
-			if m.Complete != nil {
-				results[i] = *m.Complete
-				break
-			}
-			if i == 0 && m.Verifying {
-				o.Progress(fmt.Sprintf("Verifying %d bytes on disk", m.Progress), nil)
-				continue
-			}
-			if i != 0 || m.Progress <= 0 {
-				return nil, interrupted.report()
-			}
-			o.Progress(fmt.Sprintf("Received %d bytes", m.Progress), nil)
-		}
+	received, reason := completion(ctx, receiver, o)
+	if reason != "" && reason != interrupted {
+		return nil, reason.report()
 	}
-	if results[0] != results[1] {
+	// Closing a refused source tree looks like premature EOF at the
+	// receiver. Give the sender a bounded chance to explain the failure.
+	senderCtx := ctx
+	if reason == interrupted {
+		var stopRead context.CancelFunc
+		senderCtx, stopRead = context.WithTimeout(ctx, 2*time.Second)
+		defer stopRead()
+	}
+	sent, sourceErr := completion(senderCtx, sender, nil)
+	if sourceErr != "" {
+		return nil, sourceErr.report()
+	}
+	if reason != "" {
+		return nil, reason.report()
+	}
+	if received != sent {
 		return nil, mismatch.report()
 	}
 	if !src.Check(ctx) || !dst.Check(ctx) {
@@ -100,7 +99,7 @@ func Copy(ctx context.Context, o *job.Job, src, dst Participant, recursive, over
 	finish, done := context.WithTimeout(ctx, 30*time.Second)
 	defer done()
 	var reply message
-	if send(finish, receiver, message{Publish: &results[1]}) != nil || wsjson.Read(finish, receiver, &reply) != nil {
+	if send(finish, receiver, message{Publish: &sent}) != nil || wsjson.Read(finish, receiver, &reply) != nil {
 		return nil, job.ErrUnverified
 	}
 	if reply.Error != "" {
@@ -110,5 +109,32 @@ func Copy(ctx context.Context, o *job.Job, src, dst Participant, recursive, over
 		return nil, job.ErrUnverified
 	}
 	o.Progress("Verified and published", new(100.0))
-	return results[0].Result, nil
+	return received.Result, nil
+}
+
+// Only the receiver reports progress. A completion contains either a
+// manifest or a fixed diagnostic, never both.
+func completion(ctx context.Context, c *websocket.Conn, o *job.Job) (manifest, failure) {
+	for {
+		var m message
+		if wsjson.Read(ctx, c, &m) != nil {
+			return manifest{}, interrupted
+		}
+		if m.Error != "" {
+			return manifest{}, m.Error
+		}
+		if m.Complete != nil {
+			return *m.Complete, ""
+		}
+		switch {
+		case o == nil:
+			return manifest{}, interrupted
+		case m.Verifying:
+			o.Progress(fmt.Sprintf("Verifying %d bytes on disk", m.Progress), nil)
+		case m.Progress > 0:
+			o.Progress(fmt.Sprintf("Received %d bytes", m.Progress), nil)
+		default:
+			return manifest{}, interrupted
+		}
+	}
 }

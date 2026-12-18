@@ -148,22 +148,28 @@ func TestCopy(t *testing.T) {
 	if r := peerPOST(t, peer, "transfer.start", `{"source":"~/inbox/sample.bin","destination":"vm4:~/inbox/relay"}`); r.Error == nil || r.Error.Data.Code != "refused" {
 		t.Fatalf("remote coordinator: %+v", r)
 	}
-	watch, stop := context.WithCancel(t.Context())
-	defer stop()
-	events := l.servers["workstation"].Watch(watch, []string{"job.*"})
-	run(true, "cp", "./sample.bin", "vm4:~/inbox/sample.bin")
-	check(vm+"/inbox/sample.bin", secret)
-	stop()
-	count := 0
-	for event := range events {
-		count++
-		if strings.Contains(string(event.Data), secret) {
-			t.Fatal("file data in job events")
+	watchJobs := func(name string) func() {
+		watch, stop := context.WithCancel(t.Context())
+		t.Cleanup(stop)
+		events := l.servers[name].Watch(watch, []string{"job.*"})
+		return func() {
+			stop()
+			count := 0
+			for event := range events {
+				count++
+				if strings.Contains(string(event.Data), secret) {
+					t.Fatalf("file data in %s job events", name)
+				}
+			}
+			if count == 0 {
+				t.Fatalf("no %s transfer events", name)
+			}
 		}
 	}
-	if count == 0 {
-		t.Fatal("no transfer events")
-	}
+	checkEvents := watchJobs("workstation")
+	run(true, "cp", "./sample.bin", "vm4:~/inbox/sample.bin")
+	check(vm+"/inbox/sample.bin", secret)
+	checkEvents()
 	run(true, "cp", "vm4:~/inbox/sample.bin", "./returned.bin")
 	check("returned.bin", secret)
 	write("returned.bin", "old")
@@ -183,6 +189,25 @@ func TestCopy(t *testing.T) {
 	if entries, err := os.ReadDir(vm + "/inbox/tree/nested/empty"); err != nil || len(entries) > 0 {
 		t.Fatal(entries, err)
 	}
+	for _, args := range [][]string{
+		{"cp", "--overwrite", "sample.bin", "vm4:~/inbox/tree"},
+		{"cp", "-r", "--overwrite", "tree", "vm4:~/inbox/sample.bin"},
+	} {
+		if out := run(false, args...); !strings.Contains(out, "two files or two directories") {
+			t.Fatalf("wrong type: %s", out)
+		}
+	}
+	check(vm+"/inbox/sample.bin", secret)
+	check(vm+"/inbox/tree/.hidden", "test")
+	if err := os.Symlink("nested/a file", "tree/"+secret); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(false, "cp", "-r", "tree", "vm4:~/inbox/unsafe"); !strings.Contains(out, `"code":"refused"`) {
+		t.Fatalf("missing refusal: %s", out)
+	}
+	if err := os.Remove("tree/" + secret); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(vm, vm+"/inbox/link"); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +218,11 @@ func TestCopy(t *testing.T) {
 		t.Fatal("escaped")
 	}
 	l.deny.Store(true)
-	run(false, "cp", "sample.bin", "vm4:~/inbox/denied")
+	if out := run(false, "cp", "sample.bin", "vm4:~/inbox/denied"); !strings.Contains(out, `"code":"refused"`) {
+		t.Errorf("authorization failure: %s", out)
+	}
+	run(true, "cp", "sample.bin", "dev:~/inbox/healthy")
+	check(l.root+"/dev/inbox/healthy", secret)
 	l.deny.Store(false)
 	l.offline.Store(true)
 	run(false, "cp", "sample.bin", "vm4:~/inbox/offline")
@@ -215,6 +244,7 @@ func TestCopy(t *testing.T) {
 		}
 		return s.JobID
 	}
+	checkEvents = watchJobs("dev")
 	id := accepted("api", "call", "transfer.start", `{"source":"workstation:~/inbox/tree","destination":"vm4:~/inbox/api","recursive":true}`)
 	run(true, "job", "wait", id)
 	check(vm+"/inbox/api/nested/a file", secret)
@@ -225,6 +255,7 @@ func TestCopy(t *testing.T) {
 		t.Fatal("missing transfer log")
 	}
 	check(vm+"/inbox/direct", secret)
+	checkEvents()
 	addr := l.peers["workstation"].TailscaleIPs[0] + ":8081"
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -266,9 +297,9 @@ func TestCopyInterrupted(t *testing.T) {
 		}
 		return snap.JobID
 	}
-	for _, fault := range []string{"cancel", "damage", "disconnect", "retry"} {
+	for _, fault := range []string{"cancel", "damage", "source refusal", "retry"} {
 		t.Run(fault, func(t *testing.T) {
-			if fault == "disconnect" {
+			if fault == "source refusal" {
 				// After the first file the source hits an unsupported entry and
 				// closes the connection without sending the end record.
 				if err := os.Symlink(large, source+"/z"); err != nil {
@@ -304,6 +335,9 @@ func TestCopyInterrupted(t *testing.T) {
 				}
 			}
 			out, stderr, code := cli(t, "", "job", "wait", id, "--json")
+			if fault == "source refusal" && !strings.Contains(out, `"code":"refused"`) {
+				t.Fatalf("missing source refusal: %s", out)
+			}
 			if (code == 0) != (fault == "retry") || fault == "damage" && !strings.Contains(out, "checksum mismatch") || fault == "cancel" && !strings.Contains(out, `"state":"canceled"`) {
 				t.Fatalf("%s %d %s %s", fault, code, out, stderr)
 			}

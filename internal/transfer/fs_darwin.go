@@ -1,6 +1,10 @@
 package transfer
 
-import "golang.org/x/sys/unix"
+import (
+	"syscall"
+
+	"golang.org/x/sys/unix"
+)
 
 func promote(from, to int, name string, replace bool) error {
 	flags := uint32(unix.RENAME_EXCL)
@@ -22,3 +26,5 @@ func openAt(parent int, name string, flags int) (int, error) {
 	}
 	return fd, nil
 }
+
+func changeTime(stat *syscall.Stat_t) syscall.Timespec { return stat.Ctimespec }

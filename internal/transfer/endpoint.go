@@ -25,6 +25,7 @@ func (e failure) Error() string { return string(e) }
 const (
 	denied        failure = "path"
 	exists        failure = "exists"
+	wrongType     failure = "type"
 	needRecursive failure = "recursive"
 	identity      failure = "identity"
 	interrupted   failure = "interrupted"
@@ -36,9 +37,11 @@ const (
 func (e failure) report() error {
 	switch e {
 	case denied:
-		return rpc.NewError(rpc.CodeRefused, "unapproved, missing or unsafe path. Check transfers.json and existing parent directories on both hosts")
+		return rpc.NewError(rpc.CodeRefused, "unapproved, missing or unsafe path or tree entry. Check transfers.json, parent directories, links and special files")
 	case exists:
 		return rpc.NewError(rpc.CodeRefused, "destination exists. Set overwrite to replace it")
+	case wrongType:
+		return rpc.NewError(rpc.CodeRefused, "overwrite requires two files or two directories")
 	case needRecursive:
 		return rpc.NewError(rpc.CodeRefused, "directory requires recursive=true (-r)")
 	case identity:
@@ -233,7 +236,7 @@ type counter struct {
 func (c *counter) Read(p []byte) (int, error) {
 	n, err := c.Reader.Read(p)
 	c.total += int64(n)
-	if time.Since(c.last) > 250*time.Millisecond {
+	if n > 0 && time.Since(c.last) > 250*time.Millisecond {
 		c.last = time.Now()
 		if c.update(c.total) != nil {
 			return 0, interrupted
