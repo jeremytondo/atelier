@@ -21,6 +21,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/transfer"
 )
 
 type copyLab struct {
@@ -256,13 +257,13 @@ func TestCopy(t *testing.T) {
 	}
 	check(vm+"/inbox/direct", secret)
 	checkEvents()
-	addr := l.peers["workstation"].TailscaleIPs[0] + ":8081"
+	addr := l.peers["workstation"].TailscaleIPs[0] + fmt.Sprintf(":%d", transfer.Port)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	if out := run(false, "cp", "workstation:~/inbox/sample.bin", "vm4:~/inbox/busy"); !strings.Contains(out, "8081 is in use") {
+	if out := run(false, "cp", "workstation:~/inbox/sample.bin", "vm4:~/inbox/busy"); !strings.Contains(out, fmt.Sprintf("%d is in use", transfer.Port)) {
 		t.Fatalf("missing busy port diagnostic: %s", out)
 	}
 }

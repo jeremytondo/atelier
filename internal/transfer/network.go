@@ -17,7 +17,7 @@ import (
 
 // No address or port in the copy request. Both participants resolve the
 // selected stable ID locally, including on a managed, tagged machine.
-const port = 8081
+const Port = 28443
 
 type Network struct {
 	Status func(context.Context) (tailscale.Status, error)
@@ -127,7 +127,7 @@ func connect(ctx context.Context, addrs pair, ln net.Listener, cert tls.Certific
 		}
 	} else {
 		d := net.Dialer{LocalAddr: net.TCPAddrFromAddrPort(netip.AddrPortFrom(addrs.local, 0))}
-		raw, err := d.DialContext(setup, "tcp", netip.AddrPortFrom(addrs.peer, port).String())
+		raw, err := d.DialContext(setup, "tcp", netip.AddrPortFrom(addrs.peer, Port).String())
 		if err != nil {
 			return nil, interrupted
 		}

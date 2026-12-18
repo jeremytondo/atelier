@@ -53,7 +53,7 @@ func (e failure) report() error {
 	case sourceChanged:
 		return rpc.NewError(rpc.CodeRefused, "source changed during transfer. Keep source files stable until the copy finishes")
 	case portBusy:
-		return rpc.NewError(rpc.CodeUnavailable, "TCP port 8081 is in use on the source. Check for another transfer")
+		return rpc.Errorf(rpc.CodeUnavailable, "TCP port %d is in use on the source. Check for another transfer", Port)
 	case mismatch:
 		return rpc.NewError(rpc.CodeRefused, "SHA-256 checksum mismatch")
 	case failed:
@@ -61,7 +61,7 @@ func (e failure) report() error {
 	case uncertain:
 		return job.ErrUnverified
 	default:
-		return rpc.NewError(rpc.CodeUnavailable, "transfer interrupted. Check both peers and TCP 8081 on the source")
+		return rpc.Errorf(rpc.CodeUnavailable, "transfer interrupted. Check both peers and TCP %d on the source", Port)
 	}
 }
 
@@ -140,7 +140,7 @@ func (e Endpoint) run(ctx context.Context, cancel context.CancelFunc, c *websock
 	}
 	var ln net.Listener
 	if !r.Receive {
-		ln, err = net.Listen("tcp", netip.AddrPortFrom(addresses.local, port).String())
+		ln, err = net.Listen("tcp", netip.AddrPortFrom(addresses.local, Port).String())
 		if errors.Is(err, syscall.EADDRINUSE) {
 			return portBusy
 		}

@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/url"
 	"strings"
@@ -23,17 +24,17 @@ type TransferParams struct {
 	Overwrite   bool   `json:"overwrite,omitempty" doc:"Replace an existing file or entire directory of the same type. Never merge."`
 }
 
-const TransferHelp = `Enable fleet on all participating servers. Select two distinct hosts from
+var TransferHelp = fmt.Sprintf(`Enable fleet on all participating servers. Select two distinct hosts from
 host.list. Omit HOST: for the local coordinator.
 Both hosts must approve paths in ~/.config/atelier/transfers.json (mode 0600).
 For example, {"read":["~/outbox","~/inbox"],"write":["~/inbox"]} allows
 sending from either directory and receiving inside inbox. Create the directories
 first. Symlinks, hard links and special files are refused. The destination pulls
-directly from the source on tailnet TCP 8081. Keep source files stable during the copy.
+directly from the source on tailnet TCP %d. Keep source files stable during the copy.
 Files are created with mode 0600 and directories with 0700. Source permissions,
 timestamps and other metadata are not copied. A crash or uncertain overwrite
 can leave a private .atelier-transfer-* directory beside the destination.
-Inspect it for recovery before removing it.`
+Inspect it for recovery before removing it.`, transfer.Port)
 
 func (f *manager) registerTransfers(r *rpc.Registry) {
 	job.RegisterStart[transfer.Result](r, rpc.Spec{
