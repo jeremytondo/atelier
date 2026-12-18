@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync"
 	"testing"
 	"time"
 )
@@ -80,6 +81,38 @@ func TestRecheckDuringStream(t *testing.T) {
 		}
 		if err := os.Remove(dir.Name() + "/" + resultName); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+type mutatingWire struct {
+	mutate func()
+}
+
+func (w mutatingWire) Write(p []byte) (int, error) {
+	w.mutate()
+	return len(p), nil
+}
+
+func TestSourceChangedDuringCopy(t *testing.T) {
+	dir, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	path := dir.Name() + "/file"
+	for _, size := range []int64{0, 8} {
+		if err := os.WriteFile(path, []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Change the source on the first header write, after its initial stat.
+		wire := mutatingWire{sync.OnceFunc(func() {
+			if err := os.Truncate(path, size); err != nil {
+				t.Fatal(err)
+			}
+		})}
+		if _, _, err := walk(t.Context(), dir, "file", nil, wire); err != sourceChanged {
+			t.Fatalf("truncated to %d: %v", size, err)
 		}
 	}
 }

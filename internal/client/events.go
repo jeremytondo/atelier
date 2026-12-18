@@ -170,8 +170,13 @@ func (c *Client) Transfer(ctx context.Context) (*websocket.Conn, error) {
 	header := http.Header{}
 	c.headers(header)
 	conn, resp, err := websocket.Dial(ctx, c.target.base+"/transfer", &websocket.DialOptions{HTTPClient: c.http, HTTPHeader: header})
-	if err != nil && resp != nil && resp.StatusCode == http.StatusForbidden {
-		return nil, rpc.NewError(rpc.CodeRefused, "transfer access refused")
+	if err != nil && resp != nil {
+		switch resp.StatusCode {
+		case http.StatusForbidden:
+			return nil, rpc.NewError(rpc.CodeRefused, "transfer access refused")
+		case http.StatusNotFound:
+			return nil, rpc.NewError(rpc.CodeNotSupported, "transfer endpoint unavailable")
+		}
 	}
 	return conn, err
 }

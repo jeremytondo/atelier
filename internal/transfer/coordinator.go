@@ -22,8 +22,12 @@ type Participant struct {
 func (p Participant) prepare(ctx context.Context, peer string, receive, recursive, overwrite bool) (*websocket.Conn, pin, error) {
 	c, err := p.Dial(ctx)
 	if err != nil {
-		if err == identity || rpc.AsError(err).Data.Code == rpc.CodeRefused {
+		code := rpc.AsError(err).Data.Code
+		if err == identity || code == rpc.CodeRefused {
 			return nil, pin{}, identity.report()
+		}
+		if code == rpc.CodeNotSupported {
+			return nil, pin{}, rpc.NewError(rpc.CodeNotSupported, "peer does not support transfers. Check its Atelier version and enable fleet")
 		}
 		return nil, pin{}, interrupted.report()
 	}

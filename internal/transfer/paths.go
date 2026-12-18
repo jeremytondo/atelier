@@ -211,6 +211,9 @@ func (t *target) recheck() error {
 	}
 	defer next.parent.Close()
 	if !t.unchanged(next) {
+		if !t.write {
+			return sourceChanged
+		}
 		return denied
 	}
 	return nil

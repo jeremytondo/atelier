@@ -261,7 +261,10 @@ func TestCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ln.Close()
+	defer ln.Close()
+	if out := run(false, "cp", "workstation:~/inbox/sample.bin", "vm4:~/inbox/busy"); !strings.Contains(out, "8081 is in use") {
+		t.Fatalf("missing busy port diagnostic: %s", out)
+	}
 }
 
 // Exercise cancellation and damage against the live receiver while the

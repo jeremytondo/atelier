@@ -76,6 +76,13 @@ func walk(ctx context.Context, parent *os.File, name string, previous os.FileInf
 	return w.result, seal, nil
 }
 
+func (w *walker) changed() failure {
+	if w.seal != nil {
+		return mismatch
+	}
+	return sourceChanged
+}
+
 func (w *walker) visit(parent *os.File, name, rel string, previous os.FileInfo) error {
 	if w.ctx.Err() != nil {
 		return interrupted
@@ -89,8 +96,11 @@ func (w *walker) visit(parent *os.File, name, rel string, previous os.FileInfo) 
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || previous != nil && !same(info, previous) || !info.IsDir() && !regular(info) {
+	if err != nil || !info.IsDir() && !regular(info) {
 		return denied
+	}
+	if previous != nil && !same(info, previous) {
+		return w.changed()
 	}
 	h := header{uint16(len(rel)), info.Size()}
 	if info.IsDir() {
@@ -132,6 +142,11 @@ func (w *walker) visit(parent *os.File, name, rel string, previous os.FileInfo) 
 	} else if w.wire != nil {
 		digest := sha256.New()
 		if _, err := io.CopyN(io.MultiWriter(w.wire, digest), cancelReader{w.ctx, f}, h.Size); err != nil {
+			if err == io.EOF {
+				if current, statErr := f.Stat(); statErr == nil && !same(info, current) {
+					return w.changed()
+				}
+			}
 			return streamError(err)
 		}
 		w.sum.Write(digest.Sum(nil))
@@ -139,8 +154,11 @@ func (w *walker) visit(parent *os.File, name, rel string, previous os.FileInfo) 
 		w.result.Bytes += h.Size
 	}
 	after, err := f.Stat()
-	if err != nil || !same(info, after) || ctime != changeTime(after.Sys().(*syscall.Stat_t)) {
+	if err != nil {
 		return denied
+	}
+	if !same(info, after) || ctime != changeTime(after.Sys().(*syscall.Stat_t)) {
+		return w.changed()
 	}
 	return nil
 }

@@ -2,9 +2,11 @@ package transfer
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -28,6 +30,8 @@ const (
 	wrongType     failure = "type"
 	needRecursive failure = "recursive"
 	identity      failure = "identity"
+	sourceChanged failure = "source_changed"
+	portBusy      failure = "port_busy"
 	interrupted   failure = "interrupted"
 	mismatch      failure = "checksum"
 	failed        failure = "stage"
@@ -46,6 +50,10 @@ func (e failure) report() error {
 		return rpc.NewError(rpc.CodeRefused, "directory requires recursive=true (-r)")
 	case identity:
 		return rpc.NewError(rpc.CodeRefused, "transfer identity or access changed")
+	case sourceChanged:
+		return rpc.NewError(rpc.CodeRefused, "source changed during transfer. Keep source files stable until the copy finishes")
+	case portBusy:
+		return rpc.NewError(rpc.CodeUnavailable, "TCP port 8081 is in use on the source. Check for another transfer")
 	case mismatch:
 		return rpc.NewError(rpc.CodeRefused, "SHA-256 checksum mismatch")
 	case failed:
@@ -133,6 +141,9 @@ func (e Endpoint) run(ctx context.Context, cancel context.CancelFunc, c *websock
 	var ln net.Listener
 	if !r.Receive {
 		ln, err = net.Listen("tcp", netip.AddrPortFrom(addresses.local, port).String())
+		if errors.Is(err, syscall.EADDRINUSE) {
+			return portBusy
+		}
 		if err != nil {
 			return interrupted
 		}
