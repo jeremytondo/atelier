@@ -35,4 +35,4 @@ Configure `~/.config/atelier/fleet.json` (regular file, mode `0600`, ≤ 16 KiB;
 
 - **Lost reply:** Never replay a mutating command automatically. Keep the original target, verify `host_id` with `atelier status --json`, then inspect `job get` / `job wait` / `job list` and live state.
 - **Unreadable job history:** Changes stay blocked while `jobs.json` is unreadable. Leave `jobs.json.lock` in place while a server runs. Stop the server (`atelier server stop`), back up `jobs.json` and `host_id` together (`~/.local/state/atelier` on Linux, `~/Library/Application Support/Atelier` on Mac), fix ownership/mode (`0600`) or isolate the damaged file, then run `atelier server start`.
-- **Peer unreachable / headless Linux:** Allow TCP `8443` on the Tailscale interface, ensure no `tailscale serve` rule hides `:8443`, and run `sudo loginctl enable-linger "$USER"` on headless Linux so user services survive logout.
+- **Peer unreachable / headless Linux:** Allow TCP `8443` (and `28443` for direct copies) on the Tailscale interface, ensure no `tailscale serve` rule hides `:8443`, and run `sudo loginctl enable-linger "$USER"` on headless Linux so user services survive logout.

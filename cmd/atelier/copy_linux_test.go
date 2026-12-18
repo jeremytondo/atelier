@@ -188,12 +188,31 @@ func TestCopy(t *testing.T) {
 		{"../" + secret, "vm4:~/inbox/escape", "source path is not approved"},
 		{"vm4:~/inbox/from-parent", "../" + secret, "destination path is not approved"},
 		{"../outbox/link/" + secret, "vm4:~/inbox/escape", "source path or tree entry is unsafe"},
+		{"../outbox/link/../" + secret, "vm4:~/inbox/escape", "bad_request"},
+		{"../missing/../outbox/" + secret, "vm4:~/inbox/escape", "bad_request"},
 		{"~/inbox/../outbox/" + secret, "vm4:~/inbox/escape", "bad_request"},
 		{"sample.bin", "vm4:~/inbox/../inbox/" + secret, "bad_request"},
 	} {
 		if out := run(false, "cp", "--overwrite", tc.from, tc.to); !strings.Contains(out, tc.reason) {
 			t.Fatalf("expected %s, got %s", tc.reason, out)
 		}
+	}
+	if err := os.MkdirAll(ws+"/outbox/sub", 0700); err != nil {
+		t.Fatal(err)
+	}
+	write("../outbox/cwd-target", "from-outbox")
+	write("cwd-target", "from-inbox")
+	if err := os.Symlink(ws+"/outbox/sub", "linkdir"); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("symlink cwd resolves parent physically", func(t *testing.T) {
+		t.Chdir(ws + "/inbox/linkdir")
+		t.Setenv("PWD", ws+"/inbox/linkdir")
+		run(true, "cp", "../cwd-target", "vm4:~/inbox/from-linkcwd")
+		check(vm+"/inbox/from-linkcwd", "from-outbox")
+	})
+	if err := os.Remove("linkdir"); err != nil {
+		t.Fatal(err)
 	}
 	check("../"+secret, "protected")
 	if _, err := os.Stat(vm + "/inbox/escape"); !os.IsNotExist(err) {

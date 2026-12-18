@@ -46,9 +46,9 @@ Use --no-wait --json to get host_id and job_id, then job get, logs, wait or canc
 					return rpc.NewError(rpc.CodeBadRequest, "use a nonempty UTF-8 path").WithField(k)
 				}
 				if host, path := fleet.SplitTransferPath(v); host == fleet.Self && path == v && !strings.HasPrefix(path, "~/") {
-					abs, err := filepath.Abs(v)
+					abs, err := resolveLocalPath(v)
 					if err != nil {
-						return rpc.NewError(rpc.CodeBadRequest, "cannot resolve local path")
+						return rpc.NewError(rpc.CodeBadRequest, "cannot resolve local path; .. must cross existing directories, not symlinks").WithField(k)
 					}
 					v = abs
 				} else if strings.Contains("/"+path+"/", "/../") {
@@ -84,4 +84,35 @@ Use --no-wait --json to get host_id and job_id, then job get, logs, wait or canc
 	cmd.Flags().BoolVar(&overwrite, "overwrite", false, def.Params.Properties["overwrite"].Description)
 	cmd.Flags().Bool("no-wait", false, "return the accepted coordinator job immediately")
 	return cmd
+}
+
+// resolveLocalPath anchors relative paths on the physical working directory
+// and refuses to collapse symlinks or missing directories through "..".
+func resolveLocalPath(raw string) (string, error) {
+	cur := "/"
+	if !filepath.IsAbs(raw) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		cur, err = filepath.EvalSymlinks(wd)
+		if err != nil {
+			return "", err
+		}
+	}
+	for _, part := range strings.Split(raw, string(filepath.Separator)) {
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			info, err := os.Lstat(cur)
+			if err != nil || !info.IsDir() {
+				return "", os.ErrInvalid
+			}
+			cur = filepath.Dir(cur)
+		default:
+			cur = filepath.Join(cur, part)
+		}
+	}
+	return cur, nil
 }
