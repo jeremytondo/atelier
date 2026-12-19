@@ -53,6 +53,7 @@ type pullParams struct {
 }
 
 type result struct {
+	Session               *session  `json:"session,omitempty"`
 	Image                 string    `json:"image,omitempty" doc:"Approved immutable pull target from the host policy."`
 	InstalledBase         string    `json:"installed_base,omitempty" doc:"New stopped standalone base. Selection remains manual."`
 	VerifiedArtifact      *artifact `json:"verified_artifact,omitempty" doc:"Present after both ZIP hashes, Developer ID signature and bundle identity match, including if Gatekeeper rejects execution."`
@@ -107,6 +108,7 @@ func (h *host) register(s *server.Server) {
 	// opt-in and live tool, base and slot checks without running a VM.
 	s.AddCapability("mac_test", func(context.Context) bool { return h.supported })
 	h.registerSelection(s)
+	h.registerSessions(s)
 	example := job.ExampleStart(validate)
 	rpc.Register(s.Registry(), rpc.Spec{
 		Name:      "mac_test.status",

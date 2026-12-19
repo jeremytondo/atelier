@@ -904,6 +904,16 @@ func (f *manager) event(p *peer, ev rpc.Event, hs *host.Status) {
 // the last event, and it brings host.status, hs, if that was fetched after
 // it, and the services' versions, if it's service.versions.
 func eventChange(ev rpc.Event, hs *host.Status) func(s *Snapshot) bool {
+	// Session events are scoped to the initiating node. Do not relay
+	// them inside unrestricted host.list snapshots or events.
+	if ev.Topic == job.Topic {
+		var meta struct {
+			Kind string `json:"job_kind"`
+		}
+		if json.Unmarshal(ev.Data, &meta) == nil && meta.Kind == "mac_test.run" {
+			return func(*Snapshot) bool { return false }
+		}
+	}
 	data := ev.Data
 	if len(data) > maxEventData {
 		data = fmt.Appendf(nil, `{"truncated":true,"bytes":%d}`, len(data))
@@ -1318,7 +1328,9 @@ func UnknownAcceptance(host, method, hostID string, err error) *rpc.Error {
 	cause := rpc.AsError(err)
 	check := job.StateCheck(method)
 	var hint string
-	if method == "mac_test.validate" || method == "mac_test.pull" {
+	if method == "mac_test.run" {
+		hint = fmt.Sprintf(`On the same relay, use host.call with "hosts":[%q] to inspect job.list. Do not replay or switch Macs.`, host)
+	} else if method == "mac_test.validate" || method == "mac_test.pull" {
 		// A local caller can relay to itself. Only the local socket can
 		// check validation readiness after an uncertain start.
 		hint = "Check job.list and mac_test.status on that Mac's local socket."

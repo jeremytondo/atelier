@@ -113,7 +113,7 @@ func (h *host) pull(ctx context.Context, j *job.Job, p policy, pin *artifact) (r
 	}) {
 		return r, rpc.NewError(rpc.CodeUnavailable, "policy, tool or staging changed before validation")
 	}
-	r, err = h.validateClone(ctx, j, s.candidate, pin, data, r)
+	r, err = h.validateClone(ctx, j, s.candidate, pin, data, r, nil)
 	if err != nil {
 		return r, err
 	}

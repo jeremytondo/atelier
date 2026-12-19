@@ -1,0 +1,180 @@
+package mactest
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/testutil/testclient"
+)
+
+const fakeActions = `
+ "exec probe /usr/bin/stat -f %z /private/tmp/atelier-"*".png") wc -c < screen ;;
+ "exec probe /usr/bin/shasum -a 256 /private/tmp/atelier-"*".png") printf '%s  %s\n' "$(cat sum)" "$6" ;;
+ "exec probe /bin/dd if=/private/tmp/atelier-"*".png bs=1048576 skip=0 count=1")
+  test ! -e ../bad-capture
+  cat screen ;;
+ "exec probe /usr/bin/stat -f %z "*)
+  echo "stat: $6: stat: No such file or directory" >&2
+  exit 1 ;;
+ "exec probe /bin/mv -n "*" /Applications/Demo App.app") test "$5" = "$(cat guest-dir)/unpacked/Demo App.app" ;;
+ "exec probe /usr/bin/plutil -extract CFBundleExecutable raw -o - /Applications/Demo App.app/Contents/Info.plist") echo Demo ;;
+ "exec probe /bin/realpath /Applications/Demo App.app/"*) echo "$4" ;;
+ "exec probe /usr/bin/open -n /Applications/Demo App.app") touch launched ;;
+ "exec probe /bin/ps -ww -p 123 -o comm=") echo '/Applications/Demo App.app/Contents/MacOS/Demo' ;;
+ "exec probe /Applications/Demo App.app/Contents/Helpers/demo mac config path") echo /Users/test/.config/demo/file ;;
+ "exec probe /Applications/Demo App.app/Contents/Helpers/demo mac window list --json")
+  echo '{"error":{"data":{"code":"refused"},"message":"needs Accessibility permission"}}' >&2
+  exit 5 ;;
+ "exec -i probe /usr/bin/pbcopy") cat > clipboard ;;
+ "exec probe /usr/bin/pbpaste") cat clipboard ;;
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo see --mode screen --screen-index 0 --capture-engine sck --format png --path /private/tmp/atelier-"*".png --no-elements --no-remote --json")
+  echo '{"success":true}' ;;
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo app list --include-hidden --include-background --no-remote --json")
+  test -e launched
+  echo '{"success":true,"data":{"apps":[{"pid":123,"bundle_id":"com.example.Demo","process_start_identity_decimal":"100","is_active":true}]}}' ;;
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo see --pid 123 --capture-engine sck --no-remote --json")
+  echo '{"success":true,"data":{"snapshot_id":"ps1_11223344556677889900aabbccddeeff","ui_elements":[{"id":"elem_1","label":"Copy"}]}}' ;;
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo menubar click Demo --pid 123 --foreground --no-remote --json")
+  touch menu
+  echo '{"success":true}' ;;
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo see --menubar --app Demo App --capture-engine sck --no-remote --json")
+  test -e menu
+  echo '{"success":true,"data":{"ui_elements":[{"label":"Demo 0.3.1 (405)"},{"label":"Copy","bounds":{"x":100,"y":100,"width":100,"height":20}}]}}' ;;
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo click --on elem_1 --snapshot ps1_11223344556677889900aabbccddeeff --pid 123 --foreground --no-remote --json"|\
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo click --at 150,110 --global --foreground --no-remote --json")
+  test -s clipboard
+  printf /Users/test/.config/demo/file > clipboard
+  test ! -e ../lose-click
+  echo '{"success":true}' ;;
+`
+
+func appFixture(t *testing.T) (*pullTest, runParams) {
+	t.Helper()
+	f := sessionFixture(t)
+	b, _ := os.ReadFile(f.tart)
+	write(t, f.tart, strings.Replace(strings.Replace(string(b), "echo sensitive-diagnostic >&2", "", 1), fakeArtifact, fakeActions+fakeArtifact, 1))
+	var screen bytes.Buffer
+	if err := png.Encode(&screen, image.NewRGBA(image.Rect(0, 0, 1440, 900))); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(f.root, "fake/screen"), screen.String())
+	write(t, filepath.Join(f.root, "fake/sum"), fmt.Sprintf("%x", sha256.Sum256(screen.Bytes())))
+	return f, runParams{HostID: f.id, Image: f.image, Artifact: demo("signed"), Steps: []step{
+		{Op: "path", Helper: "demo", Command: "mac config path"}, {Op: "path_absent"}, {Op: "expect", Text: "Copy"}, {Op: "click", Text: "Copy"}, {Op: "clipboard_matches"}, {Op: "path_absent"},
+		{Op: "menubar", Text: "Demo"}, {Op: "expect_menu", Text: "Demo 0.3.1 (405)"}, {Op: "capture"}, {Op: "menu_click", Text: "Copy"}, {Op: "clipboard_matches"}, {Op: "path_absent"},
+		{Op: "refusal", Helper: "demo", Command: "mac window list", Text: "Accessibility"}, {Op: "type", Text: "nonsecret"},
+	}}
+}
+
+func TestAppSession(t *testing.T) {
+	for _, tc := range []struct{ flag, fail string }{{"", ""}, {"lose-click", "step_04_click"}, {"bad-capture", "initial_capture"}, {"stapled-rejected", "gatekeeper_execute"}, {"fail-run", "guest_agent_aqua"}} {
+		t.Run("app-"+tc.flag, func(t *testing.T) {
+			f, p := appFixture(t)
+			if tc.flag != "" {
+				write(t, filepath.Join(f.root, tc.flag), "")
+			}
+			id := testclient.StartJob(t, f.c, run, encode(p))
+			snap, r := f.wait(t, id)
+			if r.Failed != tc.fail || r.Session == nil || !r.Clean || !absent(f.workspace) || ((tc.fail == "") != (snap.State == job.Succeeded)) {
+				log, _ := os.ReadFile(filepath.Join(f.root, "calls"))
+				t.Fatalf("%s %v: %s", r.Failed, snap.Error, log[max(0, len(log)-480):])
+			}
+			log, _ := os.ReadFile(filepath.Join(f.root, "calls"))
+			if strings.Count(string(log), "open -n /Applications") > 1 || strings.Count(string(log), "click --on") > 1 {
+				t.Fatal("action replay")
+			}
+			if tc.fail != "" {
+				return
+			}
+			dir := filepath.Join(f.home, "atelier-mac-test/evidence", id)
+			if !r.Session.Ready || len(r.Session.Steps) != len(p.Steps) || len(r.Session.Screenshots) != 3 || r.Session.Log != "checks.json" {
+				t.Fatal(string(snap.Result))
+			}
+			for _, name := range append(r.Session.Screenshots, "checks.json", "result.json") {
+				data, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.HasSuffix(name, ".png") {
+					if _, err := png.Decode(bytes.NewReader(data)); err != nil {
+						t.Fatal(err)
+					}
+				} else if !json.Valid(data) || strings.Contains(string(data), "nonsecret") || strings.Contains(string(data), "/Users/") {
+					t.Fatal("unsanitized evidence")
+				}
+			}
+		})
+	}
+}
+
+func TestSessionAdmission(t *testing.T) {
+	f, p := appFixture(t)
+	for _, change := range []func(*runParams){
+		func(p *runParams) { p.HostID = "other" }, func(p *runParams) { p.Image = imagePrefix + strings.Repeat("f", 64) }, func(p *runParams) { p.Steps = []step{{Op: "shell"}} }, func(p *runParams) { p.Steps = []step{{Op: "path", Helper: "../bin", Command: "path"}} }, func(p *runParams) { p.Steps = []step{{Op: "path", Helper: "tool", Command: "--exec path"}} }, func(p *runParams) { p.Steps = []step{{Op: "type", Text: "--help"}} },
+	} {
+		q := p
+		change(&q)
+		if _, err := testclient.Call(t, f.c, run, encode(q)); err == nil {
+			t.Fatal("admitted unsafe session")
+		}
+	}
+	if _, err := f.reg.Call(t.Context(), run, json.RawMessage(encode(p))); err == nil {
+		t.Fatal("unbound caller")
+	}
+	if !absent(filepath.Join(f.root, "calls")) {
+		t.Fatal("mutated before admission")
+	}
+	write(t, filepath.Join(f.dest, "disk.img"), "corrupt!")
+	snap, r := f.wait(t, testclient.StartJob(t, f.c, run, encode(p)))
+	if !r.Clean || snap.State != job.Failed || r.Failed != "offline_image" || !absent(f.workspace) {
+		t.Fatal(string(snap.Result))
+	}
+}
+
+func TestSessionCancelOrExpire(t *testing.T) {
+	for _, expire := range []bool{false, true} {
+		f, p := appFixture(t)
+		if expire {
+			p.TimeoutSeconds = 1
+		}
+		write(t, filepath.Join(f.root, "pause-aqua"), "")
+		// Discard acceptance. Reconcile with the same server's visible job list.
+		if _, err := testclient.Call(t, f.c, run, encode(p)); err != nil {
+			t.Fatal(err)
+		}
+		testutil.WaitFor(t, 2*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
+		raw, err := testclient.Call(t, f.c, "job.list", "{}")
+		var list job.List
+		if err != nil || json.Unmarshal(raw, &list) != nil || len(list.Jobs) != 1 {
+			t.Fatal(string(raw))
+		}
+		id := list.Jobs[0].JobID
+		if _, err := testclient.Call(t, f.c, run, encode(p)); err == nil || err.Data.Code != rpc.CodeUnavailable {
+			t.Fatal("second admission")
+		}
+		if _, err := testclient.Call(t, f.c, validate, f.request); err == nil || err.Data.Code != rpc.CodeUnavailable {
+			t.Fatal("concurrent validation")
+		}
+		if !expire {
+			if _, err := testclient.Call(t, f.c, "job.cancel", encode(job.CancelParams{JobID: id})); err != nil {
+				t.Fatal(err)
+			}
+		}
+		snap, r := f.wait(t, id)
+		if !r.Clean || !absent(f.workspace) || r.Session.Expired != expire || !expire && snap.State != job.Canceled || expire && snap.State != job.Failed {
+			t.Fatal(string(snap.Result))
+		}
+	}
+}

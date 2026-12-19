@@ -89,6 +89,7 @@ func (v *vmFiles) bound() bool {
 // Tart takes paths. Check all bindings on each dispatch and on return.
 // Once lost, ownership cannot be restored by putting an old name back.
 type workspace struct {
+	app string
 	*host
 	dir, vms    *os.Root
 	scratch     [2]*os.Root
