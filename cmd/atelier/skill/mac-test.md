@@ -1,6 +1,6 @@
 # Validate a Mac app in a disposable guest
 
-Use the opted-in Apple silicon Mac's **local Atelier socket**. A Linux agent can stage a ZIP and read this guide. Remote validation, automatic host selection, interactive sessions and screenshot export are unavailable. The job exercises TextEdit and assesses the supplied app without launching it. App-specific UI assertions and running-version checks remain separate.
+A Linux agent can stage the ZIP. An operator or agent on the opted-in Apple silicon Mac must run validation through its **local Atelier socket**. Remote validation, automatic host selection, interactive sessions and screenshot export are unavailable. The job exercises TextEdit and assesses the supplied app without launching it. App-specific UI assertions and running-version checks remain separate.
 
 ## Stage the pinned ZIP
 
@@ -12,7 +12,7 @@ On an approved source, confirm the destination with `atelier --host MacName whoa
 atelier cp '~/atelier-mac-test/apps/Example.zip' 'MacName:~/atelier-mac-test/apps/Example.zip'
 ```
 
-The service user must own the ZIP (64 MiB maximum). No symlinks, hard links or host extraction. Reserve the reverse `atelier cp` route between `~/atelier-mac-test/evidence` directories for separately reviewed, sanitized evidence.
+The service user must own the ZIP (64 MiB maximum). No symlinks, hard links or host extraction.
 
 ## Run once on the Mac
 
@@ -23,6 +23,12 @@ The service user must own the ZIP (64 MiB maximum). No symlinks, hard links or h
 ## Verify the outcome
 
 Inspect `atelier job get JOB_ID --json` even on failure or cancellation. Require the same host, `state: succeeded`, `result.clean: true`, matching `result.verified_artifact` and `result.developer_id_assessment: accepted` for a pinned run. Check `result.passed` and the first failed step in `result.failed`. An earlier failure leaves later checks unproven. A valid signature or a notarization diagnostic alone cannot establish Gatekeeper acceptance.
+
+To return results to Linux, the Mac operator can save the reviewed job ID, host ID, state and sanitized result in a fresh file under `~/atelier-mac-test/evidence`. After verifying the Mac's identity again, fetch that file from Linux over the approved route. Use the exact filename and a new destination.
+
+```sh
+atelier cp 'MacName:~/atelier-mac-test/evidence/Example-result.json' '~/atelier-mac-test/evidence/Example-result.json'
+```
 
 To stop a known job, use `atelier job cancel JOB_ID` locally and wait for its terminal state. After a lost reply, inspect `atelier job list --json` and status on the same host. Never replay an uncertain start or switch hosts. Missing history or an idle slot cannot prove cleanup.
 

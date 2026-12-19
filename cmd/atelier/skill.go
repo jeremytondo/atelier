@@ -55,7 +55,7 @@ const skillMarker = "<!-- Installed by `atelier skill setup`; `atelier skill rem
 // show, so the guide agents read is always the installed binary's.
 const skillFile = `---
 name: atelier
-description: Inspect and operate Atelier machines (Linux workstations, VMs and Macs) with the atelier CLI and its self-describing JSON-RPC API, using --host to select machines or --endpoint for an exact address. Use it to check which machine you're on, a server's status, its API methods, live events, or to call any Atelier API method.
+description: Inspect and operate Atelier machines (Linux workstations, VMs and Macs) with the atelier CLI and its self-describing JSON-RPC API, using --host to select machines or --endpoint for an exact address. Use it for disposable Mac app testing, host identity, server status, API discovery, live events and Atelier API calls.
 ---
 
 ` + skillMarker + `

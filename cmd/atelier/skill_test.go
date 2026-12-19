@@ -130,7 +130,8 @@ func TestSkillLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), "---\nname: atelier\ndescription: ") || !strings.Contains(string(data), "atelier skill show") {
+	if !strings.HasPrefix(string(data), "---\nname: atelier\ndescription: ") ||
+		!strings.Contains(string(data), "Mac app testing") || !strings.Contains(string(data), "atelier skill show") {
 		t.Errorf("SKILL.md:\n%s", data)
 	}
 	if diff := cmp.Diff(map[string]string{"claude": skillInstalled, "codex": skillMissing}, skillStates(t)); diff != "" {
