@@ -89,7 +89,8 @@ func validateGuest(ctx context.Context, call func(context.Context, ...string) (s
 		return poll(ctx, 15*time.Second, func(ctx context.Context) bool {
 			// Never measure a file left by an earlier failed capture.
 			png = "/tmp/atelier-" + rand.Text() + ".png"
-			_, ok := peek(ctx, "see", "--mode", "screen", "--screen-index", "0", "--capture-engine", "sck", "--format", "png", "--path", png)
+			// Measure pixels here. Only the TextEdit checks need an AX tree.
+			_, ok := peek(ctx, "see", "--mode", "screen", "--screen-index", "0", "--capture-engine", "sck", "--format", "png", "--path", png, "--no-elements")
 			return ok
 		})
 	}) {

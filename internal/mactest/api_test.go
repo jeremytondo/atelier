@@ -77,7 +77,7 @@ case "$*" in
       fi ;;
     "screen list --no-remote --json")
       echo '{"success":true,"data":{"screens":[{"resolution":{"width":1440,"height":900}}]}}' ;;
-    "see --mode screen --screen-index 0 --capture-engine sck --format png --path "*)
+    "see --mode screen --screen-index 0 --capture-engine sck --format png --path "*".png --no-elements --no-remote --json")
       if [ -e ../capture-retry ] && [ ! -e failed-capture ]; then
         echo "${11}" > failed-capture
         echo '{"success":false,"error":"sensitive-diagnostic"}'
