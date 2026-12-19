@@ -54,7 +54,7 @@ var namespaceName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 // on a server where their methods aren't registered.
 var reservedNamespaces = []string{
 	"server", "help", "host", "events", "event", "job", "os", "fleet", "mise",
-	"service", "rex", "t3", "provider", "systemd", "launchd", "api",
+	"service", "rex", "t3", "mac_test", "provider", "systemd", "launchd", "api",
 }
 
 // providerLimits are a server's limits on forwarded calls, which tests

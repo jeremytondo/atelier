@@ -1,0 +1,265 @@
+package mactest
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/client"
+	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/testutil/testclient"
+	"github.com/jeremytondo/atelier/internal/testutil/testserver"
+)
+
+// Exercise real RPC, job admission, cancellation, subprocess arguments and
+// teardown with a fake Tart. No host tool or VM is needed.
+const fakeTart = `#!/bin/sh
+set -eu
+test "$HOME" = "$TART_HOME"
+test "$TART_NO_AUTO_PRUNE" = 1
+test -z "${GH_TOKEN:-}"
+printf '%s\n' "$*" >> ../calls
+echo sensitive-diagnostic >&2
+case "$*" in
+ "clone source probe")
+   test -L vms/source
+   test -f vms/source/disk.img
+   mkdir vms/probe
+   test ! -f ../fail-clone
+   ;;
+ "set probe --display 1440x900px --no-display-refit")
+   test ! -L vms/source
+   test -d vms/probe
+   ;;
+ "run --net-fd=3 --no-audio --no-clipboard --no-graphics probe")
+   test ! -f ../fail-run
+   printf 'discard me' >&3
+   touch booted
+   exec /bin/sleep 60
+   ;;
+ "exec probe /bin/launchctl managername")
+   while [ ! -e booted ]; do sleep 0.01; done
+   if [ -e ../busy ]; then exec /bin/sleep 60; fi
+   echo Aqua ;;
+ "exec probe /usr/bin/sw_vers -productVersion") echo 27.0 ;;
+ "exec probe /usr/bin/csrutil status") echo 'System Integrity Protection status: enabled.' ;;
+ "exec probe /usr/sbin/spctl --status") echo 'assessments enabled' ;;
+ "exec probe /usr/bin/sips -g pixelWidth -g pixelHeight "*)
+   printf 'pixelWidth: 1440\npixelHeight: 900\n' ;;
+ "exec probe /usr/bin/touch "*|"exec probe /usr/bin/open -a TextEdit "*) ;;
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo "*" --no-remote --json")
+   shift 5
+   case "$*" in
+    "permissions status --no-remote --json")
+      if [ -e ../denied ]; then
+        echo '{"success":true,"data":{"source":"bridge","permissions":[]}}'
+      else
+        echo '{"success":true,"data":{"source":"local","permissions":[{"name":"Screen Recording","isGranted":true},{"name":"Accessibility","isGranted":true},{"name":"Event Synthesizing","isGranted":true}]}}'
+      fi ;;
+    "screen list --no-remote --json")
+      echo '{"success":true,"data":{"screens":[{"resolution":{"width":1440,"height":900}}]}}' ;;
+    "see --mode screen --screen-index 0 --capture-engine sck --format png --path "*)
+      echo '{"success":true}' ;;
+    "see --app TextEdit --capture-engine sck --no-remote --json")
+      value=$(cat typed 2>/dev/null || true)
+      printf '{"success":true,"data":{"ui_elements":[{"ax_role":"AXTextArea","value":"%s"}]}}\n' "$value" ;;
+    "type "*" --foreground --input-strategy synthOnly --accept-dispatched --no-remote --json")
+      if [ ! -e ../no-input ]; then echo "$2" > typed; fi
+      echo '{"success":true,"data":{"outcome":"dispatched_unverified"}}' ;;
+    *) exit 2 ;;
+   esac ;;
+ *) exit 2 ;;
+esac
+`
+
+func write(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func fixture(t *testing.T) (*host, *client.Client, string, *rpc.Registry) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GH_TOKEN", "must-not-inherit")
+	ts := testserver.Start(t)
+	h := &host{home: home, supported: true, verify: func(_ context.Context, path string) bool {
+		return !absent(path) && strings.HasSuffix(path, "/installs/tart/2.43.0/tart.app/Contents/MacOS/tart")
+	}}
+	h.register(ts.Server)
+	write(t, h.tart, fakeTart)
+	if err := os.Chmod(h.tart, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"disk.img", "config.json", "nvram.bin"} {
+		write(t, filepath.Join(home, ".tart/vms/golden", name), `{"os":"darwin"}`)
+	}
+	write(t, filepath.Join(home, ".config/atelier/mac-test.json"), `{"host_id":"`+h.id+`","base":"golden"}`)
+	return h, testclient.New(t, ts), `{"host_id":"` + h.id + `"}`, ts.Registry()
+}
+
+func TestAdmission(t *testing.T) {
+	h, c, p, _ := fixture(t)
+	path := filepath.Join(h.home, ".config/atelier/mac-test.json")
+	wantError := func(args string, code rpc.ErrorCode) {
+		t.Helper()
+		if _, err := testclient.Call(t, c, validate, args); err == nil || err.Data.Code != code {
+			t.Fatalf("wanted %s, got %v", code, err)
+		}
+	}
+	wantError(`{"host_id":"someone-else"}`, rpc.CodeRefused)
+	wantError(`{"host_id":"`+h.id+`","base":"other"}`, rpc.CodeBadRequest)
+	wantError(`{}`, rpc.CodeBadRequest)
+	for _, data := range []string{
+		`{"host_id":"other","base":"golden"}`,
+		`{"host_id":"` + h.id + `","base":"ghcr.io/private/image"}`,
+		`{"host_id":"` + h.id + `","base":".."}`,
+		`{"host_id":"` + h.id + `","base":"other","base":"golden"}`,
+	} {
+		write(t, path, data)
+		wantError(p, rpc.CodeRefused)
+	}
+	write(t, path, `{"host_id":"`+h.id+`","base":"golden"}`)
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	wantError(p, rpc.CodeRefused)
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(h.tart, h.tart+".missing"); err != nil {
+		t.Fatal(err)
+	}
+	wantError(p, rpc.CodeUnavailable)
+	if err := os.Rename(h.tart+".missing", h.tart); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(h.home, ".tart/vms/golden/state.vzvmsave"), "")
+	wantError(p, rpc.CodeUnavailable)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	wantError(p, rpc.CodeRefused)
+	if !absent(h.workspace) || !absent(filepath.Join(h.home, ".tart/calls")) {
+		t.Fatal("mutated before admission")
+	}
+}
+
+func TestValidation(t *testing.T) {
+	for _, tc := range []struct{ flag, failed string }{
+		{"", ""}, {"fail-clone", "clone"}, {"fail-run", "guest_agent_aqua"}, {"denied", "peekaboo_permissions"},
+	} {
+		t.Run("validate-"+tc.flag, func(t *testing.T) {
+			h, c, p, _ := fixture(t)
+			raw, e := testclient.Call(t, c, "mac_test.status", "")
+			if e != nil {
+				t.Fatal(e)
+			}
+			testutil.SameJSON(t, "available", raw, `{"host_id":"`+h.id+`","ready_to_validate":true,"busy":false}`)
+			if tc.flag != "" {
+				write(t, filepath.Join(h.home, ".tart", tc.flag), "")
+			}
+			id := testclient.StartJob(t, c, validate, p)
+			snap := testclient.Wait(t, c, id)
+			var r result
+			if json.Unmarshal(snap.Result, &r) != nil || r.DeveloperIDAssessment != "not_tested" || !r.Clean || r.Failed != tc.failed || !absent(h.workspace) || snap.LogLines != 0 {
+				t.Fatalf("bad evidence %+v %s", snap, snap.Result)
+			}
+			calls, err := os.ReadFile(filepath.Join(h.home, ".tart/calls"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (tc.flag == "fail-run") != (r.TartExit != nil) {
+				t.Fatalf("incorrect Tart exit evidence %s", snap.Result)
+			}
+			trace := string(calls)
+			if strings.Count(trace, "clone source probe") != 1 || strings.Count(trace, "run --net-fd") > 1 || absent(filepath.Join(h.home, ".tart/vms/golden/disk.img")) {
+				t.Fatalf("unexpected changes: %s", trace)
+			}
+			if tc.failed == "" {
+				if snap.State != job.Succeeded || len(r.Passed) == 0 || r.Passed[len(r.Passed)-1] != "foreground_typing" || strings.Count(trace, "peekaboo type ") != 1 || strings.Count(trace, "see --app TextEdit") != 2 {
+					t.Fatalf("%+v %s", snap, trace)
+				}
+			} else if snap.State != job.Failed || strings.Contains(trace, "peekaboo type ") {
+				t.Fatalf("%+v %s", snap, trace)
+			}
+		})
+	}
+}
+
+func TestBusyCancellationAndAbandonedWorkspace(t *testing.T) {
+	h, c, p, reg := fixture(t)
+	write(t, filepath.Join(h.home, ".tart/busy"), "")
+	id := testclient.StartJob(t, c, validate, p)
+	testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(h.workspace, "booted")) })
+	if _, err := testclient.Call(t, c, validate, p); err == nil || err.Data.Code != rpc.CodeUnavailable {
+		t.Fatalf("second validation: %v", err)
+	}
+	raw, err := testclient.Call(t, c, "mac_test.status", "")
+	if err != nil || !strings.Contains(string(raw), `"busy":true`) {
+		t.Fatalf("%s %v", raw, err)
+	}
+	for method, args := range map[string]string{validate: p, "mac_test.status": "{}", "job.cancel": `{"job_id":"` + id + `"}`} {
+		if _, err := reg.Call(context.Background(), method, json.RawMessage(args)); err == nil || rpc.AsError(err).Data.Code != rpc.CodeRefused {
+			t.Fatalf("%s allowed without peer credentials: %v", method, err)
+		}
+	}
+	if _, err := testclient.Call(t, c, "job.cancel", `{"job_id":"`+id+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	snap := testclient.Wait(t, c, id)
+	if snap.State != job.Canceled || !absent(h.workspace) || !strings.Contains(string(snap.Result), `"clean":true`) {
+		t.Fatalf("cancel: %+v", snap)
+	}
+	marker := filepath.Join(h.workspace, "foreign")
+	write(t, marker, "")
+	if _, err := testclient.Call(t, c, validate, p); err == nil || err.Data.Code != rpc.CodeUnavailable || absent(marker) {
+		t.Fatalf("adopted workspace: %v", err)
+	}
+}
+
+func TestDispatchedWithoutReadback(t *testing.T) {
+	h, c, p, _ := fixture(t)
+	write(t, filepath.Join(h.home, ".tart/no-input"), "")
+	id := testclient.StartJob(t, c, validate, p)
+	raw, e := testclient.Call(t, c, "job.wait", `{"job_id":"`+id+`","timeout":"8s"}`)
+	var w job.Waited
+	var r result
+	if e != nil || json.Unmarshal(raw, &w) != nil || w.State != job.Failed || json.Unmarshal(w.Result, &r) != nil || r.Failed != "foreground_typing" || !r.Clean {
+		t.Fatalf("false input verdict: %s %v", raw, e)
+	}
+	calls, err := os.ReadFile(filepath.Join(h.home, ".tart/calls"))
+	if err != nil || strings.Count(string(calls), "peekaboo type ") != 1 {
+		t.Fatalf("input repeated: %s %v", calls, err)
+	}
+}
+
+func TestCleanupRefusesReplacement(t *testing.T) {
+	h, c, p, _ := fixture(t)
+	write(t, filepath.Join(h.home, ".tart/busy"), "")
+	id := testclient.StartJob(t, c, validate, p)
+	testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(h.workspace, "booted")) })
+	if err := os.Rename(h.workspace, h.workspace+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(h.workspace, "foreign")
+	write(t, marker, "")
+	if _, err := testclient.Call(t, c, "job.cancel", `{"job_id":"`+id+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	snap := testclient.Wait(t, c, id)
+	if absent(marker) || !strings.Contains(string(snap.Result), `"clean":false`) {
+		t.Fatalf("cleanup removed unowned files or claimed success: %+v", snap)
+	}
+}
