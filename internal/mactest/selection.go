@@ -170,26 +170,18 @@ func (h *host) manifest(image string) *imageManifest {
 		return nil
 	}
 	defer root.Close()
-	f, err := openMember(root, (policy{Image: image}).destination()+".json")
+	return offlineManifest(root, image)
+}
+func offlineManifest(root *os.Root, image string) *imageManifest {
+	name := (policy{Image: image}).destination() + ".json"
+	f, err := openMember(root, name)
 	if err != nil {
 		return nil
 	}
 	defer f.Close()
-	return readManifest(f, image)
-}
-
-// Retain only digest-verified manifest bytes for offline verification.
-// A failed or interrupted pull must never overwrite another digest.
-func (h *host) retainManifest(image string, data []byte) bool {
-	if h.manifest(image) != nil {
-		return true
+	m := readManifest(f, image)
+	if !sameDir(root) || !sameMember(root, name, f) {
+		return nil
 	}
-	path := filepath.Join(filepath.Dir(h.workspace), (policy{Image: image}).destination()+".json")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return false
-	}
-	_, err = f.Write(data)
-	ok := err == nil && f.Sync() == nil
-	return f.Close() == nil && ok && h.manifest(image) != nil
+	return m
 }

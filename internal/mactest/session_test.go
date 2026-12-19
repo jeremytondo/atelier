@@ -63,6 +63,10 @@ const fakeActions = `
 func appFixture(t *testing.T) (*pullTest, runParams) {
 	t.Helper()
 	f := sessionFixture(t)
+	return f, prepareFakeApp(t, f)
+}
+func prepareFakeApp(t *testing.T, f *pullTest) runParams {
+	t.Helper()
 	b, _ := os.ReadFile(f.tart)
 	write(t, f.tart, strings.Replace(strings.Replace(string(b), "echo sensitive-diagnostic >&2", "", 1), fakeArtifact, fakeActions+fakeArtifact, 1))
 	var screen bytes.Buffer
@@ -71,7 +75,7 @@ func appFixture(t *testing.T) (*pullTest, runParams) {
 	}
 	write(t, filepath.Join(f.root, "fake/screen"), screen.String())
 	write(t, filepath.Join(f.root, "fake/sum"), fmt.Sprintf("%x", sha256.Sum256(screen.Bytes())))
-	return f, runParams{HostID: f.id, Image: f.image, Artifact: demo("signed"), Steps: []step{
+	return runParams{HostID: f.id, Image: f.image, Artifact: demo("signed"), Steps: []step{
 		{Op: "path", Helper: "demo", Command: "mac config path"}, {Op: "path_absent"}, {Op: "expect", Text: "Copy"}, {Op: "click", Text: "Copy"}, {Op: "clipboard_matches"}, {Op: "path_absent"},
 		{Op: "menubar", Text: "Demo"}, {Op: "expect_menu", Text: "Demo 0.3.1 (405)"}, {Op: "capture"}, {Op: "menu_click", Text: "Copy"}, {Op: "clipboard_matches"}, {Op: "path_absent"},
 		{Op: "refusal", Helper: "demo", Command: "mac window list", Text: "Accessibility"}, {Op: "type", Text: "nonsecret"},
@@ -87,6 +91,7 @@ func TestAppSession(t *testing.T) {
 			}
 			id := testclient.StartJob(t, f.c, run, encode(p))
 			snap, r := f.wait(t, id)
+			f.checkExport(t, snap)
 			if r.Failed != tc.fail || r.Session == nil || !r.Clean || !absent(f.workspace) || ((tc.fail == "") != (snap.State == job.Succeeded)) {
 				log, _ := os.ReadFile(filepath.Join(f.root, "calls"))
 				t.Fatalf("%s %v: %s", r.Failed, snap.Error, log[max(0, len(log)-480):])
@@ -138,6 +143,7 @@ func TestSessionAdmission(t *testing.T) {
 	}
 	write(t, filepath.Join(f.dest, "disk.img"), "corrupt!")
 	snap, r := f.wait(t, testclient.StartJob(t, f.c, run, encode(p)))
+	f.checkExport(t, snap)
 	if !r.Clean || snap.State != job.Failed || r.Failed != "offline_image" || !absent(f.workspace) {
 		t.Fatal(string(snap.Result))
 	}
@@ -173,8 +179,33 @@ func TestSessionCancelOrExpire(t *testing.T) {
 			}
 		}
 		snap, r := f.wait(t, id)
+		f.checkExport(t, snap)
 		if !r.Clean || !absent(f.workspace) || r.Session.Expired != expire || !expire && snap.State != job.Canceled || expire && snap.State != job.Failed {
 			t.Fatal(string(snap.Result))
 		}
+	}
+}
+
+func (f *pullTest) checkExport(t *testing.T, s job.Snapshot) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.home, "atelier-mac-test/evidence", s.JobID, "result.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.SameJSON(t, "exported result", data, string(s.Result))
+}
+
+func TestExpiredCleanupFailure(t *testing.T) {
+	f, p := appFixture(t)
+	p.TimeoutSeconds = 1
+	write(t, filepath.Join(f.root, "pause-aqua"), "")
+	id := testclient.StartJob(t, f.c, run, encode(p))
+	testutil.WaitFor(t, 2*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
+	foreign := filepath.Join(f.workspace, "vms/probe/unknown")
+	write(t, foreign, "preserve")
+	snap, r := f.wait(t, id)
+	f.checkExport(t, snap)
+	if snap.State != job.Failed || !r.Session.Expired || r.Clean || r.CleanupError == "" || snap.Error.Message != r.CleanupError || absent(foreign) {
+		t.Fatalf("%s %v", snap.Result, snap.Error)
 	}
 }

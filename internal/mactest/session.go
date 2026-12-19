@@ -141,12 +141,29 @@ func (h *host) runSession(ctx context.Context, j *job.Job, p runParams, initial 
 	defer cancel()
 	r = initial
 	r.Clean = true
+	evidence := h.newEvidence(j.ID())
 	defer func() {
-		if ctx.Err() == context.DeadlineExceeded {
+		// Once the guest work has completed, a deadline during teardown or
+		// evidence sync cannot retroactively invalidate a successful session.
+		if err != nil && r.Failed != "" && ctx.Err() == context.DeadlineExceeded {
 			r.Session.Expired = true
-			err = rpc.NewError(rpc.CodeUnavailable, "session expired")
+			if r.CleanupError == "" {
+				err = rpc.NewError(rpc.CodeUnavailable, "session expired")
+			}
+		}
+		if evidence != nil {
+			defer evidence.Close()
+			if !saveJSON(evidence, "result.json", r) && err == nil {
+				r.Failed = "export_result"
+				err = rpc.NewError(rpc.CodeUnavailable, "could not export the cleanup result")
+			}
 		}
 	}()
+	if evidence == nil {
+		r.Failed = "evidence"
+		return r, rpc.NewError(rpc.CodeUnavailable, "cannot reserve fresh private evidence directory")
+	}
+	r.Session.Evidence = "~/atelier-mac-test/evidence/" + filepath.Base(evidence.Name())
 	check := r.check(j, ctx)
 	var data []byte
 	if !check("artifact_sha256", func() bool { data = p.Artifact.read(h.home); return data != nil }) {
@@ -164,18 +181,6 @@ func (h *host) runSession(ctx context.Context, j *job.Job, p runParams, initial 
 	}) {
 		return r, rpc.NewError(rpc.CodeRefused, "offline base does not match the pinned manifest or the check was interrupted")
 	}
-	evidence := h.newEvidence(j.ID())
-	if evidence == nil {
-		r.Failed = "evidence"
-		return r, rpc.NewError(rpc.CodeUnavailable, "cannot reserve fresh private evidence directory")
-	}
-	defer evidence.Close()
-	r.Session.Evidence = "~/atelier-mac-test/evidence/" + filepath.Base(evidence.Name())
 	plan := &plan{steps: p.Steps, evidence: evidence}
-	r, err = h.validateClone(ctx, j, base, &p.Artifact, data, r, plan)
-	if !saveJSON(evidence, "result.json", r) && err == nil {
-		r.Failed = "export_result"
-		err = rpc.NewError(rpc.CodeUnavailable, "could not export the cleanup result")
-	}
-	return r, err
+	return h.validateClone(ctx, j, base, &p.Artifact, data, r, plan)
 }
