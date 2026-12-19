@@ -74,8 +74,13 @@ func (v *vmFiles) bound() bool {
 		if err != nil || e != nil || !regular(current) || !os.SameFile(pinned, current) {
 			return false
 		}
-		if before := v.frozen[i]; before != nil && (before.Size() != current.Size() || !before.ModTime().Equal(current.ModTime())) {
-			return false
+		// An in-place edit can restore size and mtime without changing
+		// the inode. Check the status change time of every frozen member.
+		if before := v.frozen[i]; before != nil {
+			if before.Mode() != current.Mode() || before.Size() != current.Size() || !before.ModTime().Equal(current.ModTime()) ||
+				changeTime(before.Sys().(*syscall.Stat_t)) != changeTime(current.Sys().(*syscall.Stat_t)) {
+				return false
+			}
 		}
 	}
 	return true

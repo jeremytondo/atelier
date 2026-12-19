@@ -1,6 +1,10 @@
 package mactest
 
-import "golang.org/x/sys/unix"
+import (
+	"syscall"
+
+	"golang.org/x/sys/unix"
+)
 
 func pullCapacity(path string) bool {
 	var fs unix.Statfs_t
@@ -13,3 +17,5 @@ func pullCapacity(path string) bool {
 func renameExclusive(from int, source string, to int, name string) error {
 	return unix.RenameatxNp(from, source, to, name, unix.RENAME_EXCL)
 }
+
+func changeTime(st *syscall.Stat_t) syscall.Timespec { return st.Ctimespec }

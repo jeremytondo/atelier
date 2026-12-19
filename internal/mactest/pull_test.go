@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -313,28 +314,65 @@ func TestPullFailure(t *testing.T) {
 	}
 }
 
+func TestPullAPFSClone(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires APFS cloning")
+	}
+	// Both clone steps use real fclonefileat on tiny fixtures. Cloning
+	// the probe must leave the verified candidate's timestamps stable.
+	f := pullFixture(t)
+	f.cloneFile = cloneFile
+	snap, r := f.wait(t, testclient.StartJob(t, f.c, pull, f.request))
+	if snap.State != job.Succeeded || !r.Clean || r.InstalledBase != filepath.Base(f.dest) {
+		t.Fatal(string(snap.Result))
+	}
+}
+
 func TestPullCandidateChanged(t *testing.T) {
-	for _, replace := range []bool{true, false} {
-		t.Run(fmt.Sprint("replace=", replace), func(t *testing.T) {
+	for _, mode := range []string{"replace", "resize", "restore-mtime", "chmod"} {
+		t.Run(mode, func(t *testing.T) {
 			f := pullFixture(t)
 			pause := filepath.Join(f.root, "pause-set")
 			write(t, pause, "")
 			id := testclient.StartJob(t, f.c, pull, f.request)
 			testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
 			disk := filepath.Join(f.stage, "candidate/disk.img")
-			if replace {
+			before, err := os.Stat(disk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value := "unverified"
+			switch mode {
+			case "replace":
 				if err := os.Remove(disk); err != nil {
 					t.Fatal(err)
 				}
+				write(t, disk, value)
+			case "resize":
+				write(t, disk, value)
+			case "chmod":
+				value = "diskpart"
+				if err := os.Chmod(disk, 0400); err != nil {
+					t.Fatal(err)
+				}
+			case "restore-mtime":
+				value = "altered!"
+				write(t, disk, value)
+				if err := os.Chtimes(disk, before.ModTime(), before.ModTime()); err != nil {
+					t.Fatal(err)
+				}
+				after, err := os.Stat(disk)
+				if err != nil || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+					t.Fatal("failed to reproduce matching size and mtime")
+				}
 			}
-			write(t, disk, "unverified")
 			if err := os.Remove(pause); err != nil {
 				t.Fatal(err)
 			}
 			snap, r := f.wait(t, id)
 			calls, _ := os.ReadFile(filepath.Join(f.root, "calls"))
 			contents, _ := os.ReadFile(disk)
-			if snap.State != job.Failed || r.Clean || r.CleanupError == "" || r.InstalledBase != "" || !absent(f.dest) || string(contents) != "unverified" || strings.Contains(string(calls), "run --net-fd") {
+			if snap.State != job.Failed || r.Clean || r.CleanupError == "" || r.InstalledBase != "" || !absent(f.dest) || string(contents) != value || strings.Contains(string(calls), "run --net-fd") {
 				t.Fatalf("candidate changed: %s %s", snap.Result, calls)
 			}
 		})
