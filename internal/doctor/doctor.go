@@ -108,7 +108,7 @@ func packageAccess(ctx context.Context, cfg Config) Check {
 	scopes, ok, err := cfg.GitHubScopes(ctx)
 	switch {
 	case errors.Is(err, exec.ErrNotFound):
-		c.Detail = "gh isn't on PATH. Run `atelier setup`."
+		c.Detail = "gh isn't on PATH. Check ~/.local/share/mise/shims in PATH or run `atelier setup` to install gh."
 	case errors.Is(err, gh.ErrLogin):
 		c.Detail = "No valid saved github.com login. Run `atelier setup` to sign in."
 	case err != nil:

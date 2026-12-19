@@ -117,6 +117,14 @@ func TestMissing(t *testing.T) {
 	}
 }
 
+func TestMissingPreviousGrants(t *testing.T) {
+	granted := []string{"repo", "admin:org", "gist", "workflow", "project", "write:packages", "user"}
+	got := Missing(granted, "public_repo", "write:org", "user:email", "delete_repo")
+	if !slices.Equal(got, []string{"delete_repo"}) {
+		t.Errorf("missing %q, want only delete_repo", got)
+	}
+}
+
 // The scopes leave out what an agent on a workstation shouldn't hold.
 func TestScopesLeaveOutAdmin(t *testing.T) {
 	for _, scope := range []string{"delete_repo", "admin:org", "admin:repo_hook", "write:packages", "delete:packages"} {

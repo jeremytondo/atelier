@@ -29,15 +29,24 @@ var Scopes = []string{"repo", "read:org", "gist", "workflow", "read:project", "r
 
 // broader are the scopes that include another one, as GitHub grants them.
 var broader = map[string][]string{
-	"read:org":      {"write:org", "admin:org"},
-	"read:project":  {"project"},
-	"read:packages": {"write:packages"},
+	"public_repo":     {"repo"},
+	"repo:status":     {"repo"},
+	"repo:invite":     {"repo"},
+	"repo_deployment": {"repo"},
+	"security_events": {"repo"},
+	"read:user":       {"user"},
+	"user:email":      {"user"},
+	"user:follow":     {"user"},
+	"read:org":        {"write:org", "admin:org"},
+	"write:org":       {"admin:org"},
+	"read:project":    {"project"},
+	"read:packages":   {"write:packages"},
 }
 
-// Missing returns the Scopes that granted, a token's scopes, doesn't cover.
-func Missing(granted []string) []string {
+// Missing reports setup's scopes and any previous grants the token lacks.
+func Missing(granted []string, previous ...string) []string {
 	var missing []string
-	for _, want := range Scopes {
+	for _, want := range Keeping(previous) {
 		covered := slices.Contains(granted, want)
 		for _, scope := range broader[want] {
 			covered = covered || slices.Contains(granted, scope)

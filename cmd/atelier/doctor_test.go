@@ -28,6 +28,8 @@ func TestDoctorGitHubPackages(t *testing.T) {
 	t.Setenv("GH_TOKEN", "private-override")
 	t.Setenv("GITHUB_TOKEN", "private-override")
 	t.Setenv("GH_HOST", "private.invalid")
+	t.Setenv("DEBUG", "api")
+	t.Setenv("GH_DEBUG", "api")
 	saved := doctorConfig
 	t.Cleanup(func() { doctorConfig = saved })
 	cfg := machineDoctor("")
@@ -50,7 +52,7 @@ func TestDoctorGitHubPackages(t *testing.T) {
 
 	const script = `#!/bin/sh
 [ "$*" = "api --hostname github.com --include --silent user" ] || exit 9
-[ -z "$GH_TOKEN$GITHUB_TOKEN" ] && [ "$GH_HOST" = github.com ] || exit 9
+[ -z "$GH_TOKEN$GITHUB_TOKEN$GH_HOST$DEBUG$GH_DEBUG" ] || exit 9
 echo "private-error" >&2
 printf '%s\r\n\r\nprivate-body\n' "$REPLY"
 exit "$CODE"
@@ -60,7 +62,7 @@ exit "$CODE"
 		name, reply, code, want string
 		exit                    int
 	}{
-		{"gh absent", "", "", "gh isn't on PATH", 1},
+		{"gh absent", "", "", "~/.local/share/mise/shims", 1},
 		{"read", granted + "read:packages, delete_repo", "0", "covers read:packages", 0},
 		{"existing write", granted + "write:packages", "0", "covers read:packages", 0},
 		{"missing", granted + "delete_repo, repo", "0", "gh auth refresh -h github.com -s read:packages", 1},
@@ -68,7 +70,12 @@ exit "$CODE"
 		{"signed out", "", "4", "atelier setup", 1},
 		{"offline", "", "1", "Couldn't verify read:packages", 1},
 		{"forbidden", "HTTP/2.0 403 Forbidden\r\nX-OAuth-Scopes: repo", "1", "Couldn't verify read:packages", 1},
+		{"non-200 success", "HTTP/2.0 403 Forbidden\r\nX-OAuth-Scopes: read:packages", "0", "Couldn't verify read:packages", 1},
+		{"malformed status", "HTTP/x 200 OK\r\nX-OAuth-Scopes: read:packages", "0", "Couldn't verify read:packages", 1},
+		{"duplicate header", granted + "read:packages\r\nX-Oauth-Scopes: repo", "0", "didn't report OAuth scopes", 1},
+		{"oversized", granted + "read:packages\r\nExtra: " + strings.Repeat("x", 65536), "0", "Couldn't verify read:packages", 1},
 		{"unknown scopes", "HTTP/2.0 200 OK", "0", "didn't report OAuth scopes", 1},
+		{"malformed", granted + "read:packages, repo write:packages", "0", "didn't report OAuth scopes", 1},
 		{"empty scopes", granted, "0", "didn't report OAuth scopes", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -96,5 +103,27 @@ exit "$CODE"
 				}
 			}
 		})
+	}
+}
+
+func TestDoctorPrefersMiseGH(t *testing.T) {
+	_, svc := fakeService(t, service.Linux)
+	t.Setenv("HOME", svc.Home)
+	shim := filepath.Join(svc.Home, ".local", "share", "mise", "shims", "gh")
+	if err := os.MkdirAll(filepath.Dir(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shim, []byte("#!/bin/sh\necho 'HTTP/2.0 200 OK'\necho 'X-OAuth-Scopes: read:packages'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(svc.Home, "gh"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"", svc.Home} {
+		t.Setenv("PATH", path)
+		scopes, ok, err := machineDoctor("").GitHubScopes(t.Context())
+		if err != nil || !ok || len(scopes) != 1 || scopes[0] != "read:packages" {
+			t.Fatalf("didn't use the shim with PATH %q: %q, %v, %v", path, scopes, ok, err)
+		}
 	}
 }
