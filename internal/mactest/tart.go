@@ -93,7 +93,8 @@ func (h *host) run(ctx context.Context, j *job.Job, base string) (r result, err 
 		j.Progress("cleanup", nil)
 		r.Clean = w.cleanup()
 		if !r.Clean {
-			err = rpc.NewError(rpc.CodeUnavailable, "could not verify cleanup. Inspect ~/.tart/atelier-validation for moved or replaced entries. Do not remove unrelated files")
+			r.CleanupError = "could not verify cleanup. Inspect ~/.tart/atelier-validation for moved or replaced entries. Do not remove unrelated files"
+			err = rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
 		}
 	}()
 	if !check("clone", func() bool {

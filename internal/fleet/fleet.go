@@ -1317,7 +1317,7 @@ func relayIdentity(ctx context.Context, call caller, snap Snapshot, change bool)
 func UnknownAcceptance(host, method, hostID string, err error) *rpc.Error {
 	cause := rpc.AsError(err)
 	check := job.StateCheck(method)
-	read := strings.Replace(check, " ", ".", 1)
+	read := strings.Replace(strings.TrimPrefix(check, "api call "), " ", ".", 1)
 	if method == "atelier.update" {
 		read = "atelier.version"
 	}

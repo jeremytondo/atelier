@@ -26,6 +26,8 @@ type policy struct {
 	Base   string `json:"base"`
 }
 
+var policySchema = rpc.SchemaFor[policy]()
+
 type status struct {
 	HostID string `json:"host_id"`
 	Ready  bool   `json:"ready_to_validate" doc:"Can attempt local validation. Does not establish image provenance, sanitization or guest readiness."`
@@ -42,10 +44,16 @@ type result struct {
 	Passed                []string `json:"passed" doc:"Checks completed in order, including on partial failure."`
 	Failed                string   `json:"failed,omitempty" doc:"First incomplete check."`
 	TartExit              *int     `json:"tart_exit,omitempty" doc:"Exit code if tart run ended before teardown. A signal is reported as -1."`
+	CleanupError          string   `json:"cleanup_error,omitempty" doc:"Local inspection steps when cleanup could not be verified, even after cancellation."`
 	Clean                 bool     `json:"clean" doc:"The owned run process is gone and the private Tart workspace was removed."`
 }
 
 func (r result) HistoryResult() any { return r }
+
+type statusProbe struct {
+	done   chan struct{}
+	result status
+}
 
 type host struct {
 	home, id, tart, workspace string
@@ -55,6 +63,8 @@ type host struct {
 	// probe's descriptor would release the base lock held during clone.
 	admission sync.Mutex // serializes preflights and guards active
 	active    bool       // only an admitted job holds the slot
+	probeMu   sync.Mutex
+	probe     *statusProbe
 }
 
 // Register exposes local readiness on all platforms so ineligible hosts can explain why.
@@ -79,22 +89,7 @@ func (h *host) register(s *server.Server) {
 		LocalOnly: true,
 		Examples:  []rpc.Example{{Title: "Available for validation", Params: struct{}{}, Result: status{HostID: example.HostID, Ready: true}}},
 	}, func(ctx context.Context, _ struct{}) (status, error) {
-		st := status{HostID: h.id}
-		h.admission.Lock()
-		defer h.admission.Unlock()
-		if h.active {
-			st.Busy = true
-			st.Reason = "validation in progress"
-			return st, nil
-		}
-		_, lock, err := h.preflight(ctx)
-		if err != nil {
-			st.Reason = err.Message
-		} else {
-			lock.Close()
-			st.Ready = true
-		}
-		return st, nil
+		return h.status(ctx)
 	})
 	job.RegisterStart[result](s.Registry(), rpc.Spec{
 		Name:        validate,
@@ -106,7 +101,7 @@ func (h *host) register(s *server.Server) {
 		Notes:       []string{"Use job.wait for checks and cleanup. After a lost reply inspect job.list on this host. Never replay an uncertain start. An interrupted workspace blocks another run until inspected locally."},
 		Examples:    []rpc.Example{{Title: "Validate this host", Params: params{HostID: example.HostID}, Result: example}},
 	}, func(ctx context.Context, p params) (job.Snapshot, error) {
-		if p.HostID != h.id {
+		if h.id == "" || p.HostID != h.id {
 			return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "host_id does not match this server").WithField("host_id")
 		}
 		h.admission.Lock()
@@ -137,7 +132,52 @@ func (h *host) register(s *server.Server) {
 	})
 }
 
+func (h *host) status(ctx context.Context) (st status, err error) {
+	// Share a concurrent preflight without caching readiness across requests.
+	h.probeMu.Lock()
+	if probe := h.probe; probe != nil {
+		h.probeMu.Unlock()
+		select {
+		case <-probe.done:
+			return probe.result, nil
+		case <-ctx.Done():
+			return status{}, ctx.Err()
+		}
+	}
+	probe := &statusProbe{done: make(chan struct{})}
+	h.probe = probe
+	h.probeMu.Unlock()
+	st.HostID = h.id
+	h.admission.Lock()
+	defer func() {
+		h.probeMu.Lock()
+		probe.result = st
+		h.probe = nil
+		close(probe.done)
+		h.probeMu.Unlock()
+		h.admission.Unlock()
+	}()
+	if h.active {
+		st.Busy = true
+		st.Reason = "validation in progress"
+		return st, nil
+	}
+	_, lock, failure := h.preflight(ctx)
+	if failure != nil {
+		st.Reason = failure.Message
+	} else {
+		lock.Close()
+		st.Ready = true
+	}
+	return st, nil
+}
+
 var localName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+func regular(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && info.Mode().IsRegular() && st.Nlink == 1 && int(st.Uid) == os.Geteuid()
+}
 
 func (h *host) policy() (policy, bool) {
 	var p policy
@@ -147,11 +187,11 @@ func (h *host) policy() (policy, bool) {
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Getuid()) {
+	if err != nil || !regular(info) || info.Mode().Perm()&0077 != 0 || h.id == "" {
 		return p, false
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 4097))
-	ok := err == nil && len(data) <= 4096 && rpc.SchemaFor[policy]().ValidateParams(data) == nil && json.Unmarshal(data, &p) == nil && p.HostID == h.id && localName.MatchString(p.Base)
+	ok := err == nil && len(data) <= 4096 && policySchema.ValidateParams(data) == nil && json.Unmarshal(data, &p) == nil && p.HostID == h.id && localName.MatchString(p.Base)
 	return p, ok
 }
 
@@ -195,7 +235,7 @@ func lockBase(base string) *os.File {
 		return nil
 	}
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || unix.FcntlFlock(f.Fd(), unix.F_SETLK, &unix.Flock_t{Type: unix.F_RDLCK}) != nil {
+	if err != nil || !regular(st) || unix.FcntlFlock(f.Fd(), unix.F_SETLK, &unix.Flock_t{Type: unix.F_RDLCK}) != nil {
 		f.Close()
 		return nil
 	}
@@ -212,7 +252,7 @@ func lockBase(base string) *os.File {
 		}
 	}
 	for _, name := range []string{"nvram.bin", "disk.img"} {
-		if st, err := os.Lstat(filepath.Join(base, name)); err != nil || !st.Mode().IsRegular() {
+		if st, err := os.Lstat(filepath.Join(base, name)); err != nil || !regular(st) {
 			f.Close()
 			return nil
 		}

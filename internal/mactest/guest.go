@@ -11,10 +11,12 @@ import (
 // Only these fixed commands cross the guest-agent channel. Poll observations
 // during boot and focus, never dispatch a second launch or input action.
 func validateGuest(ctx context.Context, call func(context.Context, ...string) (string, bool), check func(string, func() bool) bool) bool {
-	exec := func(args ...string) (string, bool) { return call(ctx, append([]string{"exec", "probe"}, args...)...) }
-	peek := func(args ...string) (json.RawMessage, bool) {
+	exec := func(ctx context.Context, args ...string) (string, bool) {
+		return call(ctx, append([]string{"exec", "probe"}, args...)...)
+	}
+	peek := func(ctx context.Context, args ...string) (json.RawMessage, bool) {
 		args = append([]string{"/usr/bin/env", "PEEKABOO_NO_REMOTE=1", "/opt/homebrew/bin/peekaboo"}, args...)
-		out, ok := exec(append(args, "--no-remote", "--json")...)
+		out, ok := exec(ctx, append(args, "--no-remote", "--json")...)
 		var envelope struct {
 			Success bool
 			Data    json.RawMessage
@@ -25,33 +27,33 @@ func validateGuest(ctx context.Context, call func(context.Context, ...string) (s
 		return envelope.Data, true
 	}
 	if !check("guest_agent_aqua", func() bool {
-		return poll(ctx, 90*time.Second, func() bool {
-			out, ok := exec("/bin/launchctl", "managername")
+		return poll(ctx, 90*time.Second, func(ctx context.Context) bool {
+			out, ok := exec(ctx, "/bin/launchctl", "managername")
 			return ok && out == "Aqua"
 		})
 	}) {
 		return false
 	}
 	if !check("macos_27", func() bool {
-		out, ok := exec("/usr/bin/sw_vers", "-productVersion")
+		out, ok := exec(ctx, "/usr/bin/sw_vers", "-productVersion")
 		return ok && strings.HasPrefix(out, "27.")
 	}) {
 		return false
 	}
 	if !check("sip_enabled", func() bool {
-		out, ok := exec("/usr/bin/csrutil", "status")
+		out, ok := exec(ctx, "/usr/bin/csrutil", "status")
 		return ok && out == "System Integrity Protection status: enabled."
 	}) {
 		return false
 	}
 	if !check("gatekeeper_assessments_enabled", func() bool {
-		out, ok := exec("/usr/sbin/spctl", "--status")
+		out, ok := exec(ctx, "/usr/sbin/spctl", "--status")
 		return ok && (out == "assessments enabled" || out == "assessments enabled\ndeveloper id enabled")
 	}) {
 		return false
 	}
 	if !check("peekaboo_permissions", func() bool {
-		data, ok := peek("permissions", "status")
+		data, ok := peek(ctx, "permissions", "status")
 		var p struct {
 			Source      string
 			Permissions []struct {
@@ -73,7 +75,7 @@ func validateGuest(ctx context.Context, call func(context.Context, ...string) (s
 		return false
 	}
 	if !check("display_1440x900", func() bool {
-		data, ok := peek("screen", "list")
+		data, ok := peek(ctx, "screen", "list")
 		var d struct {
 			Screens []struct{ Resolution struct{ Width, Height int } }
 		}
@@ -84,19 +86,19 @@ func validateGuest(ctx context.Context, call func(context.Context, ...string) (s
 
 	path := "/tmp/atelier-" + rand.Text()
 	if !check("screen_capture", func() bool {
-		_, ok := peek("see", "--mode", "screen", "--screen-index", "0", "--capture-engine", "sck", "--format", "png", "--path", path+".png")
+		_, ok := peek(ctx, "see", "--mode", "screen", "--screen-index", "0", "--capture-engine", "sck", "--format", "png", "--path", path+".png")
 		if !ok {
 			return false
 		}
-		out, ok := exec("/usr/bin/sips", "-g", "pixelWidth", "-g", "pixelHeight", path+".png")
+		out, ok := exec(ctx, "/usr/bin/sips", "-g", "pixelWidth", "-g", "pixelHeight", path+".png")
 		return ok && strings.Contains(out, "pixelWidth: 1440\n") && strings.HasSuffix(out, "pixelHeight: 900")
 	}) {
 		return false
 	}
 
 	file := path + ".txt"
-	textArea := func(want string) bool {
-		data, ok := peek("see", "--app", "TextEdit", "--capture-engine", "sck")
+	textArea := func(ctx context.Context, want string) bool {
+		data, ok := peek(ctx, "see", "--app", "TextEdit", "--capture-engine", "sck")
 		var window struct {
 			Elements []struct {
 				AXRole string `json:"ax_role"`
@@ -114,13 +116,13 @@ func validateGuest(ctx context.Context, call func(context.Context, ...string) (s
 		return false
 	}
 	if !check("textedit", func() bool {
-		if _, ok := exec("/usr/bin/touch", file); !ok {
+		if _, ok := exec(ctx, "/usr/bin/touch", file); !ok {
 			return false
 		}
-		if _, ok := exec("/usr/bin/open", "-a", "TextEdit", file); !ok {
+		if _, ok := exec(ctx, "/usr/bin/open", "-a", "TextEdit", file); !ok {
 			return false
 		}
-		return poll(ctx, 10*time.Second, func() bool { return textArea("") })
+		return poll(ctx, 10*time.Second, func(ctx context.Context) bool { return textArea(ctx, "") })
 	}) {
 		return false
 	}
@@ -128,18 +130,19 @@ func validateGuest(ctx context.Context, call func(context.Context, ...string) (s
 		// A dispatched_unverified receipt alone proves nothing. Generate the
 		// challenge after opening the document, then observe a fresh AX value.
 		token := strings.ToLower(rand.Text())
-		if _, ok := peek("type", token, "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched"); !ok {
+		if _, ok := peek(ctx, "type", token, "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched"); !ok {
 			return false
 		}
-		return poll(ctx, 5*time.Second, func() bool { return textArea(token) })
+		return poll(ctx, 5*time.Second, func(ctx context.Context) bool { return textArea(ctx, token) })
 	})
 }
 
-func poll(ctx context.Context, limit time.Duration, ready func() bool) bool {
-	deadline := time.Now().Add(limit)
-	for ctx.Err() == nil && time.Now().Before(deadline) {
-		if ready() {
-			return true
+func poll(ctx context.Context, limit time.Duration, ready func(context.Context) bool) bool {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	for ctx.Err() == nil {
+		if ready(ctx) {
+			return ctx.Err() == nil
 		}
 		select {
 		case <-ctx.Done():

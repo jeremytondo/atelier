@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,8 +76,10 @@ func TestReplacementStopsValidation(t *testing.T) {
 func TestStatusDoesNotReserveSlot(t *testing.T) {
 	h, c, p, _ := fixture(t)
 	entered, release := make(chan struct{}), make(chan struct{})
+	var probes atomic.Int32
 	original := h.verify
 	h.verify = func(ctx context.Context, path string) bool {
+		probes.Add(1)
 		select {
 		case <-entered:
 		default:
@@ -128,8 +131,8 @@ func TestStatusDoesNotReserveSlot(t *testing.T) {
 	if res.err != nil || json.Unmarshal(res.raw, &snap) != nil {
 		t.Fatalf("start: %s %v", res.raw, res.err)
 	}
-	if res := <-second; res.err != nil {
-		t.Fatal(res.err)
+	if res := <-second; res.err != nil || !strings.Contains(string(res.raw), `"ready_to_validate":true`) || probes.Load() != 2 {
+		t.Fatalf("expected shared status and one start preflight, got %d probes, %s %v", probes.Load(), res.raw, res.err)
 	}
 	if got := testclient.Wait(t, c, snap.JobID); got.State != job.Succeeded {
 		t.Fatal(got)
@@ -225,5 +228,93 @@ func TestExternalBaseLock(t *testing.T) {
 	}
 	if out, err := helper("hold").CombinedOutput(); err != nil {
 		t.Fatalf("base still locked: %v %s", err, out)
+	}
+}
+
+func TestLinkedCloneRejected(t *testing.T) {
+	for _, name := range []string{"config.json", "disk.img", "nvram.bin"} {
+		t.Run(name, func(t *testing.T) {
+			h, c, p, _ := fixture(t)
+			parent := filepath.Dir(h.workspace)
+			pause := filepath.Join(parent, "pause-clone")
+			write(t, pause, "")
+			id := testclient.StartJob(t, c, validate, p)
+			testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(parent, "paused")) })
+			path := filepath.Join(h.workspace, "vms/probe", name)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Link(filepath.Join(parent, "vms/golden", name), path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(pause); err != nil {
+				t.Fatal(err)
+			}
+			snap := testclient.Wait(t, c, id)
+			calls, err := os.ReadFile(filepath.Join(parent, "calls"))
+			if err != nil || string(calls) != "clone source probe\n" || snap.State != job.Failed || absent(path) || !strings.Contains(string(snap.Result), `"failed":"clone"`) {
+				t.Fatalf("unsafe clone: %s %s %v", calls, snap.Result, err)
+			}
+		})
+	}
+}
+
+func TestUnsafeBaseOrPolicy(t *testing.T) {
+	for _, bad := range []string{"config.json", "disk.img", "nvram.bin", "base", "malformed", "linux", "manifest.json", "overlay.asif", "linked policy", "empty id"} {
+		t.Run(bad, func(t *testing.T) {
+			h, c, p, _ := fixture(t)
+			base := filepath.Join(h.home, ".tart/vms/golden")
+			policy := filepath.Join(h.home, ".config/atelier/mac-test.json")
+			code := rpc.CodeUnavailable
+			switch bad {
+			case "linked policy":
+				if err := os.Link(policy, policy+".link"); err != nil {
+					t.Fatal(err)
+				}
+				code = rpc.CodeRefused
+			case "empty id":
+				h.id = ""
+				p = `{"host_id":""}`
+				write(t, policy, `{"host_id":"","base":"golden"}`)
+				code = rpc.CodeRefused
+			case "malformed":
+				write(t, filepath.Join(base, "config.json"), "{")
+			case "linux":
+				write(t, filepath.Join(base, "config.json"), `{"os":"linux"}`)
+			case "manifest.json", "overlay.asif":
+				write(t, filepath.Join(base, bad), "")
+			default:
+				path := base
+				if bad != "base" {
+					path = filepath.Join(base, bad)
+				}
+				if err := os.Rename(path, path+".real"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(path+".real", path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			raw, e := testclient.Call(t, c, "mac_test.status", "")
+			if e != nil || !strings.Contains(string(raw), `"ready_to_validate":false`) {
+				t.Fatalf("status %s %v", raw, e)
+			}
+			if _, err := testclient.Call(t, c, validate, p); err == nil || err.Data.Code != code || !absent(h.workspace) {
+				t.Fatalf("unsafe admission: %v", err)
+			}
+		})
+	}
+}
+
+func TestPollDeadlineBoundsProbe(t *testing.T) {
+	if poll(t.Context(), 30*time.Millisecond, func(ctx context.Context) bool {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > 30*time.Millisecond {
+			t.Fatal("probe lacks poll deadline")
+		}
+		<-ctx.Done()
+		return true
+	}) {
+		t.Fatal("accepted late probe")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io/fs"
 	"os"
+	"path/filepath"
 )
 
 // Keep open handles to the directories this job owns. Tart takes paths,
@@ -84,7 +85,9 @@ func (w *workspace) clone(ctx context.Context, base string) bool {
 		return false
 	}
 	for _, name := range []string{"config.json", "disk.img", "nvram.bin"} {
-		if file, err := probe.Lstat(name); err != nil || !file.Mode().IsRegular() {
+		file, err := probe.Lstat(name)
+		src, srcErr := os.Lstat(filepath.Join(base, name))
+		if err != nil || srcErr != nil || !regular(file) || !regular(src) || os.SameFile(src, file) {
 			w.lost = true
 			return false
 		}

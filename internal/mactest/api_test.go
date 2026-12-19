@@ -269,7 +269,8 @@ func TestCleanupRefusesReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := testclient.Wait(t, c, id)
-	if absent(marker) || !strings.Contains(string(snap.Result), `"clean":false`) {
+	var r result
+	if snap.State != job.Canceled || absent(marker) || json.Unmarshal(snap.Result, &r) != nil || r.Clean || !strings.Contains(r.CleanupError, "Inspect ~/.tart/atelier-validation") {
 		t.Fatalf("cleanup removed unowned files or claimed success: %+v", snap)
 	}
 }
