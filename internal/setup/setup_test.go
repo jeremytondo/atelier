@@ -69,6 +69,7 @@ esac
 `
 	fakeGH = `#!/bin/sh
 echo "gh $*" >>"$FAKE_DIR/log"
+[ -z "$GH_TOKEN$GITHUB_TOKEN" ] && [ "$GH_HOST" = github.com ] || exit 1
 case "$1 $2" in
 "auth status") [ -e "$FAKE_DIR/logged-in" ] ;;
 "auth login") cat >"$FAKE_DIR/logged-in" ;;
@@ -223,7 +224,7 @@ func newFixture(t *testing.T) *fixture {
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	// A token in the environment would be mise's, not gh's.
-	for _, name := range []string{"MISE_GITHUB_TOKEN", "GITHUB_API_TOKEN", "GITHUB_TOKEN"} {
+	for _, name := range []string{"MISE_GITHUB_TOKEN", "GITHUB_API_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"} {
 		t.Setenv(name, "")
 	}
 	f := &fixture{dir: dir, home: home}
@@ -373,8 +374,8 @@ func (u *fakeUI) Ask(prompt string) (string, error) {
 var startCalls = []string{
 	"mise ls --installed --json gh",
 	"mise exec gh@2.96.0 -- sh -c command -v \"$0\" gh",
-	"gh auth status --hostname github.com",
-	"gh api --hostname github.com --include user",
+	"gh auth status --hostname github.com --active",
+	"gh api --hostname github.com --include --silent user",
 	"mise version",
 }
 
@@ -395,9 +396,9 @@ func TestRunWithToken(t *testing.T) {
 		"mise install gh@latest",
 		"mise ls --installed --json gh",
 		"mise exec gh@2.96.0 -- sh -c command -v \"$0\" gh",
-		"gh auth status --hostname github.com",
+		"gh auth status --hostname github.com --active",
 		"gh auth login --hostname github.com --with-token",
-		"gh api --hostname github.com --include user",
+		"gh api --hostname github.com --include --silent user",
 		"mise version",
 		"gh api user --jq .login",
 		"gh api users/octo/keys --jq .[].key",
@@ -901,6 +902,9 @@ func TestRunDeviceLogin(t *testing.T) {
 	if diff := cmp.Diff(want, ui.shown[:len(want)]); diff != "" {
 		t.Errorf("shown (-want +got):\n%s", diff)
 	}
+	if !slices.Contains(f.log(t), "gh api --hostname github.com --include --silent user") {
+		t.Fatal("didn't check the new login's actual scopes")
+	}
 	// Setup asks nothing more: the dotfiles are the owner's.
 	if !slices.Contains(f.log(t), "mise bootstrap --adopt jeremytondo/dotfiles --take-remote-all --yes") {
 		t.Errorf("setup didn't adopt jeremytondo/dotfiles: %q", f.log(t))
@@ -931,6 +935,9 @@ func deviceServer(t *testing.T, reply string) (flow github.DeviceFlow, scope *st
 // keeping one added by hand.
 func TestRunLogsInAgainForMissingScopes(t *testing.T) {
 	f := newFixture(t)
+	t.Setenv("GH_TOKEN", "override")
+	t.Setenv("GITHUB_TOKEN", "override")
+	t.Setenv("GH_HOST", "elsewhere.invalid")
 	f.done(t)
 	f.touch(t, filepath.Join(f.dir, "logged-in"), "gho_old\n")
 	f.touch(t, filepath.Join(f.dir, "scopes"), "delete_repo, gist, read:org, read:project, repo, workflow")
@@ -953,6 +960,8 @@ func TestRunLogsInAgainForMissingScopes(t *testing.T) {
 		"==> Log in to GitHub",
 		"gh's login lacks read:packages, so log in again.",
 		"code ABCD-1234 at https://github.com/login/device",
+		// The new token still lacks the requested grant.
+		"The token lacks read:packages. Run `gh auth refresh -h github.com -s read:packages`.",
 		"==> Check mise's version",
 	}
 	if diff := cmp.Diff(want, ui.shown[:len(want)]); diff != "" {
@@ -1096,7 +1105,7 @@ func TestRunKeepsALogin(t *testing.T) {
 		{
 			name:  "GitHub can't be reached",
 			state: map[string]string{"api-fails": "", "scopes": "repo"},
-			want:  []string{"Couldn't check the token's scopes; kept the login: gh api --hostname github.com --include user: error connecting to api.github.com"},
+			want:  []string{"Couldn't check the token's scopes; kept the login."},
 		},
 		{
 			name:  "no one to approve a new one",
@@ -1185,7 +1194,7 @@ func TestRunWithTokenUncheckedScopes(t *testing.T) {
 
 	want := []string{
 		"==> Log in to GitHub",
-		"Couldn't check the token's scopes: gh api --hostname github.com --include user: error connecting to api.github.com",
+		"Couldn't check the token's scopes. Run `atelier doctor` to check package access later.",
 		"==> Check mise's version",
 	}
 	if diff := cmp.Diff(want, ui.shown[:len(want)]); diff != "" {
@@ -1342,9 +1351,9 @@ func TestRunOnMacOS(t *testing.T) {
 		"xcode-select --install",
 		"xcode-select --print-path",
 		"xcode-select --print-path",
-		"gh auth status --hostname github.com",
+		"gh auth status --hostname github.com --active",
 		"gh auth login --hostname github.com --with-token",
-		"gh api --hostname github.com --include user",
+		"gh api --hostname github.com --include --silent user",
 		"mise version",
 		"gh auth token --hostname github.com",
 		"mise bootstrap --adopt jeremytondo/dotfiles --take-remote-all --yes",

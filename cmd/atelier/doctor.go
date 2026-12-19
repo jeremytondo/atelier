@@ -11,6 +11,7 @@ import (
 
 	"github.com/jeremytondo/atelier/internal/command"
 	"github.com/jeremytondo/atelier/internal/doctor"
+	"github.com/jeremytondo/atelier/internal/integrations/gh"
 	"github.com/jeremytondo/atelier/internal/integrations/mise"
 	"github.com/jeremytondo/atelier/internal/integrations/rex"
 	"github.com/jeremytondo/atelier/internal/integrations/t3"
@@ -27,10 +28,11 @@ func machineDoctor(role string) doctor.Config {
 		owner = me.Username
 	}
 	cfg := doctor.Config{
-		Role: role,
-		User: owner,
-		Home: home,
-		Path: os.Getenv("PATH"),
+		Role:         role,
+		User:         owner,
+		Home:         home,
+		Path:         os.Getenv("PATH"),
+		GitHubScopes: gh.GH{Path: "gh", Dir: home}.Scopes,
 		Rex: func(ctx context.Context) (rex.Version, error) {
 			var v rex.Version
 			err := (&rex.CLI{Home: home}).Call(ctx, rex.MethodServerVersion, nil, &v)
@@ -75,8 +77,9 @@ func newDoctorCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "doctor [--json]",
 		Short: "Check how this machine's parts of Atelier fit together",
-		Long: `Checks this machine, as the role atelier setup chose for it, and changes
-nothing: which atelier comes first on PATH, the Atelier service and its
+		Long: `Checks this machine without changing it. Contacts GitHub to check the
+saved github.com login for read:packages, ignoring environment tokens.
+Checks which atelier comes first on PATH, the Atelier service and its
 tailnet listener on :8443, and Rex and T3 Code, with Rex's service and
 Tailscale Serve's :7297 on a Linux workstation. On macOS also check app
 builds, Accessibility, Login Items, Space order, configuration, updates and

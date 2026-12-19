@@ -312,7 +312,7 @@ func (s *setup) findGH(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.gh = gh.GH{Path: path, Streams: s.opts.Streams}
+	s.gh = gh.GH{Path: path, Dir: s.opts.Home}
 	return nil
 }
 
@@ -335,7 +335,7 @@ func (s *setup) logIn(ctx context.Context) error {
 		s.ui.Say("Couldn't read the token's scopes; kept the login.")
 		return nil
 	case err != nil:
-		s.ui.Say("Couldn't check the token's scopes; kept the login: " + err.Error())
+		s.ui.Say("Couldn't check the token's scopes; kept the login.")
 		return nil
 	}
 	missing := github.Missing(granted)
@@ -371,7 +371,12 @@ func (s *setup) logInWithToken(ctx context.Context) error {
 	if s.opts.Token == "" {
 		return errors.New("no token on standard input")
 	}
-	if err := s.gh.LogIn(ctx, s.opts.Token); err != nil {
+	return s.saveLogin(ctx, s.opts.Token)
+}
+
+// saveLogin checks the actual grant, which can differ from the requested scopes.
+func (s *setup) saveLogin(ctx context.Context, token string) error {
+	if err := s.gh.LogIn(ctx, token); err != nil {
 		return err
 	}
 	granted, err := s.scopes(ctx)
@@ -381,10 +386,14 @@ func (s *setup) logInWithToken(ctx context.Context) error {
 	case errors.Is(err, errNoScopes):
 		s.ui.Say("Couldn't read the token's scopes.")
 	case err != nil:
-		s.ui.Say("Couldn't check the token's scopes: " + err.Error())
+		s.ui.Say("Couldn't check the token's scopes. Run `atelier doctor` to check package access later.")
 	default:
 		if missing := github.Missing(granted); len(missing) > 0 {
-			s.ui.Say("The token lacks " + strings.Join(missing, ", ") + ". Run " + refresh(missing) + " where it came from, then hand it over again.")
+			hint := "The token lacks " + strings.Join(missing, ", ") + ". Run " + refresh(missing)
+			if s.opts.TokenStdin {
+				hint += " where it came from, then hand it over again"
+			}
+			s.ui.Say(hint + ".")
 		}
 	}
 	return nil
@@ -401,7 +410,7 @@ func (s *setup) deviceLogIn(ctx context.Context, scopes []string) error {
 		token, err := s.opts.GitHub.Wait(ctx, code)
 		switch {
 		case err == nil:
-			return s.gh.LogIn(ctx, token)
+			return s.saveLogin(ctx, token)
 		case !errors.Is(err, github.ErrExpired):
 			return err
 		}
@@ -423,6 +432,8 @@ var errNoScopes = errors.New("GitHub lists no scopes for the token")
 
 // scopes returns the scopes of gh's login.
 func (s *setup) scopes(ctx context.Context) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	granted, ok, err := s.gh.Scopes(ctx)
 	switch {
 	case err != nil:

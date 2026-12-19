@@ -15,11 +15,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/jeremytondo/atelier/internal/integrations/gh"
+	"github.com/jeremytondo/atelier/internal/integrations/github"
 	"github.com/jeremytondo/atelier/internal/integrations/rex"
 	"github.com/jeremytondo/atelier/internal/integrations/t3"
 	"github.com/jeremytondo/atelier/internal/macapp"
@@ -53,6 +56,8 @@ type Config struct {
 	ServiceErr error
 	// Mac asks the native helper, independently of the server, on macOS.
 	Mac func(context.Context) (macapp.Report, error)
+	// GitHubScopes checks the saved github.com login on every machine.
+	GitHubScopes func(context.Context) ([]string, bool, error)
 	// Rex asks the Rex server for its version.
 	Rex func(context.Context) (rex.Version, error)
 	// T3 asks T3 Code's server to describe itself.
@@ -91,7 +96,32 @@ func Run(ctx context.Context, cfg Config) []Check {
 	if cfg.Role != setup.Desktop {
 		checks = append(checks, t3Check(ctx, cfg))
 	}
-	return checks
+	return append(checks, packageAccess(ctx, cfg))
+}
+
+// packageAccess checks only the OAuth grant. Access to a particular private
+// package also depends on its permissions.
+func packageAccess(ctx context.Context, cfg Config) Check {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	c := Check{Name: "GitHub packages"}
+	scopes, ok, err := cfg.GitHubScopes(ctx)
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		c.Detail = "gh isn't on PATH. Run `atelier setup`."
+	case errors.Is(err, gh.ErrLogin):
+		c.Detail = "No valid saved github.com login. Run `atelier setup` to sign in."
+	case err != nil:
+		c.Detail = "Couldn't verify read:packages. Check connectivity and the saved github.com login, then retry `atelier doctor`."
+	case !ok || len(scopes) == 0:
+		c.Detail = "GitHub didn't report OAuth scopes. Check the saved login's package read permission manually."
+	case slices.Contains(github.Missing(scopes), "read:packages"):
+		c.Detail = "Saved github.com login lacks read:packages. With GH_TOKEN and GITHUB_TOKEN unset, run `gh auth refresh -h github.com -s read:packages`."
+	default:
+		c.OK = true
+		c.Detail = "saved github.com login covers read:packages"
+	}
+	return c
 }
 
 // tailnetState is whether the machine is on the tailnet, or why Tailscale
