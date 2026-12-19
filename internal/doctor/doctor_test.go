@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/jeremytondo/atelier/internal/integrations/gh"
 	"github.com/jeremytondo/atelier/internal/integrations/rex"
 	"github.com/jeremytondo/atelier/internal/integrations/t3"
 	"github.com/jeremytondo/atelier/internal/server"
@@ -157,6 +158,17 @@ func TestRunOnAHealthyWorkstation(t *testing.T) {
 	}
 	if Problems(checks) {
 		t.Error("Problems() on a healthy workstation")
+	}
+}
+
+func TestPackageAccessKeychainHint(t *testing.T) {
+	mac, _ := desktop(t)
+	for _, cfg := range []Config{mac, newFixture(t).cfg} {
+		cfg.GitHubScopes = func(context.Context) ([]string, bool, error) { return nil, false, gh.ErrLogin }
+		c := packageAccess(t.Context(), cfg)
+		if c.OK || !strings.Contains(c.Detail, "atelier setup") || strings.Contains(c.Detail, "keychain") != (cfg.Role == setup.Desktop) {
+			t.Errorf("%s: %+v", cfg.Role, c)
+		}
 	}
 }
 

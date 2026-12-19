@@ -342,12 +342,12 @@ func (s *setup) logIn(ctx context.Context) error {
 	lacks := "gh's login lacks " + strings.Join(missing, ", ")
 	switch {
 	case s.opts.TokenStdin && s.opts.Token == "":
-		s.ui.Say(lacks + ", and there's no token on standard input, so the login is kept. Add them with " + refresh(missing) + ".")
+		s.ui.Say(lacks + ", and there's no token on standard input, so the login is kept. Add them with " + gh.RefreshCommand(missing...) + ".")
 		return nil
 	case s.opts.TokenStdin:
 		s.ui.Say(lacks + ", so log in with the token.")
 	case !s.opts.Interactive:
-		s.ui.Say(lacks + ". Run setup at a terminal to log in again, or add them with " + refresh(missing) + ".")
+		s.ui.Say(lacks + ". Run setup at a terminal to log in again, or add them with " + gh.RefreshCommand(missing...) + ".")
 		return nil
 	default:
 		s.ui.Say(lacks + ", so log in again.")
@@ -356,7 +356,7 @@ func (s *setup) logIn(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return err
 		}
-		s.ui.Say("The new login didn't finish, so the old one is kept: " + err.Error() + ". Add the missing scopes with " + refresh(missing) + ".")
+		s.ui.Say("The new login didn't finish, so the old one is kept: " + err.Error() + ". Add the missing scopes with " + gh.RefreshCommand(missing...) + ".")
 	}
 	return nil
 }
@@ -386,6 +386,8 @@ func (s *setup) newLogin(ctx context.Context, saved gh.Grant) error {
 			return errors.New("the new token belongs to a different GitHub account")
 		case len(github.Missing(next.Scopes, saved.Scopes...)) != 0:
 			return errors.New("the new token doesn't cover all required and existing scopes")
+		case github.AddsScopes(next.Scopes, saved.Scopes):
+			return errors.New("the new token includes unrequested scopes")
 		}
 		return s.gh.LogIn(ctx, token)
 	}
@@ -402,7 +404,7 @@ func (s *setup) newLogin(ctx context.Context, saved gh.Grant) error {
 		s.ui.Say("Couldn't read the token's scopes.")
 	default:
 		if missing := github.Missing(granted); len(missing) > 0 {
-			hint := "The token lacks " + strings.Join(missing, ", ") + ". Run " + refresh(missing)
+			hint := "The token lacks " + strings.Join(missing, ", ") + ". Run " + gh.RefreshCommand(missing...)
 			if s.opts.TokenStdin {
 				hint += " where it came from, then hand it over again"
 			}
@@ -435,11 +437,6 @@ func (s *setup) deviceToken(ctx context.Context, scopes []string) (string, error
 			return "", err
 		}
 	}
-}
-
-// refresh is the command that adds the missing scopes to gh's login by hand.
-func refresh(missing []string) string {
-	return "`env -u GH_TOKEN -u GITHUB_TOKEN gh auth refresh -h " + gh.Host + " -s " + strings.Join(missing, ",") + "`"
 }
 
 // addSSHKeys lets the owner in over SSH with their GitHub account's keys,

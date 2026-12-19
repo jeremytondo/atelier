@@ -17,6 +17,12 @@ import (
 // Host is the GitHub host setup logs in to.
 const Host = "github.com"
 
+// RefreshCommand adds scopes to the saved login even when the shell
+// supplies its own token.
+func RefreshCommand(scopes ...string) string {
+	return "`env -u GH_TOKEN -u GITHUB_TOKEN gh auth refresh -h " + Host + " -s " + strings.Join(scopes, ",") + "`"
+}
+
 // GH is one gh installation.
 type GH struct {
 	Path string

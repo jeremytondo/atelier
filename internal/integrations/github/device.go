@@ -45,8 +45,18 @@ var broader = map[string][]string{
 
 // Missing reports setup's scopes and any previous grants the token lacks.
 func Missing(granted []string, previous ...string) []string {
+	return uncovered(Keeping(previous), granted)
+}
+
+// AddsScopes reports whether a replacement goes beyond setup's request and
+// the previous grant. GitHub may omit narrower scopes implied by broader ones.
+func AddsScopes(granted, previous []string) bool {
+	return len(uncovered(granted, Keeping(previous))) != 0
+}
+
+func uncovered(required, granted []string) []string {
 	var missing []string
-	for _, want := range Keeping(previous) {
+	for _, want := range required {
 		covered := slices.Contains(granted, want)
 		for _, scope := range broader[want] {
 			covered = covered || slices.Contains(granted, scope)

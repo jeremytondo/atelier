@@ -57,15 +57,21 @@ echo "private-error" >&2
 printf '%s\r\n\r\nprivate-body\n' "$REPLY"
 exit "$CODE"
 `
+	shim := filepath.Join(svc.Home, ".local", "share", "mise", "shims", "gh")
+	if err := os.MkdirAll(filepath.Dir(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
 	const granted = "HTTP/2.0 200 OK\r\nX-OAuth-Scopes: "
 	for _, tc := range []struct {
 		name, reply, code, want string
 		exit                    int
 	}{
 		{"gh absent", "", "", "~/.local/share/mise/shims", 1},
+		{"dangling shim", granted + "read:packages", "0", "gh installation", 1},
+		{"non-executable shim", granted + "read:packages", "0", "gh installation", 1},
 		{"read", granted + "read:packages, delete_repo", "0", "covers read:packages", 0},
 		{"existing write", granted + "write:packages", "0", "covers read:packages", 0},
-		{"missing", granted + "delete_repo, repo", "0", "gh auth refresh -h github.com -s read:packages", 1},
+		{"missing", granted + "delete_repo, repo", "0", "env -u GH_TOKEN -u GITHUB_TOKEN gh auth refresh -h github.com -s read:packages", 1},
 		{"revoked", "HTTP/2.0 401 Unauthorized", "1", "atelier setup", 1},
 		{"signed out", "", "4", "atelier setup", 1},
 		{"offline", "", "1", "Couldn't verify read:packages", 1},
@@ -86,6 +92,20 @@ exit "$CODE"
 				}
 				t.Cleanup(func() { os.Remove(path) })
 			}
+			// A broken shim must not fall back to the working gh on PATH.
+			switch tc.name {
+			case "dangling shim":
+				if err := os.Symlink("missing", shim); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.Remove(shim) })
+			case "non-executable shim":
+				if err := os.WriteFile(shim, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.Remove(shim) })
+			}
+			cfg.GitHubScopes = machineDoctor("").GitHubScopes
 			t.Setenv("REPLY", tc.reply)
 			t.Setenv("CODE", tc.code)
 			for _, args := range [][]string{{"doctor"}, {"doctor", "--json"}} {

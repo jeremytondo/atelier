@@ -106,17 +106,24 @@ func packageAccess(ctx context.Context, cfg Config) Check {
 	defer cancel()
 	c := Check{Name: "GitHub packages"}
 	scopes, ok, err := cfg.GitHubScopes(ctx)
+	var pathErr *os.PathError
 	switch {
 	case errors.Is(err, exec.ErrNotFound):
 		c.Detail = "gh isn't on PATH. Check ~/.local/share/mise/shims in PATH or run `atelier setup` to install gh."
+	case errors.As(err, &pathErr):
+		c.Detail = "Couldn't run gh. Check the local gh installation and mise shim, then retry `atelier doctor`."
 	case errors.Is(err, gh.ErrLogin):
-		c.Detail = "No valid saved github.com login. Run `atelier setup` to sign in."
+		c.Detail = "No valid saved github.com login. "
+		if cfg.Mac != nil || cfg.Role == setup.Desktop {
+			c.Detail += "Unlock your login keychain and retry. "
+		}
+		c.Detail += "Run `atelier setup` if you need to sign in."
 	case err != nil:
 		c.Detail = "Couldn't verify read:packages. Check connectivity and the saved github.com login, then retry `atelier doctor`."
 	case !ok || len(scopes) == 0:
 		c.Detail = "GitHub didn't report OAuth scopes. Check the saved login's package read permission manually."
 	case slices.Contains(github.Missing(scopes), "read:packages"):
-		c.Detail = "Saved github.com login lacks read:packages. With GH_TOKEN and GITHUB_TOKEN unset, run `gh auth refresh -h github.com -s read:packages`."
+		c.Detail = "Saved github.com login lacks read:packages. Run " + gh.RefreshCommand("read:packages") + "."
 	default:
 		c.OK = true
 		c.Detail = "saved github.com login covers read:packages"

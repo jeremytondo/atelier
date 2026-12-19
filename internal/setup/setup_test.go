@@ -394,6 +394,8 @@ func TestRunWithToken(t *testing.T) {
 	f := newFixture(t)
 	f.opts.TokenStdin = true
 	f.opts.Token = "gho_secret"
+	// An explicit first login may already have publishing rights.
+	f.touch(t, filepath.Join(f.dir, "scopes"), "gist, read:org, repo, workflow, read:project, write:packages")
 	f.opts.Dotfiles = "https://github.com/octo/dotfiles"
 	f.touch(t, filepath.Join(f.dir, "gh-keys"), "ssh-ed25519 AAAA octo\n")
 	ui := &fakeUI{}
@@ -953,7 +955,7 @@ func TestRunLogsInAgainForMissingScopes(t *testing.T) {
 	f.done(t)
 	f.touch(t, filepath.Join(f.dir, "logged-in"), "gho_old\n")
 	f.touch(t, filepath.Join(f.dir, "scopes"), "delete_repo, gist, read:org, read:project, repo, workflow")
-	f.touch(t, filepath.Join(f.dir, "next-scopes"), "delete_repo, gist, admin:org, project, repo, workflow, read:packages")
+	f.touch(t, filepath.Join(f.dir, "next-scopes"), "delete_repo, gist, read:org, read:project, repo, workflow, read:packages")
 	f.opts.Interactive = true
 	var scope *string
 	f.opts.GitHub, scope = deviceServer(t, `{"access_token":"gho_new"}`)
@@ -1171,26 +1173,34 @@ func TestRunKeepsALogin(t *testing.T) {
 
 // Both login paths have to prove the new account and grants before writing.
 func TestRunChecksReplacement(t *testing.T) {
-	const initial = "gist, read:org, repo, workflow, read:project, delete_repo"
+	const base = "gist, read:org, repo, workflow, read:project"
+	const initial = base + ", delete_repo"
 	const full = initial + ", read:packages"
+	const publisher = "gist, read:org, repo, read:project, write:packages"
 	for _, tc := range []struct {
-		name, file, value, reason string
+		name, previous, file, value, reason string
 	}{
-		{"missing required", "next-scopes", initial, "doesn't cover"},
-		{"drops existing", "next-scopes", "gist, read:org, repo, workflow, read:project, read:packages", "doesn't cover"},
-		{"unreported", "next-no-scopes", "", "couldn't verify"},
-		{"malformed", "next-scopes", full + ", repo write:packages", "couldn't verify"},
-		{"offline", "next-api-fails", "", "couldn't verify"},
-		{"different account", "next-id", "43", "different GitHub account"},
-		{"unknown account", "next-id", "null", "couldn't verify"},
-		{"complete", "next-scopes", full, ""},
+		{"missing required", initial, "next-scopes", initial, "doesn't cover"},
+		{"drops existing", initial, "next-scopes", base + ", read:packages", "doesn't cover"},
+		{"new delete_repo", base, "next-scopes", full, "unrequested"},
+		{"new publisher", initial, "next-scopes", initial + ", write:packages", "unrequested"},
+		{"new admin", initial, "next-scopes", full + ", admin:org", "unrequested"},
+		{"new project write", initial, "next-scopes", full + ", project", "unrequested"},
+		{"unreported", initial, "next-no-scopes", "", "couldn't verify"},
+		{"malformed", initial, "next-scopes", full + ", repo write:packages", "couldn't verify"},
+		{"offline", initial, "next-api-fails", "", "couldn't verify"},
+		{"different account", initial, "next-id", "43", "different GitHub account"},
+		{"unknown account", initial, "next-id", "null", "couldn't verify"},
+		{"complete", initial, "next-scopes", full, ""},
+		{"implied by repo", initial, "next-scopes", full + ", repo:status", ""},
+		{"existing publisher", publisher, "next-scopes", publisher + ", workflow", ""},
 	} {
 		for _, source := range []string{"stdin", "device"} {
 			t.Run(tc.name+"/"+source, func(t *testing.T) {
 				f := newFixture(t)
 				f.done(t)
 				f.touch(t, filepath.Join(f.dir, "logged-in"), "gho_old")
-				f.touch(t, filepath.Join(f.dir, "scopes"), initial)
+				f.touch(t, filepath.Join(f.dir, "scopes"), tc.previous)
 				f.touch(t, filepath.Join(f.dir, "next-scopes"), full)
 				f.touch(t, filepath.Join(f.dir, tc.file), tc.value)
 				if source == "stdin" {
