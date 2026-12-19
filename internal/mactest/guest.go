@@ -11,22 +11,8 @@ import (
 
 // Only these fixed commands cross the guest-agent channel. Poll observations
 // during boot and focus, never dispatch a second launch or input action.
-func validateGuest(ctx context.Context, call func(context.Context, ...string) (string, bool), check func(string, func() bool) bool, editor *application) bool {
-	exec := func(ctx context.Context, args ...string) (string, bool) {
-		return call(ctx, append([]string{"exec", "probe"}, args...)...)
-	}
-	peek := func(ctx context.Context, args ...string) (json.RawMessage, bool) {
-		args = append([]string{"/usr/bin/env", "PEEKABOO_NO_REMOTE=1", "/opt/homebrew/bin/peekaboo"}, args...)
-		out, ok := exec(ctx, append(args, "--no-remote", "--json")...)
-		var envelope struct {
-			Success bool
-			Data    json.RawMessage
-		}
-		if !ok || json.Unmarshal([]byte(out), &envelope) != nil || !envelope.Success {
-			return nil, false
-		}
-		return envelope.Data, true
-	}
+func (w *workspace) validateGuest(ctx context.Context, check func(string, func() bool) bool, session bool) bool {
+	exec := w.guest
 	if !check("guest_agent_aqua", func() bool {
 		return poll(ctx, 90*time.Second, func(ctx context.Context) bool {
 			out, ok := exec(ctx, "/bin/launchctl", "managername")
@@ -54,7 +40,6 @@ func validateGuest(ctx context.Context, call func(context.Context, ...string) (s
 		return false
 	}
 	if !check("peekaboo_permissions", func() bool {
-		data, ok := peek(ctx, "permissions", "status")
 		var p struct {
 			Source      string
 			Permissions []struct {
@@ -62,7 +47,7 @@ func validateGuest(ctx context.Context, call func(context.Context, ...string) (s
 				IsGranted bool
 			}
 		}
-		if !ok || json.Unmarshal(data, &p) != nil || p.Source != "local" {
+		if !w.peek(ctx, &p, "permissions", "status") || p.Source != "local" {
 			return false
 		}
 		required := map[string]bool{"Accessibility": true, "Screen Recording": true, "Event Synthesizing": true}
@@ -76,11 +61,10 @@ func validateGuest(ctx context.Context, call func(context.Context, ...string) (s
 		return false
 	}
 	if !check("display_1440x900", func() bool {
-		data, ok := peek(ctx, "screen", "list")
 		var d struct {
 			Screens []struct{ Resolution struct{ Width, Height int } }
 		}
-		return ok && json.Unmarshal(data, &d) == nil && len(d.Screens) == 1 && d.Screens[0].Resolution.Width == 1440 && d.Screens[0].Resolution.Height == 900
+		return w.peek(ctx, &d, "screen", "list") && len(d.Screens) == 1 && d.Screens[0].Resolution.Width == 1440 && d.Screens[0].Resolution.Height == 900
 	}) {
 		return false
 	}
@@ -91,8 +75,7 @@ func validateGuest(ctx context.Context, call func(context.Context, ...string) (s
 			// Never measure a file left by an earlier failed capture.
 			png = "/tmp/atelier-" + rand.Text() + ".png"
 			// Measure pixels here. Only the TextEdit checks need an AX tree.
-			_, ok := peek(ctx, "see", "--mode", "screen", "--screen-index", "0", "--capture-engine", "sck", "--format", "png", "--path", png, "--no-elements")
-			return ok
+			return w.peek(ctx, nil, "see", "--mode", "screen", "--screen-index", "0", "--capture-engine", "sck", "--format", "png", "--path", png, "--no-elements")
 		})
 	}) {
 		return false
@@ -104,23 +87,29 @@ func validateGuest(ctx context.Context, call func(context.Context, ...string) (s
 		return false
 	}
 
+	editor := &application{workspace: w, process: process{Bundle: textEditBundle}, binary: textEditBinary}
+	if session && !check("textedit_absent_before_open", func() bool { return w.textEditAbsent(ctx, 0) }) {
+		return false
+	}
+	var editorWindow int
 	file := "/tmp/atelier-" + rand.Text() + ".txt"
 	textArea := func(ctx context.Context, want string) bool {
-		selector, value := "--app", "TextEdit"
-		if editor != nil {
-			if !editor.running(ctx, true) {
-				return false
-			}
-			selector, value = "--pid", strconv.Itoa(editor.PID)
-		}
-		data, ok := peek(ctx, "see", selector, value, "--capture-engine", "sck")
 		var window struct {
 			Elements []struct {
 				AXRole string `json:"ax_role"`
 				Value  string `json:"value"`
 			} `json:"ui_elements"`
 		}
-		if !ok || json.Unmarshal(data, &window) != nil {
+		if session {
+			if !editor.running(ctx, true) {
+				return false
+			}
+			id := editor.see(ctx, &window, 0, false)
+			if id == 0 || editorWindow != 0 && editorWindow != id {
+				return false
+			}
+			editorWindow = id
+		} else if !w.peek(ctx, &window, "see", "--app", "TextEdit", "--capture-engine", "sck") {
 			return false
 		}
 		for _, element := range window.Elements {
@@ -145,23 +134,70 @@ func validateGuest(ctx context.Context, call func(context.Context, ...string) (s
 		// A dispatched_unverified receipt alone proves nothing. Generate the
 		// challenge after opening the document, then observe a fresh AX value.
 		token := strings.ToLower(rand.Text())
-		args := []string{"type", token}
-		if editor != nil {
-			args = append(args, "--pid", strconv.Itoa(editor.PID))
+		var expected *process
+		if session {
+			if !editor.running(ctx, true) {
+				return false
+			}
+			expected = &editor.process
 		}
-		if _, ok := peek(ctx, append(args, "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched")...); !ok {
+		if !w.typeText(ctx, expected, token) {
 			return false
 		}
 		return poll(ctx, 5*time.Second, func(ctx context.Context) bool { return textArea(ctx, token) })
 	}) {
 		return false
 	}
-	return editor == nil || check("hide_textedit", func() bool {
-		if !editor.running(ctx, true) || !editor.peek(ctx, nil, "app", "hide", "--pid", strconv.Itoa(editor.PID)) {
+	if !session {
+		return true
+	}
+	return check("textedit_identity_before_quit", func() bool { return editor.running(ctx, false) }) &&
+		check("quit_textedit", func() bool { return editor.quitTextEdit(ctx) }) &&
+		check("textedit_exit", func() bool {
+			return poll(ctx, 5*time.Second, func(ctx context.Context) bool { return w.textEditAbsent(ctx, editor.PID) })
+		})
+}
+
+const textEditBundle = "com.apple.TextEdit"
+const textEditBinary = "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit"
+
+func (w *workspace) textEditAbsent(ctx context.Context, pid int) bool {
+	apps := w.appList(ctx)
+	if len(apps) == 0 {
+		return false
+	}
+	for _, app := range apps {
+		if app.Bundle == textEditBundle || app.PID == pid {
 			return false
 		}
-		return poll(ctx, 4*time.Second, func(ctx context.Context) bool { return editor.running(ctx, false) && editor.Hidden && !editor.Active })
-	})
+	}
+	if pid == 0 {
+		return true
+	}
+	out, code := w.execute(ctx, nil, "exec", "probe", "/bin/ps", "-ww", "-p", strconv.Itoa(pid), "-o", "comm=")
+	return code == 1 && out == ""
+}
+
+// Only the system editor opened for this isolated typing proof can be
+// quit. Peekaboo reports successful quits per target, not in target_receipt.
+func (a *application) quitTextEdit(ctx context.Context) bool {
+	if a.Bundle != textEditBundle || a.binary != textEditBinary || a.PID <= 1 || a.Start == "" {
+		return false
+	}
+	reply, code := a.peekReply(ctx, "app", "quit", "--pid", strconv.Itoa(a.PID), "--expected-process-start-identity", a.Start, "--force")
+	var data struct {
+		Results []struct {
+			PID     int
+			Start   string `json:"process_start_identity_decimal"`
+			Success bool
+		}
+	}
+	if !reply.succeeded(code) || !reply.matches(a.process, 0) || reply.Effect != "confirmed" ||
+		reply.Outcome.State != "confirmed_change" || json.Unmarshal(reply.Data, &data) != nil || len(data.Results) != 1 {
+		return false
+	}
+	result := data.Results[0]
+	return result.Success && result.PID == a.PID && result.Start == a.Start
 }
 
 func poll(ctx context.Context, limit time.Duration, ready func(context.Context) bool) bool {

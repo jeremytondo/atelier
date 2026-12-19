@@ -95,12 +95,8 @@ func (a *application) openMenu(ctx context.Context, text string) bool {
 	if !reply.openDispatched(code, a.process) {
 		return false
 	}
-	after, ok := a.windows(ctx)
-	if !ok {
-		return false
-	}
-	m, ok := observedMenu(after)
-	if !ok || m == nil {
+	m := a.waitMenu(ctx)
+	if m == nil {
 		return false
 	}
 	for _, w := range before {
@@ -113,6 +109,31 @@ func (a *application) openMenu(ctx context.Context, text string) bool {
 	}
 	a.menu = m
 	return true
+}
+
+// Only a valid observation of absence allows another read. Ambiguity,
+// occlusion, identity changes and probe failures stop the action.
+func (a *application) waitMenu(ctx context.Context) *menuWindow {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	for {
+		windows, ok := a.windows(ctx)
+		m, valid := observedMenu(windows)
+		if !ok || !valid || ctx.Err() != nil {
+			return nil
+		}
+		if m != nil {
+			return m
+		}
+		if !a.running(ctx, false) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 func (a *application) sameMenu(ctx context.Context) bool {
@@ -129,7 +150,7 @@ func (a *application) menuItem(ctx context.Context, s step) bool {
 	var d struct {
 		Elements []element `json:"ui_elements"`
 	}
-	if !a.peekTarget(ctx, &d, &a.process, m.N, "see", "--pid", strconv.Itoa(a.PID), "--window-id", strconv.Itoa(m.N), "--capture-engine", "sck", "--ocr") {
+	if a.see(ctx, &d, m.N, true) == 0 {
 		return false
 	}
 	point := ""
@@ -153,7 +174,7 @@ func (a *application) menuItem(ctx context.Context, s step) bool {
 	if s.Op == "expect_menu" {
 		return true
 	}
-	if !a.peek(ctx, nil, "click", "--at", point, "--global", "--foreground") {
+	if !a.peekTarget(ctx, nil, &a.process, m.N, "click", "--at", point, "--global", "--foreground") {
 		return false
 	}
 	if !poll(ctx, 4*time.Second, func(ctx context.Context) bool {

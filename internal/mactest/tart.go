@@ -64,7 +64,8 @@ func (w *workspace) execute(ctx context.Context, stdin []byte, args ...string) (
 	cmd := w.command(ctx, args...)
 	var out, diagnostic output
 	cmd.Stdout = &out
-	if len(args) > 2 && args[0] == "exec" && (strings.HasPrefix(args[2], "/Applications/") || args[2] == "/usr/bin/stat") {
+	ps := len(args) > 2 && args[0] == "exec" && args[2] == "/bin/ps"
+	if ps || len(args) > 2 && args[0] == "exec" && (strings.HasPrefix(args[2], "/Applications/") || args[2] == "/usr/bin/stat") {
 		cmd.Stderr = &diagnostic
 	}
 	if stdin != nil {
@@ -78,8 +79,13 @@ func (w *workspace) execute(ctx context.Context, stdin []byte, args ...string) (
 		return "", -1
 	}
 	if exit, ok := err.(*exec.ExitError); ok {
+		// A missing PID requires empty stdout and stderr. A tool or
+		// transport diagnostic cannot confirm process exit.
+		if ps && diagnostic.buf.Len() != 0 {
+			return "", -1
+		}
 		// Peekaboo writes JSON receipts to stdout even on failed dispatch.
-		if cmd.Stderr == nil {
+		if cmd.Stderr == nil || ps {
 			return out.buf.String(), exit.ExitCode()
 		}
 		return diagnostic.buf.String(), exit.ExitCode()
@@ -204,11 +210,7 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 			}
 		}()
 	}
-	var editor *application
-	if plan != nil {
-		editor = &application{workspace: w, process: process{Bundle: "com.apple.TextEdit"}, binary: "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit"}
-	}
-	if !validateGuest(guest, w.call, check, editor) || pin != nil && !w.assess(guest, pin, data, check, &r) {
+	if !w.validateGuest(guest, check, plan != nil) || pin != nil && !w.assess(guest, pin, data, check, &r) {
 		return r, rpc.Errorf(rpc.CodeUnavailable, "guest validation failed at %s", r.Failed)
 	}
 	if plan != nil && !plan.test(guest, w, &r, j, check) {

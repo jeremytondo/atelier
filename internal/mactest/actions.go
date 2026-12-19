@@ -77,16 +77,21 @@ type peekResponse struct {
 	Success *bool
 	Data    json.RawMessage
 	Effect  string
-	Outcome struct{ State string }
-	Error   *struct {
+	Outcome struct {
+		State, Effect string
+		Dispatched    *bool `json:"mutation_dispatched"`
+		RetrySafe     bool  `json:"retry_safe"`
+	}
+	Error *struct {
 		Code       string
 		Dispatched bool `json:"mutation_dispatched"`
 		RetrySafe  bool `json:"retry_safe"`
 	}
 	Target *struct {
-		PID    int    `json:"pid"`
-		Start  string `json:"process_start_identity_decimal"`
-		Window int    `json:"window_id"`
+		PID    int     `json:"pid"`
+		Start  string  `json:"process_start_identity_decimal"`
+		Number *uint64 `json:"process_start_identity"`
+		Window *int    `json:"window_id"`
 	} `json:"target_receipt"`
 }
 
@@ -102,34 +107,76 @@ func (w *workspace) peekReply(ctx context.Context, args ...string) (peekResponse
 
 func (r peekResponse) matches(p process, window int) bool {
 	t := r.Target
-	return t == nil || t.PID == p.PID && t.Start == p.Start && (window == 0 || t.Window == 0 || t.Window == window)
+	return t == nil || t.PID == p.PID && t.Start == p.Start &&
+		(t.Number == nil || strconv.FormatUint(*t.Number, 10) == p.Start) &&
+		(t.Window == nil || *t.Window > 0 && (window == 0 || *t.Window == window))
+}
+
+// A scoped see, window move or AXPress must attest a window. A PID-only
+// see discovers its ID on the first observation.
+func (r peekResponse) windowMatches(p process, window int) bool {
+	return r.Target != nil && r.Target.Window != nil && r.matches(p, window)
+}
+
+func (r peekResponse) refused() bool {
+	return r.Effect == "refused" || r.Outcome.State == "refused" || r.Outcome.Effect == "refused"
+}
+
+func (r peekResponse) succeeded(code int) bool {
+	return code == 0 && r.Success != nil && *r.Success && r.Error == nil && !r.refused()
 }
 
 func (r peekResponse) openDispatched(code int, p process) bool {
-	if r.Success == nil || !r.matches(p, 0) || r.Effect == "refused" || r.Outcome.State == "refused" {
+	if r.Success == nil || r.Target == nil || !r.matches(p, 0) || r.refused() || r.Outcome.Dispatched != nil && !*r.Outcome.Dispatched {
 		return false
 	}
 	if *r.Success {
-		return code == 0 && r.Error == nil
+		return r.succeeded(code)
 	}
-	return code == 1 && r.Error != nil && r.Error.Code == "INTERACTION_FAILED" && r.Error.Dispatched && !r.Error.RetrySafe &&
+	return code == 1 && r.Error != nil && r.Error.Code == "INTERACTION_FAILED" && r.Error.Dispatched && !r.Error.RetrySafe && !r.Outcome.RetrySafe &&
 		(r.Effect == "" || r.Effect == "unverifiable") && (r.Outcome.State == "" || r.Outcome.State == "indeterminate" || r.Outcome.State == "dispatched_unverified")
 }
 
+// Ordinary reads and foreground input may omit target_receipt. Check any
+// supplied identity in addition to independent process and window probes.
 func (w *workspace) peekTarget(ctx context.Context, dst any, expected *process, window int, args ...string) bool {
 	reply, code := w.peekReply(ctx, args...)
-	if code != 0 || !*reply.Success || reply.Error != nil || reply.Effect == "refused" || reply.Outcome.State == "refused" {
-		return false
+	return reply.succeeded(code) && (expected == nil || reply.matches(*expected, window)) &&
+		(dst == nil || json.Unmarshal(reply.Data, dst) == nil)
+}
+
+func (a *application) see(ctx context.Context, dst any, window int, ocr bool) int {
+	args := []string{"see", "--pid", strconv.Itoa(a.PID)}
+	if window != 0 {
+		args = append(args, "--window-id", strconv.Itoa(window))
 	}
-	return (expected == nil || reply.matches(*expected, window)) && (dst == nil || json.Unmarshal(reply.Data, dst) == nil)
+	args = append(args, "--capture-engine", "sck")
+	if ocr {
+		args = append(args, "--ocr")
+	}
+	reply, code := a.peekReply(ctx, args...)
+	if !reply.succeeded(code) || !reply.windowMatches(a.process, window) || json.Unmarshal(reply.Data, dst) != nil {
+		return 0
+	}
+	return *reply.Target.Window
+}
+
+func (w *workspace) typeText(ctx context.Context, expected *process, text string) bool {
+	// Peekaboo interprets backslash escapes as keys, even in synthOnly mode.
+	args := []string{"type", strings.ReplaceAll(text, `\`, `\\`)}
+	if expected != nil {
+		args = append(args, "--pid", strconv.Itoa(expected.PID))
+	}
+	return w.peekTarget(ctx, nil, expected, 0, append(args, "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched")...)
 }
 
 type process struct {
-	PID    int    `json:"pid"`
-	Bundle string `json:"bundle_id"`
-	Start  string `json:"process_start_identity_decimal"`
-	Active bool   `json:"is_active"`
-	Hidden bool   `json:"is_hidden"`
+	PID    int     `json:"pid"`
+	Bundle string  `json:"bundle_id"`
+	Start  string  `json:"process_start_identity_decimal"`
+	Number *uint64 `json:"process_start_identity"`
+	Active bool    `json:"is_active"`
+	Hidden bool    `json:"is_hidden"`
 }
 type application struct {
 	*workspace
@@ -140,17 +187,27 @@ type application struct {
 	seed         string
 }
 
-func (a *application) running(ctx context.Context, foreground bool) bool {
+func (w *workspace) appList(ctx context.Context) []process {
 	var d struct{ Apps []process }
-	if !a.peek(ctx, &d, "app", "list", "--include-hidden", "--include-background") {
-		return false
+	if !w.peek(ctx, &d, "app", "list", "--include-hidden", "--include-background") {
+		return nil
 	}
-	var found process
 	for _, app := range d.Apps {
+		if app.PID <= 0 || app.Bundle == "" {
+			return nil
+		}
+	}
+	return d.Apps
+}
+
+func (a *application) running(ctx context.Context, foreground bool) bool {
+	var found process
+	for _, app := range a.appList(ctx) {
 		if app.Bundle != a.Bundle {
 			continue
 		}
-		if found.PID != 0 || app.PID <= 0 || app.Start == "" {
+		start, err := strconv.ParseUint(app.Start, 10, 64)
+		if found.PID != 0 || app.PID <= 1 || err != nil || start == 0 || strconv.FormatUint(start, 10) != app.Start || app.Number != nil && *app.Number != start {
 			return false
 		}
 		found = app
@@ -224,7 +281,6 @@ func (p *plan) test(ctx context.Context, w *workspace, r *result, j *job.Job, ch
 }
 
 func (a *application) do(ctx context.Context, s step) bool {
-	pid := strconv.Itoa(a.PID)
 	switch s.Op {
 	case "path", "refusal":
 		return a.query(ctx, s)
@@ -240,7 +296,7 @@ func (a *application) do(ctx context.Context, s step) bool {
 			return code == 0 && value == a.path
 		})
 	case "type":
-		return a.menu == nil && a.peek(ctx, nil, "type", s.Text, "--pid", pid, "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched")
+		return a.menu == nil && a.typeText(ctx, &a.process, s.Text) && a.running(ctx, false)
 	case "menubar":
 		return a.openMenu(ctx, s.Text)
 	case "expect_menu", "menu_click":
@@ -260,8 +316,7 @@ func (a *application) do(ctx context.Context, s step) bool {
 			Snapshot string    `json:"snapshot_id"`
 			Elements []element `json:"ui_elements"`
 		}
-		args := []string{"see", "--pid", pid, "--window-id", strconv.Itoa(window), "--capture-engine", "sck"}
-		if !a.peekTarget(ctx, &d, &a.process, window, args...) {
+		if a.see(ctx, &d, window, false) == 0 {
 			return false
 		}
 		n := 0
@@ -282,7 +337,11 @@ func (a *application) do(ctx context.Context, s step) bool {
 	if s.Op == "expect" {
 		return true
 	}
-	return snapshotID.MatchString(snap) && localName.MatchString(el.ID) && a.seedClipboard(ctx) && a.peek(ctx, nil, "action", "AXPress", "--on", el.ID, "--snapshot", snap, "--foreground")
+	if !snapshotID.MatchString(snap) || !localName.MatchString(el.ID) || !a.seedClipboard(ctx) {
+		return false
+	}
+	reply, code := a.peekReply(ctx, "action", "AXPress", "--on", el.ID, "--snapshot", snap, "--foreground")
+	return reply.succeeded(code) && reply.windowMatches(a.process, window)
 }
 
 func (a *application) seedClipboard(ctx context.Context) bool {
@@ -352,7 +411,7 @@ func (a *application) visibleWindow(ctx context.Context) int {
 			App     process `json:"target_application_info"`
 			Windows []appWindow
 		}
-		if !a.peek(ctx, &d, "window", "list", "--pid", pid) || d.App.PID != a.PID || d.App.Bundle != a.Bundle {
+		if !a.peekTarget(ctx, &d, &a.process, 0, "window", "list", "--pid", pid) || d.App.PID != a.PID || d.App.Bundle != a.Bundle || d.App.Start != "" && d.App.Start != a.Start {
 			return appWindow{}, false
 		}
 		var found appWindow
@@ -384,7 +443,8 @@ func (a *application) visibleWindow(ctx context.Context) int {
 			return 0
 		}
 		x := min(340, (1440-b.Width)/2)
-		if !a.peek(ctx, nil, "window", "move", "--pid", pid, "--window-id", strconv.Itoa(w.ID), "-x", strconv.Itoa(x), "-y", "40") {
+		reply, code := a.peekReply(ctx, "window", "move", "--pid", pid, "--window-id", strconv.Itoa(w.ID), "--x", strconv.Itoa(x), "--y", "40")
+		if !reply.succeeded(code) || !reply.windowMatches(a.process, w.ID) {
 			return 0
 		}
 	}
@@ -392,7 +452,8 @@ func (a *application) visibleWindow(ctx context.Context) int {
 		return 0
 	}
 	if !a.Active {
-		if a.focused || !a.peek(ctx, nil, "app", "focus", "--pid", pid, "--foreground") {
+		var target process
+		if a.focused || !a.peekTarget(ctx, &target, &a.process, 0, "app", "focus", "--pid", pid, "--foreground") || target.Bundle != a.Bundle {
 			return 0
 		}
 		a.focused = true
