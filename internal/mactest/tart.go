@@ -191,12 +191,22 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 	sink := os.NewFile(uintptr(pair[1]), "discard")
 	cmd := w.command(ctx, "run", "--net-fd=3", "--no-audio", "--no-clipboard", "--no-graphics", "probe")
 	cmd.ExtraFiles = []*os.File{guest}
-	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	// Tart can bind between guest probes. Observe the socket before
+	// interrupting this process, never by discovering it after Wait.
+	var atStop os.FileInfo
+	cmd.Cancel = func() error {
+		info, _ := w.probe.dir.Lstat("control.sock")
+		err := cmd.Process.Signal(os.Interrupt)
+		if err == nil && info != nil && info.Mode()&os.ModeSocket != 0 && singleLink(info) {
+			atStop = info
+		}
+		return err
+	}
 	if !w.owned() || cmd.Start() != nil {
 		sink.Close()
 		return nil
 	}
-	w.running = true
+	w.runCtx = ctx
 	// Drain frames without forwarding or responding to any of them.
 	drained := make(chan struct{})
 	go func() {
@@ -219,7 +229,13 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 	}()
 	return func() *int {
 		<-done
-		w.running = false
+		// Wait has joined Cancel. Only the job goroutine updates bindings.
+		w.runCtx = nil
+		if w.socket == nil {
+			w.socket = atStop
+		} else if atStop != nil && !os.SameFile(w.socket, atStop) {
+			w.lost = true
+		}
 		return exit
 	}
 }

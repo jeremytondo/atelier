@@ -484,6 +484,116 @@ func TestPollDeadlineBoundsProbe(t *testing.T) {
 	}
 }
 
+func bindControlSocket(t *testing.T, sock string) {
+	t.Helper()
+	// Bind a short, private socket without listening or running a service.
+	path := filepath.Join(testutil.SocketDir(t), "s")
+	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = unix.Bind(fd, &unix.SockaddrUnix{Name: path})
+	unix.Close(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, sock); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCancelBetweenGuestProbes(t *testing.T) {
+	for _, scenario := range []string{"between-probes", "replacement", "after-exit", "before-launch"} {
+		t.Run(scenario, func(t *testing.T) {
+			h, c, p, _ := fixture(t)
+			base := lockBase(filepath.Join(h.home, ".tart/vms/golden"))
+			if base == nil {
+				t.Fatal("failed to lock base")
+			}
+			if err := os.MkdirAll(filepath.Join(h.workspace, "vms"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			dir, err := os.OpenRoot(h.workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			vms, err := dir.OpenRoot("vms")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			w := &workspace{host: h, dir: dir, vms: vms, base: base, cancel: stop}
+			if !w.clone(ctx) {
+				t.Fatal("clone failed")
+			}
+			sock := filepath.Join(w.probe.dir.Name(), "control.sock")
+			switch scenario {
+			case "before-launch":
+				bindControlSocket(t, sock)
+			case "after-exit":
+				write(t, filepath.Join(h.home, ".tart/fail-run"), "")
+			}
+			wait := w.boot(ctx, stop)
+			if wait != nil {
+				finish := sync.OnceFunc(func() { stop(); wait() })
+				defer finish()
+				if scenario == "after-exit" {
+					// Cmd.Wait has returned, but the owner has not collected
+					// the result yet. A first observation here is too late.
+					select {
+					case <-ctx.Done():
+					case <-time.After(3 * time.Second):
+						t.Fatal("run did not exit")
+					}
+				} else {
+					// A probe returned before the socket appeared. No further
+					// dispatch occurs between binding and cancellation.
+					if _, ok := w.call(ctx, "exec", "probe", "/bin/launchctl", "managername"); !ok || w.socket != nil {
+						t.Fatal("first probe did not complete without a socket")
+					}
+				}
+				bindControlSocket(t, sock)
+				if scenario == "after-exit" {
+					// An in-flight guest command can return before finish.
+					w.owned()
+					if w.socket != nil {
+						t.Fatal("adopted socket after process exit")
+					}
+				}
+				if scenario == "replacement" {
+					if !w.owned() || w.socket == nil {
+						t.Fatal("original socket not observed")
+					}
+					if err := os.Rename(sock, sock+".old"); err != nil {
+						t.Fatal(err)
+					}
+					bindControlSocket(t, sock)
+				}
+				finish()
+			}
+			clean := w.cleanup()
+			base.close()
+			if (wait == nil) != (scenario == "before-launch") {
+				t.Fatal("unexpected boot result")
+			}
+			if scenario != "between-probes" {
+				if clean || absent(sock) {
+					t.Fatal("adopted foreign socket")
+				}
+				return
+			}
+			if !clean || !absent(h.workspace) {
+				t.Fatal("canceled run left its workspace behind")
+			}
+			retry := testclient.Wait(t, c, testclient.StartJob(t, c, validate, p))
+			if retry.State != job.Succeeded || !absent(h.workspace) {
+				t.Fatalf("retry: %s %s", retry.State, retry.Result)
+			}
+		})
+	}
+}
+
 func TestCleanupTracksRunSocket(t *testing.T) {
 	for _, replace := range []bool{false, true} {
 		h, c, p, _ := fixture(t)
@@ -493,20 +603,7 @@ func TestCleanupTracksRunSocket(t *testing.T) {
 		id := testclient.StartJob(t, c, validate, p)
 		testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(parent, "paused")) })
 		sock := filepath.Join(h.workspace, "vms/probe/control.sock")
-		// Bind a short, private socket without listening or running a service.
-		path := filepath.Join(testutil.SocketDir(t), "s")
-		fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = unix.Bind(fd, &unix.SockaddrUnix{Name: path})
-		unix.Close(fd)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(path, sock); err != nil {
-			t.Fatal(err)
-		}
+		bindControlSocket(t, sock)
 		if replace {
 			if err := os.Rename(sock, sock+".old"); err != nil {
 				t.Fatal(err)

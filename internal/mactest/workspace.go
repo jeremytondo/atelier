@@ -83,7 +83,7 @@ type workspace struct {
 	dir, vms    *os.Root
 	scratch     [2]*os.Root
 	base, probe *vmFiles
-	running     bool
+	runCtx      context.Context
 	socket      os.FileInfo
 	lost        bool
 	cancel      context.CancelFunc
@@ -99,7 +99,12 @@ func (w *workspace) socketBound() bool {
 	if err != nil || info.Mode()&os.ModeSocket == 0 || !singleLink(info) {
 		return false
 	}
-	if w.socket == nil && w.running {
+	if w.socket == nil && w.runCtx != nil {
+		if w.runCtx.Err() != nil {
+			// A canceled probe can return during shutdown. Cleanup checks
+			// the pre-interrupt identity once the run has been reaped.
+			return true
+		}
 		w.socket = info
 	}
 	return w.socket != nil && os.SameFile(w.socket, info)
