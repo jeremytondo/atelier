@@ -4,6 +4,7 @@ import (
 	"context"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -66,7 +67,7 @@ func (s *staging) bound() bool {
 	return true
 }
 
-func (s *staging) download(ctx context.Context, p policy) bool {
+func (s *staging) download(ctx context.Context, p policy, sandbox []string) bool {
 	login, token := s.savedLogin(ctx)
 	if token == "" || !s.bound() {
 		return false
@@ -80,13 +81,15 @@ func (s *staging) download(ctx context.Context, p policy) bool {
 	if !s.verify(verifyCtx, s.tart) || verifyCtx.Err() != nil || !s.bound() {
 		return false
 	}
-	w := workspace{host: s.host, dir: s.dir}
-	cmd := w.command(ctx, "pull", p.Image)
+	cmd := exec.CommandContext(ctx, sandbox[0], append(sandbox[1:], s.tart, "pull", p.Image)...)
+	cmd.Dir = s.dir.Name()
+	cmd.WaitDelay = 3 * time.Second
 	// Keep Foundation's home and temporary files separate from Tart's
 	// own tmp directory, which Tart garbage-collects on startup.
 	client := filepath.Join(cmd.Dir, "client")
-	cmd.Env = append(cmd.Env, "HOME="+client, "CFFIXED_USER_HOME="+client, "TMPDIR="+filepath.Join(client, "tmp"),
-		"TART_REGISTRY_HOSTNAME=ghcr.io", "TART_REGISTRY_USERNAME="+login, "TART_REGISTRY_PASSWORD="+token)
+	cmd.Env = []string{systemPath, "TART_HOME=" + cmd.Dir, "TART_NO_AUTO_PRUNE=1",
+		"HOME=" + client, "CFFIXED_USER_HOME=" + client, "TMPDIR=" + filepath.Join(client, "tmp"),
+		"TART_REGISTRY_HOSTNAME=ghcr.io", "TART_REGISTRY_USERNAME=" + login, "TART_REGISTRY_PASSWORD=" + token}
 	// Root.swift cancels the pull on SIGINT. CommandContext's WaitDelay
 	// bounds that cleanup before killing and reaping this exact child.
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }

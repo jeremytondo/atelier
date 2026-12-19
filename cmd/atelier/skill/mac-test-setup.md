@@ -47,6 +47,8 @@ Interactive `atelier setup` requests package reads. Check **GitHub packages** in
 
 Use the local socket on the opted-in Mac. Confirm the service build with `atelier version --json`, check `atelier api call mac_test.status` and record the live `host_id`. Stop if busy. An image-only policy will report no selected local base until you choose one. Prepare real owner-controlled `~/.tart` and `~/.tart/vms` directories on the same APFS volume. The service uses the installed binary under `~/.local/share/mise/installs/gh/latest` and its own saved github.com login. Unlock the login keychain if needed.
 
+Authenticated pulls require the deprecated macOS `/usr/bin/sandbox-exec` and system paths from `/usr/bin/getconf`. The service stops if confinement is unavailable. The pull profile denies access to Tart’s user caches and restricts writes to private staging, `/dev/null` and Foundation’s `TemporaryItems/NSIRD_tart_` prefix. The job’s cleanup check cannot verify removal of those Foundation items. Offline validation and VM boots do not use this profile.
+
 Save the old policy. In the mode-0600 `~/.config/atelier/mac-test.json`, set `image` to the approved private reference. Replace the placeholders with the live ID and 64 lowercase hex digest characters. Keep the current `base` during refresh. Omit `base` for the first pull.
 
 ```json

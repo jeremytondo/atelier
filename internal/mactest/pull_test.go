@@ -108,6 +108,7 @@ func pullFixture(t *testing.T) *pullTest {
 	t.Setenv("TART_REGISTRY_PASSWORD", "another-override")
 	h.capacity = func(string) bool { return true }
 	root := filepath.Dir(h.stage)
+	fakeSandbox(t, h)
 	gh := filepath.Join(h.home, ".local/share/mise/installs/gh")
 	bin := filepath.Join(gh, "2.99.0/gh_2.99.0_macOS_arm64/bin/gh")
 	write(t, bin, fakeGH)
@@ -188,7 +189,8 @@ func TestPullAndSelectOffline(t *testing.T) {
 				t.Fatalf("offline: %+v", snap)
 			}
 			calls, _ := os.ReadFile(filepath.Join(f.root, "calls"))
-			if strings.Count(string(calls), "pull ") != 1 || strings.Count(string(calls), "run --net-fd") != 2 {
+			confined, _ := os.ReadFile(filepath.Join(f.root, "sandbox-calls"))
+			if string(confined) != "pull\n" || strings.Count(string(calls), "pull ") != 1 || strings.Count(string(calls), "run --net-fd") != 2 {
 				t.Fatal(string(calls))
 			}
 		})

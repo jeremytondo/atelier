@@ -71,6 +71,7 @@ type statusProbe struct {
 type host struct {
 	home, id, tart, workspace, stage string
 	capacity                         func(string) bool
+	sandbox                          func(context.Context, string) []string
 	transport                        http.RoundTripper
 	supported                        bool
 	verify                           func(context.Context, string) bool
@@ -86,7 +87,11 @@ type host struct {
 // Register exposes local readiness on all platforms so ineligible hosts can explain why.
 func Register(s *server.Server) {
 	home, _ := os.UserHomeDir()
-	h := &host{home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home), verify: verifyTart, cloneFile: cloneFile, capacity: pullCapacity, transport: &http.Transport{DisableKeepAlives: true}}
+	h := &host{
+		home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home),
+		verify: verifyTart, cloneFile: cloneFile, capacity: pullCapacity, sandbox: pullSandbox,
+		transport: &http.Transport{DisableKeepAlives: true},
+	}
 	h.register(s)
 }
 

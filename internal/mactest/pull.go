@@ -87,11 +87,21 @@ func (h *host) pull(ctx context.Context, j *job.Job, p policy, pin *artifact) (r
 	if !check("prepare_pull", s.init) {
 		return r, rpc.NewError(rpc.CodeUnavailable, "check private pull workspace ownership and capacity")
 	}
+	var sandbox []string
+	if !check("pull_confinement", func() bool {
+		if h.sandbox == nil {
+			return false
+		}
+		sandbox = h.sandbox(ctx, h.stage)
+		return len(sandbox) > 0 && s.bound()
+	}) {
+		return r, rpc.NewError(rpc.CodeUnavailable, "check macOS sandbox-exec and the service user's private staging, temporary and cache directories")
+	}
 	if !check("ghcr_challenge", func() bool { return h.challenge(ctx, p.Image) }) {
 		return r, rpc.NewError(rpc.CodeUnavailable, "expected a private GHCR pull challenge for the approved repository. Check connectivity and package visibility")
 	}
-	if !check("pull_digest", func() bool { return s.download(ctx, p) }) {
-		return r, rpc.NewError(rpc.CodeUnavailable, "check the saved github.com login, unlocked keychain, read:packages grant, package permissions and approved digest")
+	if !check("pull_digest", func() bool { return s.download(ctx, p, sandbox) }) {
+		return r, rpc.NewError(rpc.CodeUnavailable, "check the saved github.com login, unlocked keychain, read:packages grant, package permissions, approved digest and sandbox support")
 	}
 	if !check("verify_image", func() bool { return s.materialize(ctx, p.Image) && s.clearCache() && s.ready() }) {
 		return r, rpc.NewError(rpc.CodeUnavailable, "could not verify the pinned standalone Tart image. Check APFS, the manifest and the private staging area")
