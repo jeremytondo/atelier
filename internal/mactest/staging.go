@@ -154,7 +154,7 @@ func (s *staging) materialize(ctx context.Context, image string) bool {
 			return false
 		}
 	}
-	if !lockConfig(vm.files[0]) || !manifest.matches(ctx, vm) || !vm.bound() {
+	if !lockConfig(vm.files[0]) || !manifest.matches(ctx, vm) || !vm.bound() || !s.retainManifest(image, manifest.raw) {
 		return false
 	}
 	// Only a fully verified record can be attributed to this pull.

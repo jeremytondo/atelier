@@ -17,6 +17,7 @@ const layerType = "application/vnd.cirruslabs.tart."
 const annotation = "org.cirruslabs.tart."
 
 type imageManifest struct {
+	raw           []byte
 	SchemaVersion int
 	MediaType     string
 	Layers        []struct {
@@ -35,6 +36,7 @@ func readManifest(f *os.File, image string) *imageManifest {
 		manifest.MediaType != "application/vnd.oci.image.manifest.v1+json" || len(manifest.Layers) < 3 {
 		return nil
 	}
+	manifest.raw = data
 	return &manifest
 }
 

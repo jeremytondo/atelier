@@ -26,9 +26,11 @@ const pull = "mac_test.pull"
 const slotBusy = "Mac test slot busy. Check job.list"
 
 type policy struct {
-	HostID string `json:"host_id"`
-	Base   string `json:"base,omitempty"`
-	Image  string `json:"image,omitempty"`
+	SessionImage string `json:"session_image,omitempty"`
+	Peer         string `json:"peer_node_id,omitempty"`
+	HostID       string `json:"host_id"`
+	Base         string `json:"base,omitempty"`
+	Image        string `json:"image,omitempty"`
 }
 
 var policySchema = rpc.SchemaFor[policy]()
@@ -104,6 +106,7 @@ func (h *host) register(s *server.Server) {
 	// Discovery reports platform support. Status explains the private
 	// opt-in and live tool, base and slot checks without running a VM.
 	s.AddCapability("mac_test", func(context.Context) bool { return h.supported })
+	h.registerSelection(s)
 	example := job.ExampleStart(validate)
 	rpc.Register(s.Registry(), rpc.Spec{
 		Name:      "mac_test.status",
@@ -277,7 +280,7 @@ func (h *host) policy() (policy, bool) {
 	data, err := io.ReadAll(io.LimitReader(f, 4097))
 	ok := err == nil && len(data) <= 4096 && policySchema.ValidateParams(data) == nil && json.Unmarshal(data, &p) == nil && p.HostID == h.id &&
 		(p.Base != "" || p.Image != "") && (p.Base == "" || localName.MatchString(p.Base)) &&
-		(p.Image == "" || strings.HasPrefix(p.Image, imagePrefix) && digest.MatchString(strings.TrimPrefix(p.Image, imagePrefix)))
+		(p.SessionImage == "" || validImage(p.SessionImage)) && (p.Peer == "" || localName.MatchString(p.Peer)) && (p.Image == "" || validImage(p.Image))
 	return p, ok
 }
 
