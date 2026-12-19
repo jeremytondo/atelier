@@ -40,7 +40,7 @@ Prepare a private `run.json` using the live schema, trusted release values and t
     {"op":"clipboard_matches"},
     {"op":"path_absent"},
     {"op":"menubar","text":"Atelier needs Accessibility permission"},
-    {"op":"expect_menu","text":"Atelier 0.3.1 (405)"},
+    {"op":"expect_menu","text":"Copy Configuration Path"},
     {"op":"capture"},
     {"op":"menu_click","text":"Copy Configuration Path"},
     {"op":"clipboard_matches"},
@@ -50,8 +50,8 @@ Prepare a private `run.json` using the live schema, trusted release values and t
 }
 ```
 
-- Checks stop at the first failure. `expect` and `click` match one exact UI element. `menubar` opens the app's status item. `expect_menu` and `menu_click` use the open menu's visible text. Capture it before clicking. `type` sends nonsecret foreground text to the active app. Confirm the result with a fresh assertion. Dispatch alone cannot prove a change.
-- `path` reads one guest user path from the named bundled helper. `path_absent` requires both that file and its parent directory to be absent. After `path`, each click seeds the guest clipboard with a new challenge. `clipboard_matches` requires exact equality with the helper result. `refusal` requires a failing list query with JSON error code `refused` and your message fragment. Never grant the app Accessibility.
+- Checks stop at the first failure. `expect` and `click` match one exact UI element. `menubar` opens the app's status item. `expect_menu` and `menu_click` require one exact OCR match in the app's unobscured menu. Capture it before clicking. `type` sends nonsecret foreground text to the active app. Confirm the result with a fresh assertion. Dispatch alone cannot prove a change.
+- `path` reads one guest user path from the named bundled helper. `path_absent` requires both that file and its parent directory to be absent. After `path`, the job seeds the guest clipboard separately before the window click and before opening the menu. It rechecks the second seed just before the menu click. `clipboard_matches` requires exact equality with the helper result. `refusal` requires a failing list query with JSON error code `refused` and your message fragment. Never grant the app Accessibility.
 - Use 1–24 steps including at most six explicit `capture` steps. The session expires after ten minutes by default. Use `timeout_seconds` to shorten it. The returned `job_id` is **JOB_ID**, the session identity.
 
 ```sh
@@ -64,13 +64,15 @@ Check the pinned host before following the job. Only the initiating node can ins
 
 ## Inspect after teardown
 
-Require `state: succeeded`, the pinned host and image, `result.clean: true`, matching `result.verified_artifact`, `developer_id_assessment: accepted`, `running_build`, and all requested checks passed. Inspect the screenshots too. The running process must match the verified executable, bundle and process generation. A visible version assertion adds independent build evidence.
+Require `state: succeeded`, the pinned host and image, `result.clean: true`, matching `result.verified_artifact`, `developer_id_assessment: accepted`, `running_build`, and all requested checks passed. Inspect the screenshots too. The running process must match the verified executable, bundle and process generation.
 
 Read `result.session.evidence` locally for `@self`. For a peer, confirm its live ID again and copy the **whole** job directory from the initiating node before history expires. Use a fresh destination.
 
 ```sh
 atelier cp -r 'HOST:~/atelier-mac-test/evidence/JOB_ID' '~/atelier-mac-test/evidence/received-JOB_ID'
 ```
+
+For the example above, open both exported PNGs directly on Linux. Require **Copy Configuration Path** visible and unobscured in Setup (`guest-02.png`) and again in the open status menu (`guest-03.png`). Read the dimmed **Atelier 0.3.1 (405)** line in that menu image yourself and compare it with the pinned version and build. OCR can omit disabled items. An unreadable or missing image or version, or a mismatch, fails the verification even if the job succeeded.
 
 Inspect `guest-*.png`, `checks.json` and `result.json`. PNGs contain the isolated desktop's visible pixels with metadata stripped. Review them before sharing. A failed or canceled job may have partial evidence. Report the first failure and cleanup state. An interrupted job remains unknown even if startup recovered its clone. On missing history or unverified cleanup, preserve evidence and give the Mac operator the cleanup guidance. The operator can check local `mac_test.status` without reading a peer’s job. Never delete a VM by name.
 

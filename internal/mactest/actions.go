@@ -73,25 +73,55 @@ func (w *workspace) peek(ctx context.Context, dst any, args ...string) bool {
 	return w.peekTarget(ctx, dst, nil, 0, args...)
 }
 
+type peekResponse struct {
+	Success *bool
+	Data    json.RawMessage
+	Effect  string
+	Outcome struct{ State string }
+	Error   *struct {
+		Code       string
+		Dispatched bool `json:"mutation_dispatched"`
+		RetrySafe  bool `json:"retry_safe"`
+	}
+	Target *struct {
+		PID    int    `json:"pid"`
+		Start  string `json:"process_start_identity_decimal"`
+		Window int    `json:"window_id"`
+	} `json:"target_receipt"`
+}
+
+func (w *workspace) peekReply(ctx context.Context, args ...string) (peekResponse, int) {
+	cmd := append([]string{"exec", "probe", "/usr/bin/env", "PEEKABOO_NO_REMOTE=1", "/opt/homebrew/bin/peekaboo"}, args...)
+	out, code := w.execute(ctx, nil, append(cmd, "--no-remote", "--json")...)
+	var reply peekResponse
+	if json.Unmarshal([]byte(out), &reply) != nil || reply.Success == nil {
+		return peekResponse{}, -1
+	}
+	return reply, code
+}
+
+func (r peekResponse) matches(p process, window int) bool {
+	t := r.Target
+	return t == nil || t.PID == p.PID && t.Start == p.Start && (window == 0 || t.Window == 0 || t.Window == window)
+}
+
+func (r peekResponse) openDispatched(code int, p process) bool {
+	if r.Success == nil || !r.matches(p, 0) || r.Effect == "refused" || r.Outcome.State == "refused" {
+		return false
+	}
+	if *r.Success {
+		return code == 0 && r.Error == nil
+	}
+	return code == 1 && r.Error != nil && r.Error.Code == "INTERACTION_FAILED" && r.Error.Dispatched && !r.Error.RetrySafe &&
+		(r.Effect == "" || r.Effect == "unverifiable") && (r.Outcome.State == "" || r.Outcome.State == "indeterminate" || r.Outcome.State == "dispatched_unverified")
+}
+
 func (w *workspace) peekTarget(ctx context.Context, dst any, expected *process, window int, args ...string) bool {
-	cmd := append([]string{"/usr/bin/env", "PEEKABOO_NO_REMOTE=1", "/opt/homebrew/bin/peekaboo"}, args...)
-	out, ok := w.guest(ctx, append(cmd, "--no-remote", "--json")...)
-	var reply struct {
-		Success bool
-		Data    json.RawMessage
-		Target  *struct {
-			PID    int    `json:"pid"`
-			Start  string `json:"process_start_identity_decimal"`
-			Window int    `json:"window_id"`
-		} `json:"target_receipt"`
-	}
-	if !ok || json.Unmarshal([]byte(out), &reply) != nil || !reply.Success {
+	reply, code := w.peekReply(ctx, args...)
+	if code != 0 || !*reply.Success || reply.Error != nil || reply.Effect == "refused" || reply.Outcome.State == "refused" {
 		return false
 	}
-	if t := reply.Target; expected != nil && t != nil && (t.PID != expected.PID || t.Start != expected.Start || t.Window != 0 && t.Window != window) {
-		return false
-	}
-	return dst == nil || json.Unmarshal(reply.Data, dst) == nil
+	return (expected == nil || reply.matches(*expected, window)) && (dst == nil || json.Unmarshal(reply.Data, dst) == nil)
 }
 
 type process struct {
@@ -105,7 +135,9 @@ type application struct {
 	*workspace
 	process
 	binary, path string
-	menu, seeded bool
+	menu         *menuWindow
+	focused      bool
+	seed         string
 }
 
 func (a *application) running(ctx context.Context, foreground bool) bool {
@@ -178,7 +210,8 @@ func (p *plan) test(ctx context.Context, w *workspace, r *result, j *job.Job, ch
 				return false
 			}
 			if s.Op == "capture" {
-				return p.capture(ctx, w, r.Session)
+				return (a.menu == nil || a.sameMenu(ctx)) && p.capture(ctx, w, r.Session) &&
+					a.running(ctx, false) && (a.menu == nil || a.sameMenu(ctx))
 			}
 			return a.do(ctx, s)
 		})
@@ -198,30 +231,27 @@ func (a *application) do(ctx context.Context, s step) bool {
 	case "path_absent":
 		return a.path != "" && a.missing(ctx, a.path) && a.missing(ctx, filepath.Dir(a.path))
 	case "clipboard_matches":
-		if !a.seeded {
+		if a.seed == "" || a.menu != nil {
 			return false
 		}
-		a.seeded = false
+		a.seed = ""
 		return a.path != "" && poll(ctx, 4*time.Second, func(ctx context.Context) bool {
 			value, code := a.execute(ctx, nil, "exec", "probe", "/usr/bin/pbpaste")
 			return code == 0 && value == a.path
 		})
 	case "type":
-		return !a.menu && a.peek(ctx, nil, "type", s.Text, "--pid", pid, "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched")
+		return a.menu == nil && a.peek(ctx, nil, "type", s.Text, "--pid", pid, "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched")
 	case "menubar":
-		a.menu = a.peek(ctx, nil, "menubar", "click", s.Text, "--pid", pid, "--foreground")
-		return a.menu
+		return a.openMenu(ctx, s.Text)
+	case "expect_menu", "menu_click":
+		return a.menuItem(ctx, s)
 	}
-	menu := s.Op == "expect_menu" || s.Op == "menu_click"
-	if menu != a.menu {
+	if a.menu != nil {
 		return false
 	}
-	var window int
-	if !menu {
-		window = a.visibleWindow(ctx)
-		if window == 0 {
-			return false
-		}
+	window := a.visibleWindow(ctx)
+	if window == 0 {
+		return false
 	}
 	var el element
 	var snap string
@@ -231,9 +261,6 @@ func (a *application) do(ctx context.Context, s step) bool {
 			Elements []element `json:"ui_elements"`
 		}
 		args := []string{"see", "--pid", pid, "--window-id", strconv.Itoa(window), "--capture-engine", "sck"}
-		if menu {
-			args = []string{"see", "--menubar", "--app", strings.TrimSuffix(filepath.Base(a.app), ".app"), "--capture-engine", "sck"}
-		}
 		if !a.peekTarget(ctx, &d, &a.process, window, args...) {
 			return false
 		}
@@ -249,33 +276,29 @@ func (a *application) do(ctx context.Context, s step) bool {
 	}) {
 		return false
 	}
-	if !a.running(ctx, false) {
+	if !a.running(ctx, true) {
 		return false
 	}
-	if s.Op == "expect" || s.Op == "expect_menu" {
+	if s.Op == "expect" {
 		return true
 	}
-	// A previous Copy action must not satisfy the next assertion.
-	if a.path != "" {
-		seed := rand.Text()
-		if _, code := a.execute(ctx, []byte(seed), "exec", "-i", "probe", "/usr/bin/pbcopy"); code != 0 {
-			return false
-		}
-		if value, ok := a.guest(ctx, "/usr/bin/pbpaste"); !ok || value != seed {
-			return false
-		}
+	return snapshotID.MatchString(snap) && localName.MatchString(el.ID) && a.seedClipboard(ctx) && a.peek(ctx, nil, "action", "AXPress", "--on", el.ID, "--snapshot", snap, "--foreground")
+}
+
+func (a *application) seedClipboard(ctx context.Context) bool {
+	if a.path == "" {
+		return true
 	}
-	a.seeded = a.path != ""
-	if menu {
-		a.menu = false
-		b := el.Bounds
-		if b.Width <= 0 || b.Height <= 0 || b.X < 0 || b.Y < 0 || b.X+b.Width > 1440 || b.Y+b.Height > 900 {
-			return false
-		}
-		point := fmt.Sprintf("%d,%d", int(b.X+b.Width/2), int(b.Y+b.Height/2))
-		return a.peek(ctx, nil, "click", "--at", point, "--global", "--foreground")
+	a.seed = rand.Text()
+	if _, code := a.execute(ctx, []byte(a.seed), "exec", "-i", "probe", "/usr/bin/pbcopy"); code != 0 {
+		return false
 	}
-	return snapshotID.MatchString(snap) && localName.MatchString(el.ID) && a.peek(ctx, nil, "action", "AXPress", "--on", el.ID, "--snapshot", snap, "--foreground")
+	return a.seedIntact(ctx)
+}
+
+func (a *application) seedIntact(ctx context.Context) bool {
+	value, code := a.execute(ctx, nil, "exec", "probe", "/usr/bin/pbpaste")
+	return code == 0 && value == a.seed
 }
 
 type element struct {
@@ -306,7 +329,7 @@ func (a *application) query(ctx context.Context, s step) bool {
 		if code != 0 || len(path) > 1024 || !strings.HasPrefix(path, "/Users/") || filepath.Clean(path) != path || strings.IndexFunc(path, unicode.IsControl) >= 0 {
 			return false
 		}
-		a.seeded = false
+		a.seed = ""
 		a.path = path
 		return true
 	})
@@ -352,22 +375,38 @@ func (a *application) visibleWindow(ctx context.Context) int {
 	if !poll(ctx, 5*time.Second, func(ctx context.Context) bool { var ok bool; w, ok = find(ctx); return ok }) {
 		return 0
 	}
-	b := w.Bounds
-	if b.Width <= 0 || b.Height <= 0 || b.Width > 1440 || b.Height > 770 {
+	if !a.running(ctx, false) {
 		return 0
 	}
-	if b.X >= 0 && b.Y >= 30 && b.X <= 1440-b.Width && b.Y <= 810-b.Height {
-		return w.ID
+	if !w.safe() {
+		b := w.Bounds
+		if b.Width <= 0 || b.Height <= 0 || b.Width > 1440 || b.Height > 770 {
+			return 0
+		}
+		x := min(340, (1440-b.Width)/2)
+		if !a.peek(ctx, nil, "window", "move", "--pid", pid, "--window-id", strconv.Itoa(w.ID), "-x", strconv.Itoa(x), "-y", "40") {
+			return 0
+		}
 	}
-	x := min(340, (1440-b.Width)/2)
-	if !a.running(ctx, false) || !a.peek(ctx, nil, "window", "move", "--pid", pid, "--window-id", strconv.Itoa(w.ID), "-x", strconv.Itoa(x), "-y", "40") {
+	if !a.running(ctx, false) {
 		return 0
+	}
+	if !a.Active {
+		if a.focused || !a.peek(ctx, nil, "app", "focus", "--pid", pid, "--foreground") {
+			return 0
+		}
+		a.focused = true
 	}
 	if !poll(ctx, 4*time.Second, func(ctx context.Context) bool {
 		moved, ok := find(ctx)
-		return ok && moved.ID == w.ID && moved.Bounds.X == x && moved.Bounds.Y == 40 && moved.Bounds.Width == b.Width && moved.Bounds.Height == b.Height
+		return ok && moved.ID == w.ID && moved.safe() && a.running(ctx, true)
 	}) {
 		return 0
 	}
 	return w.ID
+}
+
+func (w appWindow) safe() bool {
+	b := w.Bounds
+	return b.Width > 0 && b.Height > 0 && b.X >= 0 && b.Y >= 30 && b.X <= 1440-b.Width && b.Y <= 810-b.Height
 }

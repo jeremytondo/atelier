@@ -78,6 +78,10 @@ func (w *workspace) execute(ctx context.Context, stdin []byte, args ...string) (
 		return "", -1
 	}
 	if exit, ok := err.(*exec.ExitError); ok {
+		// Peekaboo writes JSON receipts to stdout even on failed dispatch.
+		if cmd.Stderr == nil {
+			return out.buf.String(), exit.ExitCode()
+		}
 		return diagnostic.buf.String(), exit.ExitCode()
 	}
 	if err != nil {
