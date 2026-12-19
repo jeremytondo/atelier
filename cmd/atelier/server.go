@@ -15,6 +15,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/host"
 	"github.com/jeremytondo/atelier/internal/macapp"
+	"github.com/jeremytondo/atelier/internal/mactest"
 	"github.com/jeremytondo/atelier/internal/miseapi"
 	"github.com/jeremytondo/atelier/internal/osapi"
 	"github.com/jeremytondo/atelier/internal/rexapi"
@@ -131,6 +132,7 @@ func registerServerAPIs(srv *server.Server, followFleet bool) {
 	helper := macapp.Local()
 	osapi.Register(srv, osapi.Config{})
 	miseapi.Register(srv, miseapi.Config{})
+	mactest.Register(srv)
 	serviceapi.Register(srv, serviceapi.Config{MacReport: helper.Report})
 	rexapi.Register(srv, rexapi.Config{})
 	t3api.Register(srv, t3api.Config{})

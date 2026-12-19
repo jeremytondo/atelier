@@ -1,0 +1,241 @@
+package mactest
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/rpc"
+	"golang.org/x/sys/unix"
+)
+
+const version = "2.43.0"
+const requirement = `anchor apple generic and identifier "com.github.cirruslabs.tart" and certificate leaf[subject.OU] = "9M2P8L4D89" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and info[CFBundleShortVersionString] = "` + version + `" and info[CFBundleExecutable] = "tart"`
+
+func verifyTart(ctx context.Context, bin string) bool {
+	app := filepath.Dir(filepath.Dir(filepath.Dir(bin)))
+	st, err := os.Lstat(bin)
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0111 == 0 {
+		return false
+	}
+	out, err := exec.CommandContext(ctx, "/usr/sbin/sysctl", "-n", "kern.hv_support").Output()
+	if err != nil || strings.TrimSpace(string(out)) != "1" {
+		return false
+	}
+	return exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "--strict", "-R="+requirement, app).Run() == nil
+}
+
+func (w *workspace) command(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, w.tart, args...)
+	cmd.Dir = w.dir.Name()
+	cmd.Env = []string{"HOME=" + cmd.Dir, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "TART_HOME=" + cmd.Dir, "TART_NO_AUTO_PRUNE=1"}
+	cmd.WaitDelay = 3 * time.Second
+	return cmd
+}
+
+// Keep stdout bounded and separate from diagnostics. Neither belongs in
+// the job log: even an approved guest can print sensitive data.
+type output struct{ buf bytes.Buffer }
+
+func (b *output) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > 2<<20 {
+		return 0, io.ErrShortBuffer
+	}
+	return b.buf.Write(p)
+}
+
+func (w *workspace) call(ctx context.Context, args ...string) (string, bool) {
+	out, code := w.execute(ctx, nil, args...)
+	return strings.TrimSpace(out), code == 0
+}
+
+// Tart exec passes through the guest exit code. A transport failure or
+// a lost workspace binding cannot establish a successful assessment.
+func (w *workspace) execute(ctx context.Context, stdin []byte, args ...string) (string, int) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cmd := w.command(ctx, args...)
+	var out output
+	cmd.Stdout = &out
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	if !w.owned() {
+		return "", -1
+	}
+	err := cmd.Run()
+	if !w.owned() || ctx.Err() != nil {
+		return "", -1
+	}
+	if exit, ok := err.(*exec.ExitError); ok {
+		return "", exit.ExitCode()
+	}
+	if err != nil {
+		return "", -1
+	}
+	return out.buf.String(), 0
+}
+
+func (h *host) run(ctx context.Context, j *job.Job, base *vmFiles, pin *artifact) (r result, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	r = result{Passed: []string{}, DeveloperIDAssessment: "not_tested"}
+	check := func(name string, probe func() bool) bool {
+		j.Progress(name, nil)
+		if ctx.Err() != nil || !probe() {
+			r.Failed = name
+			return false
+		}
+		r.Passed = append(r.Passed, name)
+		return true
+	}
+	var data []byte
+	if pin != nil && !check("artifact_sha256", func() bool {
+		data = pin.read(h.home)
+		return data != nil
+	}) {
+		r.Clean = true // No workspace or VM has been created.
+		return r, rpc.NewError(rpc.CodeRefused, "check the owner, size and SHA-256 of the regular, single-link ZIP in ~/atelier-mac-test/apps")
+	}
+	// A private TART_HOME also confines Tart's automatic temporary-file GC.
+	// Never adopt another run's directory, even after a crash.
+	if os.Mkdir(h.workspace, 0700) != nil {
+		r.Failed = "reservation"
+		return r, rpc.NewError(rpc.CodeUnavailable, "could not reserve private Tart workspace")
+	}
+	dir, openErr := os.OpenRoot(h.workspace)
+	if openErr != nil {
+		r.Failed = "reservation"
+		return r, rpc.NewError(rpc.CodeUnavailable, "could not pin private Tart workspace")
+	}
+	w := &workspace{host: h, dir: dir, base: base, cancel: cancel}
+	defer func() {
+		j.Progress("cleanup", nil)
+		r.Clean = w.cleanup()
+		if !r.Clean {
+			r.CleanupError = "could not verify cleanup. Inspect ~/.tart/atelier-validation for moved or replaced entries. Do not remove unrelated files"
+			err = rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
+		}
+	}()
+	if !check("clone", func() bool {
+		if !sameDir(dir) || dir.Mkdir("vms", 0700) != nil {
+			return false
+		}
+		vms, err := dir.OpenRoot("vms")
+		if err != nil {
+			return false
+		}
+		w.vms = vms
+		return w.clone(ctx)
+	}) {
+		return r, rpc.NewError(rpc.CodeUnavailable, "could not clone the stopped local base. Check APFS clone support and available space")
+	}
+
+	if !check("configure_clone_display", func() bool {
+		_, ok := w.call(ctx, "set", "probe", "--display", "1440x900px", "--no-display-refit", "--random-mac")
+		return ok
+	}) {
+		return r, rpc.NewError(rpc.CodeUnavailable, "could not configure the cloned display")
+	}
+
+	guest, stop := context.WithCancel(ctx)
+	defer stop()
+	var wait func() *int
+	if !check("launch_tart", func() bool {
+		wait = w.boot(guest, stop)
+		return wait != nil
+	}) {
+		return r, rpc.NewError(rpc.CodeUnavailable, "could not launch isolated Tart")
+	}
+	defer func() {
+		stop()
+		r.TartExit = wait()
+		if r.TartExit != nil && err == nil {
+			r.Failed = "unexpected_exit"
+			err = rpc.NewError(rpc.CodeUnavailable, "Tart exited before validation completed")
+		}
+	}()
+	if !validateGuest(guest, w.call, check) || pin != nil && !w.assess(guest, pin, data, check, &r) {
+		return r, rpc.Errorf(rpc.CodeUnavailable, "guest validation failed at %s", r.Failed)
+	}
+	return r, nil
+}
+
+// boot owns the only run handle. An early exit cancels guest probes.
+// Wait reaps this exact process before cleanup, even on job cancellation.
+func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() *int {
+	syscall.ForkLock.RLock()
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
+	if err == nil {
+		unix.CloseOnExec(pair[0])
+		unix.CloseOnExec(pair[1])
+	}
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		return nil
+	}
+	guest := os.NewFile(uintptr(pair[0]), "guest")
+	defer guest.Close()
+	// Make the discard endpoint pollable so Close interrupts a blocked read.
+	if unix.SetNonblock(pair[1], true) != nil {
+		unix.Close(pair[1])
+		return nil
+	}
+	sink := os.NewFile(uintptr(pair[1]), "discard")
+	cmd := w.command(ctx, "run", "--net-fd=3", "--no-audio", "--no-clipboard", "--no-graphics", "probe")
+	cmd.ExtraFiles = []*os.File{guest}
+	// Tart can bind between guest probes. Observe the socket before
+	// interrupting this process, never by discovering it after Wait.
+	var atStop os.FileInfo
+	cmd.Cancel = func() error {
+		info, _ := w.probe.dir.Lstat("control.sock")
+		err := cmd.Process.Signal(os.Interrupt)
+		if err == nil && info != nil && info.Mode()&os.ModeSocket != 0 && singleLink(info) {
+			atStop = info
+		}
+		return err
+	}
+	if !w.owned() || cmd.Start() != nil {
+		sink.Close()
+		return nil
+	}
+	w.runCtx = ctx
+	// Drain frames without forwarding or responding to any of them.
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		if _, err := io.Copy(io.Discard, sink); err != nil {
+			cancel()
+		}
+	}()
+	var exit *int
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cmd.Wait()
+		if ctx.Err() == nil {
+			exit = new(cmd.ProcessState.ExitCode())
+		}
+		cancel()
+		sink.Close()
+		<-drained
+	}()
+	return func() *int {
+		<-done
+		// Wait has joined Cancel. Only the job goroutine updates bindings.
+		w.runCtx = nil
+		if w.socket == nil {
+			w.socket = atStop
+		} else if atStop != nil && !os.SameFile(w.socket, atStop) {
+			w.lost = true
+		}
+		return exit
+	}
+}

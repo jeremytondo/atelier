@@ -29,6 +29,8 @@ func TestSkillShow(t *testing.T) {
 		"--host NAME",
 		"--endpoint",
 		"atelier api describe",
+		"atelier skill show mac-test`",
+		"atelier skill show mac-test-setup`",
 		"atelier events --json",
 		"| 2 | `bad_request` |",
 		"| 7 | `unavailable` |",
@@ -45,6 +47,38 @@ func TestSkillShow(t *testing.T) {
 	for _, c := range exitCodes {
 		if !strings.Contains(stdout, "`"+string(c.code)+"`") {
 			t.Errorf("guide doesn't document %s", c.code)
+		}
+	}
+}
+
+func TestSkillShowMacTest(t *testing.T) {
+	// Guides must work offline, including on a Linux source machine.
+	t.Setenv("ATELIER_SOCKET", filepath.Join(skillHome(t), "missing.sock"))
+	for topic, want := range map[string][]string{
+		"mac-test": {
+			"atelier api call mac_test.status", "host_id", "ready_to_validate", "busy",
+			"atelier api call mac_test.validate @validation.json", "atelier job wait",
+			"result.clean", "result.verified_artifact", "not_tested", "atelier skill show mac-test-setup",
+		},
+		"mac-test-setup": {
+			"~/.config/atelier/mac-test.json", "ScreenCaptureKit", "App Store & Known Developers",
+			"spctl --status --verbose", "read:packages", "atelier skill show mac-test`",
+		},
+	} {
+		stdout, stderr, code := cli(t, "", "skill", "show", topic)
+		if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "# ") {
+			t.Fatalf("%s: exit %d: %s", topic, code, stderr)
+		}
+		for _, part := range want {
+			if !strings.Contains(stdout, part) {
+				t.Errorf("%s missing %q", topic, part)
+			}
+		}
+	}
+	for _, args := range [][]string{{"unknown"}, {"../skill/skill"}, {"mac-test", "mac-test-setup"}, {"mac-test", "--json"}} {
+		stdout, stderr, code := cli(t, "", append([]string{"skill", "show"}, args...)...)
+		if code != 2 || stdout != "" || stderr == "" {
+			t.Errorf("skill show %v: exit %d: %q %q", args, code, stdout, stderr)
 		}
 	}
 }
@@ -96,7 +130,8 @@ func TestSkillLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), "---\nname: atelier\ndescription: ") || !strings.Contains(string(data), "atelier skill show") {
+	if !strings.HasPrefix(string(data), "---\nname: atelier\ndescription: ") ||
+		!strings.Contains(string(data), "Mac app testing") || !strings.Contains(string(data), "atelier skill show") {
 		t.Errorf("SKILL.md:\n%s", data)
 	}
 	if diff := cmp.Diff(map[string]string{"claude": skillInstalled, "codex": skillMissing}, skillStates(t)); diff != "" {

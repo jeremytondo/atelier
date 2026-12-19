@@ -632,6 +632,7 @@ func TestProviderRegisterValidation(t *testing.T) {
 		"no methods":                {`{"namespace":"pad","methods":[]}`, rpc.CodeBadRequest, "methods"},
 		"unknown field":             {`{"namespace":"pad","methods":[],"x":1}`, rpc.CodeBadRequest, "x"},
 		"short form":                {`{"namespace":"pad","methods":["pad.do"]}`, rpc.CodeBadRequest, "methods[0]"},
+		"Mac validation":            {offer("mac_test", "mac_test.validate"), rpc.CodeRefused, "namespace"},
 		"built in":                  {offer("fleet", "fleet.do"), rpc.CodeRefused, "namespace"},
 		"provider":                  {offer("provider", "provider.register2"), rpc.CodeRefused, "namespace"},
 		"capability":                {offer("gpu", "gpu.do"), rpc.CodeRefused, "namespace"},

@@ -41,6 +41,8 @@ func TestSurfaceAccess(t *testing.T) {
 	}{
 		"events.subscribe":    {access: "admitted", transports: []string{"websocket"}},
 		"events.unsubscribe":  {access: "admitted", transports: []string{"websocket"}},
+		"mac_test.status":     {access: "local_only", transports: []string{"post", "websocket"}},
+		"mac_test.validate":   {access: "local_only", transports: []string{"post", "websocket"}},
 		"transfer.start":      {access: "local_only", transports: []string{"post", "websocket"}},
 		"host.call":           {access: "local_only", transports: []string{"post", "websocket"}},
 		"provider.register":   {access: "local_only", transports: []string{"websocket"}},
@@ -174,7 +176,10 @@ func TestSurfaceInvariants(t *testing.T) {
 					t.Errorf("%s: invalid job acceptance example %s", m.Name, ex.Result)
 				}
 			}
-			needNoWait[m.Name] = true
+			// RPC-only validation returns immediately through api call.
+			if m.Name != "mac_test.validate" {
+				needNoWait[m.Name] = true
+			}
 		}
 		if len(m.Examples) == 0 {
 			t.Errorf("method %s: must define at least one example", m.Name)
