@@ -84,19 +84,25 @@ func validateGuest(ctx context.Context, call func(context.Context, ...string) (s
 		return false
 	}
 
-	path := "/tmp/atelier-" + rand.Text()
+	var png string
 	if !check("screen_capture", func() bool {
-		_, ok := peek(ctx, "see", "--mode", "screen", "--screen-index", "0", "--capture-engine", "sck", "--format", "png", "--path", path+".png")
-		if !ok {
-			return false
-		}
-		out, ok := exec(ctx, "/usr/bin/sips", "-g", "pixelWidth", "-g", "pixelHeight", path+".png")
+		return poll(ctx, 15*time.Second, func(ctx context.Context) bool {
+			// Never measure a file left by an earlier failed capture.
+			png = "/tmp/atelier-" + rand.Text() + ".png"
+			_, ok := peek(ctx, "see", "--mode", "screen", "--screen-index", "0", "--capture-engine", "sck", "--format", "png", "--path", png)
+			return ok
+		})
+	}) {
+		return false
+	}
+	if !check("screen_capture_1440x900", func() bool {
+		out, ok := exec(ctx, "/usr/bin/sips", "-g", "pixelWidth", "-g", "pixelHeight", png)
 		return ok && strings.Contains(out, "pixelWidth: 1440\n") && strings.HasSuffix(out, "pixelHeight: 900")
 	}) {
 		return false
 	}
 
-	file := path + ".txt"
+	file := "/tmp/atelier-" + rand.Text() + ".txt"
 	textArea := func(ctx context.Context, want string) bool {
 		data, ok := peek(ctx, "see", "--app", "TextEdit", "--capture-engine", "sck")
 		var window struct {

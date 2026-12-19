@@ -36,7 +36,8 @@ const fakeArtifact = `
  "exec probe /usr/bin/ditto -x -k "*)
    test "$6" = "$(cat guest-dir)/app.zip"
    test "$7" = "$(cat guest-dir)/unpacked" ;;
- "exec probe /usr/bin/realpath "*"Demo App.app/Contents/Info.plist")
+ "exec probe /bin/realpath "*"Demo App.app/Contents/Info.plist")
+   test "$4" = "$(cat guest-dir)/unpacked/Demo App.app/Contents/Info.plist"
    if [ -e ../redirect ]; then echo /elsewhere; else echo "$4"; fi ;;
  "exec probe /usr/bin/codesign --verify --deep --strict -R="*)
    test "$7" = '-R=anchor apple generic and identifier "com.example.Demo" and certificate leaf[subject.OU] = "12345ABCDE" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'

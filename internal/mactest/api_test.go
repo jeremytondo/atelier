@@ -62,7 +62,13 @@ case "$*" in
  "exec probe /usr/bin/csrutil status") echo 'System Integrity Protection status: enabled.' ;;
  "exec probe /usr/sbin/spctl --status") echo 'assessments enabled' ;;
  "exec probe /usr/bin/sips -g pixelWidth -g pixelHeight "*)
-   printf 'pixelWidth: 1440\npixelHeight: 900\n' ;;
+   test "$8" = "$(cat captured)"
+   if [ -e ../capture-retry ]; then test "$8" != "$(cat failed-capture)"; fi
+   if [ -e ../wrong-size ]; then
+     printf 'pixelWidth: 1440\npixelHeight: 901\n'
+   else
+     printf 'pixelWidth: 1440\npixelHeight: 900\n'
+   fi ;;
  "exec probe /usr/bin/touch "*|"exec probe /usr/bin/open -a TextEdit "*) ;;
  "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo "*" --no-remote --json")
    shift 5
@@ -76,6 +82,12 @@ case "$*" in
     "screen list --no-remote --json")
       echo '{"success":true,"data":{"screens":[{"resolution":{"width":1440,"height":900}}]}}' ;;
     "see --mode screen --screen-index 0 --capture-engine sck --format png --path "*)
+      if [ -e ../capture-retry ] && [ ! -e failed-capture ]; then
+        echo "${11}" > failed-capture
+        echo '{"success":false,"error":"sensitive-diagnostic"}'
+        exit 0
+      fi
+      echo "${11}" > captured
       echo '{"success":true}' ;;
     "see --app TextEdit --capture-engine sck --no-remote --json")
       value=$(cat typed 2>/dev/null || true)
@@ -169,7 +181,8 @@ func TestAdmission(t *testing.T) {
 
 func TestValidation(t *testing.T) {
 	for _, tc := range []struct{ flag, failed string }{
-		{"", ""}, {"fail-clone", "clone"}, {"fail-run", "guest_agent_aqua"}, {"denied", "peekaboo_permissions"},
+		{"", ""}, {"capture-retry", ""}, {"wrong-size", "screen_capture_1440x900"},
+		{"fail-clone", "clone"}, {"fail-run", "guest_agent_aqua"}, {"denied", "peekaboo_permissions"},
 	} {
 		t.Run("validate-"+tc.flag, func(t *testing.T) {
 			h, c, p, _ := fixture(t)
@@ -198,11 +211,14 @@ func TestValidation(t *testing.T) {
 			if strings.Count(trace, "clone source probe") != 1 || strings.Count(trace, "run --net-fd") > 1 || absent(filepath.Join(h.home, ".tart/vms/golden/disk.img")) {
 				t.Fatalf("unexpected changes: %s", trace)
 			}
+			if tc.flag == "capture-retry" && (strings.Count(trace, "see --mode screen ") != 2 || strings.Count(trace, "/usr/bin/sips ") != 1) {
+				t.Fatalf("expected fresh capture and one size check: %s", trace)
+			}
 			if tc.failed == "" {
-				if snap.State != job.Succeeded || len(r.Passed) == 0 || r.Passed[len(r.Passed)-1] != "foreground_typing" || strings.Count(trace, "peekaboo type ") != 1 || strings.Count(trace, "see --app TextEdit") != 2 {
+				if snap.State != job.Succeeded || len(r.Passed) == 0 || r.Passed[len(r.Passed)-1] != "foreground_typing" || strings.Count(trace, "/usr/bin/open -a TextEdit ") != 1 || strings.Count(trace, "peekaboo type ") != 1 || strings.Count(trace, "see --app TextEdit") != 2 {
 					t.Fatalf("%+v %s", snap, trace)
 				}
-			} else if snap.State != job.Failed || strings.Contains(trace, "peekaboo type ") {
+			} else if snap.State != job.Failed || strings.Contains(trace, "/usr/bin/open -a TextEdit ") || strings.Contains(trace, "peekaboo type ") {
 				t.Fatalf("%+v %s", snap, trace)
 			}
 		})

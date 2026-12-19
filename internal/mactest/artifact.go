@@ -121,7 +121,7 @@ func (w *workspace) assess(ctx context.Context, a *artifact, data []byte, check 
 		if _, ok := guest("/usr/bin/ditto", "-x", "-k", zip, dir+"/unpacked"); !ok {
 			return false
 		}
-		path, ok := guest("/usr/bin/realpath", plist)
+		path, ok := guest("/bin/realpath", plist)
 		return ok && path == plist
 	}) {
 		return false
