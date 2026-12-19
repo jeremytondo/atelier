@@ -61,6 +61,7 @@ type host struct {
 	home, id, tart, workspace string
 	supported                 bool
 	verify                    func(context.Context, string) bool
+	cloneFile                 func(*os.File, *os.Root, string) (*os.File, error)
 	// POSIX record locks are process-wide. Closing even a second status
 	// probe's descriptor would release the base lock held during clone.
 	admission sync.Mutex // serializes preflights and guards active
@@ -72,7 +73,7 @@ type host struct {
 // Register exposes local readiness on all platforms so ineligible hosts can explain why.
 func Register(s *server.Server) {
 	home, _ := os.UserHomeDir()
-	h := &host{home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home), verify: verifyTart}
+	h := &host{home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home), verify: verifyTart, cloneFile: cloneFile}
 	h.register(s)
 }
 
@@ -99,7 +100,7 @@ func (h *host) register(s *server.Server) {
 		Summary:     "Validate a fresh offline clone of this Mac's opted-in local base, then remove it.",
 		Safety:      rpc.Mutating,
 		LocalOnly:   true,
-		Description: "Requires a private ~/.config/atelier/mac-test.json containing host_id and base (a stopped standalone VM in ~/.tart/vms). Only the owner may enable this on each Mac. With an artifact, verify its SHA-256 here and in the guest, then check its Developer ID signature, build identity and Gatekeeper execution assessment in the guest without launching the app. Omission checks Gatekeeper settings only. Neither mode approves image publication.",
+		Description: "Requires a private ~/.config/atelier/mac-test.json containing host_id and base (a stopped standalone VM in ~/.tart/vms). Only the owner may enable this on each Mac. With an artifact, verify its SHA-256 here and in the guest, then check its Developer ID signature, build identity and Gatekeeper execution assessment in the guest without launching the app. Without an artifact, the Gatekeeper check only confirms assessments are enabled. Neither mode approves image publication.",
 		Notes:       []string{"Use job.wait for checks and cleanup. After a lost reply inspect job.list on this host. Never replay an uncertain start. An interrupted workspace blocks another run until inspected locally."},
 		Examples:    []rpc.Example{{Title: "Validate this host", Params: params{HostID: example.HostID}, Result: example}},
 	}, func(ctx context.Context, p params) (job.Snapshot, error) {
@@ -116,14 +117,14 @@ func (h *host) register(s *server.Server) {
 		}
 		// Transfer the slot and the locked, approved source to the worker only
 		// after job admission. No workspace exists before durable acceptance.
-		base, lock, err := h.preflight(ctx)
+		base, err := h.preflight(ctx)
 		if err != nil {
 			return job.Snapshot{}, err
 		}
 		snap, startErr := s.Jobs().Start(validate, func(ctx context.Context, j *job.Job) (any, error) {
 			defer func() {
 				h.admission.Lock()
-				lock.Close()
+				base.close()
 				h.active = false
 				h.admission.Unlock()
 			}()
@@ -131,63 +132,96 @@ func (h *host) register(s *server.Server) {
 		})
 		h.active = startErr == nil
 		if startErr != nil {
-			lock.Close()
+			base.close()
 		}
 		return snap, startErr
 	})
 }
 
-func (h *host) status(ctx context.Context) (st status, err error) {
-	// Share a concurrent preflight without caching readiness across requests.
+// A shared probe has its own bounded preflight. Each caller can leave
+// independently without turning another caller's result into a failure.
+func (h *host) status(ctx context.Context) (status, error) {
 	h.probeMu.Lock()
-	if probe := h.probe; probe != nil {
-		h.probeMu.Unlock()
-		select {
-		case <-probe.done:
-			return probe.result, nil
-		case <-ctx.Done():
-			return status{}, ctx.Err()
-		}
+	if h.probe == nil {
+		h.probe = &statusProbe{done: make(chan struct{})}
+		go h.checkStatus(h.probe)
 	}
-	probe := &statusProbe{done: make(chan struct{})}
-	h.probe = probe
+	probe := h.probe
 	h.probeMu.Unlock()
-	st.HostID = h.id
+	select {
+	case <-ctx.Done():
+		return status{}, ctx.Err()
+	case <-probe.done:
+		return probe.result, nil
+	}
+}
+
+func (h *host) checkStatus(probe *statusProbe) {
 	h.admission.Lock()
-	defer func() {
-		h.probeMu.Lock()
-		probe.result = st
-		h.probe = nil
-		close(probe.done)
-		h.probeMu.Unlock()
-		h.admission.Unlock()
-	}()
+	defer h.admission.Unlock()
+	st := status{HostID: h.id}
 	if h.active {
 		st.Busy = true
 		st.Reason = "validation in progress"
-		return st, nil
-	}
-	_, lock, failure := h.preflight(ctx)
-	if failure != nil {
+	} else if base, failure := h.preflight(context.Background()); failure != nil {
 		st.Reason = failure.Message
 	} else {
-		lock.Close()
+		base.close()
 		st.Ready = true
 	}
-	return st, nil
+	h.probeMu.Lock()
+	h.probe = nil
+	probe.result = st
+	close(probe.done)
+	h.probeMu.Unlock()
 }
 
 var localName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
-func regular(info os.FileInfo) bool {
+func singleLink(info os.FileInfo) bool {
 	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && info.Mode().IsRegular() && st.Nlink == 1 && int(st.Uid) == os.Geteuid()
+	return ok && st.Nlink == 1 && int(st.Uid) == os.Geteuid()
+}
+
+func regular(info os.FileInfo) bool { return info.Mode().IsRegular() && singleLink(info) }
+
+// Resolve the private policy and staged artifact one component at a
+// time. Neither parent may be linked or writable by another user.
+func openHomeFile(home, parent, child, filename string) *os.File {
+	const flags = unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
+	dir, err := unix.Open(home, flags|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return nil
+	}
+	for _, name := range []string{parent, child} {
+		next, err := unix.Openat(dir, name, flags|unix.O_DIRECTORY, 0)
+		unix.Close(dir)
+		if err != nil {
+			return nil
+		}
+		var st unix.Stat_t
+		if unix.Fstat(next, &st) != nil || int(st.Uid) != os.Geteuid() || st.Mode&0022 != 0 {
+			unix.Close(next)
+			return nil
+		}
+		dir = next
+	}
+	defer unix.Close(dir)
+	var st unix.Stat_t
+	if unix.Fstatat(dir, filename, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 {
+		return nil
+	}
+	fd, err := unix.Openat(dir, filename, flags|unix.O_NOCTTY, 0)
+	if err != nil {
+		return nil
+	}
+	return os.NewFile(uintptr(fd), filename)
 }
 
 func (h *host) policy() (policy, bool) {
 	var p policy
-	f, err := os.OpenFile(filepath.Join(h.home, ".config/atelier/mac-test.json"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
+	f := openHomeFile(h.home, ".config", "atelier", "mac-test.json")
+	if f == nil {
 		return p, false
 	}
 	defer f.Close()
@@ -200,28 +234,27 @@ func (h *host) policy() (policy, bool) {
 	return p, ok
 }
 
-func (h *host) preflight(ctx context.Context) (string, *os.File, *rpc.Error) {
+func (h *host) preflight(ctx context.Context) (*vmFiles, *rpc.Error) {
 	if !h.supported {
-		return "", nil, rpc.NewError(rpc.CodeNotSupported, "requires an Apple silicon Mac")
+		return nil, rpc.NewError(rpc.CodeNotSupported, "requires an Apple silicon Mac")
 	}
 	p, ok := h.policy()
 	if !ok {
-		return "", nil, rpc.NewError(rpc.CodeRefused, "opt in with a private, owner-only ~/.config/atelier/mac-test.json for this host_id and a local base")
+		return nil, rpc.NewError(rpc.CodeRefused, "opt in with a private, owner-only ~/.config/atelier/mac-test.json for this host_id and a local base")
 	}
 	if !absent(h.workspace) {
-		return "", nil, rpc.NewError(rpc.CodeUnavailable, "previous validation workspace remains at ~/.tart/atelier-validation. Check job.list and confirm the owned Tart process has stopped before manual cleanup")
+		return nil, rpc.NewError(rpc.CodeUnavailable, "previous validation workspace remains at ~/.tart/atelier-validation. Check job.list and confirm the owned Tart process has stopped before manual cleanup")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	if !h.verify(ctx, h.tart) || ctx.Err() != nil {
-		return "", nil, rpc.NewError(rpc.CodeUnavailable, "check virtualization support and signed Tart at ~/.local/share/mise/installs/tart/"+version+"/tart.app")
+		return nil, rpc.NewError(rpc.CodeUnavailable, "check virtualization support and signed Tart at ~/.local/share/mise/installs/tart/"+version+"/tart.app")
 	}
-	base := filepath.Join(h.home, ".tart/vms", p.Base)
-	lock := lockBase(base)
-	if lock == nil {
-		return "", nil, rpc.NewError(rpc.CodeUnavailable, "check that the configured standalone macOS base exists and is stopped, not suspended")
+	base := lockBase(filepath.Join(h.home, ".tart/vms", p.Base))
+	if base == nil {
+		return nil, rpc.NewError(rpc.CodeUnavailable, "check that the configured standalone macOS base exists and is stopped, not suspended")
 	}
-	return base, lock, nil
+	return base, nil
 }
 
 func absent(path string) bool {
@@ -229,38 +262,40 @@ func absent(path string) bool {
 	return os.IsNotExist(err)
 }
 
-// Tart 2.43.0 holds an fcntl write lock on config.json while running.
-// A read lock excludes starts and deletes but permits Tart's clone reader.
-func lockBase(base string) *os.File {
-	if st, err := os.Lstat(base); err != nil || !st.IsDir() {
+// Tart 2.43.0 takes a POSIX write lock on config.json while running.
+// Keep the same descriptor for the lock, OS check and APFS clone.
+func lockBase(path string) *vmFiles {
+	if st, err := os.Lstat(path); err != nil || !st.IsDir() {
 		return nil
 	}
-	f, err := os.OpenFile(filepath.Join(base, "config.json"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	dir, err := os.OpenRoot(path)
 	if err != nil {
 		return nil
 	}
-	st, err := f.Stat()
-	if err != nil || !regular(st) || unix.FcntlFlock(f.Fd(), unix.F_SETLK, &unix.Flock_t{Type: unix.F_RDLCK}) != nil {
-		f.Close()
-		return nil
-	}
-	var cfg struct{ OS string }
-	data, err := io.ReadAll(io.LimitReader(f, 65537))
-	if err != nil || len(data) > 65536 || json.Unmarshal(data, &cfg) != nil || cfg.OS != "darwin" {
-		f.Close()
-		return nil
-	}
-	for _, name := range []string{"state.vzvmsave", "manifest.json", "overlay.asif"} {
-		if !absent(filepath.Join(base, name)) {
-			f.Close()
+	base := &vmFiles{dir: dir}
+	for i, name := range vmNames {
+		f, err := openMember(dir, name)
+		if err != nil {
+			base.close()
 			return nil
 		}
-	}
-	for _, name := range []string{"nvram.bin", "disk.img"} {
-		if st, err := os.Lstat(filepath.Join(base, name)); err != nil || !regular(st) {
-			f.Close()
-			return nil
+		base.files[i] = f
+		if name == "config.json" {
+			if unix.FcntlFlock(f.Fd(), unix.F_SETLK, &unix.Flock_t{Type: unix.F_RDLCK}) != nil {
+				base.close()
+				return nil
+			}
+			var cfg struct{ OS string }
+			data, err := io.ReadAll(io.LimitReader(f, 65537))
+			if err != nil || len(data) > 65536 || json.Unmarshal(data, &cfg) != nil || cfg.OS != "darwin" {
+				base.close()
+				return nil
+			}
 		}
 	}
-	return f
+	if !base.bound() {
+		base.close()
+		return nil
+	}
+	return base
 }

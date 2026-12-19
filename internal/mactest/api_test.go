@@ -24,6 +24,8 @@ set -eu
 test "$HOME" = "$TART_HOME"
 test "$TART_NO_AUTO_PRUNE" = 1
 test -z "${GH_TOKEN:-}"
+mkdir -p cache tmp ../fake
+cd ../fake
 printf '%s\n' "$*" >> ../calls
 echo sensitive-diagnostic >&2
 pause() {
@@ -34,17 +36,11 @@ pause() {
 }
 case "$*" in
 ` + fakeArtifact + `
- "clone source probe")
-   test -L vms/source
-   test -f vms/source/disk.img
-   mkdir vms/probe
-   touch vms/probe/config.json vms/probe/disk.img vms/probe/nvram.bin
-   pause clone
-   test ! -f ../fail-clone
-   ;;
- "set probe --display 1440x900px --no-display-refit")
-   test ! -L vms/source
-   test -d vms/probe
+ "set probe --display 1440x900px --no-display-refit --random-mac")
+   test ! -L "$TART_HOME/vms/source"
+   for name in config.json nvram.bin disk.img; do
+     cmp "$TART_HOME/vms/probe/$name" "../vms/golden/$name"
+   done
    pause set
    ;;
  "run --net-fd=3 --no-audio --no-clipboard --no-graphics probe")
@@ -117,7 +113,7 @@ func fixture(t *testing.T) (*host, *client.Client, string, *rpc.Registry) {
 	t.Setenv("HOME", home)
 	t.Setenv("GH_TOKEN", "must-not-inherit")
 	ts := testserver.Start(t)
-	h := &host{home: home, supported: true, verify: func(_ context.Context, path string) bool {
+	h := &host{home: home, supported: true, cloneFile: fakeClone, verify: func(_ context.Context, path string) bool {
 		return !absent(path) && strings.HasSuffix(path, "/installs/tart/2.43.0/tart.app/Contents/MacOS/tart")
 	}}
 	h.register(ts.Server)
@@ -201,14 +197,14 @@ func TestValidation(t *testing.T) {
 				t.Fatalf("bad evidence %+v %s", snap, snap.Result)
 			}
 			calls, err := os.ReadFile(filepath.Join(h.home, ".tart/calls"))
-			if err != nil {
+			if err != nil && !(tc.flag == "fail-clone" && os.IsNotExist(err)) {
 				t.Fatal(err)
 			}
 			if (tc.flag == "fail-run") != (r.TartExit != nil) {
 				t.Fatalf("incorrect Tart exit evidence %s", snap.Result)
 			}
 			trace := string(calls)
-			if strings.Count(trace, "clone source probe") != 1 || strings.Count(trace, "run --net-fd") > 1 || absent(filepath.Join(h.home, ".tart/vms/golden/disk.img")) {
+			if strings.Contains(trace, "clone ") || strings.Count(trace, "set probe ") > 1 || strings.Count(trace, "run --net-fd") > 1 || absent(filepath.Join(h.home, ".tart/vms/golden/disk.img")) {
 				t.Fatalf("unexpected changes: %s", trace)
 			}
 			if tc.flag == "capture-retry" && (strings.Count(trace, "see --mode screen ") != 2 || strings.Count(trace, "/usr/bin/sips ") != 1) {
@@ -229,7 +225,7 @@ func TestBusyCancellationAndAbandonedWorkspace(t *testing.T) {
 	h, c, p, reg := fixture(t)
 	write(t, filepath.Join(h.home, ".tart/busy"), "")
 	id := testclient.StartJob(t, c, validate, p)
-	testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(h.workspace, "booted")) })
+	testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(h.home, ".tart/fake/booted")) })
 	if _, err := testclient.Call(t, c, validate, p); err == nil || err.Data.Code != rpc.CodeUnavailable {
 		t.Fatalf("second validation: %v", err)
 	}
@@ -276,7 +272,7 @@ func TestCleanupRefusesReplacement(t *testing.T) {
 	h, c, p, _ := fixture(t)
 	write(t, filepath.Join(h.home, ".tart/busy"), "")
 	id := testclient.StartJob(t, c, validate, p)
-	testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(h.workspace, "booted")) })
+	testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(h.home, ".tart/fake/booted")) })
 	if err := os.Rename(h.workspace, h.workspace+"-moved"); err != nil {
 		t.Fatal(err)
 	}

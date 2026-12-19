@@ -83,7 +83,7 @@ func (w *workspace) execute(ctx context.Context, stdin []byte, args ...string) (
 	return out.buf.String(), 0
 }
 
-func (h *host) run(ctx context.Context, j *job.Job, base string, pin *artifact) (r result, err error) {
+func (h *host) run(ctx context.Context, j *job.Job, base *vmFiles, pin *artifact) (r result, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	r = result{Passed: []string{}, DeveloperIDAssessment: "not_tested"}
@@ -115,7 +115,7 @@ func (h *host) run(ctx context.Context, j *job.Job, base string, pin *artifact) 
 		r.Failed = "reservation"
 		return r, rpc.NewError(rpc.CodeUnavailable, "could not pin private Tart workspace")
 	}
-	w := &workspace{host: h, dir: dir, cancel: cancel}
+	w := &workspace{host: h, dir: dir, base: base, cancel: cancel}
 	defer func() {
 		j.Progress("cleanup", nil)
 		r.Clean = w.cleanup()
@@ -133,13 +133,13 @@ func (h *host) run(ctx context.Context, j *job.Job, base string, pin *artifact) 
 			return false
 		}
 		w.vms = vms
-		return w.clone(ctx, base)
+		return w.clone(ctx)
 	}) {
-		return r, rpc.NewError(rpc.CodeUnavailable, "could not clone the stopped local base")
+		return r, rpc.NewError(rpc.CodeUnavailable, "could not clone the stopped local base. Check APFS clone support and available space")
 	}
 
 	if !check("configure_clone_display", func() bool {
-		_, ok := w.call(ctx, "set", "probe", "--display", "1440x900px", "--no-display-refit")
+		_, ok := w.call(ctx, "set", "probe", "--display", "1440x900px", "--no-display-refit", "--random-mac")
 		return ok
 	}) {
 		return r, rpc.NewError(rpc.CodeUnavailable, "could not configure the cloned display")
@@ -196,6 +196,7 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 		sink.Close()
 		return nil
 	}
+	w.running = true
 	// Drain frames without forwarding or responding to any of them.
 	drained := make(chan struct{})
 	go func() {
@@ -216,5 +217,9 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 		sink.Close()
 		<-drained
 	}()
-	return func() *int { <-done; return exit }
+	return func() *int {
+		<-done
+		w.running = false
+		return exit
+	}
 }

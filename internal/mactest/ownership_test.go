@@ -21,19 +21,65 @@ import (
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 )
 
+// Copy tiny fixtures only. Pause with all three destination descriptors
+// pinned so tests can swap names before the final clone returns.
+func fakeClone(src *os.File, dst *os.Root, name string) (*os.File, error) {
+	parent := filepath.Join(dst.Name(), "../../..")
+	fail := !absent(filepath.Join(parent, "fail-clone"))
+	pause := filepath.Join(parent, "pause-clone")
+	if name == "disk.img" && fail && absent(pause) {
+		return nil, unix.ENOTSUP
+	}
+	f, err := dst.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := io.Copy(f, io.NewSectionReader(src, 0, 1024)); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if name == "disk.img" && !absent(pause) {
+		if err := os.WriteFile(filepath.Join(parent, "paused"), nil, 0600); err != nil {
+			f.Close()
+			return nil, err
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for !absent(pause) && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if fail {
+			f.Close()
+			return nil, unix.EIO
+		}
+	}
+	return f, nil
+}
+
 func TestReplacementStopsValidation(t *testing.T) {
 	for _, tc := range []struct{ stage, replace, forbidden string }{
 		{"clone", ".", "set probe"},
 		{"clone", "vms", "set probe"},
-		{"clone", "vms/source", "set probe"},
+		{"clone", "tmp", "set probe"},
+		{"clone", "../vms/golden", "set probe"},
+		{"clone", "../vms/golden/config.json", "set probe"},
+		{"clone", "../vms/golden/disk.img", "set probe"},
+		{"clone", "../vms/golden/nvram.bin", "set probe"},
+		{"fail-clone", "vms/probe", "set probe"},
 		{"clone", "vms/probe", "set probe"},
+		{"clone", "vms/probe/config.json", "set probe"},
+		{"clone", "vms/probe/nvram.bin", "set probe"},
+		{"clone", "vms/probe/disk.img", "set probe"},
 		{"set", "vms/probe", "run --net-fd"},
+		{"set", "vms/probe/config.json", "run --net-fd"},
 		{"aqua", "vms/probe", "/usr/bin/sw_vers"},
 	} {
 		t.Run(tc.stage+"-"+tc.replace, func(t *testing.T) {
 			h, c, p, _ := fixture(t)
 			parent := filepath.Dir(h.workspace)
-			pause := filepath.Join(parent, "pause-"+tc.stage)
+			if tc.stage == "fail-clone" {
+				write(t, filepath.Join(parent, "fail-clone"), "")
+			}
+			pause := filepath.Join(parent, "pause-"+strings.TrimPrefix(tc.stage, "fail-"))
 			write(t, pause, "")
 			id := testclient.StartJob(t, c, validate, p)
 			testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(parent, "paused")) })
@@ -41,35 +87,142 @@ func TestReplacementStopsValidation(t *testing.T) {
 			if err := os.Rename(path, filepath.Join(parent, "moved")); err != nil {
 				t.Fatal(err)
 			}
-			// Supply valid-looking paths for a stale path-based implementation.
-			source := filepath.Join(h.workspace, "vms/source")
-			foreignSource := tc.stage == "clone" && tc.replace != "vms/probe"
-			if foreignSource {
-				write(t, source, "foreign")
+			// A replacement has exactly the supported layout, with no marker file.
+			names := []string{"config.json", "disk.img", "nvram.bin"}
+			if filepath.Ext(path) != "" {
+				names = []string{filepath.Base(path)}
+				path = filepath.Dir(path)
 			}
-			if tc.replace == "vms/probe" {
-				for _, name := range []string{"config.json", "disk.img", "nvram.bin"} {
-					write(t, filepath.Join(path, name), "foreign")
-				}
+			for _, name := range names {
+				write(t, filepath.Join(path, name), `{"os":"darwin","owner":"foreign"}`)
 			}
-			marker := filepath.Join(h.workspace, "vms/probe/foreign")
-			write(t, marker, "untouched")
 			if err := os.Remove(pause); err != nil {
 				t.Fatal(err)
 			}
 			snap := testclient.Wait(t, c, id)
 			calls, err := os.ReadFile(filepath.Join(parent, "calls"))
-			if err != nil {
-				t.Fatal(err)
+			if err != nil && !os.IsNotExist(err) || strings.Contains(string(calls), tc.forbidden) {
+				t.Errorf("commands continued: %s %v", calls, err)
 			}
-			if strings.Contains(string(calls), tc.forbidden) || absent(marker) || foreignSource && absent(source) {
-				t.Errorf("foreign files touched or commands continued: marker missing=%t source missing=%t, calls:\n%s", absent(marker), absent(source), calls)
+			for _, name := range names {
+				data, err := os.ReadFile(filepath.Join(path, name))
+				if err != nil || string(data) != `{"os":"darwin","owner":"foreign"}` {
+					t.Errorf("foreign %s changed: %s %v", name, data, err)
+				}
 			}
 			var r result
-			if snap.State != job.Failed || json.Unmarshal(snap.Result, &r) != nil || r.Clean {
+			if snap.State != job.Failed || json.Unmarshal(snap.Result, &r) != nil || r.Clean || r.CleanupError == "" || absent(h.workspace) {
 				t.Errorf("unverified cleanup: %s %s", snap.State, snap.Result)
 			}
 		})
+	}
+}
+
+func TestBaseReplacedBeforeClone(t *testing.T) {
+	h, _, _, _ := fixture(t)
+	path := filepath.Join(h.home, ".tart/vms/golden")
+	base := lockBase(path)
+	if base == nil {
+		t.Fatal("could not pin base")
+	}
+	defer base.close()
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range vmNames {
+		write(t, filepath.Join(path, name), `{"os":"darwin"}`)
+	}
+	h.cloneFile = func(*os.File, *os.Root, string) (*os.File, error) {
+		t.Fatal("attempted a copy after the base moved")
+		return nil, unix.EIO
+	}
+	if r, err := h.run(t.Context(), &job.Job{}, base, nil); err == nil || r.Clean || r.Failed != "clone" {
+		t.Fatalf("accepted replacement base: %+v %v", r, err)
+	}
+}
+
+func TestInterruptedCloneReleasesWorkspace(t *testing.T) {
+	for _, stop := range []string{"before-vms", "config.json", "nvram.bin", "disk.img"} {
+		t.Run(stop, func(t *testing.T) {
+			h, c, p, _ := fixture(t)
+			var r result
+			if stop == "before-vms" {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				var err error
+				r, err = h.run(ctx, &job.Job{}, nil, nil)
+				if err == nil {
+					t.Fatal("canceled run succeeded")
+				}
+			} else {
+				var failed atomic.Bool
+				h.cloneFile = func(src *os.File, dst *os.Root, name string) (*os.File, error) {
+					if name == stop && failed.CompareAndSwap(false, true) {
+						return nil, unix.ENOTSUP
+					}
+					return fakeClone(src, dst, name)
+				}
+				snap := testclient.Wait(t, c, testclient.StartJob(t, c, validate, p))
+				if snap.State != job.Failed || json.Unmarshal(snap.Result, &r) != nil {
+					t.Fatalf("unexpected job %s %s", snap.State, snap.Result)
+				}
+			}
+			if r.Failed != "clone" || !r.Clean || !absent(h.workspace) || !absent(filepath.Join(h.home, ".tart/calls")) {
+				t.Fatalf("incomplete cleanup %+v", r)
+			}
+			if retry := testclient.Wait(t, c, testclient.StartJob(t, c, validate, p)); retry.State != job.Succeeded || !absent(h.workspace) {
+				t.Fatal(retry)
+			}
+		})
+	}
+}
+
+func TestPolicyParentsAndTrustedVMStorage(t *testing.T) {
+	h, c, p, _ := fixture(t)
+	for _, part := range []string{".config", ".config/atelier", ".config/atelier/mac-test.json"} {
+		path := filepath.Join(h.home, part)
+		if err := os.Rename(path, path+".real"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path+".real", path); err != nil {
+			t.Fatal(err)
+		}
+		if _, e := testclient.Call(t, c, validate, p); e == nil || e.Data.Code != rpc.CodeRefused {
+			t.Fatalf("linked %s: %v", part, e)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".real", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := filepath.Join(h.home, ".tart/vms")
+	if err := os.Rename(root, root+".real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root+".real", root); err != nil {
+		t.Fatal(err)
+	}
+	if got := testclient.Wait(t, c, testclient.StartJob(t, c, validate, p)); got.State != job.Succeeded {
+		t.Fatal(got)
+	}
+}
+
+func TestCloneErrorWithUnexpectedOutput(t *testing.T) {
+	h, c, p, _ := fixture(t)
+	h.cloneFile = func(_ *os.File, dst *os.Root, name string) (*os.File, error) {
+		// A failed exclusive creation conveys no ownership.
+		if err := os.WriteFile(filepath.Join(dst.Name(), name), []byte("foreign"), 0600); err != nil {
+			return nil, err
+		}
+		return nil, unix.EEXIST
+	}
+	snap := testclient.Wait(t, c, testclient.StartJob(t, c, validate, p))
+	data, err := os.ReadFile(filepath.Join(h.workspace, "vms/probe/config.json"))
+	var r result
+	if err != nil || string(data) != "foreign" || snap.State != job.Failed || json.Unmarshal(snap.Result, &r) != nil || r.Clean || r.Failed != "clone" || !absent(filepath.Join(h.home, ".tart/calls")) {
+		t.Fatalf("unexpected output adopted: %s %v", snap.Result, err)
 	}
 }
 
@@ -101,7 +254,10 @@ func TestStatusDoesNotReserveSlot(t *testing.T) {
 		go func() { raw, err := c.Call(t.Context(), method, json.RawMessage(args)); ch <- reply{raw, err} }()
 		return ch
 	}
-	first := call("mac_test.status", "{}")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first := make(chan error, 1)
+	go func() { _, err := h.status(ctx); first <- err }()
 	select {
 	case <-entered:
 	case <-time.After(time.Second):
@@ -115,6 +271,19 @@ func TestStatusDoesNotReserveSlot(t *testing.T) {
 		t.Fatalf("status returned while first probe was running: %s %v", res.raw, res.err)
 	case <-time.After(50 * time.Millisecond):
 	}
+	// Losing the first caller must neither cancel the shared verification
+	// nor claim the slot while the second caller is still waiting.
+	cancel()
+	select {
+	case err := <-first:
+		if err != context.Canceled {
+			close(release)
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("canceled caller still waiting")
+	}
 	start := call(validate, p)
 	select {
 	case res := <-start:
@@ -122,9 +291,6 @@ func TestStatusDoesNotReserveSlot(t *testing.T) {
 		t.Fatalf("start returned while only status was running: %s %v", res.raw, res.err)
 	case <-time.After(100 * time.Millisecond):
 		close(release)
-	}
-	if res := <-first; res.err != nil || !strings.Contains(string(res.raw), `"ready_to_validate":true`) {
-		t.Fatalf("first status: %+v", res)
 	}
 	res := <-start
 	var snap job.Snapshot
@@ -251,9 +417,8 @@ func TestLinkedCloneRejected(t *testing.T) {
 				t.Fatal(err)
 			}
 			snap := testclient.Wait(t, c, id)
-			calls, err := os.ReadFile(filepath.Join(parent, "calls"))
-			if err != nil || string(calls) != "clone source probe\n" || snap.State != job.Failed || absent(path) || !strings.Contains(string(snap.Result), `"failed":"clone"`) {
-				t.Fatalf("unsafe clone: %s %s %v", calls, snap.Result, err)
+			if !absent(filepath.Join(parent, "calls")) || snap.State != job.Failed || absent(path) || !strings.Contains(string(snap.Result), `"failed":"clone"`) {
+				t.Fatalf("unsafe clone: %s", snap.Result)
 			}
 		})
 	}
@@ -316,5 +481,52 @@ func TestPollDeadlineBoundsProbe(t *testing.T) {
 		return true
 	}) {
 		t.Fatal("accepted late probe")
+	}
+}
+
+func TestCleanupTracksRunSocket(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		h, c, p, _ := fixture(t)
+		parent := filepath.Dir(h.workspace)
+		pause := filepath.Join(parent, "pause-aqua")
+		write(t, pause, "")
+		id := testclient.StartJob(t, c, validate, p)
+		testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(parent, "paused")) })
+		sock := filepath.Join(h.workspace, "vms/probe/control.sock")
+		// Bind a short, private socket without listening or running a service.
+		path := filepath.Join(testutil.SocketDir(t), "s")
+		fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = unix.Bind(fd, &unix.SockaddrUnix{Name: path})
+		unix.Close(fd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path, sock); err != nil {
+			t.Fatal(err)
+		}
+		if replace {
+			if err := os.Rename(sock, sock+".old"); err != nil {
+				t.Fatal(err)
+			}
+			write(t, sock, "foreign")
+		}
+		if err := os.Remove(pause); err != nil {
+			t.Fatal(err)
+		}
+		snap := testclient.Wait(t, c, id)
+		var r result
+		if err := json.Unmarshal(snap.Result, &r); err != nil {
+			t.Fatal(err)
+		}
+		if replace {
+			if snap.State != job.Failed || r.Clean || absent(sock) {
+				t.Fatalf("removed replacement: %s", snap.Result)
+			}
+		} else if snap.State != job.Succeeded || !r.Clean || !absent(sock) {
+			t.Fatalf("left owned socket: %s", snap.Result)
+		}
 	}
 }

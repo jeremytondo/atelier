@@ -6,11 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
-	"os"
 	"regexp"
 	"strconv"
-
-	"golang.org/x/sys/unix"
 )
 
 type artifact struct {
@@ -41,32 +38,13 @@ func (a *artifact) valid() bool {
 		versionPart.MatchString(a.Version) && versionPart.MatchString(a.Build)
 }
 
-// Resolve one component at a time without following links. Snapshot the
-// bounded, verified bytes once so a replacement cannot change the upload.
+// Snapshot the bounded, verified bytes once so a replacement cannot
+// change the upload.
 func (a *artifact) read(home string) []byte {
-	const flags = unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
-	dir, err := unix.Open(home, flags|unix.O_DIRECTORY, 0)
-	if err != nil {
+	f := openHomeFile(home, "atelier-mac-test", "apps", a.Basename)
+	if f == nil {
 		return nil
 	}
-	for _, name := range []string{"atelier-mac-test", "apps"} {
-		next, err := unix.Openat(dir, name, flags|unix.O_DIRECTORY, 0)
-		unix.Close(dir)
-		if err != nil {
-			return nil
-		}
-		dir = next
-	}
-	defer unix.Close(dir)
-	var st unix.Stat_t
-	if unix.Fstatat(dir, a.Basename, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 {
-		return nil
-	}
-	fd, err := unix.Openat(dir, a.Basename, flags|unix.O_NOCTTY, 0)
-	if err != nil {
-		return nil
-	}
-	f := os.NewFile(uintptr(fd), a.Basename)
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !regular(info) || info.Size() < 1 || info.Size() > maxZIP {
