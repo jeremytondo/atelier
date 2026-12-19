@@ -520,6 +520,9 @@ func (f *manager) recover(ctx context.Context, p Recover) (Recovery, error) {
 	if err != nil {
 		return Recovery{}, err
 	}
+	if f.jobs.Private(s.Kind) {
+		return Recovery{}, rpc.NewError(rpc.CodeBadRequest, "recovery requires a tools.confirm coordinator job").WithField("job_id")
+	}
 	if s.Kind != upgradeMethod && s.Kind != "fleet.tools.upgrade" {
 		return Recovery{}, rpc.Errorf(rpc.CodeBadRequest, "job %s is %s. Recovery requires a tools.confirm coordinator job", s.JobID, s.Kind).WithField("job_id")
 	}

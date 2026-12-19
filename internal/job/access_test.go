@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -36,4 +37,26 @@ func TestPrivateJobControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Wait()
+}
+
+func TestPrivateJobIdleLog(t *testing.T) {
+	events := make(chan Event, 8)
+	e := NewEngine(t.Context(), func(ev Event) { events <- ev })
+	e.Restrict("private", func(context.Context, json.RawMessage) bool { return false })
+	release := make(chan struct{})
+	private, err := e.Start("private", func(_ context.Context, j *Job) (any, error) { j.Logf("secret"); <-release; return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { close(release); e.Wait() }()
+	if ev := <-events; ev.Topic() != PrivateLogTopic {
+		t.Fatal("expected private log")
+	}
+	_, err = e.Start("update", func(ctx context.Context, j *Job) (any, error) { return nil, j.WaitForIdle(ctx) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev := <-events; ev.Topic() != LogTopic || strings.Contains(ev.Line, private.JobID) || strings.Contains(ev.Line, private.Kind) {
+		t.Fatalf("update exposed private job: %v", ev)
+	}
 }

@@ -84,7 +84,7 @@ type CancelParams struct {
 
 // eventNote documents job.event and job.log, which job.get and job.wait point
 // at.
-var eventNote = fmt.Sprintf(`Live progress: subscribe to job.event with events.subscribe over GET /ws (or run atelier events --topic job.event --json), and to job.log as well for the jobs' log lines. Each is an "event" notification whose data is {"job_id", "kind", ...}. `+
+var eventNote = fmt.Sprintf(`Live progress: subscribe to job.event with events.subscribe over GET /ws (or run atelier events --topic job.event --json), and to job.log as well for the jobs' log lines. Caller-restricted jobs use job.private.event and job.private.log on a direct subscription by their owner. Each is an "event" notification whose data is {"job_id", "kind", ...}. `+
 	`On job.event, kind progress adds "message" and "percent" (0 to 100, when known), and kind done, always a job's last event, adds "state" and, as they apply, "result" and "error" with "code", "message" and optional "field". `+
 	`On job.log, kind log adds "line_no", "stream" (stdout, stderr or info) and "line" (left out when empty); after a burst of %d, a job logs at most %d lines a second, and a program that writes faster is slowed to that pace.`, logBurst, time.Second/logEvery)
 
@@ -285,6 +285,12 @@ func (accepted[R]) JSONSchema() *rpc.Schema {
 type Access func(context.Context, json.RawMessage) bool
 
 func (e *Engine) Restrict(kind string, allowed Access) { e.access.Store(kind, allowed) }
+
+// Private marks jobs whose identity and events must stay out of public reports.
+func (e *Engine) Private(kind string) bool {
+	_, ok := e.access.Load(kind)
+	return ok
+}
 
 func (e *Engine) Visible(ctx context.Context, kind string, result json.RawMessage) bool {
 	f, ok := e.access.Load(kind)

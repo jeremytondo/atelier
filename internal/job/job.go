@@ -23,6 +23,9 @@ import (
 const (
 	Topic    = "job.event"
 	LogTopic = "job.log"
+	// Older fleet followers republish job.event in shared inventory.
+	PrivateTopic    = "job.private.event"
+	PrivateLogTopic = "job.private.log"
 )
 
 // State is where a job is in its life.
@@ -132,9 +135,10 @@ func (s Snapshot) Done() bool { return s.State != Running }
 // Event is a job event's data, published on Topic, or on LogTopic for a
 // log line. Fields that don't apply to its kind are left out.
 type Event struct {
-	Scope json.RawMessage `json:"-"`
-	JobID string          `json:"job_id"`
-	Kind  EventKind       `json:"kind"`
+	private bool
+	Scope   json.RawMessage `json:"-"`
+	JobID   string          `json:"job_id"`
+	Kind    EventKind       `json:"kind"`
 	// JobKind is the job's kind, such as os.update, so a follower can tell
 	// jobs apart without asking.
 	JobKind string `json:"job_kind"`
@@ -154,6 +158,12 @@ type Event struct {
 
 // Topic is the topic ev is published on.
 func (ev Event) Topic() string {
+	if ev.private {
+		if ev.Kind == EventLog {
+			return PrivateLogTopic
+		}
+		return PrivateTopic
+	}
 	if ev.Kind == EventLog {
 		return LogTopic
 	}
@@ -368,7 +378,11 @@ func (o *Job) WaitForIdle(ctx context.Context) error {
 			return nil
 		}
 		e.mu.Unlock()
-		o.Logf("Waiting for job %s to finish.", other.ID())
+		if e.Private(other.snap.Kind) {
+			o.Logf("Waiting for another job to finish.")
+		} else {
+			o.Logf("Waiting for job %s to finish.", other.ID())
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -489,13 +503,24 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 	o.mu.Unlock()
 	e.prune(persisted)
 	o.mu.Lock()
-	o.e.publish(Event{Scope: o.snap.Result, JobID: o.snap.JobID, JobKind: o.snap.Kind, Kind: EventDone, Verification: o.snap.Verification, State: o.snap.State, Result: o.snap.Result, Error: o.snap.Error})
+	o.publish(Event{Kind: EventDone, Verification: o.snap.Verification, State: o.snap.State, Result: o.snap.Result, Error: o.snap.Error})
 	close(o.done)
 	if e.draining == o {
 		e.draining = nil
 	}
 	o.mu.Unlock()
 	o.cancel()
+}
+
+// publish runs under the job lock. Choose the private topic before
+// dispatch, even for a subscriber authorized to inspect this job.
+func (o *Job) publish(ev Event) {
+	ev.JobID, ev.JobKind = o.snap.JobID, o.snap.Kind
+	ev.private = o.e.Private(ev.JobKind)
+	if ev.private {
+		ev.Scope = o.snap.Result
+	}
+	o.e.publish(ev)
 }
 
 // Log adds a line to the job's log and publishes it. Lines logged after the
@@ -526,7 +551,7 @@ func (o *Job) Log(stream Stream, line string) {
 		clear(o.logs[n:])
 		o.logs, o.head = o.logs[:n], 0
 	}
-	o.e.publish(Event{Scope: o.snap.Result, JobID: o.snap.JobID, JobKind: o.snap.Kind, Kind: EventLog, LineNo: l.LineNo, Stream: stream, Line: line})
+	o.publish(Event{Kind: EventLog, LineNo: l.LineNo, Stream: stream, Line: line})
 }
 
 // pace waits until the next log line may be published: at once for the
@@ -586,7 +611,7 @@ func (o *Job) Progress(message string, percent *float64) {
 		return
 	}
 	o.snap.Progress = &Progress{Message: message, Percent: percent}
-	o.e.publish(Event{Scope: o.snap.Result, JobID: o.snap.JobID, JobKind: o.snap.Kind, Kind: EventProgress, Message: message, Percent: percent})
+	o.publish(Event{Kind: EventProgress, Message: message, Percent: percent})
 }
 
 // snapshot copies the job, with its kept log lines if withLogs. What its
