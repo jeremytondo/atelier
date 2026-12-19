@@ -26,18 +26,21 @@ const pull = "mac_test.pull"
 const slotBusy = "Mac test slot busy. Check job.list"
 
 type policy struct {
-	HostID string `json:"host_id"`
-	Base   string `json:"base,omitempty"`
-	Image  string `json:"image,omitempty"`
+	SessionImage string `json:"session_image,omitempty"`
+	Peer         string `json:"peer_node_id,omitempty"`
+	HostID       string `json:"host_id"`
+	Base         string `json:"base,omitempty"`
+	Image        string `json:"image,omitempty"`
 }
 
 var policySchema = rpc.SchemaFor[policy]()
 
 type status struct {
-	HostID string `json:"host_id"`
-	Ready  bool   `json:"ready_to_validate" doc:"Can attempt local validation. Does not establish image provenance, sanitization or guest readiness."`
-	Busy   bool   `json:"busy"`
-	Reason string `json:"reason,omitempty"`
+	Recovery string `json:"recovery,omitempty" doc:"Historical cleanup warning for the last finished session. Check reason for current blockers."`
+	HostID   string `json:"host_id"`
+	Ready    bool   `json:"ready_to_validate" doc:"Can attempt local validation. Does not establish image provenance, sanitization or guest readiness."`
+	Busy     bool   `json:"busy"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 type params struct {
@@ -51,13 +54,14 @@ type pullParams struct {
 }
 
 type result struct {
+	Session               *session  `json:"session,omitempty"`
 	Image                 string    `json:"image,omitempty" doc:"Approved immutable pull target from the host policy."`
 	InstalledBase         string    `json:"installed_base,omitempty" doc:"New stopped standalone base. Selection remains manual."`
 	VerifiedArtifact      *artifact `json:"verified_artifact,omitempty" doc:"Present after both ZIP hashes, Developer ID signature and bundle identity match, including if Gatekeeper rejects execution."`
 	DeveloperIDAssessment string    `json:"developer_id_assessment" doc:"Guest spctl verdict for the verified build. One of not_tested, accepted, rejected or error. Never grants publication approval."`
 	Passed                []string  `json:"passed" doc:"Checks completed in order, including on partial failure."`
 	Failed                string    `json:"failed,omitempty" doc:"First incomplete check."`
-	TartExit              *int      `json:"tart_exit,omitempty" doc:"Exit code if tart run ended before teardown. A signal is reported as -1."`
+	TartExit              *int      `json:"tart_exit,omitempty" doc:"Exit code of Tart or its session guard before teardown. A signal to the direct child reports -1. A guard reports 255 if Tart was signaled."`
 	CleanupError          string    `json:"cleanup_error,omitempty" doc:"Local inspection steps when cleanup could not be verified, even after cancellation."`
 	Clean                 bool      `json:"clean" doc:"The owned run process is gone and the private Tart workspace was removed."`
 }
@@ -70,6 +74,7 @@ type statusProbe struct {
 }
 
 type host struct {
+	guard                            bool
 	home, id, tart, workspace, stage string
 	capacity                         func(string) bool
 	sandbox                          func(context.Context, string) []string
@@ -89,7 +94,7 @@ type host struct {
 func Register(s *server.Server) {
 	home, _ := os.UserHomeDir()
 	h := &host{
-		home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home),
+		guard: true, home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home),
 		verify: verifyTart, cloneFile: cloneFile, capacity: pullCapacity, sandbox: pullSandbox,
 		transport: &http.Transport{DisableKeepAlives: true},
 	}
@@ -98,12 +103,14 @@ func Register(s *server.Server) {
 
 func (h *host) register(s *server.Server) {
 	h.id = s.HostID()
-	h.tart = filepath.Join(h.home, ".local/share/mise/installs/tart", version, "tart.app/Contents/MacOS/tart")
+	h.tart = tartPath(h.home)
 	h.workspace = filepath.Join(h.home, ".tart", "atelier-validation")
 	h.stage = filepath.Join(h.home, ".tart", "atelier-pull")
 	// Discovery reports platform support. Status explains the private
 	// opt-in and live tool, base and slot checks without running a VM.
 	s.AddCapability("mac_test", func(context.Context) bool { return h.supported })
+	h.registerSelection(s)
+	h.registerSessions(s)
 	example := job.ExampleStart(validate)
 	rpc.Register(s.Registry(), rpc.Spec{
 		Name:      "mac_test.status",
@@ -112,7 +119,20 @@ func (h *host) register(s *server.Server) {
 		LocalOnly: true,
 		Examples:  []rpc.Example{{Title: "Available for validation", Params: struct{}{}, Result: status{HostID: example.HostID, Ready: true}}},
 	}, func(ctx context.Context, _ struct{}) (status, error) {
-		return h.status(ctx)
+		st, err := h.status(ctx)
+		if err == nil && !st.Busy {
+			for _, snap := range s.Jobs().List("") {
+				if snap.Kind != run || !snap.Done() {
+					continue
+				}
+				var summary struct{ Clean bool }
+				if json.Unmarshal(snap.Result, &summary) != nil || !summary.Clean {
+					st.Recovery = "Last recorded session did not confirm cleanup. Check current status and inspect ~/.tart/atelier-validation if present. Ask the initiating coordinator to check its job. Preserve uncertain entries"
+				}
+				break
+			}
+		}
+		return st, err
 	})
 	job.RegisterStart[result](s.Registry(), rpc.Spec{
 		Name:        validate,
@@ -277,7 +297,7 @@ func (h *host) policy() (policy, bool) {
 	data, err := io.ReadAll(io.LimitReader(f, 4097))
 	ok := err == nil && len(data) <= 4096 && policySchema.ValidateParams(data) == nil && json.Unmarshal(data, &p) == nil && p.HostID == h.id &&
 		(p.Base != "" || p.Image != "") && (p.Base == "" || localName.MatchString(p.Base)) &&
-		(p.Image == "" || strings.HasPrefix(p.Image, imagePrefix) && digest.MatchString(strings.TrimPrefix(p.Image, imagePrefix)))
+		(p.SessionImage == "" || validImage(p.SessionImage)) && (p.Peer == "" || localName.MatchString(p.Peer)) && (p.Image == "" || validImage(p.Image))
 	return p, ok
 }
 
@@ -293,7 +313,7 @@ func (h *host) prepare(ctx context.Context) (policy, *rpc.Error) {
 		return policy{}, rpc.NewError(rpc.CodeUnavailable, "pull workspace remains at ~/.tart/atelier-pull. Check job.list and inspect locally before cleanup")
 	}
 	if !absent(h.workspace) {
-		return policy{}, rpc.NewError(rpc.CodeUnavailable, "previous validation workspace remains at ~/.tart/atelier-validation. Check job.list and confirm the owned Tart process has stopped before manual cleanup")
+		return policy{}, rpc.NewError(rpc.CodeUnavailable, "workspace remains at ~/.tart/atelier-validation. Inspect locally and confirm the owned Tart process has stopped before manual cleanup")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()

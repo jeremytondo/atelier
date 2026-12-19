@@ -54,13 +54,19 @@ func (h *host) pull(ctx context.Context, j *job.Job, p policy, pin *artifact) (r
 	if !check("artifact_sha256", func() bool { data = pin.read(h.home); return data != nil }) {
 		return r, rpc.NewError(rpc.CodeRefused, "check the pinned ZIP in ~/atelier-mac-test/apps")
 	}
-	dest, e := os.OpenRoot(filepath.Join(h.home, ".tart/vms"))
+	parent, e := os.OpenRoot(filepath.Dir(h.stage))
+	if e != nil {
+		r.Failed = "destination"
+		return r, rpc.NewError(rpc.CodeUnavailable, "check the private Tart directory")
+	}
+	defer parent.Close()
+	dest, e := parent.OpenRoot("vms")
 	if e != nil {
 		r.Failed = "destination"
 		return r, rpc.NewError(rpc.CodeUnavailable, "check the private VM directory")
 	}
 	defer dest.Close()
-	if !sameDir(dest) || !absent(filepath.Join(filepath.Dir(h.stage), residue)) || os.Mkdir(h.stage, 0700) != nil {
+	if !sameDir(parent) || !sameDir(dest) || !absent(filepath.Join(filepath.Dir(h.stage), residue)) || os.Mkdir(h.stage, 0700) != nil {
 		return r.reservationFailure(h.stage)
 	}
 	dir, e := os.OpenRoot(h.stage)
@@ -113,13 +119,14 @@ func (h *host) pull(ctx context.Context, j *job.Job, p policy, pin *artifact) (r
 	}) {
 		return r, rpc.NewError(rpc.CodeUnavailable, "policy, tool or staging changed before validation")
 	}
-	r, err = h.validateClone(ctx, j, s.candidate, pin, data, r)
+	r, err = h.validateClone(ctx, j, s.candidate, pin, data, r, nil)
 	if err != nil {
 		return r, err
 	}
 	if !check("install_base", func() bool {
 		current, ok := h.policy()
-		return r.Clean && r.DeveloperIDAssessment == "accepted" && r.VerifiedArtifact != nil && ok && current == p && s.ready() && ctx.Err() == nil && j.TrySetUncancelable() && s.install(dest, p.destination())
+		return r.Clean && r.DeveloperIDAssessment == "accepted" && r.VerifiedArtifact != nil && ok && current == p && s.ready() && ctx.Err() == nil && sameDir(parent) && sameDir(dest) && absent(filepath.Join(dest.Name(), p.destination())) &&
+			j.TrySetUncancelable() && s.publishManifest(parent, p) && s.install(dest, p.destination())
 	}) {
 		return r, rpc.NewError(rpc.CodeUnavailable, "could not install the validated base. Check the policy, destination and job status before retrying")
 	}

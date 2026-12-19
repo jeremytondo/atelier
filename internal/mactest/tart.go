@@ -35,7 +35,7 @@ func verifyTart(ctx context.Context, bin string) bool {
 func (w *workspace) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, w.tart, args...)
 	cmd.Dir = w.dir.Name()
-	cmd.Env = []string{"HOME=" + cmd.Dir, systemPath, "TART_HOME=" + cmd.Dir, "TART_NO_AUTO_PRUNE=1"}
+	cmd.Env = tartEnv(cmd.Dir)
 	cmd.WaitDelay = 3 * time.Second
 	return cmd
 }
@@ -62,8 +62,12 @@ func (w *workspace) execute(ctx context.Context, stdin []byte, args ...string) (
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := w.command(ctx, args...)
-	var out output
+	var out, diagnostic output
 	cmd.Stdout = &out
+	ps := len(args) > 2 && args[0] == "exec" && args[2] == "/bin/ps"
+	if ps || len(args) > 2 && args[0] == "exec" && (strings.HasPrefix(args[2], "/Applications/") || args[2] == "/usr/bin/stat") {
+		cmd.Stderr = &diagnostic
+	}
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -75,7 +79,16 @@ func (w *workspace) execute(ctx context.Context, stdin []byte, args ...string) (
 		return "", -1
 	}
 	if exit, ok := err.(*exec.ExitError); ok {
-		return "", exit.ExitCode()
+		// A missing PID requires empty stdout and stderr. A tool or
+		// transport diagnostic cannot confirm process exit.
+		if ps && diagnostic.buf.Len() != 0 {
+			return "", -1
+		}
+		// Peekaboo writes JSON receipts to stdout even on failed dispatch.
+		if cmd.Stderr == nil || ps {
+			return out.buf.String(), exit.ExitCode()
+		}
+		return diagnostic.buf.String(), exit.ExitCode()
 	}
 	if err != nil {
 		return "", -1
@@ -94,7 +107,7 @@ func (h *host) run(ctx context.Context, j *job.Job, base *vmFiles, pin *artifact
 		r.Clean = true // No workspace or VM has been created.
 		return r, rpc.NewError(rpc.CodeRefused, "check the owner, size and SHA-256 of the regular, single-link ZIP in ~/atelier-mac-test/apps")
 	}
-	return h.validateClone(ctx, j, base, pin, data, r)
+	return h.validateClone(ctx, j, base, pin, data, r, nil)
 }
 
 func (r *result) check(j *job.Job, ctx context.Context) func(string, func() bool) bool {
@@ -102,6 +115,10 @@ func (r *result) check(j *job.Job, ctx context.Context) func(string, func() bool
 		j.Progress(name, nil)
 		if ctx.Err() != nil || !probe() {
 			r.Failed = name
+			// Later evidence export and teardown can cross the deadline.
+			if r.Session != nil {
+				r.Session.Expired = ctx.Err() == context.DeadlineExceeded
+			}
 			return false
 		}
 		r.Passed = append(r.Passed, name)
@@ -116,8 +133,12 @@ func (r result) reservationFailure(path string) (result, error) {
 	return r, rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
 }
 
-func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin *artifact, data []byte, initial result) (r result, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin *artifact, data []byte, initial result, plan *plan) (r result, err error) {
+	limit := 4 * time.Minute
+	if plan != nil {
+		limit = 10 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	r = initial
 	r.Clean = false
@@ -154,6 +175,13 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 		return r, rpc.NewError(rpc.CodeUnavailable, "could not clone the stopped local base. Check APFS clone support and available space")
 	}
 
+	if plan != nil {
+		w.supervised = h.guard
+		if !w.record(j, &r) {
+			r.Failed = "checkpoint"
+			return r, rpc.NewError(rpc.CodeUnavailable, "could not record clone ownership")
+		}
+	}
 	if !check("configure_clone_display", func() bool {
 		_, ok := w.call(ctx, "set", "probe", "--display", "1440x900px", "--no-display-refit", "--random-mac")
 		return ok
@@ -178,8 +206,20 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 			err = rpc.NewError(rpc.CodeUnavailable, "Tart exited before validation completed")
 		}
 	}()
-	if !validateGuest(guest, w.call, check) || pin != nil && !w.assess(guest, pin, data, check, &r) {
+	if plan != nil {
+		defer func() {
+			if !plan.export(guest, w, &r, j.ID()) && err == nil {
+				r.Failed = "export_evidence"
+				r.Session.Expired = ctx.Err() == context.DeadlineExceeded
+				err = rpc.NewError(rpc.CodeUnavailable, "could not capture or save guest evidence")
+			}
+		}()
+	}
+	if !w.validateGuest(guest, check, plan != nil) || pin != nil && !w.assess(guest, pin, data, check, &r) {
 		return r, rpc.Errorf(rpc.CodeUnavailable, "guest validation failed at %s", r.Failed)
+	}
+	if plan != nil && !plan.test(guest, w, &r, j, check) {
+		return r, rpc.Errorf(rpc.CodeUnavailable, "guest check failed at %s", r.Failed)
 	}
 	return r, nil
 }
@@ -205,8 +245,35 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 		return nil
 	}
 	sink := os.NewFile(uintptr(pair[1]), "discard")
-	cmd := w.command(ctx, "run", "--net-fd=3", "--no-audio", "--no-clipboard", "--no-graphics", "probe")
+	cmd := tartRun(ctx, w.tart, w.dir.Name())
 	cmd.ExtraFiles = []*os.File{guest}
+	var parent *os.File
+	if w.supervised {
+		bin, e := os.Executable()
+		if e != nil {
+			sink.Close()
+			return nil
+		}
+		lock := lockProbe(w.probe.dir)
+		if lock == nil {
+			sink.Close()
+			return nil
+		}
+		defer lock.Close()
+		reader, writer, pipeErr := os.Pipe()
+		if pipeErr != nil {
+			sink.Close()
+			return nil
+		}
+		defer reader.Close()
+		parent = writer
+		cmd = exec.CommandContext(ctx, bin, GuardArg)
+		cmd.Dir = w.dir.Name()
+		cmd.Env = tartEnv(cmd.Dir)
+		cmd.Stdin = reader
+		cmd.ExtraFiles = []*os.File{guest, lock}
+		cmd.WaitDelay = 7 * time.Second
+	}
 	// Tart can bind between guest probes. Observe the socket before
 	// interrupting this process, never by discovering it after Wait.
 	var atStop os.FileInfo
@@ -219,6 +286,9 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 		return err
 	}
 	if !w.owned() || cmd.Start() != nil {
+		if parent != nil {
+			parent.Close()
+		}
 		sink.Close()
 		return nil
 	}
@@ -236,6 +306,9 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 	go func() {
 		defer close(done)
 		cmd.Wait()
+		if parent != nil {
+			parent.Close()
+		}
 		if ctx.Err() == nil {
 			exit = new(cmd.ProcessState.ExitCode())
 		}
@@ -247,6 +320,13 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 		<-done
 		// Wait has joined Cancel. Only the job goroutine updates bindings.
 		w.runCtx = nil
+		if w.supervised {
+			if lock := lockProbe(w.probe.dir); lock == nil {
+				w.lost = true
+			} else {
+				lock.Close()
+			}
+		}
 		if w.socket == nil {
 			w.socket = atStop
 		} else if atStop != nil && !os.SameFile(w.socket, atStop) {

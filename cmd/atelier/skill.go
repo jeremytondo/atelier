@@ -168,7 +168,7 @@ func newSkillShowCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:       "show [mac-test|mac-test-setup]",
 		Short:     "Print the agent guide or a topic as Markdown",
-		Long:      "Print the agent guide, mac-test for local validation or mac-test-setup for operators. Output is Markdown, so --json doesn't apply.",
+		Long:      "Print the agent guide, mac-test for disposable fleet app tests or mac-test-setup for operators. Output is Markdown, so --json doesn't apply.",
 		ValidArgs: []string{"mac-test", "mac-test-setup"},
 		Args:      cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {

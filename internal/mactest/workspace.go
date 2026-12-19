@@ -89,6 +89,10 @@ func (v *vmFiles) bound() bool {
 // Tart takes paths. Check all bindings on each dispatch and on return.
 // Once lost, ownership cannot be restored by putting an old name back.
 type workspace struct {
+	recovering   bool
+	recordSocket func() bool
+	supervised   bool
+	app          string
 	*host
 	dir, vms    *os.Root
 	scratch     [2]*os.Root
@@ -116,6 +120,9 @@ func (w *workspace) socketBound() bool {
 			return true
 		}
 		w.socket = info
+		if w.recordSocket != nil && !w.recordSocket() {
+			return false
+		}
 	}
 	return w.socket != nil && os.SameFile(w.socket, info)
 }
@@ -124,7 +131,7 @@ func (w *workspace) owned() bool {
 	if w.lost {
 		return false
 	}
-	ok := sameDir(w.dir) && sameDir(w.vms) && w.base.bound() && w.probe.bound() && w.socketBound()
+	ok := sameDir(w.dir) && sameDir(w.vms) && (w.recovering || w.base.bound()) && w.probe.bound() && w.socketBound()
 	// Tart garbage-collects tmp on command startup. This validation
 	// never stages anything there, so leave unexpected entries alone.
 	for _, d := range w.scratch {

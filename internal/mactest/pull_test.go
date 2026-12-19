@@ -147,7 +147,11 @@ func pullFixture(t *testing.T) *pullTest {
 
 func (f *pullTest) wait(t *testing.T, id string) (job.Snapshot, result) {
 	t.Helper()
-	snap := testclient.Wait(t, f.c, id)
+	return f.checkedResult(t, testclient.Wait(t, f.c, id))
+}
+
+func (f *pullTest) checkedResult(t *testing.T, snap job.Snapshot) (job.Snapshot, result) {
+	t.Helper()
 	raw, _ := json.Marshal(snap)
 	var r result
 	if json.Unmarshal(snap.Result, &r) != nil || r.Image != f.image || snap.LogLines != 0 || strings.Contains(string(raw), "sensitive-") || strings.Contains(string(raw), "private-account") {
@@ -520,6 +524,83 @@ func TestPullUncertainWorkspaceBlocksValidation(t *testing.T) {
 			}
 			if _, err := testclient.Call(t, f.c, validate, f.request); err == nil || err.Data.Code != rpc.CodeUnavailable {
 				t.Fatalf("admitted with ambiguous ownership: %v", err)
+			}
+		})
+	}
+}
+
+func TestPullManifestInstall(t *testing.T) {
+	for _, mode := range []string{"new", "reuse", "foreign", "interrupted", "rejected"} {
+		t.Run(mode, func(t *testing.T) {
+			f := pullFixture(t)
+			path := filepath.Join(f.root, filepath.Base(f.dest)+".json")
+			manifest, err := os.ReadFile(filepath.Join(f.root, "payload/manifest.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "reuse":
+				write(t, path, string(manifest))
+			case "foreign":
+				write(t, path, "foreign")
+			case "interrupted":
+				write(t, filepath.Join(f.root, "pause-set"), "")
+			case "rejected":
+				write(t, filepath.Join(f.root, "stapled-rejected"), "")
+			}
+			before, _ := os.Stat(path)
+			id := testclient.StartJob(t, f.c, pull, f.request)
+			if mode == "interrupted" {
+				testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
+				if !absent(path) {
+					t.Fatal("manifest published before validation")
+				}
+				if _, e := testclient.Call(t, f.c, "job.cancel", encode(job.CancelParams{JobID: id})); e != nil {
+					t.Fatal(e)
+				}
+			}
+			snap, r := f.wait(t, id)
+			if !r.Clean {
+				t.Fatal(string(snap.Result))
+			}
+			after, _ := os.Stat(path)
+			data, _ := os.ReadFile(path)
+			if before != nil && (after == nil || !os.SameFile(before, after)) {
+				t.Fatal("overwrote existing manifest")
+			}
+			switch mode {
+			case "foreign":
+				if snap.State != job.Failed || string(data) != "foreign" || !absent(f.dest) {
+					t.Fatal("overwrote foreign file")
+				}
+			case "interrupted", "rejected":
+				if snap.State == job.Succeeded || !absent(path) || !absent(f.dest) {
+					t.Fatal("retained unvalidated image")
+				}
+			default:
+				if snap.State != job.Succeeded || string(data) != string(manifest) || after.Mode().Perm() != 0600 {
+					t.Fatal(string(snap.Result))
+				}
+				if mode == "reuse" {
+					return
+				}
+				// No network, saved login, manual manifest or prior guest state.
+				if err := os.Remove(f.ghBinary()); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.RemoveAll(filepath.Join(f.root, "fake")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(filepath.Join(f.home, "atelier-mac-test/evidence"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				write(t, f.policyFile, encode(policy{HostID: f.id, Base: r.InstalledBase, SessionImage: f.image}))
+				p := prepareFakeApp(t, f)
+				p.Steps = []step{{Op: "capture"}}
+				snap, r = f.waitSession(t, testclient.StartJob(t, f.c, run, encode(p)))
+				if snap.State != job.Succeeded || !r.Clean {
+					t.Fatal(string(snap.Result))
+				}
 			}
 		})
 	}

@@ -132,7 +132,7 @@ func pathFailure(err error) failure {
 }
 
 type target struct {
-	home, path                  string
+	home, path, rel             string
 	write, overwrite, recursive bool
 	parent                      *os.File
 	name                        string
@@ -140,6 +140,10 @@ type target struct {
 }
 
 func approve(home, path string, write, overwrite, recursive bool) (*target, error) {
+	return approveFor(home, path, write, overwrite, recursive, nil)
+}
+
+func approveFor(home, path string, write, overwrite, recursive bool, allow func(string) bool) (*target, error) {
 	if !filepath.IsAbs(home) || home == "/" {
 		return nil, denied
 	}
@@ -170,12 +174,17 @@ func approve(home, path string, write, overwrite, recursive bool) (*target, erro
 	if err := authorize(root, rel, write); err != nil {
 		return nil, err
 	}
+	// Application policy may restrict descendants of an approved root.
+	// Even the existence of a parent directory is private until it passes.
+	if allow != nil && !allow(rel) {
+		return nil, denied
+	}
 	parent, err := directory(root, filepath.Dir(rel))
 	if err != nil {
 		return nil, pathFailure(err)
 	}
 	t := &target{
-		home: home, path: path, write: write, overwrite: overwrite, recursive: recursive,
+		home: home, path: path, rel: rel, write: write, overwrite: overwrite, recursive: recursive,
 		parent: parent, name: filepath.Base(rel),
 	}
 	f, err := openEntry(parent, t.name)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremytondo/atelier/internal/mactest"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/system"
 	"github.com/jeremytondo/atelier/internal/version"
@@ -25,6 +26,9 @@ func init() {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == mactest.GuardArg {
+		os.Exit(mactest.Guard())
+	}
 	if err := run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
 		var exit exitError
 		if errors.As(err, &exit) {

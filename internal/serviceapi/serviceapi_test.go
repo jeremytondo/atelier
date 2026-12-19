@@ -780,3 +780,17 @@ func TestRestartEvidenceMissingOrWrong(t *testing.T) {
 		})
 	}
 }
+
+func TestPrivateJobStillBlocksRestart(t *testing.T) {
+	e := start(t, service.Linux, machine(service.Linux), time.Hour)
+	e.ts.Jobs().Restrict("private.job", func(context.Context, json.RawMessage) bool { return false })
+	busy, err := e.ts.Jobs().Start("private.job", func(ctx context.Context, _ *job.Job) (any, error) { <-ctx.Done(); return nil, ctx.Err() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, refusal := testclient.Call(t, e.c, "service.restart", `{"name":"atelier"}`)
+	wantCode(t, refusal, rpc.CodeUnavailable)
+	if strings.Contains(refusal.Message, busy.JobID) || strings.Contains(refusal.Message, busy.Kind) {
+		t.Fatal("exposed private job")
+	}
+}

@@ -1,6 +1,6 @@
 # Prepare a Mac test host
 
-These are **operator steps**. Atelier can pull one approved private digest and validate a local clone. Image preparation, publication, base selection, rollback and interrupted-run recovery are manual.
+These are **operator steps**. Atelier can pull one approved private digest and validate a local clone. The owner controls image preparation, publication, base selection, session access and rollback.
 
 ## Host and capacity
 
@@ -8,7 +8,7 @@ Use an explicitly approved Apple silicon Mac with virtualization available. Once
 
 After updating Atelier, check `atelier skill status` on each participating machine. Run `atelier skill setup` to refresh outdated agent instructions.
 
-Allow one active guest. The ATE-174 spike used 4 vCPUs, 8192 MiB guest RAM and a 50 GB virtual disk on a 16 GB Mac. Allow RAM for the host and disk for the download (about 31 GB), working base (about 36 GB), candidate and clone growth. A pull requires at least 60 GiB free on the Tart volume, 16 GiB of physical RAM and four logical CPUs. Allow more disk for larger images. APFS copy-on-write savings vary. Status does not measure this headroom.
+Allow one active guest. The ATE-174 spike used 4 vCPUs, 8192 MiB guest RAM and a 50 GB virtual disk on a 16 GB Mac. Allow RAM for the host and disk for the download (about 31 GB), working base (about 36 GB), candidate and clone growth. A pull or session requires at least 60 GiB free on the Tart volume, 16 GiB of physical RAM and four logical CPUs. Allow more disk for larger images. APFS copy-on-write savings vary. Check session capacity with `mac_test.ready`.
 
 ## Build an isolated candidate
 
@@ -22,7 +22,7 @@ ghcr.io/cirruslabs/macos-golden-gate-vanilla@sha256:b78a521145ebef24e9916c0b3999
 2. Verify archive checksums, binary signatures and expected signing teams for [tart-guest-agent 0.16.0](https://github.com/openai/tart-guest-agent/releases/tag/v0.16.0) and [Peekaboo CLI 4.9.12](https://github.com/openclaw/Peekaboo/releases/tag/v4.9.12), including `libswiftCompatibilitySpan.dylib`. Attach verified installation media read-only for preparation only. Keep the guest offline at every boot. Use `--net-fd` with a connected Unix datagram socketpair whose peer discards all packets, `--no-clipboard` and `--no-audio`. No forwarding, host shares, VNC, fleet access or host UI automation.
 3. Attend the guest console using a disposable account with automatic Aqua login. Before launching any tools, confirm SIP and Gatekeeper are enabled. In guest Privacy & Security → Allow applications from, choose **App Store & Known Developers** with guest-only admin authentication. Check `spctl --status --verbose` for both assessments and Developer ID. Stop on any rejection. Never override Gatekeeper, remove quarantine or edit consent databases.
 4. Install the signed guest agent as an Aqua user LaunchAgent with **only** `--run-rpc`. Omit the root daemon, automatic resizing and clipboard integration. Verify the actual binary, account and Aqua execution. Install the CLI at `/opt/homebrew/bin/peekaboo` with its compatibility library. A signature alone does not establish notarization or execution approval.
-5. Through the agent, run Peekaboo in-process with `--no-remote`. Grant Accessibility, Event Synthesizing and Screen Recording to **tart-guest-agent** inside the guest only. Grant nothing to the app under test. Exercise ScreenCaptureKit with `--capture-engine sck` and respond to the private window picker inside the guest. Renew consent on a maintenance candidate if needed. Avoid AppleScript and Automation prompts.
+5. Through the agent, run Peekaboo in-process with `--no-remote`. Grant Accessibility, Event Synthesizing and Screen Recording to **tart-guest-agent** inside the guest only. Grant nothing to the app under test. Exercise ScreenCaptureKit with `--capture-engine sck` and respond to the private window picker inside the guest. Renew consent on a maintenance candidate if needed. Do not send Apple Events or approve Automation prompts. The guest uses JavaScript through `osascript` only to read CoreGraphics window metadata for menu checks.
 6. Disable and verify remote login, screen sharing and file sharing. Hide widgets. Remove setup artifacts, captures, guest agent logs, histories, caches and snapshots. Inspect for retained copies or secrets. Never include personal accounts, fleet membership or registry credentials. Rebuild if sanitization is uncertain. Shut down cleanly, detach the media and retain a stopped standalone base without saved state or overlays. Require a fresh offline clone to pass the pinned build’s actual Gatekeeper execution assessment.
 
 ## Opt in and validate
@@ -30,16 +30,28 @@ ghcr.io/cirruslabs/macos-golden-gate-vanilla@sha256:b78a521145ebef24e9916c0b3999
 Work in the service user's home. Record the live `host_id` from `atelier api call mac_test.status`. With the slot idle, put the exact ID and local VM name in the owner's mode-0600 `~/.config/atelier/mac-test.json`. Replace both example values. The VM must reside under `~/.tart/vms`.
 
 ```json
-{"host_id":"LIVE_HOST_ID","base":"candidate-v1"}
+{"host_id":"LIVE_HOST_ID","base":"local-candidate"}
 ```
 
-For approved transfers, create private `~/atelier-mac-test/apps` and `~/atelier-mac-test/evidence` directories on both machines. Preserve existing approvals in mode-0600 `~/.config/atelier/transfers.json`. Grant the source read access to apps and write access to evidence, with the inverse on the Mac. See `atelier cp --help`.
+For approved transfers, create a mode-0700 `~/atelier-mac-test` and private mode-0700 `~/atelier-mac-test/apps` and `~/atelier-mac-test/evidence` directories on both machines. Preserve existing approvals in mode-0600 `~/.config/atelier/transfers.json`. Grant the source read access to apps and write access to evidence, with the inverse on the Mac. See `atelier cp --help`.
 
-Follow `atelier skill show mac-test` through the actual service. Require a new headless clone, Aqua, 1440×900 capture, observed foreground typing, pinned app acceptance and verified cleanup without prompting. If `~/.tart/atelier-validation` remains, inspect job history, process ownership and directory identity. Confirm the owned run has stopped before removing only proven job files. Leave ambiguous entries untouched.
+Use the local validation instructions in `atelier skill show mac-test` through the actual service. Require a new headless clone, Aqua, 1440×900 capture, observed foreground typing, pinned app acceptance and verified cleanup without prompting. If `~/.tart/atelier-validation` remains, inspect job history, process ownership and directory identity. Confirm the owned run has stopped before removing only proven job files. Leave ambiguous entries untouched.
 
 ## Publish, refresh and roll back
 
-Require explicit publisher authorization **after** sanitization and validation. Keep any versioned GHCR package private. Record its immutable digest, tool versions and evidence separately. Use the host’s local `gh` grant (`read:packages`) only for the approved registry read. Keep publisher grants separate and credentials out of logs, RPCs and guests.
+Require explicit publisher authorization **after** sanitization and validation. Keep the GHCR package private. Use the host’s local `gh` grant (`read:packages`) only for the approved registry read. Keep publisher grants separate and credentials out of logs, RPCs and guests.
+
+### Version the base
+
+Use the macOS major version in the package name and `YYYY.MM.DD.N` for the tag. The service currently accepts only the macOS 27 package.
+
+For example, `ghcr.io/jeremytondo/atelier-macos-27:2026.12.19.1` is the first build for December 19, 2026. Use the UTC build date with a two-digit month and day. Start `N` at 1 each day. A second build that day, even for a tool-only update, gets `2026.12.19.2`.
+
+1. Confirm the tag is unused. Never overwrite a published tag. Keep previous versions for rollback.
+2. After publication, read the manifest by tag and digest. Verify identical bytes and private visibility. Record the tag, full SHA-256 digest, exact macOS version and build, Peekaboo version, Tart guest agent version and validation evidence together in the private release record.
+3. Pin `image` and `session_image` by approved digest only. Never use `latest` or a calendar tag in host policy. Adding a tag to an existing manifest leaves the digest and host selections unchanged.
+
+### Check package read access
 
 Interactive `atelier setup` requests package reads. Check **GitHub packages** in `atelier doctor` on the Mac. On older builds, use `env -u GH_TOKEN -u GITHUB_TOKEN gh auth status -h github.com --active` and check for `read:packages` or `write:packages`. For a missing grant, run `env -u GH_TOKEN -u GITHUB_TOKEN gh auth refresh -h github.com -s read:packages`, complete GitHub approval and recheck. Only a pull by the service proves access to the private image. Never copy the token or auth output into a job. Scope credentials to the pull subprocess with `TART_REGISTRY_HOSTNAME=ghcr.io` and the approved repository and digest. Never export them to the session.
 
@@ -52,7 +64,7 @@ Authenticated pulls require the deprecated macOS `/usr/bin/sandbox-exec` and sys
 Save the old policy. In the mode-0600 `~/.config/atelier/mac-test.json`, set `image` to the approved private reference. Replace the placeholders with the live ID and 64 lowercase hex digest characters. Keep the current `base` during refresh. Omit `base` for the first pull.
 
 ```json
-{"host_id":"LIVE_HOST_ID","base":"candidate-v1","image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:APPROVED_DIGEST_HEX"}
+{"host_id":"LIVE_HOST_ID","base":"local-candidate","image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:APPROVED_DIGEST_HEX"}
 ```
 
 Use `atelier api describe mac_test.pull`. Prepare the same private `validation.json` as for local validation, with **both** the live host ID and the pinned artifact. Submit the following start **once** and save the returned job ID.
@@ -72,6 +84,26 @@ To cancel before final installation, use `atelier job cancel JOB_ID` locally. Af
 - After the pull process exits, the service may retain partial downloads or client files privately in `~/.tart/atelier-pull-residue`. Residue can include the entire downloaded image and blocks another pull. You can still validate the selected base offline. Inspect locally and keep any client state out of logs and evidence.
 - A remaining `~/.tart/atelier-pull` or `~/.tart/atelier-validation` blocks both operations. Confirm the job’s processes have stopped and verify directory ownership and identity. Remove only proven job files. Preserve ambiguous entries for investigation.
 
+## Allow sessions
+
+Local validation and pull policies grant no session access. After the approved digest passes, select the stopped installed base and explicitly set `session_image` to its complete digest reference. Each Mac supports one stable personal coordinator at a time. Set `peer_node_id` only for that node. This also authorizes its nonrecursive ZIP uploads through the approved route, even before `session_image` is set. Verify its stable Tailscale node ID against `atelier api call host.list` and the owner’s records. A hostname, login, tagged manager or notify grant is insufficient. Omit the peer field for local sessions only.
+
+```json
+{"host_id":"LIVE_HOST_ID","base":"atelier-27-DIGEST_HEX","session_image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:DIGEST_HEX","peer_node_id":"APPROVED_STABLE_NODE_ID"}
+```
+
+Retain the pull's private `~/.tart/atelier-27-DIGEST_HEX.json` alongside its stopped VM in `~/.tart/vms`. For an earlier verified installation place the original byte-exact OCI manifest there, mode 0600. Installation publishes the manifest before the VM rename. If interrupted, inspect both paths while idle. A manifest alone cannot establish installation. Preserve it and verify its SHA-256 against the approved digest. A new authorized pull can reuse a valid manifest when the VM is absent. Preserve any conflicting file for investigation. Every session rechecks the manifest digest and hashes all three VM members offline. Use `atelier api call mac_test.ready` and test from the intended coordinator. Remove the peer grant while idle to disable new remote jobs.
+
+Session contents, cancellation and whole-directory evidence retrieval belong to the initiating caller. The local operator checks `atelier api call mac_test.status` and asks the initiating coordinator to inspect its own job. The `recovery` field describes the last finished session and can persist after manual cleanup. Check `busy`, `reason` and the actual workspace for current blockers. Job history lasts at most 24 hours or 200 finished jobs. Copy evidence before eviction. Evidence directories persist independently. After review, manually prune only confirmed completed job directories on both machines.
+
+If screen capture, foreground typing or permission checks fail or a ScreenCaptureKit consent prompt appears, stop. On a separate maintenance clone, check the Aqua user and agent signature, renew guest-only consent for the agent and exercise capture again. Revalidate headlessly on a fresh clone before approving a replacement digest.
+
+The service supervises the isolated boot with a private pipe and inherited lock. On restart it can remove a recorded, stopped session clone only when its directory, files and any remaining socket still match. An interrupted job remains unknown. A crash before the clone checkpoint can leave cleanup unconfirmed even when the workspace is absent. A crash before the first observation of `control.sock` can leave a socket of uncertain ownership. Preserve the workspace and check process and file identities before any manual cleanup. Elapsed time cannot establish ownership. Never signal a recovered PID or rerun an uncertain action. Keep retained evidence private.
+
+## Before downgrading the server
+
+Older servers lack private job filtering and session transfer rules. While idle, disable session and peer grants and remove the dedicated transfer routes on both machines, including any covering ancestor grants. Stop the service before isolating retained `jobs.json` history beside the host ID and session evidence in private storage outside all transfer roots. Preserve the records for recovery. Do not start an older server against private history.
+
 ## Select or roll back
 
-While idle, set `base` to the verified `installed_base` and remove `image` to disable further pulls. Recheck status and run `mac_test.validate` with the artifact to verify offline use. Keep the previous stopped VM. To roll back, restore its `base` while idle and repeat validation. For tool refreshes, match the service’s Tart pin, update guest tools only in a new candidate, renew consent as needed and repeat validation before requesting publication.
+While idle, set `base` to the verified `installed_base` and remove `image` to disable further pulls. Recheck status and run `mac_test.validate` with the artifact to verify offline use. Keep the previous stopped VM. Refresh alongside the working base by changing only `image` for the pull. To switch or roll back sessions, restore the matching `base` and `session_image` together while idle, keep both manifests and repeat validation. For tool refreshes, match the service’s Tart pin, update guest tools only in a new candidate, renew consent as needed and repeat validation before requesting publication.

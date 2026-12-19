@@ -56,15 +56,19 @@ func TestSkillShowMacTest(t *testing.T) {
 	t.Setenv("ATELIER_SOCKET", filepath.Join(skillHome(t), "missing.sock"))
 	for topic, want := range map[string][]string{
 		"mac-test": {
+			"mac_test.select", "mac_test.ready", "mac_test.run @run.json", "clipboard_matches", "path_absent", `{"op":"expect_menu","text":"Copy Configuration Path"}`, "atelier cp -r", "received-JOB_ID", "job cancel",
+			"guest-02.png", "guest-03.png", "directly on Linux", "Atelier 0.3.1 (405)", "running_build",
 			"atelier api call mac_test.status", "host_id", "ready_to_validate", "busy",
 			"atelier api call mac_test.validate @validation.json", "atelier job wait",
 			"result.clean", "result.verified_artifact", "not_tested", "atelier skill show mac-test-setup",
 		},
 		"mac-test-setup": {
+			"session_image", "peer_node_id", "manifest", "interrupted job",
 			"~/.config/atelier/mac-test.json", "ScreenCaptureKit", "App Store & Known Developers",
 			"spctl --status --verbose", "read:packages", "atelier skill show mac-test`",
 			"--run-rpc", "libswiftCompatibilitySpan.dylib", "read-only", "atelier-pull-residue", "/usr/bin/sandbox-exec",
 			"atelier api call mac_test.pull @validation.json", "result.installed_base", "ghcr.io/jeremytondo/atelier-macos-27@sha256:",
+			"YYYY.MM.DD.N", "UTC build date", "Never overwrite a published tag", "by approved digest only",
 		},
 	} {
 		stdout, stderr, code := cli(t, "", "skill", "show", topic)

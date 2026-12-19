@@ -1,0 +1,181 @@
+package mactest
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/server"
+)
+
+const run = "mac_test.run"
+
+type runParams struct {
+	HostID         string   `json:"host_id" doc:"Pin the live host selected by mac_test.select."`
+	Image          string   `json:"image" doc:"Pin the selected host's exact approved image digest reference."`
+	Artifact       artifact `json:"artifact"`
+	Steps          []step   `json:"steps" doc:"One to 24 guest operations, evaluated once in order after verified launch. Up to six captures. Do not supply secrets."`
+	TimeoutSeconds int      `json:"timeout_seconds,omitempty" doc:"Whole session budget in seconds (1–600, default 600), followed by bounded teardown."`
+}
+
+type session struct {
+	Clone       string    `json:"clone_binding,omitempty"`
+	Socket      string    `json:"socket_binding,omitempty"`
+	Owner       string    `json:"owner" doc:"Opaque initiating principal binding."`
+	Expires     time.Time `json:"expires_at"`
+	Ready       bool      `json:"ready" doc:"Isolation, guest readiness and verified app launch passed during this job."`
+	Evidence    string    `json:"evidence,omitempty"`
+	Screenshots []string  `json:"screenshots,omitempty"`
+	Log         string    `json:"log,omitempty"`
+	Steps       []outcome `json:"steps,omitempty"`
+	Expired     bool      `json:"expired,omitempty"`
+}
+
+type outcome struct {
+	Step   int    `json:"step"`
+	Op     string `json:"op"`
+	Passed bool   `json:"passed"`
+}
+
+func owner(ctx context.Context) string {
+	node := server.PersonalNode(ctx)
+	if node == "" {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("mac_test.run:"+node)))
+}
+func canAccess(ctx context.Context, raw json.RawMessage) bool {
+	var r result
+	return json.Unmarshal(raw, &r) == nil && r.Session != nil && r.Session.Owner != "" && r.Session.Owner == owner(ctx)
+}
+
+func (h *host) registerSessions(s *server.Server) {
+	s.Jobs().Restrict(run, canAccess)
+	s.Jobs().RegisterRecovery(run, h.recover)
+	s.RestrictTransfers(func(ctx context.Context, rel, peer string, receive, recursive bool) bool {
+		return h.allowCopy(ctx, s.Jobs(), rel, peer, receive, recursive)
+	})
+	example := job.ExampleStart(run)
+	job.RegisterStart[result](s.Registry(), rpc.Spec{
+		Name: run, Safety: rpc.Mutating, Capability: "mac_test", Summary: "Run one caller's checks in a fresh offline Mac clone, export evidence, then remove it.",
+		Description: "The job_id is the session ID. Stage a trusted pinned ZIP with atelier cp before starting. Check job.wait or job.get for the result and clean, including after job.cancel. After a lost reply inspect job.list on the same host. Never replay a launch or input. See atelier skill show mac-test.",
+		Examples:    []rpc.Example{{Title: "Inspect a verified app", Params: runParams{HostID: example.HostID, Image: imagePrefix + strings.Repeat("0", 64), Artifact: artifact{Basename: "Example.zip", SHA256: strings.Repeat("0", 64), AppName: "Example.app", TeamID: "12345ABCDE", BundleID: "com.example.Example", Version: "1.0", Build: "1"}, Steps: []step{{Op: "expect", Text: "Welcome"}}}, Result: example}},
+	}, func(ctx context.Context, p runParams) (job.Snapshot, error) { return h.startSession(ctx, s.Jobs(), p) })
+}
+
+// Block recursive ancestor copies. On export both the coordinator and the
+// actual data receiver must be the job's initiating personal node.
+func (h *host) allowCopy(ctx context.Context, e *job.Engine, rel, peer string, receive, recursive bool) bool {
+	parts := strings.Split(rel, "/")
+	if !strings.EqualFold(parts[0], "atelier-mac-test") {
+		return true
+	}
+	if len(parts) < 3 {
+		return false
+	}
+	node := server.PersonalNode(ctx)
+	if strings.EqualFold(parts[1], "apps") {
+		if node == "@self" {
+			return true
+		}
+		p, ok := h.policy()
+		return ok && node != "" && node == peer && node == p.Peer && receive && !recursive && len(parts) == 3 && zipName.MatchString(parts[2])
+	}
+	if !strings.EqualFold(parts[1], "evidence") {
+		return true
+	}
+	if !recursive || len(parts) != 3 {
+		return false
+	}
+	if receive {
+		return node == "@self" && strings.HasPrefix(parts[2], "received-")
+	}
+	if node == "" || node != peer || job.ValidateID(parts[2]) != nil {
+		return false
+	}
+	snap, err := e.Get(parts[2], false)
+	return err == nil && snap.Kind == run && snap.Done() && canAccess(ctx, snap.Result)
+}
+
+func (h *host) startSession(ctx context.Context, e *job.Engine, p runParams) (job.Snapshot, error) {
+	if p.HostID == "" || p.HostID != h.id || owner(ctx) == "" {
+		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "verify this host and caller before starting")
+	}
+	if !validImage(p.Image) || !p.Artifact.valid() || !validSteps(p.Steps) || p.TimeoutSeconds < 0 || p.TimeoutSeconds > 600 {
+		return job.Snapshot{}, rpc.NewError(rpc.CodeBadRequest, "check the image, artifact, timeout and guest steps against mac_test.run")
+	}
+	h.admission.Lock()
+	defer h.admission.Unlock()
+	ready, base, manifest := h.sessionBase(ctx)
+	if base == nil {
+		return job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, ready.Reason)
+	}
+	if p.Image != ready.Image {
+		base.close()
+		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "selected image changed. Inspect mac_test.ready")
+	}
+	if p.TimeoutSeconds == 0 {
+		p.TimeoutSeconds = 600
+	}
+	initial := result{Session: &session{Owner: owner(ctx), Expires: time.Now().UTC().Add(time.Duration(p.TimeoutSeconds) * time.Second)}, Image: p.Image, DeveloperIDAssessment: "not_tested", Passed: []string{}}
+	snap, err := e.StartRecorded(run, initial, func(ctx context.Context, j *job.Job) (any, error) {
+		defer func() { h.admission.Lock(); base.close(); h.active = false; h.admission.Unlock() }()
+		return h.runSession(ctx, j, p, initial, base, manifest)
+	})
+	if err != nil {
+		base.close()
+	} else {
+		h.active = true
+	}
+	return snap, err
+}
+
+func (h *host) runSession(ctx context.Context, j *job.Job, p runParams, initial result, base *vmFiles, m *imageManifest) (r result, err error) {
+	ctx, cancel := context.WithDeadline(ctx, initial.Session.Expires)
+	defer cancel()
+	r = initial
+	r.Clean = true
+	evidence := h.newEvidence(j.ID())
+	defer func() {
+		if r.Session.Expired && r.CleanupError == "" {
+			err = rpc.NewError(rpc.CodeUnavailable, "session expired")
+		}
+		if evidence != nil {
+			defer evidence.Close()
+			if !saveJSON(evidence, "result.json", r) && err == nil {
+				r.Failed = "export_result"
+				err = rpc.NewError(rpc.CodeUnavailable, "could not export the cleanup result")
+			}
+		}
+	}()
+	if evidence == nil {
+		r.Failed = "evidence"
+		return r, rpc.NewError(rpc.CodeUnavailable, "cannot reserve fresh private evidence directory")
+	}
+	r.Session.Evidence = "~/atelier-mac-test/evidence/" + filepath.Base(evidence.Name())
+	check := r.check(j, ctx)
+	var data []byte
+	if !check("artifact_sha256", func() bool { data = p.Artifact.read(h.home); return data != nil }) {
+		return r, rpc.NewError(rpc.CodeRefused, "check the staged ZIP and SHA-256")
+	}
+	if !check("offline_image", func() bool {
+		for i, f := range base.files {
+			info, e := f.Stat()
+			if e != nil {
+				return false
+			}
+			base.frozen[i] = info
+		}
+		return base.bound() && m.matches(ctx, base) && base.bound()
+	}) {
+		return r, rpc.NewError(rpc.CodeRefused, "offline base does not match the pinned manifest or the check was interrupted")
+	}
+	plan := &plan{steps: p.Steps, evidence: evidence}
+	return h.validateClone(ctx, j, base, &p.Artifact, data, r, plan)
+}

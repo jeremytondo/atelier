@@ -120,6 +120,7 @@ func (w *workspace) assess(ctx context.Context, a *artifact, data []byte, check 
 	}) {
 		return false
 	}
+	w.app = app
 	r.VerifiedArtifact = a
 	return check("gatekeeper_execute", func() bool {
 		// A rejected app can still print "source=Notarized Developer ID".

@@ -67,8 +67,27 @@ func (o *Job) Expect(v Verification) error {
 	return nil
 }
 
+// Recovery may reconcile an interrupted job's owned resources at startup.
+// It cannot repeat the original action or convert unknown into success.
+// Called under the history lock, before serving requests.
+type Recovery func(context.Context, Snapshot) HistoricalResult
+
+func (e *Engine) RegisterRecovery(kind string, recover Recovery) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.recovery == nil {
+		e.recovery = map[string]Recovery{}
+	}
+	e.recovery[kind] = recover
+}
 func (e *Engine) recoverJob(ctx context.Context, s *Snapshot) {
 	s.unknown(e.now(), interruptedReason)
+	if recover := e.recovery[s.Kind]; recover != nil {
+		if result := recover(ctx, *s); result != nil {
+			s.Result, _ = json.Marshal(result.HistoryResult())
+		}
+		return
+	}
 	verify := e.verifiers[s.Kind]
 	if verify == nil || s.Verification == nil {
 		return

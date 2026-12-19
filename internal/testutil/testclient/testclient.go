@@ -64,9 +64,22 @@ func StartJob(t testing.TB, c *client.Client, method, params string) string {
 // test if it doesn't.
 func Wait(t testing.TB, c *client.Client, id string) job.Snapshot {
 	t.Helper()
-	res, e := Call(t, c, "job.wait", `{"job_id":"`+id+`","timeout":"5s"}`)
-	if e != nil {
-		t.Fatal(e)
+	return WaitFor(t, c, id, 5*time.Second)
+}
+
+// WaitFor is Wait with an explicit deadline for longer jobs.
+func WaitFor(t testing.TB, c *client.Client, id string, timeout time.Duration) job.Snapshot {
+	t.Helper()
+	params, err := json.Marshal(job.WaitParams{JobID: id, Timeout: new(timeout.String())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Allow the server to return its last snapshot before the HTTP request expires.
+	ctx, cancel := context.WithTimeout(t.Context(), timeout+5*time.Second)
+	defer cancel()
+	res, err := c.Call(ctx, "job.wait", params)
+	if err != nil {
+		t.Fatalf("job.wait: %v", err)
 	}
 	var w job.Waited
 	if err := json.Unmarshal(res, &w); err != nil || !w.Done {

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -97,6 +98,7 @@ type bus struct {
 
 // watcher is one Watch: its filters and its channel.
 type watcher struct {
+	ctx     context.Context
 	filters []string
 	ch      chan rpc.Event
 	// stop unregisters the call that unwatches it when its context ends.
@@ -179,12 +181,16 @@ func (b *bus) unsubscribe(c *wsConn, id string) bool {
 // publish queues the event for every active subscription it matches,
 // dropping any connection whose queue is full. It never blocks on a
 // connection.
-func (b *bus) publish(topic string, data json.RawMessage) {
+func (b *bus) publish(topic string, data json.RawMessage) { b.deliver(topic, data, nil) }
+func (b *bus) deliver(topic string, data json.RawMessage, visible func(context.Context) bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	// Stamped under the lock, so time order matches seq order.
 	now := time.Now().UTC()
 	for c, subs := range b.conns {
+		if visible != nil && !visible(c.ctx) {
+			continue
+		}
 		for _, sub := range subs {
 			if !sub.active || !sub.matches(topic) {
 				continue
@@ -205,7 +211,7 @@ func (b *bus) publish(topic string, data json.RawMessage) {
 		}
 	}
 	for w := range b.watchers {
-		if !matchesAny(w.filters, topic) {
+		if !matchesAny(w.filters, topic) || visible != nil && !visible(w.ctx) {
 			continue
 		}
 		select {
@@ -234,7 +240,11 @@ func (s *Server) Publish(topic string, data any) error {
 	if err != nil {
 		return fmt.Errorf("publish %s: %w", topic, err)
 	}
-	s.bus.publish(topic, raw)
+	if ev, ok := data.(job.Event); ok {
+		s.bus.deliver(topic, raw, func(ctx context.Context) bool { return s.jobs.Visible(ctx, ev.JobKind, ev.Scope) })
+	} else {
+		s.bus.publish(topic, raw)
+	}
 	return nil
 }
 
@@ -253,7 +263,7 @@ func (s *Server) Watch(ctx context.Context, filters []string) <-chan rpc.Event {
 			panic(fmt.Sprintf("server: Watch with an invalid topic filter %q", f))
 		}
 	}
-	w := &watcher{filters: slices.Clone(filters), ch: make(chan rpc.Event, wsEventQueue)}
+	w := &watcher{ctx: ctx, filters: slices.Clone(filters), ch: make(chan rpc.Event, wsEventQueue)}
 	s.bus.mu.Lock()
 	defer s.bus.mu.Unlock()
 	s.bus.watchers[w] = struct{}{}
@@ -295,7 +305,7 @@ func (s *Server) registerEvents() {
 		Description: "Only over GET /ws. The server then sends a JSON-RPC notification for each matching event: " +
 			`{"jsonrpc":"2.0","method":"event","params":{"subscription_id":"sub_…","topic":"job.event","seq":1,"time":"2026-12-02T15:04:05Z","data":{…}}}.`,
 		Notes: []string{
-			"Filters: an exact topic (job.event), a prefix (host.list.* matches host.list.ready and host.list.updated, but not host.list), or * for everything. Topics are dotted snake_case names; the namespaces are job.* (job.event, job.log), host.list.* (host.list.ready, host.list.added, host.list.updated, host.list.removed, host.list.restarted), provider.* (provider.registered, provider.unregistered) and service.versions, published when the managed services' versions change.",
+			"Filters: an exact topic (job.event), a prefix (host.list.* matches host.list.ready and host.list.updated, but not host.list), or * for everything. Topics are dotted snake_case names; the namespaces are job.* (job.event, job.log and owner-only job.private.event, job.private.log), host.list.* (host.list.ready, host.list.added, host.list.updated, host.list.removed, host.list.restarted), provider.* (provider.registered, provider.unregistered) and service.versions, published when the managed services' versions change.",
 			"Events arrive in publish order, never before this call's response. seq counts each subscription's events from 1, so a gap means events were missed.",
 			"An event matching several of a connection's subscriptions is sent once for each.",
 			fmt.Sprintf("A client that falls %d events behind is disconnected with close code 1008 (policy violation) rather than skipped silently; reconnect, subscribe again and refetch state.", wsEventQueue),

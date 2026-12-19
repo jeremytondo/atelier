@@ -14,6 +14,7 @@ import (
 // Keep descriptors for everything we create. Never recursively remove a
 // cache: a failed pull can leave partially downloaded or unexpected files.
 type staging struct {
+	manifest []byte
 	*host
 	dir       *os.Root
 	dirs      []*os.Root
@@ -157,6 +158,7 @@ func (s *staging) materialize(ctx context.Context, image string) bool {
 	if !lockConfig(vm.files[0]) || !manifest.matches(ctx, vm) || !vm.bound() {
 		return false
 	}
+	s.manifest = manifest.raw
 	// Only a fully verified record can be attributed to this pull.
 	for name, f := range files {
 		if !s.bound() || !sameDir(d) || !sameMember(d, name, f) || d.Remove(name) != nil {
@@ -290,4 +292,44 @@ func (s *staging) cleanup() bool {
 		return false
 	}
 	return sameDir(s.dir) && os.Remove(s.stage) == nil && absent(s.stage)
+}
+
+// Publish at installation only. A crash during writing can leave a
+// private staging file, never a partial digest-named manifest. Never
+// replace a previous file, even if it is invalid.
+func (s *staging) publishManifest(parent *os.Root, p policy) bool {
+	name := p.destination() + ".json"
+	if _, err := parent.Lstat(name); !os.IsNotExist(err) {
+		return err == nil && offlineManifest(parent, p.Image) != nil
+	}
+	from, err := s.dir.Open(".")
+	if err != nil {
+		return false
+	}
+	defer from.Close()
+	to, err := parent.Open(".")
+	if err != nil {
+		return false
+	}
+	defer to.Close()
+	const temp = "manifest.tmp"
+	f, err := s.dir.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	defer func() {
+		if sameMember(s.dir, temp, f) {
+			s.dir.Remove(temp)
+		}
+	}()
+	if _, err = f.Write(s.manifest); err != nil || f.Sync() != nil {
+		return false
+	}
+	if _, err = f.Seek(0, 0); err != nil || readManifest(f, p.Image) == nil {
+		return false
+	}
+	return s.bound() && sameDir(parent) && ownedDir(parent.Name()) && sameMember(s.dir, temp, f) &&
+		renameExclusive(int(from.Fd()), temp, int(to.Fd()), name) == nil && to.Sync() == nil &&
+		sameMember(parent, name, f) && offlineManifest(parent, p.Image) != nil
 }
