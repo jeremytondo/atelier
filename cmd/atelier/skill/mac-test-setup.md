@@ -1,6 +1,6 @@
 # Prepare a Mac test host
 
-These are **operator steps**. Atelier can pull one approved private digest and validate a local clone. Image preparation, publication, base selection, rollback and interrupted-run recovery are manual.
+These are **operator steps**. Atelier can pull one approved private digest and validate a local clone. The owner controls image preparation, publication, base selection, session access and rollback.
 
 ## Host and capacity
 
@@ -8,7 +8,7 @@ Use an explicitly approved Apple silicon Mac with virtualization available. Once
 
 After updating Atelier, check `atelier skill status` on each participating machine. Run `atelier skill setup` to refresh outdated agent instructions.
 
-Allow one active guest. The ATE-174 spike used 4 vCPUs, 8192 MiB guest RAM and a 50 GB virtual disk on a 16 GB Mac. Allow RAM for the host and disk for the download (about 31 GB), working base (about 36 GB), candidate and clone growth. A pull requires at least 60 GiB free on the Tart volume, 16 GiB of physical RAM and four logical CPUs. Allow more disk for larger images. APFS copy-on-write savings vary. Status does not measure this headroom.
+Allow one active guest. The ATE-174 spike used 4 vCPUs, 8192 MiB guest RAM and a 50 GB virtual disk on a 16 GB Mac. Allow RAM for the host and disk for the download (about 31 GB), working base (about 36 GB), candidate and clone growth. A pull or session requires at least 60 GiB free on the Tart volume, 16 GiB of physical RAM and four logical CPUs. Allow more disk for larger images. APFS copy-on-write savings vary. Check session capacity with `mac_test.ready`.
 
 ## Build an isolated candidate
 
@@ -33,9 +33,9 @@ Work in the service user's home. Record the live `host_id` from `atelier api cal
 {"host_id":"LIVE_HOST_ID","base":"candidate-v1"}
 ```
 
-For approved transfers, create private `~/atelier-mac-test/apps` and `~/atelier-mac-test/evidence` directories on both machines. Preserve existing approvals in mode-0600 `~/.config/atelier/transfers.json`. Grant the source read access to apps and write access to evidence, with the inverse on the Mac. See `atelier cp --help`.
+For approved transfers, create a mode-0700 `~/atelier-mac-test` and private mode-0700 `~/atelier-mac-test/apps` and `~/atelier-mac-test/evidence` directories on both machines. Preserve existing approvals in mode-0600 `~/.config/atelier/transfers.json`. Grant the source read access to apps and write access to evidence, with the inverse on the Mac. See `atelier cp --help`.
 
-Follow `atelier skill show mac-test` through the actual service. Require a new headless clone, Aqua, 1440×900 capture, observed foreground typing, pinned app acceptance and verified cleanup without prompting. If `~/.tart/atelier-validation` remains, inspect job history, process ownership and directory identity. Confirm the owned run has stopped before removing only proven job files. Leave ambiguous entries untouched.
+Use the local validation instructions in `atelier skill show mac-test` through the actual service. Require a new headless clone, Aqua, 1440×900 capture, observed foreground typing, pinned app acceptance and verified cleanup without prompting. If `~/.tart/atelier-validation` remains, inspect job history, process ownership and directory identity. Confirm the owned run has stopped before removing only proven job files. Leave ambiguous entries untouched.
 
 ## Publish, refresh and roll back
 
@@ -72,6 +72,18 @@ To cancel before final installation, use `atelier job cancel JOB_ID` locally. Af
 - After the pull process exits, the service may retain partial downloads or client files privately in `~/.tart/atelier-pull-residue`. Residue can include the entire downloaded image and blocks another pull. You can still validate the selected base offline. Inspect locally and keep any client state out of logs and evidence.
 - A remaining `~/.tart/atelier-pull` or `~/.tart/atelier-validation` blocks both operations. Confirm the job’s processes have stopped and verify directory ownership and identity. Remove only proven job files. Preserve ambiguous entries for investigation.
 
+## Allow sessions
+
+Local validation and pull policies grant no session access. After the approved digest passes, select the stopped installed base and explicitly set `session_image` to its complete digest reference. Add `peer_node_id` only for an authorized personal coordinator. Verify its stable Tailscale node ID against `atelier api call host.list` and the owner’s records. A hostname, login, tagged manager or notify grant is insufficient. Omit the peer field for local sessions only.
+
+```json
+{"host_id":"LIVE_HOST_ID","base":"atelier-27-DIGEST_HEX","session_image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:DIGEST_HEX","peer_node_id":"APPROVED_STABLE_NODE_ID"}
+```
+
+Retain the pull's private `~/.tart/atelier-27-DIGEST_HEX.json` alongside its stopped VM in `~/.tart/vms`. For an earlier verified installation place the original byte-exact OCI manifest there, mode 0600. The filename alone proves nothing. Every session rechecks the manifest digest and hashes all three VM members offline. Use `atelier api call mac_test.ready` and test from the intended coordinator. Remove the peer grant while idle to disable new remote jobs.
+
+The service supervises the isolated boot with a private pipe and inherited lock. On restart it can remove a recorded, stopped session clone only when its directory, files and any remaining socket still match. An interrupted job remains unknown. Preserve any unresolved workspace, inspect `cleanup_error` and check actual process ownership before manual cleanup. Never signal a recovered PID or rerun an uncertain action. Keep retained evidence private.
+
 ## Select or roll back
 
-While idle, set `base` to the verified `installed_base` and remove `image` to disable further pulls. Recheck status and run `mac_test.validate` with the artifact to verify offline use. Keep the previous stopped VM. To roll back, restore its `base` while idle and repeat validation. For tool refreshes, match the service’s Tart pin, update guest tools only in a new candidate, renew consent as needed and repeat validation before requesting publication.
+While idle, set `base` to the verified `installed_base` and remove `image` to disable further pulls. Recheck status and run `mac_test.validate` with the artifact to verify offline use. Keep the previous stopped VM. Refresh alongside the working base by changing only `image` for the pull. To switch or roll back sessions, restore the matching `base` and `session_image` together while idle, keep both manifests and repeat validation. For tool refreshes, match the service’s Tart pin, update guest tools only in a new candidate, renew consent as needed and repeat validation before requesting publication.

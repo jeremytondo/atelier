@@ -1,35 +1,77 @@
-# Validate a Mac app in a disposable guest
+# Test a signed Mac app from Linux or macOS
 
-A Linux agent can stage the ZIP. An operator or agent on the opted-in Apple silicon Mac must run validation through its **local Atelier socket**. Remote validation, automatic host selection, interactive sessions and screenshot export are unavailable. The job exercises TextEdit and assesses the supplied app without launching it. App-specific UI assertions and running-version checks remain separate.
+Run one bounded job on one opted-in Mac. The job verifies a stopped base offline, boots a fresh isolated clone, proves foreground input and capture, checks the pinned ZIP, installs and launches its app in the guest, runs your checks and tears down. Supply only public test data. Never include credentials, personal content or shell commands.
 
-## Stage the pinned ZIP
+## Select and stage
 
-Obtain the expected SHA-256, signing team, bundle ID, version and build from a trusted release record. Use a stapled, notarized Developer ID build for offline assessment. Keep the ZIP intact. Only the named top-level app bundle is assessed.
-
-On an approved source, confirm the destination with `atelier --host MacName whoami --json`. Substitute the intended Mac and filename. Wait for verified delivery and stop on conflicts.
-
-```sh
-atelier cp '~/atelier-mac-test/apps/Example.zip' 'MacName:~/atelier-mac-test/apps/Example.zip'
-```
-
-The service user must own the ZIP (64 MiB maximum). No symlinks, hard links or host extraction.
-
-## Run once on the Mac
-
-1. Use the same local socket throughout. Run `atelier whoami --json`, `atelier api describe mac_test.validate` and `atelier api call mac_test.status`. Match the live `host_id` to the intended Mac. Require `ready_to_validate: true` and `busy: false`. Read `reason` on refusal. Status checks availability without reserving the single slot or proving image trust.
-2. Prepare a private `validation.json` with that exact `host_id` and an `artifact` object following the live schema. Use the ZIP basename, top-level .app name and trusted pins. The operator alone selects the stopped base. Omitting the artifact runs baseline checks only and returns `not_tested`.
-3. Submit **once** with `atelier api call mac_test.validate @validation.json`. Save the returned `host_id` and `job_id`. Require the pinned host and job kind `mac_test.validate`. Substitute the saved ID in `atelier job wait JOB_ID --timeout 5m --json`. A wait timeout leaves the job running.
-
-## Verify the outcome
-
-Inspect `atelier job get JOB_ID --json` even on failure or cancellation. Require the same host, `state: succeeded`, `result.clean: true`, matching `result.verified_artifact` and `result.developer_id_assessment: accepted` for a pinned run. Check `result.passed` and the first failed step in `result.failed`. An earlier failure leaves later checks unproven. A valid signature or a notarization diagnostic alone cannot establish Gatekeeper acceptance.
-
-To return results to Linux, the Mac operator can save the reviewed job ID, host ID, state and sanitized result in a fresh file under `~/atelier-mac-test/evidence`. After verifying the Mac's identity again, fetch that file from Linux over the approved route. Use the exact filename and a new destination.
+1. Run `atelier whoami --json`, then `atelier --request-timeout 40s api call mac_test.select --json`. With no hint this checks the local machine first, then online peers. For a required target supply `'{"host":"NAME"}'` after the method. If there is no `selected`, report `checked` reasons and stop.
+2. Keep `selected.host` as **HOST** (including `@self`), plus its exact `host_id` and `image`. Use the same coordinator and caller throughout. Check `atelier --host HOST whoami --json`, `atelier --host HOST api call mac_test.ready --json` and `atelier --host HOST api describe mac_test.run`. Require the same ID and digest, one available slot and `busy: false`. Selection reserves nothing.
+3. Obtain trusted pins for the intact, stapled Developer ID ZIP. Place it in `~/atelier-mac-test/apps` on the coordinator. No links, maximum 64 MiB. For a peer only, substitute HOST and the actual filename and wait for verified delivery.
 
 ```sh
-atelier cp 'MacName:~/atelier-mac-test/evidence/Example-result.json' '~/atelier-mac-test/evidence/Example-result.json'
+atelier cp '~/atelier-mac-test/apps/Example.zip' 'HOST:~/atelier-mac-test/apps/Example.zip'
 ```
 
-To stop a known job, use `atelier job cancel JOB_ID` locally and wait for its terminal state. After a lost reply, inspect `atelier job list --json` and status on the same host. Never replay an uncertain start or switch hosts. Missing history or an idle slot cannot prove cleanup.
+Stop on any conflict, lost reply or identity change. Keep the original target. Use the approved transfer routes only.
 
-If cleanup is unconfirmed, preserve the job ID and `result.cleanup_error` for the operator. Leave the workspace and unrelated VMs alone. See `atelier skill show mac-test-setup`.
+## Start once
+
+Prepare a private `run.json` using the live schema, trusted release values and the app's own assertions. This example shows the two independent Copy actions for Atelier. Replace the placeholders and adapt labels, helper and checks for your build. Omit unrelated operations for other apps.
+
+```json
+{
+  "host_id": "SELECTED_HOST_ID",
+  "image": "SELECTED_IMAGE",
+  "artifact": {
+    "basename": "Atelier-0.3.1-405.zip",
+    "sha256": "TRUSTED_ZIP_SHA256",
+    "app_name": "Atelier.app",
+    "team_id": "337D6CNU4E",
+    "bundle_id": "com.elevenideas.Atelier",
+    "version": "0.3.1",
+    "build": "405"
+  },
+  "steps": [
+    {"op":"path","helper":"atelier","command":"mac config path"},
+    {"op":"path_absent"},
+    {"op":"expect","text":"Copy Configuration Path"},
+    {"op":"capture"},
+    {"op":"click","text":"Copy Configuration Path"},
+    {"op":"clipboard_matches"},
+    {"op":"path_absent"},
+    {"op":"menubar","text":"Atelier needs Accessibility permission"},
+    {"op":"expect_menu","text":"Atelier 0.3.1 (405)"},
+    {"op":"capture"},
+    {"op":"menu_click","text":"Copy Configuration Path"},
+    {"op":"clipboard_matches"},
+    {"op":"path_absent"},
+    {"op":"refusal","helper":"atelier","command":"mac window list","text":"Accessibility"}
+  ]
+}
+```
+
+- Checks stop at the first failure. `expect` and `click` match one exact UI element. `menubar` opens the app's status item. `expect_menu` and `menu_click` use the open menu's visible text. Capture it before clicking. `type` sends nonsecret foreground text to the active app. Confirm the result with a fresh assertion. Dispatch alone cannot prove a change.
+- `path` reads one guest user path from the named bundled helper. `path_absent` requires both that file and its parent directory to be absent. After `path`, each click seeds the guest clipboard with a new challenge. `clipboard_matches` requires exact equality with the helper result. `refusal` requires a failing list query with JSON error code `refused` and your message fragment. Never grant the app Accessibility.
+- Use 1–24 steps including at most six explicit `capture` steps. The session expires after ten minutes by default. Use `timeout_seconds` to shorten it. The returned `job_id` is **JOB_ID**, the session identity.
+
+```sh
+atelier --host HOST api call mac_test.run @run.json --json
+atelier --host HOST job wait JOB_ID --timeout 11m --json
+atelier --host HOST job get JOB_ID --json
+```
+
+Check the pinned host before following the job. Inspect `result.session.expires_at`, progress and each step. Use `atelier --host HOST job cancel JOB_ID` to stop a known job and wait for teardown. A wait timeout leaves it running. After any uncertain start or input, inspect `atelier --host HOST job list --json` and the original job. Never replay or switch hosts.
+
+## Inspect after teardown
+
+Require `state: succeeded`, the pinned host and image, `result.clean: true`, matching `result.verified_artifact`, `developer_id_assessment: accepted`, `running_build`, and all requested checks passed. Inspect the screenshots too. The running process must match the verified executable, bundle and process generation. A visible version assertion adds independent build evidence.
+
+Read `result.session.evidence` locally for `@self`. For a peer, confirm its live ID again and copy the **whole** job directory from the initiating node before history expires. Use a fresh destination.
+
+```sh
+atelier cp -r 'HOST:~/atelier-mac-test/evidence/JOB_ID' '~/atelier-mac-test/evidence/received-JOB_ID'
+```
+
+Inspect `guest-*.png`, `checks.json` and `result.json`. PNGs contain the isolated desktop's visible pixels with metadata stripped. Review them before sharing. A failed or canceled job may have partial evidence. Report the first failure and cleanup state. An interrupted job remains unknown even if startup recovered its clone. On missing history or unverified cleanup, preserve evidence and escalate locally. Never delete a VM by name.
+
+For operator-only local validation use `atelier api call mac_test.status`, check `ready_to_validate` and `busy`, then supply just `host_id` and `artifact` in `atelier api call mac_test.validate @validation.json`. Follow with `atelier job wait JOB_ID --timeout 5m --json`. This assesses without launching. Omitting the artifact leaves Developer ID acceptance `not_tested`. See `atelier skill show mac-test-setup`.
