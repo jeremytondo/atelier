@@ -312,7 +312,7 @@ func (s *setup) findGH(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.gh = gh.GH{Path: path, Streams: s.opts.Streams}
+	s.gh = gh.GH{Path: path, Dir: s.opts.Home}
 	return nil
 }
 
@@ -321,24 +321,20 @@ func (s *setup) findGH(ctx context.Context) error {
 // keeping the scopes it has. A login whose scopes can't be read is kept, and
 // so is the old login when a new one doesn't finish: setup goes on with it.
 func (s *setup) logIn(ctx context.Context) error {
-	if !s.gh.LoggedIn(ctx) {
-		if s.opts.TokenStdin {
-			return s.logInWithToken(ctx)
-		}
-		return s.deviceLogIn(ctx, github.Scopes)
-	}
-	granted, err := s.scopes(ctx)
+	saved, err := s.gh.Grant(ctx, "")
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
-	case errors.Is(err, errNoScopes):
+	case errors.Is(err, gh.ErrLogin):
+		return s.newLogin(ctx, gh.Grant{})
+	case err != nil:
+		s.ui.Say("Couldn't check the token's scopes; kept the login.")
+		return nil
+	case len(saved.Scopes) == 0:
 		s.ui.Say("Couldn't read the token's scopes; kept the login.")
 		return nil
-	case err != nil:
-		s.ui.Say("Couldn't check the token's scopes; kept the login: " + err.Error())
-		return nil
 	}
-	missing := github.Missing(granted)
+	missing := github.Missing(saved.Scopes)
 	if len(missing) == 0 {
 		s.ui.Already("gh is logged in to " + gh.Host)
 		return nil
@@ -346,96 +342,101 @@ func (s *setup) logIn(ctx context.Context) error {
 	lacks := "gh's login lacks " + strings.Join(missing, ", ")
 	switch {
 	case s.opts.TokenStdin && s.opts.Token == "":
-		s.ui.Say(lacks + ", and there's no token on standard input, so the login is kept. Add them with " + refresh(missing) + ".")
+		s.ui.Say(lacks + ", and there's no token on standard input, so the login is kept. Add them with " + gh.RefreshCommand(missing...) + ".")
 		return nil
 	case s.opts.TokenStdin:
 		s.ui.Say(lacks + ", so log in with the token.")
-		return s.logInWithToken(ctx)
 	case !s.opts.Interactive:
-		s.ui.Say(lacks + ". Run setup at a terminal to log in again, or add them with " + refresh(missing) + ".")
+		s.ui.Say(lacks + ". Run setup at a terminal to log in again, or add them with " + gh.RefreshCommand(missing...) + ".")
 		return nil
+	default:
+		s.ui.Say(lacks + ", so log in again.")
 	}
-	s.ui.Say(lacks + ", so log in again.")
-	if err := s.deviceLogIn(ctx, github.Keeping(granted)); err != nil {
+	if err := s.newLogin(ctx, saved); err != nil {
 		if ctx.Err() != nil {
 			return err
 		}
-		s.ui.Say("The new login didn't finish, so the old one is kept: " + err.Error() + ". Add the missing scopes with " + refresh(missing) + ".")
+		s.ui.Say("The new login didn't finish, so the old one is kept: " + err.Error() + ". Add the missing scopes with " + gh.RefreshCommand(missing...) + ".")
 	}
 	return nil
 }
 
-// logInWithToken logs in with the token --token-stdin read. The token is
-// another machine's, with its scopes, so setup only says what it lacks.
-func (s *setup) logInWithToken(ctx context.Context) error {
-	if s.opts.Token == "" {
+// newLogin verifies replacements before gh saves them. A first login can
+// still be useful with fewer scopes, so warn about missing grants afterward.
+func (s *setup) newLogin(ctx context.Context, saved gh.Grant) error {
+	token := s.opts.Token
+	if !s.opts.TokenStdin {
+		var err error
+		token, err = s.deviceToken(ctx, github.Keeping(saved.Scopes))
+		if err != nil {
+			return err
+		}
+	}
+	if token == "" {
 		return errors.New("no token on standard input")
 	}
-	if err := s.gh.LogIn(ctx, s.opts.Token); err != nil {
+	if saved.ID != 0 {
+		next, err := s.gh.Grant(ctx, token)
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err != nil || len(next.Scopes) == 0:
+			return errors.New("couldn't verify the new token's account and scopes")
+		case next.ID != saved.ID:
+			return errors.New("the new token belongs to a different GitHub account")
+		case len(github.Missing(next.Scopes, saved.Scopes...)) != 0:
+			return errors.New("the new token doesn't cover all required and existing scopes")
+		case github.AddsScopes(next.Scopes, saved.Scopes):
+			return errors.New("the new token includes unrequested scopes")
+		}
+		return s.gh.LogIn(ctx, token)
+	}
+	if err := s.gh.LogIn(ctx, token); err != nil {
 		return err
 	}
-	granted, err := s.scopes(ctx)
+	granted, _, err := s.gh.Scopes(ctx)
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
-	case errors.Is(err, errNoScopes):
-		s.ui.Say("Couldn't read the token's scopes.")
 	case err != nil:
-		s.ui.Say("Couldn't check the token's scopes: " + err.Error())
+		s.ui.Say("Couldn't check the token's scopes. Run `atelier doctor` to check package access later.")
+	case len(granted) == 0:
+		s.ui.Say("Couldn't read the token's scopes.")
 	default:
 		if missing := github.Missing(granted); len(missing) > 0 {
-			s.ui.Say("The token lacks " + strings.Join(missing, ", ") + ". Run " + refresh(missing) + " where it came from, then hand it over again.")
+			hint := "The token lacks " + strings.Join(missing, ", ") + ". Run " + gh.RefreshCommand(missing...)
+			if s.opts.TokenStdin {
+				hint += " where it came from, then hand it over again"
+			}
+			s.ui.Say(hint + ".")
 		}
 	}
 	return nil
 }
 
-// deviceLogIn logs in with a device code, for a token with scopes.
-func (s *setup) deviceLogIn(ctx context.Context, scopes []string) error {
+// deviceToken asks the owner to approve a token with scopes.
+func (s *setup) deviceToken(ctx context.Context, scopes []string) (string, error) {
 	for {
 		code, err := s.opts.GitHub.Request(ctx, scopes)
 		if err != nil {
-			return err
+			return "", err
 		}
 		s.ui.ShowCode(code)
 		token, err := s.opts.GitHub.Wait(ctx, code)
 		switch {
 		case err == nil:
-			return s.gh.LogIn(ctx, token)
+			return token, nil
 		case !errors.Is(err, github.ErrExpired):
-			return err
+			return "", err
 		}
 		s.ui.Say("The code expired.")
 		if !s.opts.Interactive {
-			return err
+			return "", err
 		}
 		if _, err := s.ui.Ask("Press Enter for a new code, or Ctrl-C to stop. "); err != nil {
-			return err
+			return "", err
 		}
 	}
-}
-
-// errNoScopes is a token GitHub lists no scopes for: a fine-grained one, whose
-// permissions aren't scopes, sends no X-OAuth-Scopes header, or an empty one.
-// Setup can't tell what it lacks, so it never logs in again for one, which
-// would happen at every run.
-var errNoScopes = errors.New("GitHub lists no scopes for the token")
-
-// scopes returns the scopes of gh's login.
-func (s *setup) scopes(ctx context.Context) ([]string, error) {
-	granted, ok, err := s.gh.Scopes(ctx)
-	switch {
-	case err != nil:
-		return nil, err
-	case !ok || len(granted) == 0:
-		return nil, errNoScopes
-	}
-	return granted, nil
-}
-
-// refresh is the command that adds the missing scopes to gh's login by hand.
-func refresh(missing []string) string {
-	return "`gh auth refresh -h " + gh.Host + " -s " + strings.Join(missing, ",") + "`"
 }
 
 // addSSHKeys lets the owner in over SSH with their GitHub account's keys,

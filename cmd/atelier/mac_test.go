@@ -225,6 +225,7 @@ func TestMacDoctor(t *testing.T) {
 			doctorConfig = func(string) doctor.Config {
 				return doctor.Config{
 					Home: cfg.Home, Path: bin, Role: setup.Desktop, Service: m, Mac: helper.Report,
+					GitHubScopes:  func(context.Context) ([]string, bool, error) { return []string{"read:packages"}, true, nil },
 					Tailnet:       func(context.Context) (bool, error) { return false, nil },
 					CoreInstalled: func(context.Context) (bool, error) { return false, nil },
 					Rex:           func(context.Context) (rex.Version, error) { return rex.Version{}, rex.ErrNotRunning },

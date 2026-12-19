@@ -20,24 +20,43 @@ import (
 const ClientID = "178c6fc778ccc68e1d6a"
 
 // Scopes are the scopes setup asks for: the ones `gh auth login` asks for,
-// plus workflow, so git can push changes to .github/workflows, and
-// read:project, for gh's project commands. Agents run with this token on a
-// workstation, so it leaves out admin and destructive scopes such as
+// plus workflow for pushing workflow changes, read:project for gh projects,
+// and read:packages for pulling private images. Setup leaves out
 // delete_repo, admin:org and admin:repo_hook, and write:packages, which could
 // replace the published Atelier OS image every machine updates from. Add
 // those by hand, with `gh auth refresh -s`, when they're needed.
-var Scopes = []string{"repo", "read:org", "gist", "workflow", "read:project"}
+var Scopes = []string{"repo", "read:org", "gist", "workflow", "read:project", "read:packages"}
 
 // broader are the scopes that include another one, as GitHub grants them.
 var broader = map[string][]string{
-	"read:org":     {"write:org", "admin:org"},
-	"read:project": {"project"},
+	"public_repo":     {"repo"},
+	"repo:status":     {"repo"},
+	"repo:invite":     {"repo"},
+	"repo_deployment": {"repo"},
+	"security_events": {"repo"},
+	"read:user":       {"user"},
+	"user:email":      {"user"},
+	"user:follow":     {"user"},
+	"read:org":        {"write:org", "admin:org"},
+	"write:org":       {"admin:org"},
+	"read:project":    {"project"},
+	"read:packages":   {"write:packages"},
 }
 
-// Missing returns the Scopes that granted, a token's scopes, doesn't cover.
-func Missing(granted []string) []string {
+// Missing reports setup's scopes and any previous grants the token lacks.
+func Missing(granted []string, previous ...string) []string {
+	return uncovered(Keeping(previous), granted)
+}
+
+// AddsScopes reports whether a replacement goes beyond setup's request and
+// the previous grant. GitHub may omit narrower scopes implied by broader ones.
+func AddsScopes(granted, previous []string) bool {
+	return len(uncovered(granted, Keeping(previous))) != 0
+}
+
+func uncovered(required, granted []string) []string {
 	var missing []string
-	for _, want := range Scopes {
+	for _, want := range required {
 		covered := slices.Contains(granted, want)
 		for _, scope := range broader[want] {
 			covered = covered || slices.Contains(granted, scope)

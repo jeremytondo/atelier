@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/jeremytondo/atelier/internal/integrations/gh"
 	"github.com/jeremytondo/atelier/internal/integrations/rex"
 	"github.com/jeremytondo/atelier/internal/integrations/t3"
 	"github.com/jeremytondo/atelier/internal/server"
@@ -56,6 +58,10 @@ func listening(problem string, addrs ...string) func(context.Context, string) (s
 	}
 }
 
+func packageScopes(context.Context) ([]string, bool, error) {
+	return []string{"read:packages"}, true, nil
+}
+
 // newFixture is a Linux workstation where everything is as setup leaves it.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
@@ -80,11 +86,12 @@ func newFixture(t *testing.T) *fixture {
 	bin := filepath.Join(home, ".local", "share", "mise", "installs", "github-jeremytondo-atelier", "0.3.0")
 	executable(t, filepath.Join(bin, "atelier"))
 	f.cfg = Config{
-		Role:    setup.Workstation,
-		User:    "tester",
-		Home:    home,
-		Path:    bin + ":" + filepath.Join(home, ".local", "share", "mise", "shims"),
-		Service: m,
+		Role:         setup.Workstation,
+		User:         "tester",
+		Home:         home,
+		Path:         bin + ":" + filepath.Join(home, ".local", "share", "mise", "shims"),
+		Service:      m,
+		GitHubScopes: packageScopes,
 		Rex: func(context.Context) (rex.Version, error) {
 			return rex.Version{RexVersion: "0.1.0", APIRevision: 27}, nil
 		},
@@ -144,12 +151,38 @@ func TestRunOnAHealthyWorkstation(t *testing.T) {
 		"ok  tailscale operator  tester",
 		"ok  rex                 Rex 0.1.0, API revision 27; rex.service active; Tailscale Serve :7297",
 		"ok  t3                  T3 Code 0.9.0",
+		"ok  GitHub packages     saved github.com login covers read:packages",
 	}
 	if diff := cmp.Diff(want, Lines(checks)); diff != "" {
 		t.Errorf("lines (-want +got):\n%s", diff)
 	}
 	if Problems(checks) {
 		t.Error("Problems() on a healthy workstation")
+	}
+}
+
+func TestPackageAccessKeychainHint(t *testing.T) {
+	mac, _ := desktop(t)
+	for _, cfg := range []Config{mac, newFixture(t).cfg} {
+		cfg.GitHubScopes = func(context.Context) ([]string, bool, error) { return nil, false, gh.ErrLogin }
+		c := packageAccess(t.Context(), cfg)
+		if c.OK || !strings.Contains(c.Detail, "atelier setup") || strings.Contains(c.Detail, "keychain") != (cfg.Role == setup.Desktop) {
+			t.Errorf("%s: %+v", cfg.Role, c)
+		}
+	}
+}
+
+func TestPackageAccessTimeout(t *testing.T) {
+	f := newFixture(t)
+	f.cfg.GitHubScopes = func(ctx context.Context) ([]string, bool, error) {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > checkTimeout {
+			t.Fatal("missing or excessive deadline")
+		}
+		return nil, false, context.DeadlineExceeded
+	}
+	c := byName(Run(t.Context(), f.cfg))["GitHub packages"]
+	if c.OK || !strings.Contains(c.Detail, "Couldn't verify") || strings.Contains(c.Detail, "refresh") {
+		t.Fatalf("timeout reported as %+v", c)
 	}
 }
 
@@ -277,6 +310,7 @@ func desktop(t *testing.T) (Config, string) {
 	}
 	return Config{
 		Role: setup.Desktop, User: "tester", Home: home, Path: brew, Service: m,
+		GitHubScopes:  packageScopes,
 		Rex:           func(context.Context) (rex.Version, error) { return rex.Version{}, rex.ErrNotRunning },
 		Tailnet:       func(context.Context) (bool, error) { return true, nil },
 		CoreInstalled: func(context.Context) (bool, error) { return false, nil },
@@ -298,6 +332,7 @@ func TestRunOnADesktop(t *testing.T) {
 		"ok  atelier on PATH  " + filepath.Join(brew, "atelier"),
 		"ok  atelier service  run by Atelier.app, running; tailnet listening at 100.64.0.2:8443, [fd7a:115c:a1e0::2]:8443",
 		"ok  rex              installed, but no Rex server is running",
+		"ok  GitHub packages  saved github.com login covers read:packages",
 	}
 	if diff := cmp.Diff(want, Lines(checks)); diff != "" {
 		t.Errorf("lines (-want +got):\n%s", diff)
