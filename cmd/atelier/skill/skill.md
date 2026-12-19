@@ -12,6 +12,10 @@ Use `atelier --help` and `atelier COMMAND --help` for dedicated commands. Use `a
 
 Use `--json` for structured output (stdout for results, stderr for errors). `--request-timeout` (default {{default_timeout}}) bounds each call. Bound `atelier events --json` separately and subscribe before reading a snapshot. Independent RPC clients must read a supported revision from `server.status` and send `Atelier-API-Revision` before making changes.
 
+## Mac app testing
+
+Run `atelier skill show mac-test` to validate a pinned app in a disposable guest on an opted-in Mac. Operators preparing or refreshing a base should read `atelier skill show mac-test-setup`. Validation currently requires the Mac's local socket.
+
 ## Jobs and recovery
 
 Never replay a mutating call automatically after a lost reply or timeout. Keep the original target and route, confirm the same `host_id`, then inspect `job get`, `job wait`, `job list` and live state before acting again. Use `--no-wait --json` where supported to record `job_id` immediately; interrupting a wait leaves the job running.

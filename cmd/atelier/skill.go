@@ -1,7 +1,7 @@
 package main
 
 import (
-	_ "embed"
+	"embed"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +20,9 @@ import (
 
 //go:embed skill/skill.md
 var agentGuide string
+
+//go:embed skill/mac-test.md skill/mac-test-setup.md
+var topicGuides embed.FS
 
 // guide is the agent guide skill show prints, for this binary's version and
 // exit codes.
@@ -163,12 +166,21 @@ installed, and remove deletes what setup installed.`,
 
 func newSkillShowCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "show",
-		Short: "Print the agent guide, as Markdown",
-		Long:  `Prints the agent guide, as Markdown, so --json doesn't apply.`,
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Use:       "show [mac-test|mac-test-setup]",
+		Short:     "Print the agent guide or a topic as Markdown",
+		Long:      "Print the agent guide, mac-test for local validation or mac-test-setup for operators. Output is Markdown, so --json doesn't apply.",
+		ValidArgs: []string{"mac-test", "mac-test-setup"},
+		Args:      cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs),
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := g.refuseJSON(cmd, "prints the guide as Markdown"); err != nil {
+				return err
+			}
+			if len(args) == 1 {
+				data, err := topicGuides.ReadFile("skill/" + args[0] + ".md")
+				if err != nil {
+					return err
+				}
+				_, err = cmd.OutOrStdout().Write(data)
 				return err
 			}
 			_, err := io.WriteString(cmd.OutOrStdout(), guide())
