@@ -4,7 +4,7 @@ Run one bounded job on one opted-in Mac. The job verifies a stopped base offline
 
 ## Select and stage
 
-1. Run `atelier whoami --json`, then `atelier --request-timeout 40s api call mac_test.select --json`. With no hint this checks the local machine first, then online peers. For a required target supply `'{"host":"NAME"}'` after the method. If there is no `selected`, report `checked` reasons and stop.
+1. Run `atelier whoami --json`, then `atelier --request-timeout 40s api call mac_test.select --json`. With no hint this checks the local machine first, then online peers one at a time. Peer checks have 30 seconds total and up to 8 seconds each, so slow peers can leave later Macs unchecked. For a required target supply `'{"host":"NAME"}'` after the method. If there is no `selected`, report `checked` reasons and stop.
 2. Keep `selected.host` as **HOST** (including `@self`), plus its exact `host_id` and `image`. Use the same coordinator and caller throughout. Check `atelier --host HOST whoami --json`, `atelier --host HOST api call mac_test.ready --json` and `atelier --host HOST api describe mac_test.run`. Require the same ID and digest, one available slot and `busy: false`. Selection reserves nothing.
 3. Obtain trusted pins for the intact, stapled Developer ID ZIP. Place it in `~/atelier-mac-test/apps` on the coordinator. No links, maximum 64 MiB. For a peer only, substitute HOST and the actual filename and wait for verified delivery.
 
