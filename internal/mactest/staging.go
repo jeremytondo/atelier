@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -18,13 +19,16 @@ type staging struct {
 	lock      *os.File
 	candidate *vmFiles
 	installed bool
+	reaped    bool
+	retained  bool
+	lost      bool
 }
 
 const cacheRepo = "cache/OCIs/ghcr.io/" + repository
 const cacheLock = "cache/content/.gc.lock"
 
 func (s *staging) init() bool {
-	for _, name := range []string{"tmp", "vms", "cache", "cache/content", "cache/content/sha256", "cache/OCIs", "cache/OCIs/ghcr.io", filepath.Dir(cacheRepo), cacheRepo} {
+	for _, name := range []string{"client", "client/tmp", "tmp", "cache", "cache/content", "cache/content/sha256", "cache/OCIs", "cache/OCIs/ghcr.io", filepath.Dir(cacheRepo), cacheRepo, "vms"} {
 		if !s.bound() || s.dir.Mkdir(name, 0700) != nil {
 			return false
 		}
@@ -49,11 +53,13 @@ func sameMember(dir *os.Root, name string, file *os.File) bool {
 }
 
 func (s *staging) bound() bool {
-	if !sameDir(s.dir) || s.lock != nil && !sameMember(s.dir, cacheLock, s.lock) {
+	if s.lost || !sameDir(s.dir) || s.lock != nil && !sameMember(s.dir, cacheLock, s.lock) {
+		s.lost = true
 		return false
 	}
 	for _, d := range s.dirs {
 		if !sameDir(d) {
+			s.lost = true
 			return false
 		}
 	}
@@ -76,8 +82,17 @@ func (s *staging) download(ctx context.Context, p policy) bool {
 	}
 	w := workspace{host: s.host, dir: s.dir}
 	cmd := w.command(ctx, "pull", p.Image)
-	cmd.Env = append(cmd.Env, "TART_REGISTRY_HOSTNAME=ghcr.io", "TART_REGISTRY_USERNAME="+login, "TART_REGISTRY_PASSWORD="+token)
-	return cmd.Run() == nil && ctx.Err() == nil && s.bound()
+	// Keep Foundation's home and temporary files separate from Tart's
+	// own tmp directory, which Tart garbage-collects on startup.
+	client := filepath.Join(cmd.Dir, "client")
+	cmd.Env = append(cmd.Env, "HOME="+client, "CFFIXED_USER_HOME="+client, "TMPDIR="+filepath.Join(client, "tmp"),
+		"TART_REGISTRY_HOSTNAME=ghcr.io", "TART_REGISTRY_USERNAME="+login, "TART_REGISTRY_PASSWORD="+token)
+	// Root.swift cancels the pull on SIGINT. CommandContext's WaitDelay
+	// bounds that cleanup before killing and reaping this exact child.
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	err := cmd.Run()
+	s.reaped = cmd.ProcessState != nil && s.bound()
+	return err == nil && ctx.Err() == nil && s.reaped
 }
 
 // Clone the three members directly from the flat OCI record, as for a
@@ -192,13 +207,51 @@ func (s *staging) install(dest *os.Root, name string) bool {
 		return false
 	}
 	defer to.Close()
-	if !s.ready() || !sameDir(dest) || installBase(int(from.Fd()), int(to.Fd()), name) != nil {
+	if !s.ready() || !sameDir(dest) || renameExclusive(int(from.Fd()), "candidate", int(to.Fd()), name) != nil {
 		return false
 	}
 	s.installed = true
 	held, err := s.candidate.dir.Stat(".")
 	now, e := dest.Lstat(name)
 	return err == nil && e == nil && sameDir(dest) && os.SameFile(held, now)
+}
+
+// A reaped download may leave unknown files under tmp, cache or the
+// client home. Keep those directories intact, separate from a live or
+// abandoned workspace. Only one such residue is allowed. Never move a
+// candidate, VM directory, unexpected top-level entry or lost binding.
+func (s *staging) retainDownload() bool {
+	if !s.reaped || !s.bound() || !absent(s.workspace) {
+		return false
+	}
+	entries, err := fs.ReadDir(s.dir.FS(), ".")
+	if err != nil || len(entries) == 0 {
+		return false
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name != "tmp" && name != "cache" && name != "client" {
+			return false
+		}
+		path := filepath.Join(s.stage, name)
+		if !slices.ContainsFunc(s.dirs, func(d *os.Root) bool { return d.Name() == path }) {
+			return false
+		}
+	}
+	root := filepath.Dir(s.stage)
+	parent, err := os.Open(root)
+	if err != nil {
+		return false
+	}
+	defer parent.Close()
+	fd := int(parent.Fd())
+	held, err := s.dir.Stat(".")
+	if err != nil || held.Mode().Perm() != 0700 || !ownedDir(s.stage) || !ownedDir(root) || !s.bound() ||
+		renameExclusive(fd, filepath.Base(s.stage), fd, residue) != nil {
+		return false
+	}
+	now, err := os.Lstat(filepath.Join(root, residue))
+	return err == nil && os.SameFile(held, now) && absent(s.stage)
 }
 
 func (s *staging) cleanup() bool {
@@ -229,5 +282,9 @@ func (s *staging) cleanup() bool {
 			return false
 		}
 	}
-	return s.clearCache() && sameDir(s.dir) && os.Remove(s.stage) == nil && absent(s.stage)
+	if !s.clearCache() {
+		s.retained = s.retainDownload()
+		return false
+	}
+	return sameDir(s.dir) && os.Remove(s.stage) == nil && absent(s.stage)
 }

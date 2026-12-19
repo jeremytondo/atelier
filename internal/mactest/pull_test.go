@@ -56,7 +56,9 @@ set -eu
 if [ "$1" = pull ]; then
  test "$#" = 2 && test "$2" = "$(cat ../image)"
  test "$TART_HOME" -ef .
- test "$HOME" -ef .
+ test "$HOME" -ef client
+ test "$CFFIXED_USER_HOME" -ef client
+ test "$TMPDIR" -ef client/tmp
  test "$TART_NO_AUTO_PRUNE" = 1
  test "$TART_REGISTRY_HOSTNAME" = ghcr.io
  test "$TART_REGISTRY_USERNAME" = private-account
@@ -66,6 +68,17 @@ if [ "$1" = pull ]; then
  echo sensitive-pull >&2
  echo "$TART_REGISTRY_PASSWORD"
  if [ -e ../pause-pull ]; then touch ../paused; exec /bin/sleep 60; fi
+ if [ -e ../partial ]; then
+   mkdir tmp/partial
+   cp ../payload/manifest.json tmp/partial/
+   echo sensitive-disk > tmp/partial/disk.img
+   if [ -e ../hold ]; then
+     trap 'touch ../interrupted; if [ -e ../force ]; then exec /bin/sleep 60; fi; while [ -e ../hold ]; do sleep 0.01; done; exit 1' INT
+     touch ../paused
+     while :; do sleep 0.01; done
+   fi
+   exit 1
+ fi
  test ! -e ../pull-error
  dst="cache/OCIs/ghcr.io/jeremytondo/atelier-macos-27/${2#*@}"
  mkdir "$dst"
@@ -74,7 +87,9 @@ if [ "$1" = pull ]; then
  if [ -e ../foreign ]; then touch tmp/foreign; fi
  exit 0
 fi
-test -z "${TART_REGISTRY_HOSTNAME:-}${TART_REGISTRY_USERNAME:-}${TART_REGISTRY_PASSWORD:-}"
+test -z "${TART_REGISTRY_HOSTNAME:-}${TART_REGISTRY_USERNAME:-}${TART_REGISTRY_PASSWORD:-}${CFFIXED_USER_HOME:-}"
+source=../payload
+if [ -e ../partial ]; then source=../vms/golden; fi
 `
 
 type pullTest struct {
@@ -99,7 +114,7 @@ func pullFixture(t *testing.T) *pullTest {
 	if os.Chmod(bin, 0700) != nil || os.Symlink("2.99.0", filepath.Join(gh, "latest")) != nil {
 		t.Fatal("gh fixture")
 	}
-	write(t, h.tart, fakePull+strings.ReplaceAll(fakeTart, "../vms/golden/$name", "../payload/$name"))
+	write(t, h.tart, fakePull+strings.ReplaceAll(fakeTart, "../vms/golden/$name", "$source/$name"))
 	config, nvram, disk := `{"os":"darwin","candidate":true}`, "nvram", "diskpart"
 	manifest := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[
 {"mediaType":"%sconfig.v1","size":%d,"digest":"sha256:%x"},
@@ -282,11 +297,11 @@ func TestPullFailure(t *testing.T) {
 			f := pullFixture(t)
 			write(t, filepath.Join(f.root, tc.flag), "unexpected")
 			snap, r := f.wait(t, testclient.StartJob(t, f.c, pull, f.request))
-			if snap.State != job.Failed || r.Failed != tc.failed || r.Clean != tc.clean || (r.CleanupError == "") != tc.clean || absent(f.stage) != tc.clean || !absent(f.workspace) || !absent(f.dest) || r.InstalledBase != "" {
+			if snap.State != job.Failed || r.Failed != tc.failed || r.Clean != tc.clean || (r.CleanupError == "") != tc.clean || !absent(f.stage) || absent(filepath.Join(f.root, residue)) != tc.clean || !absent(f.workspace) || !absent(f.dest) || r.InstalledBase != "" {
 				t.Fatal(string(snap.Result))
 			}
 			calls, _ := os.ReadFile(filepath.Join(f.root, "calls"))
-			if tc.flag == "no-read" && len(calls) != 0 || tc.flag == "foreign" && absent(filepath.Join(f.stage, "tmp/foreign")) || tc.flag != "stapled-rejected" && strings.Contains(string(calls), "run --net-fd") {
+			if tc.flag == "no-read" && len(calls) != 0 || tc.flag == "foreign" && absent(filepath.Join(f.root, residue, "tmp/foreign")) || tc.flag != "stapled-rejected" && strings.Contains(string(calls), "run --net-fd") {
 				t.Fatal("unexpected work or cleanup")
 			}
 			if old, _ := os.ReadFile(filepath.Join(f.root, "vms/golden/disk.img")); string(old) != `{"os":"darwin"}` {
@@ -342,5 +357,96 @@ func TestPullNoClobber(t *testing.T) {
 	after, err := os.Stat(f.dest)
 	if err != nil || !os.SameFile(before, after) || snap.State != job.Failed || !r.Clean || r.Failed != "install_base" || r.InstalledBase != "" {
 		t.Fatal(string(snap.Result))
+	}
+}
+
+func TestPullPartialRefreshOffline(t *testing.T) {
+	for _, mode := range []string{"failure", "cancel", "force"} {
+		t.Run(mode, func(t *testing.T) {
+			f := pullFixture(t)
+			write(t, filepath.Join(f.root, "partial"), "")
+			hold := filepath.Join(f.root, "hold")
+			want := job.Failed
+			if mode == "force" {
+				write(t, filepath.Join(f.root, "force"), "")
+			}
+			if mode != "failure" {
+				write(t, hold, "")
+				want = job.Canceled
+			}
+			id := testclient.StartJob(t, f.c, pull, f.request)
+			if mode != "failure" {
+				testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
+				canceled := make(chan error, 1)
+				go func() {
+					_, err := f.c.Call(t.Context(), "job.cancel", json.RawMessage(`{"job_id":"`+id+`"}`))
+					canceled <- err
+				}()
+				testutil.WaitFor(t, 2*time.Second, func() bool { return !absent(filepath.Join(f.root, "interrupted")) })
+				if _, err := testclient.Call(t, f.c, validate, f.request); err == nil || err.Data.Code != rpc.CodeUnavailable {
+					t.Fatal("slot released before pull stopped")
+				}
+				if mode == "cancel" {
+					if err := os.Remove(hold); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := <-canceled; err != nil {
+					t.Fatal(err)
+				}
+			}
+			snap, r := f.wait(t, id)
+			if snap.State != want || r.Clean || r.Failed != "pull_digest" || !strings.Contains(r.CleanupError, residue) || !absent(f.stage) || !absent(f.dest) {
+				t.Fatalf("partial pull: %s %s", snap.State, snap.Result)
+			}
+			if _, err := testclient.Call(t, f.c, pull, f.request); err == nil || err.Data.Code != rpc.CodeUnavailable || !strings.Contains(err.Message, residue) {
+				t.Fatalf("second download: %v", err)
+			}
+			f.transport = nil
+			if err := os.Remove(f.ghBinary()); err != nil {
+				t.Fatal(err)
+			}
+			snap = testclient.Wait(t, f.c, testclient.StartJob(t, f.c, validate, f.request))
+			dir := filepath.Join(f.root, residue)
+			info, err := os.Lstat(dir)
+			disk, _ := os.ReadFile(filepath.Join(dir, "tmp/partial/disk.img"))
+			if err != nil || info.Mode().Perm() != 0700 || string(disk) != "sensitive-disk\n" || snap.State != job.Succeeded || !absent(f.workspace) {
+				t.Fatalf("offline validation: %s %s", snap.State, snap.Result)
+			}
+		})
+	}
+}
+
+func TestPullUncertainWorkspaceBlocksValidation(t *testing.T) {
+	for _, mode := range []string{"replaced", "vm", "collision"} {
+		t.Run(mode, func(t *testing.T) {
+			f := pullFixture(t)
+			write(t, filepath.Join(f.root, "pause-pull"), "")
+			id := testclient.StartJob(t, f.c, pull, f.request)
+			testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
+			tmp := filepath.Join(f.stage, "tmp")
+			switch mode {
+			case "replaced":
+				if err := os.Rename(tmp, tmp+"-moved"); err != nil {
+					t.Fatal(err)
+				}
+			case "vm":
+				write(t, filepath.Join(f.stage, "vms/probe/config.json"), "foreign")
+			case "collision":
+				write(t, filepath.Join(f.root, residue, "marker"), "foreign")
+			}
+			write(t, filepath.Join(tmp, "file"), "foreign")
+			if _, err := testclient.Call(t, f.c, "job.cancel", `{"job_id":"`+id+`"}`); err != nil {
+				t.Fatal(err)
+			}
+			snap, r := f.wait(t, id)
+			file, _ := os.ReadFile(filepath.Join(tmp, "file"))
+			if snap.State != job.Canceled || r.Clean || r.CleanupError == "" || string(file) != "foreign" {
+				t.Fatal(string(snap.Result))
+			}
+			if _, err := testclient.Call(t, f.c, validate, f.request); err == nil || err.Data.Code != rpc.CodeUnavailable {
+				t.Fatalf("admitted with ambiguous ownership: %v", err)
+			}
+		})
 	}
 }

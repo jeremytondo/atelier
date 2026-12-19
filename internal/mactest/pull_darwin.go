@@ -10,6 +10,6 @@ func pullCapacity(path string) bool {
 		unix.Statfs(path, &fs) == nil && fs.Bsize > 0 && fs.Bavail >= (60<<30)/uint64(fs.Bsize)
 }
 
-func installBase(from, to int, name string) error {
-	return unix.RenameatxNp(from, "candidate", to, name, unix.RENAME_EXCL)
+func renameExclusive(from int, source string, to int, name string) error {
+	return unix.RenameatxNp(from, source, to, name, unix.RENAME_EXCL)
 }

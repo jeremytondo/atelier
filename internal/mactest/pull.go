@@ -11,6 +11,8 @@ import (
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
+const residue = "atelier-pull-residue"
+
 func (p policy) destination() string {
 	return "atelier-27-" + strings.TrimPrefix(p.Image, imagePrefix)
 }
@@ -28,6 +30,8 @@ func (h *host) pullPreflight(ctx context.Context) (policy, *rpc.Error) {
 	switch {
 	case !ownedDir(root) || !ownedDir(vms):
 		return policy{}, rpc.NewError(rpc.CodeRefused, "prepare real owner-controlled ~/.tart and ~/.tart/vms directories")
+	case !absent(filepath.Join(root, residue)):
+		return policy{}, rpc.NewError(rpc.CodeUnavailable, "inspect ~/.tart/atelier-pull-residue locally before another pull. An existing base can still be validated offline")
 	case strings.EqualFold(p.Base, p.destination()) || !absent(filepath.Join(vms, p.destination())):
 		return policy{}, rpc.NewError(rpc.CodeRefused, "digest destination already selected or occupied. Inspect locally without overwriting it")
 	case h.capacity == nil || !h.capacity(root):
@@ -55,7 +59,7 @@ func (h *host) pull(ctx context.Context, j *job.Job, p policy, pin *artifact) (r
 		return r, rpc.NewError(rpc.CodeUnavailable, "check the private VM directory")
 	}
 	defer dest.Close()
-	if !sameDir(dest) || os.Mkdir(h.stage, 0700) != nil {
+	if !sameDir(dest) || !absent(filepath.Join(filepath.Dir(h.stage), residue)) || os.Mkdir(h.stage, 0700) != nil {
 		r.Clean = false
 		r.Failed = "reservation"
 		return r, rpc.NewError(rpc.CodeUnavailable, "could not reserve private pull workspace")
@@ -72,6 +76,9 @@ func (h *host) pull(ctx context.Context, j *job.Job, p policy, pin *artifact) (r
 		if !s.cleanup() || (s.installed && r.InstalledBase == "") {
 			r.Clean = false
 			r.CleanupError = "Inspect ~/.tart/atelier-pull and ~/.tart/atelier-validation for unfinished or replaced files. Confirm the job's processes stopped before removing only proven job files"
+			if s.retained {
+				r.CleanupError = "Pull stopped. Inspect ~/.tart/atelier-pull-residue privately and remove only proven download files before another pull. An existing base can still be validated offline"
+			}
 			if err == nil {
 				err = rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
 			}
