@@ -184,6 +184,13 @@ func Register(reg *rpc.Registry, e *Engine) {
 		Safety:     rpc.Mutating,
 		Capability: Capability,
 	}, func(ctx context.Context, p CancelParams) (Snapshot, error) {
+		// A peer can observe sanitized job events but cannot control a
+		// local validation through the generic cancellation method.
+		if snap, err := e.Get(p.JobID, false); err == nil && snap.Kind == "mac_test.validate" {
+			if doc, ok := reg.Describe(ctx, snap.Kind); !ok || doc.UnavailableReason == "local_only" {
+				return Snapshot{}, rpc.NewError(rpc.CodeRefused, "only a local caller can cancel Mac validation")
+			}
+		}
 		return e.Cancel(ctx, p.JobID, cancelGrace)
 	})
 }
@@ -209,7 +216,7 @@ func (p WaitParams) Duration() (time.Duration, error) {
 // changed in revision 8, including when called through a generic relay.
 func StartsChange(method string) bool {
 	switch method {
-	case "atelier.update", "service.restart", "service.repair", "os.update", "os.switch", "os.rollback", "os.reboot", "tools.update", "tools.confirm", "transfer.start":
+	case "atelier.update", "service.restart", "service.repair", "os.update", "os.switch", "os.rollback", "os.reboot", "tools.update", "tools.confirm", "transfer.start", "mac_test.validate":
 		return true
 	}
 	return false
@@ -222,6 +229,8 @@ func StateCheck(method string) string {
 		return "os status"
 	case method == "atelier.update":
 		return "version"
+	case method == "mac_test.validate":
+		return "api call mac_test.status"
 	case method == "tools.confirm":
 		return "tools compare"
 	case method == "tools.update":

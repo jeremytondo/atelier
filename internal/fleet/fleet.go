@@ -1317,11 +1317,19 @@ func relayIdentity(ctx context.Context, call caller, snap Snapshot, change bool)
 func UnknownAcceptance(host, method, hostID string, err error) *rpc.Error {
 	cause := rpc.AsError(err)
 	check := job.StateCheck(method)
-	read := strings.Replace(check, " ", ".", 1)
-	if method == "atelier.update" {
-		read = "atelier.version"
+	var hint string
+	if method == "mac_test.validate" {
+		// A local caller can relay to itself. Only the local socket can
+		// check validation readiness after an uncertain start.
+		hint = "Check job.list and mac_test.status on that Mac's local socket."
+	} else {
+		read := strings.Replace(check, " ", ".", 1)
+		if method == "atelier.update" {
+			read = "atelier.version"
+		}
+		hint = fmt.Sprintf(`On the same relay, use host.call with "hosts":[%q] to check job.list and %s.`, host, read)
 	}
-	report := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. On the same relay, use host.call with \"hosts\":[%q] to check job.list and %s. Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, host, host, read, cause.Message)
+	report := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. %s Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, host, hint, cause.Message)
 	report.Data.Acceptance, report.Data.Target, report.Data.HostID, report.Data.StateCheck = "unknown", host, hostID, check
 	return report
 }
