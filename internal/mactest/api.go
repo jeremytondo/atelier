@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -20,10 +22,12 @@ import (
 )
 
 const validate = "mac_test.validate"
+const pull = "mac_test.pull"
 
 type policy struct {
 	HostID string `json:"host_id"`
-	Base   string `json:"base"`
+	Base   string `json:"base,omitempty"`
+	Image  string `json:"image,omitempty"`
 }
 
 var policySchema = rpc.SchemaFor[policy]()
@@ -40,7 +44,14 @@ type params struct {
 	HostID   string    `json:"host_id" doc:"The live host_id from mac_test.status on this socket."`
 }
 
+type pullParams struct {
+	HostID   string   `json:"host_id" doc:"The live host_id from mac_test.status on this socket."`
+	Artifact artifact `json:"artifact" doc:"Required pinned Developer ID ZIP in ~/atelier-mac-test/apps."`
+}
+
 type result struct {
+	Image                 string    `json:"image,omitempty" doc:"Approved immutable pull target from the host policy."`
+	InstalledBase         string    `json:"installed_base,omitempty" doc:"New stopped standalone base. Selection remains manual."`
 	VerifiedArtifact      *artifact `json:"verified_artifact,omitempty" doc:"Present after both ZIP hashes, Developer ID signature and bundle identity match, including if Gatekeeper rejects execution."`
 	DeveloperIDAssessment string    `json:"developer_id_assessment" doc:"Guest spctl verdict for the verified build. One of not_tested, accepted, rejected or error. Never grants publication approval."`
 	Passed                []string  `json:"passed" doc:"Checks completed in order, including on partial failure."`
@@ -58,10 +69,12 @@ type statusProbe struct {
 }
 
 type host struct {
-	home, id, tart, workspace string
-	supported                 bool
-	verify                    func(context.Context, string) bool
-	cloneFile                 func(*os.File, *os.Root, string) (*os.File, error)
+	home, id, tart, workspace, stage string
+	capacity                         func(string) bool
+	transport                        http.RoundTripper
+	supported                        bool
+	verify                           func(context.Context, string) bool
+	cloneFile                        func(*os.File, *os.Root, string) (*os.File, error)
 	// POSIX record locks are process-wide. Closing even a second status
 	// probe's descriptor would release the base lock held during clone.
 	admission sync.Mutex // serializes preflights and guards active
@@ -73,7 +86,7 @@ type host struct {
 // Register exposes local readiness on all platforms so ineligible hosts can explain why.
 func Register(s *server.Server) {
 	home, _ := os.UserHomeDir()
-	h := &host{home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home), verify: verifyTart, cloneFile: cloneFile}
+	h := &host{home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home), verify: verifyTart, cloneFile: cloneFile, capacity: pullCapacity, transport: &http.Transport{DisableKeepAlives: true}}
 	h.register(s)
 }
 
@@ -81,6 +94,7 @@ func (h *host) register(s *server.Server) {
 	h.id = s.HostID()
 	h.tart = filepath.Join(h.home, ".local/share/mise/installs/tart", version, "tart.app/Contents/MacOS/tart")
 	h.workspace = filepath.Join(h.home, ".tart", "atelier-validation")
+	h.stage = filepath.Join(h.home, ".tart", "atelier-pull")
 	// Discovery reports platform support. Status explains the private
 	// opt-in and live tool, base and slot checks without running a VM.
 	s.AddCapability("mac_test", func(context.Context) bool { return h.supported })
@@ -104,38 +118,63 @@ func (h *host) register(s *server.Server) {
 		Notes:       []string{"Use job.wait for checks and cleanup. After a lost reply inspect job.list on this host. Never replay an uncertain start. An interrupted workspace blocks another run until inspected locally."},
 		Examples:    []rpc.Example{{Title: "Validate this host", Params: params{HostID: example.HostID}, Result: example}},
 	}, func(ctx context.Context, p params) (job.Snapshot, error) {
-		if h.id == "" || p.HostID != h.id {
-			return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "host_id does not match this server").WithField("host_id")
-		}
-		if p.Artifact != nil && !p.Artifact.valid() {
-			return job.Snapshot{}, rpc.NewError(rpc.CodeBadRequest, "invalid artifact pin. Check the ZIP and app basenames, SHA-256, Developer ID team, bundle ID, version and build").WithField("artifact")
-		}
-		h.admission.Lock()
-		defer h.admission.Unlock()
-		if h.active {
-			return job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, "validation slot busy. Check job.list")
-		}
-		// Transfer the slot and the locked, approved source to the worker only
-		// after job admission. No workspace exists before durable acceptance.
-		base, err := h.preflight(ctx)
-		if err != nil {
-			return job.Snapshot{}, err
-		}
-		snap, startErr := s.Jobs().Start(validate, func(ctx context.Context, j *job.Job) (any, error) {
-			defer func() {
-				h.admission.Lock()
-				base.close()
-				h.active = false
-				h.admission.Unlock()
-			}()
-			return h.run(ctx, j, base, p.Artifact)
-		})
-		h.active = startErr == nil
-		if startErr != nil {
-			base.close()
-		}
-		return snap, startErr
+		return h.start(ctx, s, validate, p)
 	})
+	example = job.ExampleStart(pull)
+	job.RegisterStart[result](s.Registry(), rpc.Spec{
+		Name: pull, Capability: "mac_test", Safety: rpc.Mutating, LocalOnly: true,
+		Summary:     "Pull this host's approved private digest and validate a disposable offline clone before retaining a new base.",
+		Description: "Requires image in the private mac-test.json policy and a pinned artifact. Uses only the saved service login for the fixed GHCR repository. Never changes base selection. Inspect job.list on this socket after an uncertain reply. Do not replay.",
+		Examples:    []rpc.Example{{Title: "Pull and validate", Params: pullParams{HostID: example.HostID, Artifact: artifact{Basename: "Example.zip", SHA256: strings.Repeat("0", 64), AppName: "Example.app", TeamID: "12345ABCDE", BundleID: "com.example.Example", Version: "1.0", Build: "1"}}, Result: example}},
+	}, func(ctx context.Context, p pullParams) (job.Snapshot, error) {
+		return h.start(ctx, s, pull, params{HostID: p.HostID, Artifact: &p.Artifact})
+	})
+}
+
+func (h *host) start(ctx context.Context, s *server.Server, kind string, p params) (job.Snapshot, error) {
+	if h.id == "" || p.HostID != h.id {
+		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "host_id does not match this server").WithField("host_id")
+	}
+	if p.Artifact != nil && !p.Artifact.valid() {
+		return job.Snapshot{}, rpc.NewError(rpc.CodeBadRequest, "invalid artifact pin. Check the ZIP and app basenames, SHA-256, Developer ID team, bundle ID, version and build").WithField("artifact")
+	}
+	h.admission.Lock()
+	defer h.admission.Unlock()
+	if h.active {
+		return job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, "validation slot busy. Check job.list")
+	}
+	// Transfer the slot and the locked, approved source to the worker only
+	// after job admission. No workspace exists before durable acceptance.
+	var base *vmFiles
+	var approved policy
+	var failure *rpc.Error
+	if kind == pull {
+		approved, failure = h.pullPreflight(ctx)
+	} else {
+		base, failure = h.preflight(ctx)
+	}
+	if failure != nil {
+		return job.Snapshot{}, failure
+	}
+	snap, startErr := s.Jobs().Start(kind, func(ctx context.Context, j *job.Job) (any, error) {
+		defer func() {
+			h.admission.Lock()
+			if base != nil {
+				base.close()
+			}
+			h.active = false
+			h.admission.Unlock()
+		}()
+		if kind == pull {
+			return h.pull(ctx, j, approved, p.Artifact)
+		}
+		return h.run(ctx, j, base, p.Artifact)
+	})
+	h.active = startErr == nil
+	if startErr != nil && base != nil {
+		base.close()
+	}
+	return snap, startErr
 }
 
 // A shared probe has its own bounded preflight. Each caller can leave
@@ -230,25 +269,41 @@ func (h *host) policy() (policy, bool) {
 		return p, false
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 4097))
-	ok := err == nil && len(data) <= 4096 && policySchema.ValidateParams(data) == nil && json.Unmarshal(data, &p) == nil && p.HostID == h.id && localName.MatchString(p.Base)
+	ok := err == nil && len(data) <= 4096 && policySchema.ValidateParams(data) == nil && json.Unmarshal(data, &p) == nil && p.HostID == h.id &&
+		(p.Base != "" || p.Image != "") && (p.Base == "" || localName.MatchString(p.Base)) &&
+		(p.Image == "" || strings.HasPrefix(p.Image, imagePrefix) && digest.MatchString(strings.TrimPrefix(p.Image, imagePrefix)))
 	return p, ok
 }
 
-func (h *host) preflight(ctx context.Context) (*vmFiles, *rpc.Error) {
+func (h *host) prepare(ctx context.Context) (policy, *rpc.Error) {
 	if !h.supported {
-		return nil, rpc.NewError(rpc.CodeNotSupported, "requires an Apple silicon Mac")
+		return policy{}, rpc.NewError(rpc.CodeNotSupported, "requires an Apple silicon Mac")
 	}
 	p, ok := h.policy()
 	if !ok {
-		return nil, rpc.NewError(rpc.CodeRefused, "opt in with a private, owner-only ~/.config/atelier/mac-test.json for this host_id and a local base")
+		return policy{}, rpc.NewError(rpc.CodeRefused, "opt in with a private, owner-only ~/.config/atelier/mac-test.json for this host_id and a local base or approved image")
+	}
+	if !absent(h.stage) {
+		return policy{}, rpc.NewError(rpc.CodeUnavailable, "pull workspace remains at ~/.tart/atelier-pull. Check job.list and inspect locally before cleanup")
 	}
 	if !absent(h.workspace) {
-		return nil, rpc.NewError(rpc.CodeUnavailable, "previous validation workspace remains at ~/.tart/atelier-validation. Check job.list and confirm the owned Tart process has stopped before manual cleanup")
+		return policy{}, rpc.NewError(rpc.CodeUnavailable, "previous validation workspace remains at ~/.tart/atelier-validation. Check job.list and confirm the owned Tart process has stopped before manual cleanup")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	if !h.verify(ctx, h.tart) || ctx.Err() != nil {
-		return nil, rpc.NewError(rpc.CodeUnavailable, "check virtualization support and signed Tart at ~/.local/share/mise/installs/tart/"+version+"/tart.app")
+		return policy{}, rpc.NewError(rpc.CodeUnavailable, "check virtualization support and signed Tart at ~/.local/share/mise/installs/tart/"+version+"/tart.app")
+	}
+	return p, nil
+}
+
+func (h *host) preflight(ctx context.Context) (*vmFiles, *rpc.Error) {
+	p, err := h.prepare(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if p.Base == "" {
+		return nil, rpc.NewError(rpc.CodeUnavailable, "no local base selected. Use mac_test.pull and select a validated base in the private policy")
 	}
 	base := lockBase(filepath.Join(h.home, ".tart/vms", p.Base))
 	if base == nil {
@@ -280,17 +335,9 @@ func lockBase(path string) *vmFiles {
 			return nil
 		}
 		base.files[i] = f
-		if name == "config.json" {
-			if unix.FcntlFlock(f.Fd(), unix.F_SETLK, &unix.Flock_t{Type: unix.F_RDLCK}) != nil {
-				base.close()
-				return nil
-			}
-			var cfg struct{ OS string }
-			data, err := io.ReadAll(io.LimitReader(f, 65537))
-			if err != nil || len(data) > 65536 || json.Unmarshal(data, &cfg) != nil || cfg.OS != "darwin" {
-				base.close()
-				return nil
-			}
+		if name == "config.json" && !lockConfig(f) {
+			base.close()
+			return nil
 		}
 	}
 	if !base.bound() {
@@ -298,4 +345,13 @@ func lockBase(path string) *vmFiles {
 		return nil
 	}
 	return base
+}
+
+func lockConfig(f *os.File) bool {
+	if unix.FcntlFlock(f.Fd(), unix.F_SETLK, &unix.Flock_t{Type: unix.F_RDLCK}) != nil {
+		return false
+	}
+	var cfg struct{ OS string }
+	data, err := io.ReadAll(io.NewSectionReader(f, 0, 65537))
+	return err == nil && len(data) <= 65536 && json.Unmarshal(data, &cfg) == nil && cfg.OS == "darwin"
 }

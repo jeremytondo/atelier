@@ -1,0 +1,112 @@
+package mactest
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/rpc"
+)
+
+func (p policy) destination() string {
+	return "atelier-27-" + strings.TrimPrefix(p.Image, imagePrefix)
+}
+
+func (h *host) pullPreflight(ctx context.Context) (policy, *rpc.Error) {
+	p, err := h.prepare(ctx)
+	if err != nil {
+		return policy{}, err
+	}
+	if p.Image == "" {
+		return policy{}, rpc.NewError(rpc.CodeRefused, "set image to the approved private GHCR digest in this host's mac-test.json")
+	}
+	root := filepath.Dir(h.stage)
+	vms := filepath.Join(root, "vms")
+	switch {
+	case !ownedDir(root) || !ownedDir(vms):
+		return policy{}, rpc.NewError(rpc.CodeRefused, "prepare real owner-controlled ~/.tart and ~/.tart/vms directories")
+	case strings.EqualFold(p.Base, p.destination()) || !absent(filepath.Join(vms, p.destination())):
+		return policy{}, rpc.NewError(rpc.CodeRefused, "digest destination already selected or occupied. Inspect locally without overwriting it")
+	case h.capacity == nil || !h.capacity(root):
+		return policy{}, rpc.NewError(rpc.CodeUnavailable, "pull requires 60 GiB free on the Tart volume, 16 GiB RAM and four logical CPUs")
+	case h.ghBinary() == "":
+		return policy{}, rpc.NewError(rpc.CodeUnavailable, "check the owner's mise gh installation under ~/.local/share/mise/installs/gh/latest")
+	}
+	return p, nil
+}
+
+// Only the pull subprocess receives credentials. The existing validation
+// lifecycle owns the guest and has completed teardown before installation.
+func (h *host) pull(ctx context.Context, j *job.Job, p policy, pin *artifact) (r result, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Minute)
+	defer cancel()
+	r = result{Image: p.Image, Passed: []string{}, DeveloperIDAssessment: "not_tested", Clean: true}
+	check := r.check(j, ctx)
+	var data []byte
+	if !check("artifact_sha256", func() bool { data = pin.read(h.home); return data != nil }) {
+		return r, rpc.NewError(rpc.CodeRefused, "check the pinned ZIP in ~/atelier-mac-test/apps")
+	}
+	dest, e := os.OpenRoot(filepath.Join(h.home, ".tart/vms"))
+	if e != nil {
+		r.Failed = "destination"
+		return r, rpc.NewError(rpc.CodeUnavailable, "check the private VM directory")
+	}
+	defer dest.Close()
+	if !sameDir(dest) || os.Mkdir(h.stage, 0700) != nil {
+		r.Clean = false
+		r.Failed = "reservation"
+		return r, rpc.NewError(rpc.CodeUnavailable, "could not reserve private pull workspace")
+	}
+	dir, e := os.OpenRoot(h.stage)
+	if e != nil {
+		r.Clean = false
+		r.Failed = "reservation"
+		r.CleanupError = "inspect ~/.tart/atelier-pull locally"
+		return r, rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
+	}
+	s := staging{host: h, dir: dir}
+	defer func() {
+		if !s.cleanup() || (s.installed && r.InstalledBase == "") {
+			r.Clean = false
+			r.CleanupError = "Inspect ~/.tart/atelier-pull and ~/.tart/atelier-validation for unfinished or replaced files. Confirm the job's processes stopped before removing only proven job files"
+			if err == nil {
+				err = rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
+			}
+		}
+	}()
+	if !check("prepare_pull", s.init) {
+		return r, rpc.NewError(rpc.CodeUnavailable, "check private pull workspace ownership and capacity")
+	}
+	if !check("ghcr_challenge", func() bool { return h.challenge(ctx, p.Image) }) {
+		return r, rpc.NewError(rpc.CodeUnavailable, "expected a private GHCR pull challenge for the approved repository. Check connectivity and package visibility")
+	}
+	if !check("pull_digest", func() bool { return s.download(ctx, p) }) {
+		return r, rpc.NewError(rpc.CodeUnavailable, "check the saved github.com login, unlocked keychain, read:packages grant, package permissions and approved digest")
+	}
+	if !check("verify_image", func() bool { return s.materialize(ctx, p.Image) && s.clearCache() && s.ready() }) {
+		return r, rpc.NewError(rpc.CodeUnavailable, "could not verify the pinned standalone Tart image. Check APFS, the manifest and the private staging area")
+	}
+	if !check("verify_candidate", func() bool {
+		current, ok := h.policy()
+		verifyCtx, stop := context.WithTimeout(ctx, 6*time.Second)
+		defer stop()
+		return ok && current == p && sameDir(dest) && h.verify(verifyCtx, h.tart) && verifyCtx.Err() == nil && s.ready()
+	}) {
+		return r, rpc.NewError(rpc.CodeUnavailable, "policy, tool or staging changed before validation")
+	}
+	r, err = h.validateClone(ctx, j, s.candidate, pin, data, r)
+	if err != nil {
+		return r, err
+	}
+	if !check("install_base", func() bool {
+		current, ok := h.policy()
+		return r.Clean && r.DeveloperIDAssessment == "accepted" && r.VerifiedArtifact != nil && ok && current == p && s.ready() && ctx.Err() == nil && j.TrySetUncancelable() && s.install(dest, p.destination())
+	}) {
+		return r, rpc.NewError(rpc.CodeUnavailable, "could not install the validated base. Check the policy, destination and job status before retrying")
+	}
+	r.InstalledBase = p.destination()
+	return r, nil
+}

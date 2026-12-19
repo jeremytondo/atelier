@@ -1318,7 +1318,7 @@ func UnknownAcceptance(host, method, hostID string, err error) *rpc.Error {
 	cause := rpc.AsError(err)
 	check := job.StateCheck(method)
 	var hint string
-	if method == "mac_test.validate" {
+	if method == "mac_test.validate" || method == "mac_test.pull" {
 		// A local caller can relay to itself. Only the local socket can
 		// check validation readiness after an uncertain start.
 		hint = "Check job.list and mac_test.status on that Mac's local socket."

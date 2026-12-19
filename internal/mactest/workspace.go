@@ -15,6 +15,8 @@ var vmNames = [...]string{"config.json", "nvram.bin", "disk.img"}
 type vmFiles struct {
 	dir   *os.Root
 	files [len(vmNames)]*os.File
+	// A verified candidate must stay unchanged while its probe runs.
+	frozen [len(vmNames)]os.FileInfo
 }
 
 func (v *vmFiles) close() {
@@ -70,6 +72,9 @@ func (v *vmFiles) bound() bool {
 		}
 		pinned, e := f.Stat()
 		if err != nil || e != nil || !regular(current) || !os.SameFile(pinned, current) {
+			return false
+		}
+		if before := v.frozen[i]; before != nil && (before.Size() != current.Size() || !before.ModTime().Equal(current.ModTime())) {
 			return false
 		}
 	}

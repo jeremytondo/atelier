@@ -63,6 +63,7 @@ func TestSkillShowMacTest(t *testing.T) {
 		"mac-test-setup": {
 			"~/.config/atelier/mac-test.json", "ScreenCaptureKit", "App Store & Known Developers",
 			"spctl --status --verbose", "read:packages", "atelier skill show mac-test`",
+			"atelier api call mac_test.pull @validation.json", "result.installed_base", "ghcr.io/jeremytondo/atelier-macos-27@sha256:",
 		},
 	} {
 		stdout, stderr, code := cli(t, "", "skill", "show", topic)

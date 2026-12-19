@@ -1,0 +1,346 @@
+package mactest
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/client"
+	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/testutil/testclient"
+)
+
+const challenge = `Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:jeremytondo/atelier-macos-27:pull"`
+
+type registryFixture struct {
+	image, header string
+	status        int
+}
+
+func (f registryFixture) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != "GET" || req.URL.String() != "https://ghcr.io/v2/"+repository+"/manifests/"+strings.Split(f.image, "@")[1] || req.Header.Get("Authorization") != "" {
+		return nil, fmt.Errorf("sensitive-request")
+	}
+	return &http.Response{StatusCode: f.status, Header: http.Header{"Www-Authenticate": {f.header}}, Body: io.NopCloser(strings.NewReader("sensitive-body"))}, nil
+}
+
+const fakeGH = `#!/bin/sh
+set -eu
+test "$HOME" -ef .
+test -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}${GH_HOST:-}${GH_CONFIG_DIR:-}${DEBUG:-}${GH_DEBUG:-}${TART_REGISTRY_PASSWORD:-}"
+test "$GH_PROMPT_DISABLED" = 1
+echo "$*" >> .tart/gh-calls
+echo sensitive-auth >&2
+case "$*" in
+ "api --hostname github.com --include --jq .login user")
+    scopes=read:packages
+    if [ -e .tart/no-read ]; then scopes=repo; fi
+    printf 'HTTP/2.0 200 OK\nX-OAuth-Scopes: %s\r\n\r\nprivate-account\n' "$scopes" ;;
+ "auth token --hostname github.com --user private-account") echo sensitive-credential ;;
+ *) exit 1 ;;
+esac
+`
+
+const fakePull = `#!/bin/sh
+set -eu
+if [ "$1" = pull ]; then
+ test "$#" = 2 && test "$2" = "$(cat ../image)"
+ test "$TART_HOME" -ef .
+ test "$HOME" -ef .
+ test "$TART_NO_AUTO_PRUNE" = 1
+ test "$TART_REGISTRY_HOSTNAME" = ghcr.io
+ test "$TART_REGISTRY_USERNAME" = private-account
+ test "$TART_REGISTRY_PASSWORD" = sensitive-credential
+ test -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}${GH_HOST:-}${GH_CONFIG_DIR:-}${DEBUG:-}${GH_DEBUG:-}"
+ echo "$*" >> ../calls
+ echo sensitive-pull >&2
+ echo "$TART_REGISTRY_PASSWORD"
+ if [ -e ../pause-pull ]; then touch ../paused; exec /bin/sleep 60; fi
+ test ! -e ../pull-error
+ dst="cache/OCIs/ghcr.io/jeremytondo/atelier-macos-27/${2#*@}"
+ mkdir "$dst"
+ cp ../payload/* "$dst/"
+ touch "$dst/.explicitly-pulled"
+ if [ -e ../foreign ]; then touch tmp/foreign; fi
+ exit 0
+fi
+test -z "${TART_REGISTRY_HOSTNAME:-}${TART_REGISTRY_USERNAME:-}${TART_REGISTRY_PASSWORD:-}"
+`
+
+type pullTest struct {
+	*host
+	c                                      *client.Client
+	reg                                    *rpc.Registry
+	image, request, root, dest, policyFile string
+}
+
+func pullFixture(t *testing.T) *pullTest {
+	t.Helper()
+	h, c, _, reg := fixture(t)
+	t.Setenv("GH_HOST", "elsewhere.invalid")
+	t.Setenv("GITHUB_TOKEN", "sensitive-override")
+	t.Setenv("GH_CONFIG_DIR", "/foreign")
+	t.Setenv("TART_REGISTRY_PASSWORD", "another-override")
+	h.capacity = func(string) bool { return true }
+	root := filepath.Dir(h.stage)
+	gh := filepath.Join(h.home, ".local/share/mise/installs/gh")
+	bin := filepath.Join(gh, "2.99.0/gh_2.99.0_macOS_arm64/bin/gh")
+	write(t, bin, fakeGH)
+	if os.Chmod(bin, 0700) != nil || os.Symlink("2.99.0", filepath.Join(gh, "latest")) != nil {
+		t.Fatal("gh fixture")
+	}
+	write(t, h.tart, fakePull+strings.ReplaceAll(fakeTart, "../vms/golden/$name", "../payload/$name"))
+	config, nvram, disk := `{"os":"darwin","candidate":true}`, "nvram", "diskpart"
+	manifest := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[
+{"mediaType":"%sconfig.v1","size":%d,"digest":"sha256:%x"},
+{"mediaType":"%sdisk.v2","annotations":{"%suncompressed-size":"4","%suncompressed-content-digest":"sha256:%x"}},
+{"mediaType":"%sdisk.v2","annotations":{"%suncompressed-size":"4","%suncompressed-content-digest":"sha256:%x"}},
+{"mediaType":"%snvram.v1","size":%d,"digest":"sha256:%x"}]}`, layerType, len(config), sha256.Sum256([]byte(config)), layerType, annotation, annotation, sha256.Sum256([]byte("disk")), layerType, annotation, annotation, sha256.Sum256([]byte("part")), layerType, len(nvram), sha256.Sum256([]byte(nvram)))
+	for name, contents := range map[string]string{"manifest.json": manifest, "config.json": config, "disk.img": disk, "nvram.bin": nvram} {
+		write(t, filepath.Join(root, "payload", name), contents)
+	}
+	image := fmt.Sprintf("%s%x", imagePrefix, sha256.Sum256([]byte(manifest)))
+	h.transport = registryFixture{image, challenge, 401}
+	write(t, filepath.Join(root, "image"), image)
+	pin := demo("signed")
+	write(t, filepath.Join(h.home, "atelier-mac-test/apps/Demo.zip"), "signed")
+	write(t, filepath.Join(root, "digest"), pin.SHA256)
+	p := policy{HostID: h.id, Base: "golden", Image: image}
+	path := filepath.Join(h.home, ".config/atelier/mac-test.json")
+	raw, _ := json.Marshal(p)
+	write(t, path, string(raw))
+	return &pullTest{h, c, reg, image, h.request(pin), root, filepath.Join(root, "vms", p.destination()), path}
+}
+
+func (f *pullTest) wait(t *testing.T, id string) (job.Snapshot, result) {
+	t.Helper()
+	snap := testclient.Wait(t, f.c, id)
+	raw, _ := json.Marshal(snap)
+	var r result
+	if json.Unmarshal(snap.Result, &r) != nil || r.Image != f.image || snap.LogLines != 0 || strings.Contains(string(raw), "sensitive-") || strings.Contains(string(raw), "private-account") {
+		t.Fatalf("unsafe or missing evidence %s", raw)
+	}
+	return snap, r
+}
+
+func TestPullAndSelectOffline(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		t.Run(fmt.Sprint("first=", first), func(t *testing.T) {
+			f := pullFixture(t)
+			if first {
+				if os.RemoveAll(filepath.Join(f.root, "vms/golden")) != nil {
+					t.Fatal("remove fixture")
+				}
+				write(t, f.policyFile, `{"host_id":"`+f.id+`","image":"`+f.image+`"}`)
+			}
+			before, _ := os.ReadFile(f.policyFile)
+			if _, e := testclient.Call(t, f.c, "mac_test.status", ""); e != nil || !absent(filepath.Join(f.root, "gh-calls")) {
+				t.Fatal(e)
+			}
+			snap, r := f.wait(t, testclient.StartJob(t, f.c, pull, f.request))
+			after, _ := os.ReadFile(f.policyFile)
+			if snap.State != job.Succeeded || !r.Clean || r.DeveloperIDAssessment != "accepted" || r.VerifiedArtifact == nil || r.InstalledBase != filepath.Base(f.dest) || string(before) != string(after) || !absent(f.stage) || !absent(f.workspace) {
+				t.Fatalf("bad pull: %s %s", snap.State, snap.Result)
+			}
+			if !first {
+				old, _ := os.ReadFile(filepath.Join(f.root, "vms/golden/disk.img"))
+				if string(old) != `{"os":"darwin"}` {
+					t.Fatal("changed working base")
+				}
+			}
+			if _, e := testclient.Call(t, f.c, pull, f.request); e == nil || e.Data.Code != rpc.CodeRefused {
+				t.Fatal("overwrote digest")
+			}
+			write(t, f.policyFile, `{"host_id":"`+f.id+`","base":"`+r.InstalledBase+`"}`)
+			// Reset the fake guest for the next disposable clone.
+			if err := os.RemoveAll(filepath.Join(f.root, "fake")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(f.ghBinary()); err != nil {
+				t.Fatal(err)
+			}
+			if snap := testclient.Wait(t, f.c, testclient.StartJob(t, f.c, validate, `{"host_id":"`+f.id+`"}`)); snap.State != job.Succeeded {
+				t.Fatalf("offline: %+v", snap)
+			}
+			calls, _ := os.ReadFile(filepath.Join(f.root, "calls"))
+			if strings.Count(string(calls), "pull ") != 1 || strings.Count(string(calls), "run --net-fd") != 2 {
+				t.Fatal(string(calls))
+			}
+		})
+	}
+}
+
+func TestPullSlotAndCancellation(t *testing.T) {
+	f := pullFixture(t)
+	write(t, filepath.Join(f.root, "pause-pull"), "")
+	id := testclient.StartJob(t, f.c, pull, f.request)
+	testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
+	for _, method := range []string{validate, pull} {
+		if _, err := testclient.Call(t, f.c, method, f.request); err == nil || err.Data.Code != rpc.CodeUnavailable {
+			t.Fatalf("overlapping %s: %v", method, err)
+		}
+	}
+	cancel := `{"job_id":"` + id + `"}`
+	for method, params := range map[string]string{pull: f.request, "job.cancel": cancel} {
+		if _, err := f.reg.Call(context.Background(), method, json.RawMessage(params)); err == nil || rpc.AsError(err).Data.Code != rpc.CodeRefused {
+			t.Fatalf("remote %s: %v", method, err)
+		}
+	}
+	if _, e := testclient.Call(t, f.c, "job.cancel", cancel); e != nil {
+		t.Fatal(e)
+	}
+	snap, r := f.wait(t, id)
+	if snap.State != job.Canceled || !r.Clean || !absent(f.stage) || !absent(f.dest) {
+		t.Fatalf("cancel: %+v %+v", snap, r)
+	}
+}
+
+func TestPullAdmission(t *testing.T) {
+	f := pullFixture(t)
+	refuse := func(args string, code rpc.ErrorCode) {
+		t.Helper()
+		if _, e := testclient.Call(t, f.c, pull, args); e == nil || e.Data.Code != code {
+			t.Fatalf("wanted %s, got %v", code, e)
+		}
+	}
+	refuse(strings.Replace(f.request, f.id, "other", 1), rpc.CodeRefused)
+	refuse(`{"host_id":"`+f.id+`"}`, rpc.CodeBadRequest)
+	for _, field := range []string{"image", "base", "token", "args", "env"} {
+		refuse(strings.TrimSuffix(f.request, "}")+`,"`+field+`":"caller"}`, rpc.CodeBadRequest)
+	}
+	original, _ := os.ReadFile(f.policyFile)
+	for _, value := range []string{"", "ghcr.io/" + repository + ":latest", strings.ToUpper(f.image), f.image + "/suffix", strings.Replace(f.image, "jeremytondo", "unknown", 1), "https://" + f.image} {
+		write(t, f.policyFile, strings.Replace(string(original), f.image, value, 1))
+		// Empty image is the old local-only policy.
+		refuse(f.request, rpc.CodeRefused)
+	}
+	write(t, f.policyFile, string(original))
+	f.capacity = func(string) bool { return false }
+	refuse(f.request, rpc.CodeUnavailable)
+	f.capacity = func(string) bool { return true }
+	installs := filepath.Join(f.home, ".local/share/mise/installs")
+	if err := os.Chmod(installs, 0777); err != nil {
+		t.Fatal(err)
+	}
+	refuse(f.request, rpc.CodeUnavailable)
+	if err := os.Chmod(installs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(f.ghBinary(), 0777); err != nil {
+		t.Fatal(err)
+	}
+	refuse(f.request, rpc.CodeUnavailable)
+	if !absent(f.stage) || !absent(filepath.Join(f.root, "gh-calls")) || !absent(filepath.Join(f.root, "calls")) {
+		t.Fatal("work before admission")
+	}
+}
+
+func TestPullRejectsUntrustedChallenge(t *testing.T) {
+	for _, tc := range []struct {
+		name, header string
+		status       int
+	}{
+		{"redirect", challenge, 302}, {"public", challenge, 200},
+		{"realm", strings.Replace(challenge, "https://ghcr.io/token", "https://other.invalid/token", 1), 401},
+		{"scope", strings.Replace(challenge, repository, "other/image", 1), 401},
+		{"service", strings.Replace(challenge, `service="ghcr.io"`, `service="foreign"`, 1), 401},
+		{"write", strings.Replace(challenge, ":pull", ":pull,push", 1), 401},
+		{"extra", challenge + `,realm="https://other.invalid/token"`, 401},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := pullFixture(t)
+			f.transport = registryFixture{f.image, tc.header, tc.status}
+			snap, r := f.wait(t, testclient.StartJob(t, f.c, pull, f.request))
+			if snap.State != job.Failed || !r.Clean || r.Failed != "ghcr_challenge" || !absent(filepath.Join(f.root, "gh-calls")) || !absent(filepath.Join(f.root, "calls")) {
+				t.Fatal(string(snap.Result))
+			}
+		})
+	}
+}
+
+func TestPullFailure(t *testing.T) {
+	for _, tc := range []struct {
+		flag, failed string
+		clean        bool
+	}{
+		{"no-read", "pull_digest", true}, {"pull-error", "pull_digest", true},
+		{"payload/manifest.json", "verify_image", false}, {"payload/nvram.bin", "verify_image", false},
+		{"payload/disk.img", "verify_image", false}, {"foreign", "verify_image", false},
+		{"stapled-rejected", "gatekeeper_execute", true},
+	} {
+		t.Run(tc.flag, func(t *testing.T) {
+			f := pullFixture(t)
+			write(t, filepath.Join(f.root, tc.flag), "unexpected")
+			snap, r := f.wait(t, testclient.StartJob(t, f.c, pull, f.request))
+			if snap.State != job.Failed || r.Failed != tc.failed || r.Clean != tc.clean || (r.CleanupError == "") != tc.clean || absent(f.stage) != tc.clean || !absent(f.workspace) || !absent(f.dest) || r.InstalledBase != "" {
+				t.Fatal(string(snap.Result))
+			}
+			calls, _ := os.ReadFile(filepath.Join(f.root, "calls"))
+			if tc.flag == "no-read" && len(calls) != 0 || tc.flag == "foreign" && absent(filepath.Join(f.stage, "tmp/foreign")) || tc.flag != "stapled-rejected" && strings.Contains(string(calls), "run --net-fd") {
+				t.Fatal("unexpected work or cleanup")
+			}
+			if old, _ := os.ReadFile(filepath.Join(f.root, "vms/golden/disk.img")); string(old) != `{"os":"darwin"}` {
+				t.Fatal("damaged working base")
+			}
+		})
+	}
+}
+
+func TestPullCandidateChanged(t *testing.T) {
+	for _, replace := range []bool{true, false} {
+		t.Run(fmt.Sprint("replace=", replace), func(t *testing.T) {
+			f := pullFixture(t)
+			pause := filepath.Join(f.root, "pause-set")
+			write(t, pause, "")
+			id := testclient.StartJob(t, f.c, pull, f.request)
+			testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
+			disk := filepath.Join(f.stage, "candidate/disk.img")
+			if replace {
+				if err := os.Remove(disk); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(t, disk, "unverified")
+			if err := os.Remove(pause); err != nil {
+				t.Fatal(err)
+			}
+			snap, r := f.wait(t, id)
+			calls, _ := os.ReadFile(filepath.Join(f.root, "calls"))
+			contents, _ := os.ReadFile(disk)
+			if snap.State != job.Failed || r.Clean || r.CleanupError == "" || r.InstalledBase != "" || !absent(f.dest) || string(contents) != "unverified" || strings.Contains(string(calls), "run --net-fd") {
+				t.Fatalf("candidate changed: %s %s", snap.Result, calls)
+			}
+		})
+	}
+}
+
+func TestPullNoClobber(t *testing.T) {
+	f := pullFixture(t)
+	pause := filepath.Join(f.root, "pause-set")
+	write(t, pause, "")
+	id := testclient.StartJob(t, f.c, pull, f.request)
+	testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
+	// Even an empty directory can be overwritten by an ordinary rename.
+	if err := os.Mkdir(f.dest, 0700); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(f.dest)
+	if err := os.Remove(pause); err != nil {
+		t.Fatal(err)
+	}
+	snap, r := f.wait(t, id)
+	after, err := os.Stat(f.dest)
+	if err != nil || !os.SameFile(before, after) || snap.State != job.Failed || !r.Clean || r.Failed != "install_base" || r.InstalledBase != "" {
+		t.Fatal(string(snap.Result))
+	}
+}
