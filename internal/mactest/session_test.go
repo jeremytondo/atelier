@@ -199,6 +199,17 @@ func prepareFakeApp(t *testing.T, f *pullTest) runParams {
 	}}
 }
 
+// Full guest sessions can exceed testclient.Wait's five seconds under -race
+// while processing 1440x900 PNGs and waiting for UI readback. Give the same
+// job six extra seconds before the usual completion and evidence checks.
+func (f *pullTest) waitSession(t *testing.T, id string) (job.Snapshot, result) {
+	t.Helper()
+	if _, err := testclient.Call(t, f.c, "job.wait", encode(job.WaitParams{JobID: id, Timeout: new("6s")})); err != nil {
+		t.Fatal(err)
+	}
+	return f.wait(t, id)
+}
+
 func TestAppSession(t *testing.T) {
 	for _, tc := range []struct{ flag, fail string }{
 		{"", ""},
@@ -228,11 +239,7 @@ func TestAppSession(t *testing.T) {
 				write(t, filepath.Join(f.root, tc.flag), "")
 			}
 			id := testclient.StartJob(t, f.c, run, encode(p))
-			// Allow for both the PNG exports and negative readback deadlines under -race.
-			if _, err := testclient.Call(t, f.c, "job.wait", encode(job.WaitParams{JobID: id, Timeout: new("6s")})); err != nil {
-				t.Fatal(err)
-			}
-			snap, r := f.wait(t, id)
+			snap, r := f.waitSession(t, id)
 			f.checkExport(t, snap)
 			if r.Failed != tc.fail || r.Session == nil || !r.Clean || !absent(f.workspace) || ((tc.fail == "") != (snap.State == job.Succeeded)) {
 				log, _ := os.ReadFile(filepath.Join(f.root, "calls"))
@@ -382,7 +389,7 @@ func TestExpiredCleanupFailure(t *testing.T) {
 func TestSessionNoTypingThroughMenu(t *testing.T) {
 	f, p := appFixture(t)
 	p.Steps = []step{{Op: "menubar", Text: "Demo"}, {Op: "type", Text: "must-not-type"}}
-	snap, r := f.wait(t, testclient.StartJob(t, f.c, run, encode(p)))
+	snap, r := f.waitSession(t, testclient.StartJob(t, f.c, run, encode(p)))
 	log, _ := os.ReadFile(filepath.Join(f.root, "calls"))
 	if snap.State != job.Failed || r.Failed != "step_02_type" || !r.Clean || strings.Contains(string(log), "must-not-type") {
 		t.Fatal(string(snap.Result))
@@ -395,7 +402,7 @@ func TestMenuGuards(t *testing.T) {
 			f, p := appFixture(t)
 			write(t, filepath.Join(f.root, flag), "")
 			p.Steps = []step{{Op: "menubar", Text: "Demo"}, {Op: "menu_click", Text: "Copy"}}
-			snap, r := f.wait(t, testclient.StartJob(t, f.c, run, encode(p)))
+			snap, r := f.waitSession(t, testclient.StartJob(t, f.c, run, encode(p)))
 			want := "step_02_menu_click"
 			if flag == "lost-open" || flag == "menu-refused" || flag == "wrong-menubar" || flag == "invalid-probe" || flag == "two-menus" {
 				want = "step_01_menubar"

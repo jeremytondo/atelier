@@ -221,7 +221,7 @@ func TestGuardedSession(t *testing.T) {
 	f, p := appFixture(t)
 	f.guard = true
 	p.Steps = []step{{Op: "capture"}}
-	snap, r := f.wait(t, testclient.StartJob(t, f.c, run, encode(p)))
+	snap, r := f.waitSession(t, testclient.StartJob(t, f.c, run, encode(p)))
 	if snap.State != job.Succeeded || !r.Clean || r.Session.Clone == "" || !absent(f.workspace) {
 		t.Fatal(string(snap.Result))
 	}

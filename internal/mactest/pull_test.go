@@ -593,7 +593,7 @@ func TestPullManifestInstall(t *testing.T) {
 				write(t, f.policyFile, encode(policy{HostID: f.id, Base: r.InstalledBase, SessionImage: f.image}))
 				p := prepareFakeApp(t, f)
 				p.Steps = []step{{Op: "capture"}}
-				snap, r = f.wait(t, testclient.StartJob(t, f.c, run, encode(p)))
+				snap, r = f.waitSession(t, testclient.StartJob(t, f.c, run, encode(p)))
 				if snap.State != job.Succeeded || !r.Clean {
 					t.Fatal(string(snap.Result))
 				}
