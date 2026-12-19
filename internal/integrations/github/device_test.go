@@ -93,7 +93,7 @@ func TestRequestAsksForScopes(t *testing.T) {
 	if _, err := (DeviceFlow{BaseURL: server.URL, Client: server.Client()}).Request(context.Background(), Scopes); err != nil {
 		t.Fatal(err)
 	}
-	if want := "repo read:org gist workflow read:project"; scope != want {
+	if want := "repo read:org gist workflow read:project read:packages"; scope != want {
 		t.Errorf("scope = %q, want %q", scope, want)
 	}
 }
@@ -102,11 +102,12 @@ func TestMissing(t *testing.T) {
 	for name, tt := range map[string]struct {
 		granted, want []string
 	}{
-		"gh auth login's":  {[]string{"gist", "read:org", "repo"}, []string{"workflow", "read:project"}},
-		"all of them":      {[]string{"gist", "read:org", "read:project", "repo", "workflow"}, nil},
-		"broader ones":     {[]string{"admin:org", "gist", "project", "repo", "workflow"}, nil},
+		"gh auth login's":  {[]string{"gist", "read:org", "repo"}, []string{"workflow", "read:project", "read:packages"}},
+		"all of them":      {[]string{"gist", "read:org", "read:project", "repo", "workflow", "read:packages"}, nil},
+		"broader ones":     {[]string{"admin:org", "gist", "project", "repo", "workflow", "write:packages"}, nil},
+		"delete alone":     {[]string{"read:org", "gist", "project", "repo", "workflow", "delete:packages"}, []string{"read:packages"}},
 		"none":             {nil, Scopes},
-		"a narrower scope": {[]string{"public_repo", "gist", "read:org", "workflow", "read:project"}, []string{"repo"}},
+		"a narrower scope": {[]string{"public_repo", "gist", "read:org", "workflow", "read:project", "read:packages"}, []string{"repo"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := Missing(tt.granted); !slices.Equal(got, tt.want) {
@@ -127,11 +128,11 @@ func TestScopesLeaveOutAdmin(t *testing.T) {
 
 func TestKeeping(t *testing.T) {
 	got := Keeping([]string{"gist", "delete_repo", "read:org", "repo"})
-	want := []string{"repo", "read:org", "gist", "workflow", "read:project", "delete_repo"}
+	want := []string{"repo", "read:org", "gist", "workflow", "read:project", "read:packages", "delete_repo"}
 	if !slices.Equal(got, want) {
 		t.Errorf("Keeping() = %q, want %q", got, want)
 	}
-	if !slices.Equal(Scopes, []string{"repo", "read:org", "gist", "workflow", "read:project"}) {
+	if !slices.Equal(Scopes, []string{"repo", "read:org", "gist", "workflow", "read:project", "read:packages"}) {
 		t.Errorf("Keeping changed Scopes to %q", Scopes)
 	}
 }
