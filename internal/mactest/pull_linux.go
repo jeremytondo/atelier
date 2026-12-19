@@ -14,3 +14,6 @@ func renameExclusive(from int, source string, to int, name string) error {
 }
 
 func changeTime(st *syscall.Stat_t) syscall.Timespec { return st.Ctim }
+
+// Linux runs only the test doubles, with immutable fixture members.
+func created(st *syscall.Stat_t) syscall.Timespec { return st.Ctim }

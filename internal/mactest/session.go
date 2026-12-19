@@ -25,6 +25,8 @@ type runParams struct {
 }
 
 type session struct {
+	Clone       string    `json:"clone_binding,omitempty"`
+	Socket      string    `json:"socket_binding,omitempty"`
 	Owner       string    `json:"owner" doc:"Opaque initiating principal binding."`
 	Expires     time.Time `json:"expires_at"`
 	Ready       bool      `json:"ready" doc:"Isolation, guest readiness and verified app launch passed during this job."`
@@ -55,6 +57,7 @@ func canAccess(ctx context.Context, raw json.RawMessage) bool {
 
 func (h *host) registerSessions(s *server.Server) {
 	s.Jobs().Restrict(run, canAccess)
+	s.Jobs().RegisterRecovery(run, h.recover)
 	s.RestrictTransfers(func(ctx context.Context, rel, peer string, receive bool) bool {
 		return h.allowCopy(ctx, s.Jobs(), rel, peer, receive)
 	})

@@ -1,0 +1,97 @@
+package mactest
+
+import (
+	"context"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// The service cannot reap a child after a crash. Run Tart in a minimal
+// copy of this executable that owns its process handle and watches a pipe
+// held only by this service. No PID recovered from disk is ever signaled.
+const GuardArg = "__atelier_mac_test_guard"
+
+func tartRun(ctx context.Context, bin, dir string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, bin, "run", "--net-fd=3", "--no-audio", "--no-clipboard", "--no-graphics", "probe")
+	cmd.Dir = dir
+	cmd.Env = tartEnv(dir)
+	cmd.WaitDelay = 3 * time.Second
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	return cmd
+}
+
+func tartEnv(dir string) []string {
+	return []string{"HOME=" + dir, systemPath, "TART_HOME=" + dir, "TART_NO_AUTO_PRUNE=1"}
+}
+
+// Guard is a private process entry point. It accepts no program, VM name
+// or flags. fd 3 is the discard network and fd 4 holds the clone lock.
+func Guard() int { return guard(verifyTart) }
+
+func guard(verify func(context.Context, string) bool) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	dir, err := os.Getwd()
+	if err != nil || filepath.Base(dir) != "atelier-validation" || filepath.Base(filepath.Dir(dir)) != ".tart" {
+		return 1
+	}
+	net := os.NewFile(3, "discard")
+	lock := os.NewFile(4, "probe")
+	if net == nil || lock == nil {
+		return 1
+	}
+	defer net.Close()
+	defer lock.Close()
+	pinned, e := lock.Stat()
+	current, err := os.Lstat(filepath.Join(dir, "vms/probe"))
+	if err != nil || e != nil || !current.IsDir() || !os.SameFile(pinned, current) || unix.Flock(4, unix.LOCK_EX|unix.LOCK_NB) != nil {
+		return 1
+	}
+	bin := tartPath(filepath.Dir(filepath.Dir(dir)))
+	verifyCtx, done := context.WithTimeout(ctx, 6*time.Second)
+	defer done()
+	if !verify(verifyCtx, bin) || verifyCtx.Err() != nil {
+		return 1
+	}
+	cmd := tartRun(ctx, bin, dir)
+	cmd.ExtraFiles = []*os.File{net, lock}
+	return supervise(ctx, cancel, os.Stdin, cmd)
+}
+
+func supervise(ctx context.Context, cancel context.CancelFunc, parent io.Reader, cmd *exec.Cmd) int {
+	go func() {
+		var b [1]byte
+		parent.Read(b[:])
+		cancel()
+	}()
+	if ctx.Err() != nil || cmd.Start() != nil {
+		return 1
+	}
+	cmd.Wait()
+	return cmd.ProcessState.ExitCode()
+}
+
+func tartPath(home string) string {
+	return filepath.Join(home, ".local/share/mise/installs/tart", version, "tart.app/Contents/MacOS/tart")
+}
+
+func lockProbe(dir *os.Root) *os.File {
+	f, err := dir.Open(".")
+	if err != nil {
+		return nil
+	}
+	if unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+		f.Close()
+		return nil
+	}
+	return f
+}

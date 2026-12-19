@@ -73,6 +73,7 @@ type statusProbe struct {
 }
 
 type host struct {
+	guard                            bool
 	home, id, tart, workspace, stage string
 	capacity                         func(string) bool
 	sandbox                          func(context.Context, string) []string
@@ -92,7 +93,7 @@ type host struct {
 func Register(s *server.Server) {
 	home, _ := os.UserHomeDir()
 	h := &host{
-		home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home),
+		guard: true, home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home),
 		verify: verifyTart, cloneFile: cloneFile, capacity: pullCapacity, sandbox: pullSandbox,
 		transport: &http.Transport{DisableKeepAlives: true},
 	}
@@ -101,7 +102,7 @@ func Register(s *server.Server) {
 
 func (h *host) register(s *server.Server) {
 	h.id = s.HostID()
-	h.tart = filepath.Join(h.home, ".local/share/mise/installs/tart", version, "tart.app/Contents/MacOS/tart")
+	h.tart = tartPath(h.home)
 	h.workspace = filepath.Join(h.home, ".tart", "atelier-validation")
 	h.stage = filepath.Join(h.home, ".tart", "atelier-pull")
 	// Discovery reports platform support. Status explains the private

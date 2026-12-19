@@ -35,7 +35,7 @@ func verifyTart(ctx context.Context, bin string) bool {
 func (w *workspace) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, w.tart, args...)
 	cmd.Dir = w.dir.Name()
-	cmd.Env = []string{"HOME=" + cmd.Dir, systemPath, "TART_HOME=" + cmd.Dir, "TART_NO_AUTO_PRUNE=1"}
+	cmd.Env = tartEnv(cmd.Dir)
 	cmd.WaitDelay = 3 * time.Second
 	return cmd
 }
@@ -161,6 +161,13 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 		return r, rpc.NewError(rpc.CodeUnavailable, "could not clone the stopped local base. Check APFS clone support and available space")
 	}
 
+	if plan != nil {
+		w.supervised = h.guard
+		if !w.record(j, &r) {
+			r.Failed = "checkpoint"
+			return r, rpc.NewError(rpc.CodeUnavailable, "could not record clone ownership")
+		}
+	}
 	if !check("configure_clone_display", func() bool {
 		_, ok := w.call(ctx, "set", "probe", "--display", "1440x900px", "--no-display-refit", "--random-mac")
 		return ok
@@ -223,8 +230,35 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 		return nil
 	}
 	sink := os.NewFile(uintptr(pair[1]), "discard")
-	cmd := w.command(ctx, "run", "--net-fd=3", "--no-audio", "--no-clipboard", "--no-graphics", "probe")
+	cmd := tartRun(ctx, w.tart, w.dir.Name())
 	cmd.ExtraFiles = []*os.File{guest}
+	var parent *os.File
+	if w.supervised {
+		bin, e := os.Executable()
+		if e != nil {
+			sink.Close()
+			return nil
+		}
+		lock := lockProbe(w.probe.dir)
+		if lock == nil {
+			sink.Close()
+			return nil
+		}
+		defer lock.Close()
+		reader, writer, pipeErr := os.Pipe()
+		if pipeErr != nil {
+			sink.Close()
+			return nil
+		}
+		defer reader.Close()
+		parent = writer
+		cmd = exec.CommandContext(ctx, bin, GuardArg)
+		cmd.Dir = w.dir.Name()
+		cmd.Env = tartEnv(cmd.Dir)
+		cmd.Stdin = reader
+		cmd.ExtraFiles = []*os.File{guest, lock}
+		cmd.WaitDelay = 7 * time.Second
+	}
 	// Tart can bind between guest probes. Observe the socket before
 	// interrupting this process, never by discovering it after Wait.
 	var atStop os.FileInfo
@@ -237,6 +271,9 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 		return err
 	}
 	if !w.owned() || cmd.Start() != nil {
+		if parent != nil {
+			parent.Close()
+		}
 		sink.Close()
 		return nil
 	}
@@ -254,6 +291,9 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 	go func() {
 		defer close(done)
 		cmd.Wait()
+		if parent != nil {
+			parent.Close()
+		}
 		if ctx.Err() == nil {
 			exit = new(cmd.ProcessState.ExitCode())
 		}
@@ -265,6 +305,13 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 		<-done
 		// Wait has joined Cancel. Only the job goroutine updates bindings.
 		w.runCtx = nil
+		if w.supervised {
+			if lock := lockProbe(w.probe.dir); lock == nil {
+				w.lost = true
+			} else {
+				lock.Close()
+			}
+		}
 		if w.socket == nil {
 			w.socket = atStop
 		} else if atStop != nil && !os.SameFile(w.socket, atStop) {

@@ -162,6 +162,7 @@ func (ev Event) Topic() string {
 
 // Engine runs jobs and remembers them. It's safe for concurrent use.
 type Engine struct {
+	recovery  map[string]Recovery
 	access    sync.Map // job kind -> Access, registered before accepting jobs
 	history   *history
 	verifiers map[string]Verifier
