@@ -68,6 +68,7 @@ func TestSkillShowMacTest(t *testing.T) {
 			"spctl --status --verbose", "read:packages", "atelier skill show mac-test`",
 			"--run-rpc", "libswiftCompatibilitySpan.dylib", "read-only", "atelier-pull-residue", "/usr/bin/sandbox-exec",
 			"atelier api call mac_test.pull @validation.json", "result.installed_base", "ghcr.io/jeremytondo/atelier-macos-27@sha256:",
+			"YYYY.MM.DD.N", "UTC build date", "Never overwrite a published tag", "by approved digest only",
 		},
 	} {
 		stdout, stderr, code := cli(t, "", "skill", "show", topic)

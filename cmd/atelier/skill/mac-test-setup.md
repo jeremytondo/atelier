@@ -30,7 +30,7 @@ ghcr.io/cirruslabs/macos-golden-gate-vanilla@sha256:b78a521145ebef24e9916c0b3999
 Work in the service user's home. Record the live `host_id` from `atelier api call mac_test.status`. With the slot idle, put the exact ID and local VM name in the owner's mode-0600 `~/.config/atelier/mac-test.json`. Replace both example values. The VM must reside under `~/.tart/vms`.
 
 ```json
-{"host_id":"LIVE_HOST_ID","base":"candidate-v1"}
+{"host_id":"LIVE_HOST_ID","base":"local-candidate"}
 ```
 
 For approved transfers, create a mode-0700 `~/atelier-mac-test` and private mode-0700 `~/atelier-mac-test/apps` and `~/atelier-mac-test/evidence` directories on both machines. Preserve existing approvals in mode-0600 `~/.config/atelier/transfers.json`. Grant the source read access to apps and write access to evidence, with the inverse on the Mac. See `atelier cp --help`.
@@ -39,7 +39,19 @@ Use the local validation instructions in `atelier skill show mac-test` through t
 
 ## Publish, refresh and roll back
 
-Require explicit publisher authorization **after** sanitization and validation. Keep any versioned GHCR package private. Record its immutable digest, tool versions and evidence separately. Use the host’s local `gh` grant (`read:packages`) only for the approved registry read. Keep publisher grants separate and credentials out of logs, RPCs and guests.
+Require explicit publisher authorization **after** sanitization and validation. Keep the GHCR package private. Use the host’s local `gh` grant (`read:packages`) only for the approved registry read. Keep publisher grants separate and credentials out of logs, RPCs and guests.
+
+### Version the base
+
+Use the macOS major version in the package name and `YYYY.MM.DD.N` for the tag. The service currently accepts only the macOS 27 package.
+
+For example, `ghcr.io/jeremytondo/atelier-macos-27:2026.12.19.1` is the first build for December 19, 2026. Use the UTC build date with a two-digit month and day. Start `N` at 1 each day. A second build that day, even for a tool-only update, gets `2026.12.19.2`.
+
+1. Confirm the tag is unused. Never overwrite a published tag. Keep previous versions for rollback.
+2. After publication, read the manifest by tag and digest. Verify identical bytes and private visibility. Record the tag, full SHA-256 digest, exact macOS version and build, Peekaboo version, Tart guest agent version and validation evidence together in the private release record.
+3. Pin `image` and `session_image` by approved digest only. Never use `latest` or a calendar tag in host policy. Adding a tag to an existing manifest leaves the digest and host selections unchanged.
+
+### Check package read access
 
 Interactive `atelier setup` requests package reads. Check **GitHub packages** in `atelier doctor` on the Mac. On older builds, use `env -u GH_TOKEN -u GITHUB_TOKEN gh auth status -h github.com --active` and check for `read:packages` or `write:packages`. For a missing grant, run `env -u GH_TOKEN -u GITHUB_TOKEN gh auth refresh -h github.com -s read:packages`, complete GitHub approval and recheck. Only a pull by the service proves access to the private image. Never copy the token or auth output into a job. Scope credentials to the pull subprocess with `TART_REGISTRY_HOSTNAME=ghcr.io` and the approved repository and digest. Never export them to the session.
 
@@ -52,7 +64,7 @@ Authenticated pulls require the deprecated macOS `/usr/bin/sandbox-exec` and sys
 Save the old policy. In the mode-0600 `~/.config/atelier/mac-test.json`, set `image` to the approved private reference. Replace the placeholders with the live ID and 64 lowercase hex digest characters. Keep the current `base` during refresh. Omit `base` for the first pull.
 
 ```json
-{"host_id":"LIVE_HOST_ID","base":"candidate-v1","image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:APPROVED_DIGEST_HEX"}
+{"host_id":"LIVE_HOST_ID","base":"local-candidate","image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:APPROVED_DIGEST_HEX"}
 ```
 
 Use `atelier api describe mac_test.pull`. Prepare the same private `validation.json` as for local validation, with **both** the live host ID and the pinned artifact. Submit the following start **once** and save the returned job ID.
