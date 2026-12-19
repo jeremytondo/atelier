@@ -200,7 +200,11 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 			}
 		}()
 	}
-	if !validateGuest(guest, w.call, check) || pin != nil && !w.assess(guest, pin, data, check, &r) {
+	var editor *application
+	if plan != nil {
+		editor = &application{workspace: w, process: process{Bundle: "com.apple.TextEdit"}, binary: "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit"}
+	}
+	if !validateGuest(guest, w.call, check, editor) || pin != nil && !w.assess(guest, pin, data, check, &r) {
 		return r, rpc.Errorf(rpc.CodeUnavailable, "guest validation failed at %s", r.Failed)
 	}
 	if plan != nil && !plan.test(guest, w, &r, j, check) {

@@ -4,13 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 )
 
 // Only these fixed commands cross the guest-agent channel. Poll observations
 // during boot and focus, never dispatch a second launch or input action.
-func validateGuest(ctx context.Context, call func(context.Context, ...string) (string, bool), check func(string, func() bool) bool) bool {
+func validateGuest(ctx context.Context, call func(context.Context, ...string) (string, bool), check func(string, func() bool) bool, editor *application) bool {
 	exec := func(ctx context.Context, args ...string) (string, bool) {
 		return call(ctx, append([]string{"exec", "probe"}, args...)...)
 	}
@@ -105,7 +106,14 @@ func validateGuest(ctx context.Context, call func(context.Context, ...string) (s
 
 	file := "/tmp/atelier-" + rand.Text() + ".txt"
 	textArea := func(ctx context.Context, want string) bool {
-		data, ok := peek(ctx, "see", "--app", "TextEdit", "--capture-engine", "sck")
+		selector, value := "--app", "TextEdit"
+		if editor != nil {
+			if !editor.running(ctx, true) {
+				return false
+			}
+			selector, value = "--pid", strconv.Itoa(editor.PID)
+		}
+		data, ok := peek(ctx, "see", selector, value, "--capture-engine", "sck")
 		var window struct {
 			Elements []struct {
 				AXRole string `json:"ax_role"`
@@ -133,14 +141,26 @@ func validateGuest(ctx context.Context, call func(context.Context, ...string) (s
 	}) {
 		return false
 	}
-	return check("foreground_typing", func() bool {
+	if !check("foreground_typing", func() bool {
 		// A dispatched_unverified receipt alone proves nothing. Generate the
 		// challenge after opening the document, then observe a fresh AX value.
 		token := strings.ToLower(rand.Text())
-		if _, ok := peek(ctx, "type", token, "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched"); !ok {
+		args := []string{"type", token}
+		if editor != nil {
+			args = append(args, "--pid", strconv.Itoa(editor.PID))
+		}
+		if _, ok := peek(ctx, append(args, "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched")...); !ok {
 			return false
 		}
 		return poll(ctx, 5*time.Second, func(ctx context.Context) bool { return textArea(ctx, token) })
+	}) {
+		return false
+	}
+	return editor == nil || check("hide_textedit", func() bool {
+		if !editor.running(ctx, true) || !editor.peek(ctx, nil, "app", "hide", "--pid", strconv.Itoa(editor.PID)) {
+			return false
+		}
+		return poll(ctx, 4*time.Second, func(ctx context.Context) bool { return editor.running(ctx, false) && editor.Hidden && !editor.Active })
 	})
 }
 

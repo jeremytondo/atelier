@@ -31,7 +31,7 @@ const fakeActions = `
  "exec probe /bin/mv -n "*" /Applications/Demo App.app") test "$5" = "$(cat guest-dir)/unpacked/Demo App.app" ;;
  "exec probe /usr/bin/plutil -extract CFBundleExecutable raw -o - /Applications/Demo App.app/Contents/Info.plist") echo Demo ;;
  "exec probe /bin/realpath /Applications/Demo App.app/"*) echo "$4" ;;
- "exec probe /usr/bin/open -n /Applications/Demo App.app") touch launched ;;
+ "exec probe /usr/bin/open -n /Applications/Demo App.app") test -e hidden; touch launched ;;
  "exec probe /bin/ps -ww -p 123 -o comm=") echo '/Applications/Demo App.app/Contents/MacOS/Demo' ;;
  "exec probe /Applications/Demo App.app/Contents/Helpers/demo mac config path") echo /Users/test/.config/demo/file ;;
  "exec probe /Applications/Demo App.app/Contents/Helpers/demo mac window list --json")
@@ -42,21 +42,62 @@ const fakeActions = `
  "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo see --mode screen --screen-index 0 --capture-engine sck --format png --path /private/tmp/atelier-"*".png --no-elements --no-remote --json")
   echo '{"success":true}' ;;
  "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo app list --include-hidden --include-background --no-remote --json")
-  test -e launched
-  echo '{"success":true,"data":{"apps":[{"pid":123,"bundle_id":"com.example.Demo","process_start_identity_decimal":"100","is_active":true}]}}' ;;
- "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo see --pid 123 --capture-engine sck --no-remote --json")
-  echo '{"success":true,"data":{"snapshot_id":"ps1_11223344556677889900aabbccddeeff","ui_elements":[{"id":"elem_1","label":"Copy"}]}}' ;;
+  if [ ! -e launched ]; then
+    active=true; hidden=false
+    if [ -e hidden ]; then active=false; hidden=true; fi
+    printf '{"success":true,"data":{"apps":[{"pid":42,"bundle_id":"com.apple.TextEdit","process_start_identity_decimal":"80","is_active":%s,"is_hidden":%s}]}}\n' "$active" "$hidden"
+  else
+    start=100
+    if [ -e ../replaced-process ] && [ -e seen ];then start=101;fi
+    printf '{"success":true,"data":{"apps":[{"pid":123,"bundle_id":"com.example.Demo","process_start_identity_decimal":"%s","is_active":true}]}}\n' "$start"
+  fi ;;
+ "exec probe /bin/ps -ww -p 42 -o comm=") echo /System/Applications/TextEdit.app/Contents/MacOS/TextEdit ;;
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo see --pid 42 --capture-engine sck --no-remote --json")
+  value=$(cat typed 2>/dev/null || true)
+  printf '{"success":true,"data":{"ui_elements":[{"ax_role":"AXTextArea","value":"%s"}]}}\n' "$value" ;;
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo type "*" --pid 42 --foreground --input-strategy synthOnly --accept-dispatched --no-remote --json")
+  echo "$7" > typed
+  echo '{"success":true}' ;;
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo app hide --pid 42 --no-remote --json")
+  test -s typed && test ! -e launched
+  touch hidden
+  echo '{"success":true}' ;;
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo type nonsecret --pid 123 --foreground --input-strategy synthOnly --accept-dispatched --no-remote --json")
+  test ! -e menu
+  echo '{"success":true}' ;;
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo window list --pid 123 --no-remote --json")
+  x=719; y=220
+  if [ -e moved ]; then x=340; y=40; fi
+  printf '{"success":true,"data":{"target_application_info":{"pid":123,"bundle_id":"com.example.Demo"},"windows":[{"window_id":12,"layer":0,"is_on_screen":true,"bounds":{"x":%s,"y":%s,"width":460,"height":689}}]}}\n' "$x" "$y" ;;
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo window move --pid 123 --window-id 12 -x 340 -y 40 --no-remote --json")
+  test ! -e moved
+  touch moved
+  test ! -e ../lost-move
+  echo '{"success":true}' ;;
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo see --pid 123 --window-id 12 --capture-engine sck --no-remote --json")
+  test -e moved
+  touch seen
+  echo '{"success":true,"target_receipt":{"pid":123,"window_id":12,"process_start_identity_decimal":"100"},"data":{"snapshot_id":"ps1_11223344556677889900aabbccddeeff","ui_elements":[{"id":"elem_1","label":"Copy"}]}}' ;;
  "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo menubar click Demo --pid 123 --foreground --no-remote --json")
   touch menu
   echo '{"success":true}' ;;
  "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo see --menubar --app Demo App --capture-engine sck --no-remote --json")
   test -e menu
   echo '{"success":true,"data":{"ui_elements":[{"label":"Demo 0.3.1 (405)"},{"label":"Copy","bounds":{"x":100,"y":100,"width":100,"height":20}}]}}' ;;
- "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo click --on elem_1 --snapshot ps1_11223344556677889900aabbccddeeff --pid 123 --foreground --no-remote --json"|\
- "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo click --at 150,110 --global --foreground --no-remote --json")
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo action AXPress --on elem_1 --snapshot ps1_11223344556677889900aabbccddeeff --foreground --no-remote --json")
+  test -e seen && test -e moved && test -e hidden
   test -s clipboard
-  printf /Users/test/.config/demo/file > clipboard
+  cp clipboard first-seed
+  if [ ! -e ../no-write ];then printf /Users/test/.config/demo/file > clipboard;fi
   test ! -e ../lose-click
+  echo '{"success":true}' ;;
+ "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo click --at 150,110 --global --foreground --no-remote --json")
+  test -e menu
+  rm menu
+  test -s clipboard
+  test "$(cat clipboard)" != "$(cat first-seed)"
+  test "$(cat clipboard)" != /Users/test/.config/demo/file
+  if [ ! -e ../no-menu-write ];then printf /Users/test/.config/demo/file > clipboard;fi
   echo '{"success":true}' ;;
 `
 
@@ -83,13 +124,29 @@ func prepareFakeApp(t *testing.T, f *pullTest) runParams {
 }
 
 func TestAppSession(t *testing.T) {
-	for _, tc := range []struct{ flag, fail string }{{"", ""}, {"lose-click", "step_04_click"}, {"bad-capture", "initial_capture"}, {"stapled-rejected", "gatekeeper_execute"}, {"fail-run", "guest_agent_aqua"}} {
+	for _, tc := range []struct{ flag, fail string }{
+		{"", ""},
+		{"lose-click", "step_04_click"},
+		{"lost-move", "step_03_expect"},
+		{"replaced-process", "step_03_expect"},
+		{"no-write", "step_05_clipboard_matches"},
+		{"no-menu-write", "step_11_clipboard_matches"},
+		{"bad-capture", "initial_capture"},
+		{"stapled-rejected", "gatekeeper_execute"},
+		{"fail-run", "guest_agent_aqua"},
+	} {
 		t.Run("app-"+tc.flag, func(t *testing.T) {
 			f, p := appFixture(t)
 			if tc.flag != "" {
 				write(t, filepath.Join(f.root, tc.flag), "")
 			}
 			id := testclient.StartJob(t, f.c, run, encode(p))
+			// A negative clipboard assertion uses its full observation window.
+			if strings.HasSuffix(tc.flag, "write") {
+				if _, err := testclient.Call(t, f.c, "job.wait", encode(job.WaitParams{JobID: id, Timeout: new("5s")})); err != nil {
+					t.Fatal(err)
+				}
+			}
 			snap, r := f.wait(t, id)
 			f.checkExport(t, snap)
 			if r.Failed != tc.fail || r.Session == nil || !r.Clean || !absent(f.workspace) || ((tc.fail == "") != (snap.State == job.Succeeded)) {
@@ -97,7 +154,7 @@ func TestAppSession(t *testing.T) {
 				t.Fatalf("%s %v: %s", r.Failed, snap.Error, log[max(0, len(log)-480):])
 			}
 			log, _ := os.ReadFile(filepath.Join(f.root, "calls"))
-			if strings.Count(string(log), "open -n /Applications") > 1 || strings.Count(string(log), "click --on") > 1 {
+			if strings.Count(string(log), "open -n /Applications") > 1 || strings.Count(string(log), "action AXPress") > 1 || strings.Count(string(log), "window move") > 1 || strings.Contains(string(log), "click --on") || strings.Contains(string(log), "--snapshot ps1_11223344556677889900aabbccddeeff --pid") {
 				t.Fatal("action replay")
 			}
 			if tc.fail != "" {
@@ -207,5 +264,15 @@ func TestExpiredCleanupFailure(t *testing.T) {
 	f.checkExport(t, snap)
 	if snap.State != job.Failed || !r.Session.Expired || r.Clean || r.CleanupError == "" || snap.Error.Message != r.CleanupError || absent(foreign) {
 		t.Fatalf("%s %v", snap.Result, snap.Error)
+	}
+}
+
+func TestSessionNoTypingThroughMenu(t *testing.T) {
+	f, p := appFixture(t)
+	p.Steps = []step{{Op: "menubar", Text: "Demo"}, {Op: "type", Text: "must-not-type"}}
+	snap, r := f.wait(t, testclient.StartJob(t, f.c, run, encode(p)))
+	log, _ := os.ReadFile(filepath.Join(f.root, "calls"))
+	if snap.State != job.Failed || r.Failed != "step_02_type" || !r.Clean || strings.Contains(string(log), "must-not-type") {
+		t.Fatal(string(snap.Result))
 	}
 }

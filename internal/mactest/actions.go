@@ -70,13 +70,28 @@ func (w *workspace) guest(ctx context.Context, args ...string) (string, bool) {
 	return w.call(ctx, append([]string{"exec", "probe"}, args...)...)
 }
 func (w *workspace) peek(ctx context.Context, dst any, args ...string) bool {
+	return w.peekTarget(ctx, dst, nil, 0, args...)
+}
+
+func (w *workspace) peekTarget(ctx context.Context, dst any, expected *process, window int, args ...string) bool {
 	cmd := append([]string{"/usr/bin/env", "PEEKABOO_NO_REMOTE=1", "/opt/homebrew/bin/peekaboo"}, args...)
 	out, ok := w.guest(ctx, append(cmd, "--no-remote", "--json")...)
 	var reply struct {
 		Success bool
 		Data    json.RawMessage
+		Target  *struct {
+			PID    int    `json:"pid"`
+			Start  string `json:"process_start_identity_decimal"`
+			Window int    `json:"window_id"`
+		} `json:"target_receipt"`
 	}
-	return ok && json.Unmarshal([]byte(out), &reply) == nil && reply.Success && (dst == nil || json.Unmarshal(reply.Data, dst) == nil)
+	if !ok || json.Unmarshal([]byte(out), &reply) != nil || !reply.Success {
+		return false
+	}
+	if t := reply.Target; expected != nil && t != nil && (t.PID != expected.PID || t.Start != expected.Start || t.Window != 0 && t.Window != window) {
+		return false
+	}
+	return dst == nil || json.Unmarshal(reply.Data, dst) == nil
 }
 
 type process struct {
@@ -84,12 +99,13 @@ type process struct {
 	Bundle string `json:"bundle_id"`
 	Start  string `json:"process_start_identity_decimal"`
 	Active bool   `json:"is_active"`
+	Hidden bool   `json:"is_hidden"`
 }
 type application struct {
 	*workspace
 	process
 	binary, path string
-	menu         bool
+	menu, seeded bool
 }
 
 func (a *application) running(ctx context.Context, foreground bool) bool {
@@ -107,7 +123,7 @@ func (a *application) running(ctx context.Context, foreground bool) bool {
 		}
 		found = app
 	}
-	if found.PID == 0 || foreground && !found.Active || a.PID != 0 && (a.PID != found.PID || a.Start != found.Start) {
+	if found.PID == 0 || foreground && (!found.Active || found.Hidden) || a.PID != 0 && (a.PID != found.PID || a.Start != found.Start) {
 		return false
 	}
 	cmd, ok := a.guest(ctx, "/bin/ps", "-ww", "-p", strconv.Itoa(found.PID), "-o", "comm=")
@@ -182,12 +198,16 @@ func (a *application) do(ctx context.Context, s step) bool {
 	case "path_absent":
 		return a.path != "" && a.missing(ctx, a.path) && a.missing(ctx, filepath.Dir(a.path))
 	case "clipboard_matches":
+		if !a.seeded {
+			return false
+		}
+		a.seeded = false
 		return a.path != "" && poll(ctx, 4*time.Second, func(ctx context.Context) bool {
 			value, code := a.execute(ctx, nil, "exec", "probe", "/usr/bin/pbpaste")
 			return code == 0 && value == a.path
 		})
 	case "type":
-		return a.peek(ctx, nil, "type", s.Text, "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched")
+		return !a.menu && a.peek(ctx, nil, "type", s.Text, "--pid", pid, "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched")
 	case "menubar":
 		a.menu = a.peek(ctx, nil, "menubar", "click", s.Text, "--pid", pid, "--foreground")
 		return a.menu
@@ -196,6 +216,13 @@ func (a *application) do(ctx context.Context, s step) bool {
 	if menu != a.menu {
 		return false
 	}
+	var window int
+	if !menu {
+		window = a.visibleWindow(ctx)
+		if window == 0 {
+			return false
+		}
+	}
 	var el element
 	var snap string
 	if !poll(ctx, 8*time.Second, func(ctx context.Context) bool {
@@ -203,11 +230,11 @@ func (a *application) do(ctx context.Context, s step) bool {
 			Snapshot string    `json:"snapshot_id"`
 			Elements []element `json:"ui_elements"`
 		}
-		args := []string{"see", "--pid", pid, "--capture-engine", "sck"}
+		args := []string{"see", "--pid", pid, "--window-id", strconv.Itoa(window), "--capture-engine", "sck"}
 		if menu {
 			args = []string{"see", "--menubar", "--app", strings.TrimSuffix(filepath.Base(a.app), ".app"), "--capture-engine", "sck"}
 		}
-		if !a.peek(ctx, &d, args...) {
+		if !a.peekTarget(ctx, &d, &a.process, window, args...) {
 			return false
 		}
 		n := 0
@@ -220,6 +247,9 @@ func (a *application) do(ctx context.Context, s step) bool {
 		snap = d.Snapshot
 		return n == 1
 	}) {
+		return false
+	}
+	if !a.running(ctx, false) {
 		return false
 	}
 	if s.Op == "expect" || s.Op == "expect_menu" {
@@ -235,6 +265,7 @@ func (a *application) do(ctx context.Context, s step) bool {
 			return false
 		}
 	}
+	a.seeded = a.path != ""
 	if menu {
 		a.menu = false
 		b := el.Bounds
@@ -244,7 +275,7 @@ func (a *application) do(ctx context.Context, s step) bool {
 		point := fmt.Sprintf("%d,%d", int(b.X+b.Width/2), int(b.Y+b.Height/2))
 		return a.peek(ctx, nil, "click", "--at", point, "--global", "--foreground")
 	}
-	return snapshotID.MatchString(snap) && localName.MatchString(el.ID) && a.peek(ctx, nil, "click", "--on", el.ID, "--snapshot", snap, "--pid", pid, "--foreground")
+	return snapshotID.MatchString(snap) && localName.MatchString(el.ID) && a.peek(ctx, nil, "action", "AXPress", "--on", el.ID, "--snapshot", snap, "--foreground")
 }
 
 type element struct {
@@ -275,7 +306,68 @@ func (a *application) query(ctx context.Context, s step) bool {
 		if code != 0 || len(path) > 1024 || !strings.HasPrefix(path, "/Users/") || filepath.Clean(path) != path || strings.IndexFunc(path, unicode.IsControl) >= 0 {
 			return false
 		}
+		a.seeded = false
 		a.path = path
 		return true
 	})
+}
+
+type appWindow struct {
+	ID      int  `json:"window_id"`
+	Layer   int  `json:"layer"`
+	Visible bool `json:"is_on_screen"`
+	Key     bool `json:"is_key"`
+	Bounds  struct{ X, Y, Width, Height int }
+}
+
+// Only operate on a unique normal window of this process. If an app
+// opens behind the Dock, move the same window once and observe it again.
+func (a *application) visibleWindow(ctx context.Context) int {
+	pid := strconv.Itoa(a.PID)
+	find := func(ctx context.Context) (appWindow, bool) {
+		var d struct {
+			App     process `json:"target_application_info"`
+			Windows []appWindow
+		}
+		if !a.peek(ctx, &d, "window", "list", "--pid", pid) || d.App.PID != a.PID || d.App.Bundle != a.Bundle {
+			return appWindow{}, false
+		}
+		var found appWindow
+		count := 0
+		for _, win := range d.Windows {
+			if win.ID <= 0 || win.Layer != 0 || !win.Visible {
+				continue
+			}
+			if found.Key && win.Key {
+				return appWindow{}, false
+			}
+			if !found.Key {
+				found = win
+			}
+			count++
+		}
+		return found, count == 1 || found.Key
+	}
+	var w appWindow
+	if !poll(ctx, 5*time.Second, func(ctx context.Context) bool { var ok bool; w, ok = find(ctx); return ok }) {
+		return 0
+	}
+	b := w.Bounds
+	if b.Width <= 0 || b.Height <= 0 || b.Width > 1440 || b.Height > 770 {
+		return 0
+	}
+	if b.X >= 0 && b.Y >= 30 && b.X <= 1440-b.Width && b.Y <= 810-b.Height {
+		return w.ID
+	}
+	x := min(340, (1440-b.Width)/2)
+	if !a.running(ctx, false) || !a.peek(ctx, nil, "window", "move", "--pid", pid, "--window-id", strconv.Itoa(w.ID), "-x", strconv.Itoa(x), "-y", "40") {
+		return 0
+	}
+	if !poll(ctx, 4*time.Second, func(ctx context.Context) bool {
+		moved, ok := find(ctx)
+		return ok && moved.ID == w.ID && moved.Bounds.X == x && moved.Bounds.Y == 40 && moved.Bounds.Width == b.Width && moved.Bounds.Height == b.Height
+	}) {
+		return 0
+	}
+	return w.ID
 }
