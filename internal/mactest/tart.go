@@ -109,6 +109,13 @@ func (r *result) check(j *job.Job, ctx context.Context) func(string, func() bool
 	}
 }
 
+func (r result) reservationFailure(path string) (result, error) {
+	r.Clean = false
+	r.Failed = "reservation"
+	r.CleanupError = "Could not reserve a private workspace. Check job.list and inspect ~/.tart/" + filepath.Base(path) + " locally. Preserve files of uncertain ownership"
+	return r, rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
+}
+
 func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin *artifact, data []byte, initial result) (r result, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
@@ -118,13 +125,11 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 	// A private TART_HOME also confines Tart's automatic temporary-file GC.
 	// Never adopt another run's directory, even after a crash.
 	if os.Mkdir(h.workspace, 0700) != nil {
-		r.Failed = "reservation"
-		return r, rpc.NewError(rpc.CodeUnavailable, "could not reserve private Tart workspace")
+		return r.reservationFailure(h.workspace)
 	}
 	dir, openErr := os.OpenRoot(h.workspace)
 	if openErr != nil {
-		r.Failed = "reservation"
-		return r, rpc.NewError(rpc.CodeUnavailable, "could not pin private Tart workspace")
+		return r.reservationFailure(h.workspace)
 	}
 	w := &workspace{host: h, dir: dir, base: base, cancel: cancel}
 	defer func() {

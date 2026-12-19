@@ -58,13 +58,18 @@ func (h *host) challenge(ctx context.Context, image string) bool {
 	return len(want) == 0
 }
 
-func ownedDir(path string) bool {
+func ownedDir(path string) bool { return ownedDirStat(path) != nil }
+
+func ownedDirStat(path string) *syscall.Stat_t {
 	st, err := os.Lstat(path)
 	if err != nil || !st.IsDir() || st.Mode().Perm()&0022 != 0 {
-		return false
+		return nil
 	}
 	stat, ok := st.Sys().(*syscall.Stat_t)
-	return ok && int(stat.Uid) == os.Geteuid()
+	if !ok || int(stat.Uid) != os.Geteuid() {
+		return nil
+	}
+	return stat
 }
 
 // Use the installed gh binary directly. Running a shim could load project

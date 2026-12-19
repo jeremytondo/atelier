@@ -82,9 +82,10 @@ if [ "$1" = pull ]; then
  fi
  test ! -e ../pull-error
  dst="cache/OCIs/ghcr.io/jeremytondo/atelier-macos-27/${2#*@}"
- mkdir "$dst"
+ mkdir -m 0700 "$dst"
  cp ../payload/* "$dst/"
  touch "$dst/.explicitly-pulled"
+ if [ -e ../unsafe-record ]; then chmod 0770 "$dst"; fi
  if [ -e ../foreign ]; then touch tmp/foreign; fi
  exit 0
 fi
@@ -103,6 +104,11 @@ type pullTest struct {
 func pullFixture(t *testing.T) *pullTest {
 	t.Helper()
 	h, c, _, reg := fixture(t)
+	// testing.TempDir inherits the process umask. The service requires
+	// an owner-controlled home for both the gh binary and confinement.
+	if err := os.Chmod(h.home, 0700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("GH_HOST", "elsewhere.invalid")
 	t.Setenv("GITHUB_TOKEN", "sensitive-override")
 	t.Setenv("GH_CONFIG_DIR", "/foreign")
@@ -203,6 +209,11 @@ func TestPullSlotAndCancellation(t *testing.T) {
 	write(t, filepath.Join(f.root, "pause-pull"), "")
 	id := testclient.StartJob(t, f.c, pull, f.request)
 	testutil.WaitFor(t, 3*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
+	raw, err := testclient.Call(t, f.c, "mac_test.status", "")
+	var st status
+	if err != nil || json.Unmarshal(raw, &st) != nil || !st.Busy || st.Reason != slotBusy {
+		t.Fatalf("pull status: %s %v", raw, err)
+	}
 	for _, method := range []string{validate, pull} {
 		if _, err := testclient.Call(t, f.c, method, f.request); err == nil || err.Data.Code != rpc.CodeUnavailable {
 			t.Fatalf("overlapping %s: %v", method, err)
@@ -220,6 +231,29 @@ func TestPullSlotAndCancellation(t *testing.T) {
 	snap, r := f.wait(t, id)
 	if snap.State != job.Canceled || !r.Clean || !absent(f.stage) || !absent(f.dest) {
 		t.Fatalf("cancel: %+v %+v", snap, r)
+	}
+}
+
+func TestMacTestReservationFailure(t *testing.T) {
+	for _, method := range []string{pull, validate} {
+		t.Run(method, func(t *testing.T) {
+			f := pullFixture(t)
+			path := f.workspace
+			if method == pull {
+				path = f.stage
+			}
+			// Simulate a workspace appearing after the preflight absence check.
+			verify := f.verify
+			f.verify = func(ctx context.Context, bin string) bool {
+				return verify(ctx, bin) && os.Mkdir(path, 0700) == nil
+			}
+			snap := testclient.Wait(t, f.c, testclient.StartJob(t, f.c, method, f.request))
+			var r result
+			if snap.State != job.Failed || json.Unmarshal(snap.Result, &r) != nil || r.Clean || r.Failed != "reservation" ||
+				!strings.Contains(r.CleanupError, "~/.tart/"+filepath.Base(path)) || absent(path) {
+				t.Fatal(string(snap.Result))
+			}
+		})
 	}
 }
 
@@ -293,7 +327,7 @@ func TestPullFailure(t *testing.T) {
 	}{
 		{"no-read", "pull_digest", true}, {"pull-error", "pull_digest", true},
 		{"payload/manifest.json", "verify_image", false}, {"payload/nvram.bin", "verify_image", false},
-		{"payload/disk.img", "verify_image", false}, {"foreign", "verify_image", false},
+		{"unsafe-record", "verify_image", false}, {"payload/disk.img", "verify_image", false}, {"foreign", "verify_image", false},
 		{"stapled-rejected", "gatekeeper_execute", true},
 	} {
 		t.Run(tc.flag, func(t *testing.T) {

@@ -27,9 +27,10 @@ func (h *host) pullPreflight(ctx context.Context) (policy, *rpc.Error) {
 	}
 	root := filepath.Dir(h.stage)
 	vms := filepath.Join(root, "vms")
+	stageParent, destination := ownedDirStat(root), ownedDirStat(vms)
 	switch {
-	case !ownedDir(root) || !ownedDir(vms):
-		return policy{}, rpc.NewError(rpc.CodeRefused, "prepare real owner-controlled ~/.tart and ~/.tart/vms directories")
+	case stageParent == nil || destination == nil || stageParent.Dev != destination.Dev:
+		return policy{}, rpc.NewError(rpc.CodeRefused, "prepare real owner-controlled ~/.tart and ~/.tart/vms directories on the same APFS volume")
 	case !absent(filepath.Join(root, residue)):
 		return policy{}, rpc.NewError(rpc.CodeUnavailable, "inspect ~/.tart/atelier-pull-residue locally before another pull. An existing base can still be validated offline")
 	case strings.EqualFold(p.Base, p.destination()) || !absent(filepath.Join(vms, p.destination())):
@@ -60,23 +61,21 @@ func (h *host) pull(ctx context.Context, j *job.Job, p policy, pin *artifact) (r
 	}
 	defer dest.Close()
 	if !sameDir(dest) || !absent(filepath.Join(filepath.Dir(h.stage), residue)) || os.Mkdir(h.stage, 0700) != nil {
-		r.Clean = false
-		r.Failed = "reservation"
-		return r, rpc.NewError(rpc.CodeUnavailable, "could not reserve private pull workspace")
+		return r.reservationFailure(h.stage)
 	}
 	dir, e := os.OpenRoot(h.stage)
 	if e != nil {
-		r.Clean = false
-		r.Failed = "reservation"
-		r.CleanupError = "inspect ~/.tart/atelier-pull locally"
-		return r, rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
+		return r.reservationFailure(h.stage)
 	}
 	s := staging{host: h, dir: dir}
 	defer func() {
-		if !s.cleanup() || (s.installed && r.InstalledBase == "") {
+		uncertain := s.installed && r.InstalledBase == ""
+		if !s.cleanup() || uncertain {
 			r.Clean = false
 			r.CleanupError = "Inspect ~/.tart/atelier-pull and ~/.tart/atelier-validation for unfinished or replaced files. Confirm the job's processes stopped before removing only proven job files"
-			if s.retained {
+			if uncertain {
+				r.CleanupError = "Installation uncertain after rename. Preserve and inspect ~/.tart/vms/" + p.destination() + " and ~/.tart/atelier-pull before selecting a base or retrying"
+			} else if s.retained {
 				r.CleanupError = "Pull stopped. Inspect ~/.tart/atelier-pull-residue privately and remove only proven download files before another pull. An existing base can still be validated offline"
 			}
 			if err == nil {
@@ -95,7 +94,7 @@ func (h *host) pull(ctx context.Context, j *job.Job, p policy, pin *artifact) (r
 		sandbox = h.sandbox(ctx, h.stage)
 		return len(sandbox) > 0 && s.bound()
 	}) {
-		return r, rpc.NewError(rpc.CodeUnavailable, "check macOS sandbox-exec and the service user's private staging, temporary and cache directories")
+		return r, rpc.NewError(rpc.CodeUnavailable, "check macOS sandbox-exec and the service user's private staging, writable TemporaryItems and cache directories")
 	}
 	if !check("ghcr_challenge", func() bool { return h.challenge(ctx, p.Image) }) {
 		return r, rpc.NewError(rpc.CodeUnavailable, "expected a private GHCR pull challenge for the approved repository. Check connectivity and package visibility")

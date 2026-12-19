@@ -185,10 +185,10 @@ func Register(reg *rpc.Registry, e *Engine) {
 		Capability: Capability,
 	}, func(ctx context.Context, p CancelParams) (Snapshot, error) {
 		// A peer can observe sanitized job events but cannot control a
-		// local validation through the generic cancellation method.
+		// local Mac test job through the generic cancellation method.
 		if snap, err := e.Get(p.JobID, false); err == nil && (snap.Kind == "mac_test.validate" || snap.Kind == "mac_test.pull") {
 			if doc, ok := reg.Describe(ctx, snap.Kind); !ok || doc.UnavailableReason == "local_only" {
-				return Snapshot{}, rpc.NewError(rpc.CodeRefused, "only a local caller can cancel Mac validation")
+				return Snapshot{}, rpc.NewError(rpc.CodeRefused, "only a local caller can cancel a Mac test job")
 			}
 		}
 		return e.Cancel(ctx, p.JobID, cancelGrace)

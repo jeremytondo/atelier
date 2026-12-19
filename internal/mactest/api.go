@@ -23,6 +23,7 @@ import (
 
 const validate = "mac_test.validate"
 const pull = "mac_test.pull"
+const slotBusy = "Mac test slot busy. Check job.list"
 
 type policy struct {
 	HostID string `json:"host_id"`
@@ -146,7 +147,7 @@ func (h *host) start(ctx context.Context, s *server.Server, kind string, p param
 	h.admission.Lock()
 	defer h.admission.Unlock()
 	if h.active {
-		return job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, "validation slot busy. Check job.list")
+		return job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, slotBusy)
 	}
 	// Transfer the slot and the locked, approved source to the worker only
 	// after job admission. No workspace exists before durable acceptance.
@@ -206,7 +207,7 @@ func (h *host) checkStatus(probe *statusProbe) {
 	st := status{HostID: h.id}
 	if h.active {
 		st.Busy = true
-		st.Reason = "validation in progress"
+		st.Reason = slotBusy
 	} else if base, failure := h.preflight(context.Background()); failure != nil {
 		st.Reason = failure.Message
 	} else {

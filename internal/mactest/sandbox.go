@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Tart 2.43.0 uses URLSessionConfiguration.default, which opens the
@@ -18,6 +20,7 @@ const pullProfile = `(version 1)
 (deny file-write*)
 (allow file-write* (subpath (param "STAGE")) (literal "/dev/null") (prefix (param "NSIRD_PREFIX")))
 (deny file-read* file-write*
+  (subpath (param "CLIENT_LIBRARY"))
   (subpath (param "TART_USER_CACHE"))
   (subpath (param "TART_LIB_CACHE"))
   (subpath (param "TART_HTTPSTORAGE"))
@@ -71,7 +74,9 @@ func sandboxArgs(stage, tmp, cache, home string) []string {
 		return nil
 	}
 	items := filepath.Join(tmp, "TemporaryItems")
-	if !absent(items) && !ownedDir(items) {
+	// The profile allows Foundation to create NSIRD_tart_ entries only.
+	// It cannot create the parent directory.
+	if st := ownedDirStat(items); st == nil || st.Mode&0300 != 0300 || unix.Access(items, unix.W_OK|unix.X_OK) != nil {
 		return nil
 	}
 	const bundle = "com.github.cirruslabs.tart"
@@ -83,6 +88,7 @@ func sandboxArgs(stage, tmp, cache, home string) []string {
 		"-D", "TART_LIB_CACHE=" + filepath.Join(home, "Library/Caches", bundle),
 		"-D", "TART_HTTPSTORAGE=" + httpStorage,
 		"-D", "TART_COOKIES=" + httpStorage + ".binarycookies",
+		"-D", "CLIENT_LIBRARY=" + filepath.Join(stage, "client/Library"),
 		"-p", pullProfile,
 	}
 }
