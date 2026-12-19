@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
@@ -179,12 +180,16 @@ func (b *bus) unsubscribe(c *wsConn, id string) bool {
 // publish queues the event for every active subscription it matches,
 // dropping any connection whose queue is full. It never blocks on a
 // connection.
-func (b *bus) publish(topic string, data json.RawMessage) {
+func (b *bus) publish(topic string, data json.RawMessage) { b.deliver(topic, data, nil) }
+func (b *bus) deliver(topic string, data json.RawMessage, visible func(context.Context) bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	// Stamped under the lock, so time order matches seq order.
 	now := time.Now().UTC()
 	for c, subs := range b.conns {
+		if visible != nil && !visible(c.ctx) {
+			continue
+		}
 		for _, sub := range subs {
 			if !sub.active || !sub.matches(topic) {
 				continue
@@ -234,7 +239,11 @@ func (s *Server) Publish(topic string, data any) error {
 	if err != nil {
 		return fmt.Errorf("publish %s: %w", topic, err)
 	}
-	s.bus.publish(topic, raw)
+	if ev, ok := data.(job.Event); ok {
+		s.bus.deliver(topic, raw, func(ctx context.Context) bool { return s.jobs.Visible(ctx, ev.JobKind, ev.Scope) })
+	} else {
+		s.bus.publish(topic, raw)
+	}
 	return nil
 }
 

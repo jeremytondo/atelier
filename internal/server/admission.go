@@ -366,3 +366,20 @@ func (s *Server) identify(ctx context.Context, local, remote net.Addr, deliverin
 		Node:      strings.TrimSuffix(node.Name, "."),
 	}}
 }
+
+// PersonalNode returns the authenticated personal node, never a reported
+// hostname, relay parameter, notify peer or tagged management identity.
+func PersonalNode(ctx context.Context) string {
+	call, ok := CallFromContext(ctx)
+	if !ok {
+		return ""
+	}
+	if call.Caller.Admission == PeerCredentials && isLocal(ctx) {
+		return "@self"
+	}
+	who, ok := ctx.Value(connWhoKey{}).(*connWho)
+	if ok && call.Caller.Admission == TailscaleOwner && who.verdict.caller.Admission == TailscaleOwner && who.verdict.err == nil {
+		return who.verdict.binding.peer
+	}
+	return ""
+}

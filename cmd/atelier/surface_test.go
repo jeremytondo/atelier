@@ -178,7 +178,7 @@ func TestSurfaceInvariants(t *testing.T) {
 				}
 			}
 			// RPC-only validation returns immediately through api call.
-			if m.Name != "mac_test.validate" && m.Name != "mac_test.pull" {
+			if m.Name != "mac_test.validate" && m.Name != "mac_test.pull" && m.Name != "mac_test.run" {
 				needNoWait[m.Name] = true
 			}
 		}

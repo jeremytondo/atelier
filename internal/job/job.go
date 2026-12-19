@@ -132,8 +132,9 @@ func (s Snapshot) Done() bool { return s.State != Running }
 // Event is a job event's data, published on Topic, or on LogTopic for a
 // log line. Fields that don't apply to its kind are left out.
 type Event struct {
-	JobID string    `json:"job_id"`
-	Kind  EventKind `json:"kind"`
+	Scope json.RawMessage `json:"-"`
+	JobID string          `json:"job_id"`
+	Kind  EventKind       `json:"kind"`
 	// JobKind is the job's kind, such as os.update, so a follower can tell
 	// jobs apart without asking.
 	JobKind string `json:"job_kind"`
@@ -161,6 +162,7 @@ func (ev Event) Topic() string {
 
 // Engine runs jobs and remembers them. It's safe for concurrent use.
 type Engine struct {
+	access    sync.Map // job kind -> Access, registered before accepting jobs
 	history   *history
 	verifiers map[string]Verifier
 	ctx       context.Context
@@ -486,7 +488,7 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 	o.mu.Unlock()
 	e.prune(persisted)
 	o.mu.Lock()
-	o.e.publish(Event{JobID: o.snap.JobID, JobKind: o.snap.Kind, Kind: EventDone, Verification: o.snap.Verification, State: o.snap.State, Result: o.snap.Result, Error: o.snap.Error})
+	o.e.publish(Event{Scope: o.snap.Result, JobID: o.snap.JobID, JobKind: o.snap.Kind, Kind: EventDone, Verification: o.snap.Verification, State: o.snap.State, Result: o.snap.Result, Error: o.snap.Error})
 	close(o.done)
 	if e.draining == o {
 		e.draining = nil
@@ -523,7 +525,7 @@ func (o *Job) Log(stream Stream, line string) {
 		clear(o.logs[n:])
 		o.logs, o.head = o.logs[:n], 0
 	}
-	o.e.publish(Event{JobID: o.snap.JobID, JobKind: o.snap.Kind, Kind: EventLog, LineNo: l.LineNo, Stream: stream, Line: line})
+	o.e.publish(Event{Scope: o.snap.Result, JobID: o.snap.JobID, JobKind: o.snap.Kind, Kind: EventLog, LineNo: l.LineNo, Stream: stream, Line: line})
 }
 
 // pace waits until the next log line may be published: at once for the
@@ -583,7 +585,7 @@ func (o *Job) Progress(message string, percent *float64) {
 		return
 	}
 	o.snap.Progress = &Progress{Message: message, Percent: percent}
-	o.e.publish(Event{JobID: o.snap.JobID, JobKind: o.snap.Kind, Kind: EventProgress, Message: message, Percent: percent})
+	o.e.publish(Event{Scope: o.snap.Result, JobID: o.snap.JobID, JobKind: o.snap.Kind, Kind: EventProgress, Message: message, Percent: percent})
 }
 
 // snapshot copies the job, with its kept log lines if withLogs. What its

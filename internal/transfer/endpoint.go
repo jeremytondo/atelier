@@ -110,6 +110,7 @@ type Endpoint struct {
 	Network
 	Home, Instance string
 	Check          func(context.Context) bool
+	AllowPath      func(context.Context, string, string, bool) bool
 }
 
 func (e Endpoint) Serve(ctx context.Context, c *websocket.Conn) {
@@ -141,8 +142,14 @@ func (e Endpoint) run(ctx context.Context, cancel context.CancelFunc, c *websock
 		return err
 	}
 	defer t.parent.Close()
+	allowed := func(ctx context.Context) bool {
+		return e.AllowPath == nil || e.AllowPath(ctx, t.rel, r.Peer, r.Receive)
+	}
+	if !allowed(setup) {
+		return denied
+	}
 	checkAccess := func(ctx context.Context) error {
-		if !e.Check(ctx) {
+		if !e.Check(ctx) || !allowed(ctx) {
 			return identity
 		}
 		fresh, err := e.addresses(ctx, r.Node, r.Peer)

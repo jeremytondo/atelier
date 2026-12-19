@@ -33,12 +33,19 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow()
 	ep := transfer.Endpoint{
-		Network: transfer.Network{Status: s.host.TailscaleStatus, WhoIs: s.whois},
-		Home:    s.transferHome, Instance: s.InstanceID(),
+		AllowPath: s.transferAccess,
+		Network:   transfer.Network{Status: s.host.TailscaleStatus, WhoIs: s.whois},
+		Home:      s.transferHome, Instance: s.InstanceID(),
 		Check: func(ctx context.Context) bool {
 			_, denied := s.recheckTailnet(ctx, true)
 			return denied == nil
 		},
 	}
 	ep.Serve(r.Context(), conn)
+}
+
+// RestrictTransfers adds application policy to the normal transfers.json
+// checks. peer is the independently verified data endpoint.
+func (s *Server) RestrictTransfers(allow func(context.Context, string, string, bool) bool) {
+	s.transferAccess = allow
 }

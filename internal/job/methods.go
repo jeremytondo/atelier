@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -120,11 +121,12 @@ func Register(reg *rpc.Registry, e *Engine) {
 		},
 		Safety:     rpc.ReadOnly,
 		Capability: Capability,
-	}, func(_ context.Context, p ListParams) (List, error) {
+	}, func(ctx context.Context, p ListParams) (List, error) {
 		jobs := e.List(p.State)
 		if jobs == nil {
 			return List{}, UnavailableHistory()
 		}
+		jobs = slices.DeleteFunc(jobs, func(s Snapshot) bool { return !e.Visible(ctx, s.Kind, s.Result) })
 		return List{Jobs: jobs}, nil
 	})
 
@@ -139,8 +141,12 @@ func Register(reg *rpc.Registry, e *Engine) {
 		},
 		Safety:     rpc.ReadOnly,
 		Capability: Capability,
-	}, func(_ context.Context, p GetParams) (Snapshot, error) {
-		return e.Get(p.JobID, p.IncludeLogs)
+	}, func(ctx context.Context, p GetParams) (Snapshot, error) {
+		s, err := e.Get(p.JobID, p.IncludeLogs)
+		if err == nil && !e.Visible(ctx, s.Kind, s.Result) {
+			return Snapshot{}, privateJob()
+		}
+		return s, err
 	})
 
 	rpc.Register(reg, rpc.Spec{
@@ -164,6 +170,9 @@ func Register(reg *rpc.Registry, e *Engine) {
 		if err != nil {
 			return Waited{}, err
 		}
+		if err := e.checkAccess(ctx, p.JobID); err != nil {
+			return Waited{}, err
+		}
 		s, err := e.Await(ctx, p.JobID, timeout)
 		if err != nil {
 			return Waited{}, err
@@ -184,6 +193,9 @@ func Register(reg *rpc.Registry, e *Engine) {
 		Safety:     rpc.Mutating,
 		Capability: Capability,
 	}, func(ctx context.Context, p CancelParams) (Snapshot, error) {
+		if err := e.checkAccess(ctx, p.JobID); err != nil {
+			return Snapshot{}, err
+		}
 		// A peer can observe sanitized job events but cannot control a
 		// local Mac test job through the generic cancellation method.
 		if snap, err := e.Get(p.JobID, false); err == nil && (snap.Kind == "mac_test.validate" || snap.Kind == "mac_test.pull") {
@@ -216,7 +228,7 @@ func (p WaitParams) Duration() (time.Duration, error) {
 // changed in revision 8, including when called through a generic relay.
 func StartsChange(method string) bool {
 	switch method {
-	case "atelier.update", "service.restart", "service.repair", "os.update", "os.switch", "os.rollback", "os.reboot", "tools.update", "tools.confirm", "transfer.start", "mac_test.validate", "mac_test.pull":
+	case "atelier.update", "service.restart", "service.repair", "os.update", "os.switch", "os.rollback", "os.reboot", "tools.update", "tools.confirm", "transfer.start", "mac_test.validate", "mac_test.pull", "mac_test.run":
 		return true
 	}
 	return false
@@ -229,6 +241,8 @@ func StateCheck(method string) string {
 		return "os status"
 	case method == "atelier.update":
 		return "version"
+	case method == "mac_test.run":
+		return "job list"
 	case method == "mac_test.validate" || method == "mac_test.pull":
 		return "api call mac_test.status"
 	case method == "tools.confirm":
@@ -264,4 +278,25 @@ func (accepted[R]) JSONSchema() *rpc.Schema {
 	s := rpc.SchemaFor[Snapshot]()
 	s.Properties["result"] = rpc.SchemaFor[R]()
 	return s
+}
+
+// Access checks an immutable ownership binding in the initial and final
+// result. It runs during event publication too and must not block.
+type Access func(context.Context, json.RawMessage) bool
+
+func (e *Engine) Restrict(kind string, allowed Access) { e.access.Store(kind, allowed) }
+
+func (e *Engine) Visible(ctx context.Context, kind string, result json.RawMessage) bool {
+	f, ok := e.access.Load(kind)
+	return !ok || f.(Access)(ctx, result)
+}
+
+func privateJob() error { return rpc.NewError(rpc.CodeRefused, "job belongs to another caller") }
+
+func (e *Engine) checkAccess(ctx context.Context, id string) error {
+	s, err := e.Get(id, false)
+	if err == nil && !e.Visible(ctx, s.Kind, s.Result) {
+		return privateJob()
+	}
+	return err
 }

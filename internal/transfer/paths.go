@@ -132,7 +132,7 @@ func pathFailure(err error) failure {
 }
 
 type target struct {
-	home, path                  string
+	home, path, rel             string
 	write, overwrite, recursive bool
 	parent                      *os.File
 	name                        string
@@ -175,7 +175,7 @@ func approve(home, path string, write, overwrite, recursive bool) (*target, erro
 		return nil, pathFailure(err)
 	}
 	t := &target{
-		home: home, path: path, write: write, overwrite: overwrite, recursive: recursive,
+		home: home, path: path, rel: rel, write: write, overwrite: overwrite, recursive: recursive,
 		parent: parent, name: filepath.Base(rel),
 	}
 	f, err := openEntry(parent, t.name)
