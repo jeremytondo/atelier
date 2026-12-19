@@ -352,7 +352,7 @@ func (g *globalFlags) streamLogs(cmd *cobra.Command, id string, out io.Writer, m
 		}
 		var since time.Time
 		var snapshot job.Snapshot
-		err = bounded.follow(cmd, []string{job.LogTopic, job.Topic}, func(ctx context.Context, c *client.Client) (bool, error) {
+		err = bounded.follow(cmd, []string{job.LogTopic, job.Topic, job.PrivateLogTopic, job.PrivateTopic}, func(ctx context.Context, c *client.Client) (bool, error) {
 			params, _ := json.Marshal(job.GetParams{JobID: id, IncludeLogs: true})
 			result, err := c.Call(ctx, jobGetMethod, params)
 			if err != nil {

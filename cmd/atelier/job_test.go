@@ -383,6 +383,22 @@ func TestJobLogsInterrupt(t *testing.T) {
 	}
 }
 
+func TestPrivateJobLogsFollow(t *testing.T) {
+	ts, _ := jobServer(t)
+	run := compiledCLI(t, ts.Socket) // Bounds each invocation, including the terminal event wait.
+	ts.Jobs().Restrict("test.steps", func(context.Context, json.RawMessage) bool { return true })
+	id := startJob(t, ts, stepsParams{Steps: 4, DelayMS: 250})
+	stdout, stderr, code := run(t, "job", "logs", id, "-f")
+	if code != 0 || stderr != "" || stdout != "step 1\nstep 2\nstep 3\nstep 4\n" {
+		t.Fatalf("private follow: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	ts.Jobs().Restrict("test.steps", func(context.Context, json.RawMessage) bool { return false })
+	stdout, stderr, code = run(t, "job", "logs", id, "-f")
+	if code != 5 || stdout != "" || !strings.Contains(stderr, "another caller") {
+		t.Fatalf("unauthorized follow: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
 func TestJobLogsFollow(t *testing.T) {
 	ts, _ := jobServer(t)
 	host := "unix://" + ts.Socket
