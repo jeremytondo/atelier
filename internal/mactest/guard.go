@@ -61,15 +61,26 @@ func guard(verify func(context.Context, string) bool) int {
 	return supervise(ctx, cancel, os.Stdin, cmd, verify)
 }
 
+// A child exit (including codesign) can interrupt even a zero-timeout
+// poll on macOS. Only an uninterrupted, quiet pipe permits launch.
+func parentAlive(ctx context.Context, probe func() (int, error)) bool {
+	for ctx.Err() == nil {
+		n, err := probe()
+		if err != unix.EINTR {
+			return err == nil && n == 0 && ctx.Err() == nil
+		}
+	}
+	return false
+}
+
 func supervise(ctx context.Context, cancel context.CancelFunc, parent *os.File, cmd *exec.Cmd, verify func(context.Context, string) bool) int {
 	// Watch throughout signature verification. Also check for an already
 	// closed pipe synchronously, without relying on goroutine scheduling.
 	fd := int32(parent.Fd())
-	alive := func() bool {
-		n, err := unix.Poll([]unix.PollFd{{Fd: fd, Events: unix.POLLIN}}, 0)
-		return err == nil && n == 0 && ctx.Err() == nil
+	probe := func() (int, error) {
+		return unix.Poll([]unix.PollFd{{Fd: fd, Events: unix.POLLIN}}, 0)
 	}
-	if !alive() {
+	if !parentAlive(ctx, probe) {
 		return 1
 	}
 	go func() {
@@ -79,7 +90,7 @@ func supervise(ctx context.Context, cancel context.CancelFunc, parent *os.File, 
 	}()
 	verifyCtx, done := context.WithTimeout(ctx, 6*time.Second)
 	defer done()
-	if !verify(verifyCtx, cmd.Path) || verifyCtx.Err() != nil || !alive() || cmd.Start() != nil {
+	if !verify(verifyCtx, cmd.Path) || verifyCtx.Err() != nil || !parentAlive(ctx, probe) || cmd.Start() != nil {
 		return 1
 	}
 	cmd.Wait()

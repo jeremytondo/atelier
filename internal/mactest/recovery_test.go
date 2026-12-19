@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
@@ -100,6 +102,43 @@ func TestSessionRestart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGuardInterruptedPoll(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		n    int
+		err  error
+		want bool
+	}{
+		{"alive", 0, nil, true},
+		{"closed", 1, nil, false},
+		{"failed", -1, unix.EBADF, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			got := parentAlive(t.Context(), func() (int, error) {
+				calls++
+				if calls <= 2 {
+					return -1, unix.EINTR
+				}
+				return tc.n, tc.err
+			})
+			if got != tc.want || calls != 3 {
+				t.Fatalf("alive = %t after %d polls", got, calls)
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	if parentAlive(ctx, func() (int, error) {
+		if ctx.Err() != nil {
+			t.Fatal("polled after cancellation")
+		}
+		cancel()
+		return -1, unix.EINTR
+	}) {
+		t.Fatal("allowed launch after cancellation")
 	}
 }
 
