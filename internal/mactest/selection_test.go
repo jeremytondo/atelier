@@ -109,3 +109,44 @@ func TestSessionStorage(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionManifestPermissions(t *testing.T) {
+	f := sessionFixture(t)
+	path := filepath.Join(f.root, filepath.Base(f.dest)+".json")
+	for _, mode := range []os.FileMode{0644, 0660, 0600} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := testclient.Call(t, f.c, "mac_test.ready", "{}")
+		var st readiness
+		if err != nil || json.Unmarshal(raw, &st) != nil || (st.Slots == 1) != (mode == 0600) {
+			t.Errorf("mode %04o: %s %v", mode, raw, err)
+		}
+	}
+}
+
+func TestSessionExchangePermissions(t *testing.T) {
+	for _, name := range []string{".", "apps", "evidence"} {
+		t.Run(name, func(t *testing.T) {
+			f := sessionFixture(t)
+			path := filepath.Join(f.home, "atelier-mac-test", name)
+			for _, mode := range []os.FileMode{0500, 0600, 0750, 0700} {
+				if err := os.Chmod(path, mode); err != nil {
+					t.Fatal(err)
+				}
+				raw, err := testclient.Call(t, f.c, "mac_test.ready", "{}")
+				var st readiness
+				if err != nil || json.Unmarshal(raw, &st) != nil {
+					t.Fatalf("mac_test.ready: %s %v", raw, err)
+				}
+				if mode == 0700 {
+					if st.Slots != 1 {
+						t.Errorf("restored mode 0700: %s", raw)
+					}
+				} else if st.Slots != 0 || !strings.Contains(st.Reason, "0700") {
+					t.Errorf("mode %04o: %s", mode, raw)
+				}
+			}
+		})
+	}
+}

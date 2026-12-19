@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/jeremytondo/atelier/internal/fleet"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
@@ -133,11 +135,11 @@ func (h *host) sessionBase(ctx context.Context) (readiness, *vmFiles, *imageMani
 		return refuse("require 60 GiB free on the Tart volume, 16 GiB RAM and four logical CPUs")
 	}
 	if !h.privateExchange() {
-		return refuse("prepare private ~/atelier-mac-test/apps and evidence directories")
+		return refuse("prepare mode-0700 ~/atelier-mac-test and its apps and evidence directories")
 	}
 	manifest := h.manifest(p.SessionImage)
 	if manifest == nil {
-		return refuse("missing or invalid offline manifest. Check the selected digest and local pull")
+		return refuse("missing or invalid offline manifest. Check mode 0600, the selected digest and local pull")
 	}
 	current, failure := h.prepare(ctx)
 	if failure != nil {
@@ -156,8 +158,9 @@ func (h *host) sessionBase(ctx context.Context) (readiness, *vmFiles, *imageMani
 
 func (h *host) privateExchange() bool {
 	for _, name := range []string{"", "apps", "evidence"} {
-		st := ownedDirStat(filepath.Join(h.home, "atelier-mac-test", name))
-		if st == nil || st.Mode&0077 != 0 {
+		path := filepath.Join(h.home, "atelier-mac-test", name)
+		st := ownedDirStat(path)
+		if st == nil || st.Mode&0777 != 0700 || unix.Access(path, unix.R_OK|unix.W_OK|unix.X_OK) != nil {
 			return false
 		}
 	}
@@ -179,6 +182,9 @@ func offlineManifest(root *os.Root, image string) *imageManifest {
 		return nil
 	}
 	defer f.Close()
+	if info, err := f.Stat(); err != nil || info.Mode().Perm() != 0600 {
+		return nil
+	}
 	m := readManifest(f, image)
 	if !sameDir(root) || !sameMember(root, name, f) {
 		return nil
