@@ -199,15 +199,11 @@ func prepareFakeApp(t *testing.T, f *pullTest) runParams {
 	}}
 }
 
-// Full guest sessions can exceed testclient.Wait's five seconds under -race
-// while processing 1440x900 PNGs and waiting for UI readback. Give the same
-// job six extra seconds before the usual completion and evidence checks.
+// Negative UI checks can spend four seconds waiting for readback in addition
+// to processing multiple 1440x900 PNGs under -race and tearing down the guest.
 func (f *pullTest) waitSession(t *testing.T, id string) (job.Snapshot, result) {
 	t.Helper()
-	if _, err := testclient.Call(t, f.c, "job.wait", encode(job.WaitParams{JobID: id, Timeout: new("6s")})); err != nil {
-		t.Fatal(err)
-	}
-	return f.wait(t, id)
+	return f.checkedResult(t, testclient.WaitFor(t, f.c, id, 30*time.Second))
 }
 
 func TestAppSession(t *testing.T) {

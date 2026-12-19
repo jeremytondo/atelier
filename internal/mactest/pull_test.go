@@ -147,7 +147,11 @@ func pullFixture(t *testing.T) *pullTest {
 
 func (f *pullTest) wait(t *testing.T, id string) (job.Snapshot, result) {
 	t.Helper()
-	snap := testclient.Wait(t, f.c, id)
+	return f.checkedResult(t, testclient.Wait(t, f.c, id))
+}
+
+func (f *pullTest) checkedResult(t *testing.T, snap job.Snapshot) (job.Snapshot, result) {
+	t.Helper()
 	raw, _ := json.Marshal(snap)
 	var r result
 	if json.Unmarshal(snap.Result, &r) != nil || r.Image != f.image || snap.LogLines != 0 || strings.Contains(string(raw), "sensitive-") || strings.Contains(string(raw), "private-account") {
