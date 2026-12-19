@@ -115,6 +115,10 @@ func (r *result) check(j *job.Job, ctx context.Context) func(string, func() bool
 		j.Progress(name, nil)
 		if ctx.Err() != nil || !probe() {
 			r.Failed = name
+			// Later evidence export and teardown can cross the deadline.
+			if r.Session != nil {
+				r.Session.Expired = ctx.Err() == context.DeadlineExceeded
+			}
 			return false
 		}
 		r.Passed = append(r.Passed, name)
@@ -206,6 +210,7 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 		defer func() {
 			if !plan.export(guest, w, &r, j.ID()) && err == nil {
 				r.Failed = "export_evidence"
+				r.Session.Expired = ctx.Err() == context.DeadlineExceeded
 				err = rpc.NewError(rpc.CodeUnavailable, "could not capture or save guest evidence")
 			}
 		}()

@@ -143,13 +143,8 @@ func (h *host) runSession(ctx context.Context, j *job.Job, p runParams, initial 
 	r.Clean = true
 	evidence := h.newEvidence(j.ID())
 	defer func() {
-		// Once the guest work has completed, a deadline during teardown or
-		// evidence sync cannot retroactively invalidate a successful session.
-		if err != nil && r.Failed != "" && ctx.Err() == context.DeadlineExceeded {
-			r.Session.Expired = true
-			if r.CleanupError == "" {
-				err = rpc.NewError(rpc.CodeUnavailable, "session expired")
-			}
+		if r.Session.Expired && r.CleanupError == "" {
+			err = rpc.NewError(rpc.CodeUnavailable, "session expired")
 		}
 		if evidence != nil {
 			defer evidence.Close()

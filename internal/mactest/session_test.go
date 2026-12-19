@@ -40,6 +40,7 @@ const fakeActions = `
  "exec -i probe /usr/bin/pbcopy") cat > clipboard ;;
  "exec probe /usr/bin/pbpaste") cat clipboard ;;
  "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo see --mode screen --screen-index 0 --capture-engine sck --format png --path /private/tmp/atelier-"*".png --no-elements --no-remote --json")
+  pause export
   echo '{"success":true}' ;;
  "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo app list --include-hidden --include-background --no-remote --json")
   if [ -e ../empty-inventory ]; then
@@ -348,6 +349,19 @@ func (f *pullTest) checkExport(t *testing.T, s job.Snapshot) {
 		t.Fatal(err)
 	}
 	testutil.SameJSON(t, "exported result", data, string(s.Result))
+}
+
+func TestSessionFailureBeforeExpiry(t *testing.T) {
+	f, p := appFixture(t)
+	p.TimeoutSeconds = 2
+	write(t, filepath.Join(f.root, "denied"), "")
+	write(t, filepath.Join(f.root, "pause-export"), "")
+	snap, r := f.wait(t, testclient.StartJob(t, f.c, run, encode(p)))
+	f.checkExport(t, snap)
+	if absent(filepath.Join(f.root, "paused")) || snap.State != job.Failed || !r.Clean || r.Session.Expired ||
+		r.Failed != "peekaboo_permissions" || snap.Error == nil || !strings.Contains(snap.Error.Message, r.Failed) {
+		t.Fatalf("failed check lost during export: %s %v", snap.Result, snap.Error)
+	}
 }
 
 func TestExpiredCleanupFailure(t *testing.T) {

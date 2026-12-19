@@ -61,7 +61,7 @@ type result struct {
 	DeveloperIDAssessment string    `json:"developer_id_assessment" doc:"Guest spctl verdict for the verified build. One of not_tested, accepted, rejected or error. Never grants publication approval."`
 	Passed                []string  `json:"passed" doc:"Checks completed in order, including on partial failure."`
 	Failed                string    `json:"failed,omitempty" doc:"First incomplete check."`
-	TartExit              *int      `json:"tart_exit,omitempty" doc:"Exit code if tart run ended before teardown. A signal is reported as -1."`
+	TartExit              *int      `json:"tart_exit,omitempty" doc:"Exit code of Tart or its session guard before teardown. A signal to the direct child reports -1. A guard reports 255 if Tart was signaled."`
 	CleanupError          string    `json:"cleanup_error,omitempty" doc:"Local inspection steps when cleanup could not be verified, even after cancellation."`
 	Clean                 bool      `json:"clean" doc:"The owned run process is gone and the private Tart workspace was removed."`
 }
