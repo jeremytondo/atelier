@@ -33,6 +33,7 @@ pause() {
   fi
 }
 case "$*" in
+` + fakeArtifact + `
  "clone source probe")
    test -L vms/source
    test -f vms/source/disk.img

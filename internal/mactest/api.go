@@ -36,16 +36,18 @@ type status struct {
 }
 
 type params struct {
-	HostID string `json:"host_id" doc:"The live host_id from mac_test.status on this socket."`
+	Artifact *artifact `json:"artifact,omitempty" doc:"Optional pinned ZIP in ~/atelier-mac-test/apps. Omit for baseline checks only."`
+	HostID   string    `json:"host_id" doc:"The live host_id from mac_test.status on this socket."`
 }
 
 type result struct {
-	DeveloperIDAssessment string   `json:"developer_id_assessment" doc:"Always not_tested. This baseline does not install or assess an app."`
-	Passed                []string `json:"passed" doc:"Checks completed in order, including on partial failure."`
-	Failed                string   `json:"failed,omitempty" doc:"First incomplete check."`
-	TartExit              *int     `json:"tart_exit,omitempty" doc:"Exit code if tart run ended before teardown. A signal is reported as -1."`
-	CleanupError          string   `json:"cleanup_error,omitempty" doc:"Local inspection steps when cleanup could not be verified, even after cancellation."`
-	Clean                 bool     `json:"clean" doc:"The owned run process is gone and the private Tart workspace was removed."`
+	VerifiedArtifact      *artifact `json:"verified_artifact,omitempty" doc:"Present after both ZIP hashes, Developer ID signature and bundle identity match, including if Gatekeeper rejects execution."`
+	DeveloperIDAssessment string    `json:"developer_id_assessment" doc:"Guest spctl verdict for the verified build. One of not_tested, accepted, rejected or error. Never grants publication approval."`
+	Passed                []string  `json:"passed" doc:"Checks completed in order, including on partial failure."`
+	Failed                string    `json:"failed,omitempty" doc:"First incomplete check."`
+	TartExit              *int      `json:"tart_exit,omitempty" doc:"Exit code if tart run ended before teardown. A signal is reported as -1."`
+	CleanupError          string    `json:"cleanup_error,omitempty" doc:"Local inspection steps when cleanup could not be verified, even after cancellation."`
+	Clean                 bool      `json:"clean" doc:"The owned run process is gone and the private Tart workspace was removed."`
 }
 
 func (r result) HistoryResult() any { return r }
@@ -97,12 +99,15 @@ func (h *host) register(s *server.Server) {
 		Summary:     "Validate a fresh offline clone of this Mac's opted-in local base, then remove it.",
 		Safety:      rpc.Mutating,
 		LocalOnly:   true,
-		Description: "Requires a private ~/.config/atelier/mac-test.json containing host_id and base (a stopped standalone VM in ~/.tart/vms). Only the owner may enable this on each Mac. This baseline checks Gatekeeper status only. It cannot establish acceptance of a notarized Developer ID app or approval to publish the image.",
+		Description: "Requires a private ~/.config/atelier/mac-test.json containing host_id and base (a stopped standalone VM in ~/.tart/vms). Only the owner may enable this on each Mac. With an artifact, verify its SHA-256 here and in the guest, then check its Developer ID signature, build identity and Gatekeeper execution assessment in the guest without launching the app. Omission checks Gatekeeper settings only. Neither mode approves image publication.",
 		Notes:       []string{"Use job.wait for checks and cleanup. After a lost reply inspect job.list on this host. Never replay an uncertain start. An interrupted workspace blocks another run until inspected locally."},
 		Examples:    []rpc.Example{{Title: "Validate this host", Params: params{HostID: example.HostID}, Result: example}},
 	}, func(ctx context.Context, p params) (job.Snapshot, error) {
 		if h.id == "" || p.HostID != h.id {
 			return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "host_id does not match this server").WithField("host_id")
+		}
+		if p.Artifact != nil && !p.Artifact.valid() {
+			return job.Snapshot{}, rpc.NewError(rpc.CodeBadRequest, "invalid artifact pin. Check the ZIP and app basenames, SHA-256, Developer ID team, bundle ID, version and build").WithField("artifact")
 		}
 		h.admission.Lock()
 		defer h.admission.Unlock()
@@ -122,7 +127,7 @@ func (h *host) register(s *server.Server) {
 				h.active = false
 				h.admission.Unlock()
 			}()
-			return h.run(ctx, j, base)
+			return h.run(ctx, j, base, p.Artifact)
 		})
 		h.active = startErr == nil
 		if startErr != nil {

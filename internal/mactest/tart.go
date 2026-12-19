@@ -52,19 +52,38 @@ func (b *output) Write(p []byte) (int, error) {
 }
 
 func (w *workspace) call(ctx context.Context, args ...string) (string, bool) {
+	out, code := w.execute(ctx, nil, args...)
+	return strings.TrimSpace(out), code == 0
+}
+
+// Tart exec passes through the guest exit code. A transport failure or
+// a lost workspace binding cannot establish a successful assessment.
+func (w *workspace) execute(ctx context.Context, stdin []byte, args ...string) (string, int) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := w.command(ctx, args...)
 	var out output
 	cmd.Stdout = &out
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	if !w.owned() {
-		return "", false
+		return "", -1
 	}
 	err := cmd.Run()
-	return strings.TrimSpace(out.buf.String()), w.owned() && err == nil
+	if !w.owned() || ctx.Err() != nil {
+		return "", -1
+	}
+	if exit, ok := err.(*exec.ExitError); ok {
+		return "", exit.ExitCode()
+	}
+	if err != nil {
+		return "", -1
+	}
+	return out.buf.String(), 0
 }
 
-func (h *host) run(ctx context.Context, j *job.Job, base string) (r result, err error) {
+func (h *host) run(ctx context.Context, j *job.Job, base string, pin *artifact) (r result, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	r = result{Passed: []string{}, DeveloperIDAssessment: "not_tested"}
@@ -76,6 +95,14 @@ func (h *host) run(ctx context.Context, j *job.Job, base string) (r result, err 
 		}
 		r.Passed = append(r.Passed, name)
 		return true
+	}
+	var data []byte
+	if pin != nil && !check("artifact_sha256", func() bool {
+		data = pin.read(h.home)
+		return data != nil
+	}) {
+		r.Clean = true // No workspace or VM has been created.
+		return r, rpc.NewError(rpc.CodeRefused, "check the owner, size and SHA-256 of the regular, single-link ZIP in ~/atelier-mac-test/apps")
 	}
 	// A private TART_HOME also confines Tart's automatic temporary-file GC.
 	// Never adopt another run's directory, even after a crash.
@@ -135,7 +162,7 @@ func (h *host) run(ctx context.Context, j *job.Job, base string) (r result, err 
 			err = rpc.NewError(rpc.CodeUnavailable, "Tart exited before validation completed")
 		}
 	}()
-	if !validateGuest(guest, w.call, check) {
+	if !validateGuest(guest, w.call, check) || pin != nil && !w.assess(guest, pin, data, check, &r) {
 		return r, rpc.Errorf(rpc.CodeUnavailable, "guest validation failed at %s", r.Failed)
 	}
 	return r, nil
