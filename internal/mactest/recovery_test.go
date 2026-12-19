@@ -103,6 +103,41 @@ func TestSessionRestart(t *testing.T) {
 	}
 }
 
+func TestGuardParentLossBeforeLaunch(t *testing.T) {
+	for _, phase := range []string{"before", "during", "just_verified"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			defer w.Close()
+			if phase == "before" {
+				w.Close()
+			}
+			cmd := exec.CommandContext(ctx, "/usr/bin/true")
+			verify := func(probe context.Context, _ string) bool {
+				if phase == "before" {
+					t.Fatal("verification after parent loss")
+				}
+				w.Close()
+				if phase == "during" {
+					<-probe.Done()
+					if probe.Err() != context.Canceled {
+						t.Fatal("verification outlived parent")
+					}
+				}
+				return true
+			}
+			if supervise(ctx, cancel, r, cmd, verify) == 0 || cmd.Process != nil {
+				t.Fatal("child launched after parent loss")
+			}
+		})
+	}
+}
+
 func TestGuardParentLoss(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -118,7 +153,7 @@ func TestGuardParentLoss(t *testing.T) {
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `touch started; exec /bin/sleep 30`)
 	cmd.Dir = dir
 	done := make(chan int, 1)
-	go func() { done <- supervise(ctx, cancel, r, cmd) }()
+	go func() { done <- supervise(ctx, cancel, r, cmd, func(context.Context, string) bool { return true }) }()
 	testutil.WaitFor(t, 2*time.Second, func() bool { return !absent(flag) })
 	w.Close()
 	select {

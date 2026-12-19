@@ -36,7 +36,7 @@ type policy struct {
 var policySchema = rpc.SchemaFor[policy]()
 
 type status struct {
-	Recovery string `json:"recovery,omitempty" doc:"Local inspection guidance when cleanup could not be confirmed. Private job details are available only to the initiator."`
+	Recovery string `json:"recovery,omitempty" doc:"Historical cleanup warning for the last finished session. Check reason for current blockers."`
 	HostID   string `json:"host_id"`
 	Ready    bool   `json:"ready_to_validate" doc:"Can attempt local validation. Does not establish image provenance, sanitization or guest readiness."`
 	Busy     bool   `json:"busy"`
@@ -127,7 +127,7 @@ func (h *host) register(s *server.Server) {
 				}
 				var summary struct{ Clean bool }
 				if json.Unmarshal(snap.Result, &summary) != nil || !summary.Clean {
-					st.Recovery = "Cleanup unverified. Inspect ~/.tart/atelier-validation and its process and file ownership locally. Ask the initiating coordinator to check its job. Preserve uncertain entries"
+					st.Recovery = "Last recorded session did not confirm cleanup. Check current status and inspect ~/.tart/atelier-validation if present. Ask the initiating coordinator to check its job. Preserve uncertain entries"
 				}
 				break
 			}

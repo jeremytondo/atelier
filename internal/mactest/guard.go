@@ -2,7 +2,6 @@ package mactest
 
 import (
 	"context"
-	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -57,23 +56,30 @@ func guard(verify func(context.Context, string) bool) int {
 		return 1
 	}
 	bin := tartPath(filepath.Dir(filepath.Dir(dir)))
-	verifyCtx, done := context.WithTimeout(ctx, 6*time.Second)
-	defer done()
-	if !verify(verifyCtx, bin) || verifyCtx.Err() != nil {
-		return 1
-	}
 	cmd := tartRun(ctx, bin, dir)
 	cmd.ExtraFiles = []*os.File{net, lock}
-	return supervise(ctx, cancel, os.Stdin, cmd)
+	return supervise(ctx, cancel, os.Stdin, cmd, verify)
 }
 
-func supervise(ctx context.Context, cancel context.CancelFunc, parent io.Reader, cmd *exec.Cmd) int {
+func supervise(ctx context.Context, cancel context.CancelFunc, parent *os.File, cmd *exec.Cmd, verify func(context.Context, string) bool) int {
+	// Watch throughout signature verification. Also check for an already
+	// closed pipe synchronously, without relying on goroutine scheduling.
+	fd := int32(parent.Fd())
+	alive := func() bool {
+		n, err := unix.Poll([]unix.PollFd{{Fd: fd, Events: unix.POLLIN}}, 0)
+		return err == nil && n == 0 && ctx.Err() == nil
+	}
+	if !alive() {
+		return 1
+	}
 	go func() {
 		var b [1]byte
 		parent.Read(b[:])
 		cancel()
 	}()
-	if ctx.Err() != nil || cmd.Start() != nil {
+	verifyCtx, done := context.WithTimeout(ctx, 6*time.Second)
+	defer done()
+	if !verify(verifyCtx, cmd.Path) || verifyCtx.Err() != nil || !alive() || cmd.Start() != nil {
 		return 1
 	}
 	cmd.Wait()
