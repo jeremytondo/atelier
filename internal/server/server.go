@@ -101,7 +101,7 @@ type Server struct {
 	listeners      []Listener
 	bus            *bus
 	jobs           *job.Engine
-	transferAccess func(context.Context, string, string, bool) bool
+	transferAccess func(context.Context, string, string, bool, bool) bool
 	historyPath    string
 	policyPath     string
 	transferHome   string

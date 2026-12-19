@@ -87,6 +87,11 @@ func TestSessionRestart(t *testing.T) {
 			if e != nil || json.Unmarshal(raw, &got) != nil || got.State != job.Unknown || json.Unmarshal(got.Result, &r) != nil || r.Clean != clean || absent(f.workspace) != clean || (r.CleanupError == "") != clean || !absent(filepath.Join(f.root, "calls")) {
 				t.Fatalf("restart %s %v", raw, e)
 			}
+			raw, e = testclient.Call(t, testclient.New(t, ts), "mac_test.status", "{}")
+			var status status
+			if e != nil || json.Unmarshal(raw, &status) != nil || (status.Recovery == "") != clean || strings.Contains(string(raw), snap.JobID) || strings.Contains(string(raw), s.Owner) {
+				t.Fatalf("recovery advice %s %v", raw, e)
+			}
 			if !clean {
 				for _, name := range vmNames {
 					if absent(filepath.Join(path, name)) {

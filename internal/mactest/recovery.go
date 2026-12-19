@@ -101,7 +101,7 @@ func (h *host) reclaim(ctx context.Context, id string, s *session) bool {
 	}
 	defer dir.Close()
 	var lock *os.File
-	if !poll(ctx, 6*time.Second, func(context.Context) bool { lock = lockProbe(dir); return lock != nil }) {
+	if !poll(ctx, 10*time.Second, func(context.Context) bool { lock = lockProbe(dir); return lock != nil }) {
 		if lock != nil {
 			lock.Close()
 		}

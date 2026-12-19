@@ -36,10 +36,11 @@ type policy struct {
 var policySchema = rpc.SchemaFor[policy]()
 
 type status struct {
-	HostID string `json:"host_id"`
-	Ready  bool   `json:"ready_to_validate" doc:"Can attempt local validation. Does not establish image provenance, sanitization or guest readiness."`
-	Busy   bool   `json:"busy"`
-	Reason string `json:"reason,omitempty"`
+	Recovery string `json:"recovery,omitempty" doc:"Local inspection guidance when cleanup could not be confirmed. Private job details are available only to the initiator."`
+	HostID   string `json:"host_id"`
+	Ready    bool   `json:"ready_to_validate" doc:"Can attempt local validation. Does not establish image provenance, sanitization or guest readiness."`
+	Busy     bool   `json:"busy"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 type params struct {
@@ -118,7 +119,20 @@ func (h *host) register(s *server.Server) {
 		LocalOnly: true,
 		Examples:  []rpc.Example{{Title: "Available for validation", Params: struct{}{}, Result: status{HostID: example.HostID, Ready: true}}},
 	}, func(ctx context.Context, _ struct{}) (status, error) {
-		return h.status(ctx)
+		st, err := h.status(ctx)
+		if err == nil && !st.Busy {
+			for _, snap := range s.Jobs().List("") {
+				if snap.Kind != run || !snap.Done() {
+					continue
+				}
+				var summary struct{ Clean bool }
+				if json.Unmarshal(snap.Result, &summary) != nil || !summary.Clean {
+					st.Recovery = "Cleanup unverified. Inspect ~/.tart/atelier-validation and its process and file ownership locally. Ask the initiating coordinator to check its job. Preserve uncertain entries"
+				}
+				break
+			}
+		}
+		return st, err
 	})
 	job.RegisterStart[result](s.Registry(), rpc.Spec{
 		Name:        validate,
@@ -299,7 +313,7 @@ func (h *host) prepare(ctx context.Context) (policy, *rpc.Error) {
 		return policy{}, rpc.NewError(rpc.CodeUnavailable, "pull workspace remains at ~/.tart/atelier-pull. Check job.list and inspect locally before cleanup")
 	}
 	if !absent(h.workspace) {
-		return policy{}, rpc.NewError(rpc.CodeUnavailable, "previous validation workspace remains at ~/.tart/atelier-validation. Check job.list and confirm the owned Tart process has stopped before manual cleanup")
+		return policy{}, rpc.NewError(rpc.CodeUnavailable, "workspace remains at ~/.tart/atelier-validation. Inspect locally and confirm the owned Tart process has stopped before manual cleanup")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()

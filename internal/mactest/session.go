@@ -58,8 +58,8 @@ func canAccess(ctx context.Context, raw json.RawMessage) bool {
 func (h *host) registerSessions(s *server.Server) {
 	s.Jobs().Restrict(run, canAccess)
 	s.Jobs().RegisterRecovery(run, h.recover)
-	s.RestrictTransfers(func(ctx context.Context, rel, peer string, receive bool) bool {
-		return h.allowCopy(ctx, s.Jobs(), rel, peer, receive)
+	s.RestrictTransfers(func(ctx context.Context, rel, peer string, receive, recursive bool) bool {
+		return h.allowCopy(ctx, s.Jobs(), rel, peer, receive, recursive)
 	})
 	example := job.ExampleStart(run)
 	job.RegisterStart[result](s.Registry(), rpc.Spec{
@@ -71,7 +71,7 @@ func (h *host) registerSessions(s *server.Server) {
 
 // Block recursive ancestor copies. On export both the coordinator and the
 // actual data receiver must be the job's initiating personal node.
-func (h *host) allowCopy(ctx context.Context, e *job.Engine, rel, peer string, receive bool) bool {
+func (h *host) allowCopy(ctx context.Context, e *job.Engine, rel, peer string, receive, recursive bool) bool {
 	parts := strings.Split(rel, "/")
 	if !strings.EqualFold(parts[0], "atelier-mac-test") {
 		return true
@@ -85,15 +85,18 @@ func (h *host) allowCopy(ctx context.Context, e *job.Engine, rel, peer string, r
 			return true
 		}
 		p, ok := h.policy()
-		return ok && node != "" && node == peer && node == p.Peer && receive && len(parts) == 3 && zipName.MatchString(parts[2])
+		return ok && node != "" && node == peer && node == p.Peer && receive && !recursive && len(parts) == 3 && zipName.MatchString(parts[2])
 	}
 	if !strings.EqualFold(parts[1], "evidence") {
 		return true
 	}
+	if !recursive || len(parts) != 3 {
+		return false
+	}
 	if receive {
 		return node == "@self" && strings.HasPrefix(parts[2], "received-")
 	}
-	if node == "" || node != peer || len(parts) != 3 || job.ValidateID(parts[2]) != nil {
+	if node == "" || node != peer || job.ValidateID(parts[2]) != nil {
 		return false
 	}
 	snap, err := e.Get(parts[2], false)

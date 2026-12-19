@@ -126,12 +126,16 @@ func TestSessionPeerBinding(t *testing.T) {
 	// Use a real authenticated RPC context to exercise transfer policy.
 	rpc.Register(ts.Registry(), rpc.Spec{Name: "fixture.copy", Safety: rpc.ReadOnly, Summary: "Fixture path authorization."}, func(ctx context.Context, _ struct{}) (struct{}, error) {
 		dir := "atelier-mac-test/evidence"
+		zip := "atelier-mac-test/apps/Demo.zip"
+		if h.allowCopy(ctx, ts.Jobs(), dir+"/"+id, "nApproved", false, false) || h.allowCopy(ctx, ts.Jobs(), zip, "nApproved", true, true) || !h.allowCopy(ctx, ts.Jobs(), zip, "nApproved", true, false) {
+			t.Error("invalid recursive transfer permissions")
+		}
 		for _, name := range []string{"atelier-mac-test", dir, strings.ToUpper(dir), dir + "/job_unknown", dir + "/" + id + "/checks.json"} {
-			if h.allowCopy(ctx, ts.Jobs(), name, "nApproved", false) {
+			if h.allowCopy(ctx, ts.Jobs(), name, "nApproved", false, true) {
 				t.Error("accepted", name)
 			}
 		}
-		if h.allowCopy(ctx, ts.Jobs(), dir+"/"+id, "nOther", false) || !h.allowCopy(ctx, ts.Jobs(), dir+"/"+id, "nApproved", false) {
+		if h.allowCopy(ctx, ts.Jobs(), dir+"/"+id, "nOther", false, true) || !h.allowCopy(ctx, ts.Jobs(), dir+"/"+id, "nApproved", false, true) {
 			t.Error("data peer not bound")
 		}
 		return struct{}{}, nil

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jeremytondo/atelier/internal/fleet"
@@ -83,5 +84,28 @@ func TestSelectLiveMac(t *testing.T) {
 	check("", "idle")
 	if !absent(f.workspace) || !absent(filepath.Join(f.root, "calls")) {
 		t.Fatal("selection mutated state")
+	}
+}
+
+func TestSessionStorage(t *testing.T) {
+	for _, name := range []string{".tart", ".tart/vms"} {
+		for _, mode := range []string{"symlink", "writable"} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				f := sessionFixture(t)
+				path := filepath.Join(f.home, name)
+				if mode == "symlink" {
+					if os.Rename(path, path+"-real") != nil || os.Symlink(path+"-real", path) != nil {
+						t.Fatal("fixture")
+					}
+				} else if err := os.Chmod(path, 0770); err != nil {
+					t.Fatal(err)
+				}
+				raw, e := testclient.Call(t, f.c, "mac_test.ready", "{}")
+				var st readiness
+				if e != nil || json.Unmarshal(raw, &st) != nil || st.Slots != 0 || !strings.Contains(st.Reason, "owner-controlled") {
+					t.Fatalf("unsafe storage: %s %v", raw, e)
+				}
+			})
+		}
 	}
 }

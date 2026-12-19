@@ -46,6 +46,6 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 
 // RestrictTransfers adds application policy to the normal transfers.json
 // checks. peer is the independently verified data endpoint.
-func (s *Server) RestrictTransfers(allow func(context.Context, string, string, bool) bool) {
+func (s *Server) RestrictTransfers(allow func(context.Context, string, string, bool, bool) bool) {
 	s.transferAccess = allow
 }

@@ -126,6 +126,9 @@ func (h *host) sessionBase(ctx context.Context) (readiness, *vmFiles, *imageMani
 		return refuse(slotBusy)
 	}
 	root := filepath.Dir(h.workspace)
+	if ownedDirStat(root) == nil || ownedDirStat(filepath.Join(root, "vms")) == nil {
+		return refuse("prepare real owner-controlled ~/.tart and ~/.tart/vms directories")
+	}
 	if h.capacity == nil || !h.capacity(root) {
 		return refuse("require 60 GiB free on the Tart volume, 16 GiB RAM and four logical CPUs")
 	}

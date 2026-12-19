@@ -110,7 +110,7 @@ type Endpoint struct {
 	Network
 	Home, Instance string
 	Check          func(context.Context) bool
-	AllowPath      func(context.Context, string, string, bool) bool
+	AllowPath      func(context.Context, string, string, bool, bool) bool
 }
 
 func (e Endpoint) Serve(ctx context.Context, c *websocket.Conn) {
@@ -143,7 +143,7 @@ func (e Endpoint) run(ctx context.Context, cancel context.CancelFunc, c *websock
 	}
 	defer t.parent.Close()
 	allowed := func(ctx context.Context) bool {
-		return e.AllowPath == nil || e.AllowPath(ctx, t.rel, r.Peer, r.Receive)
+		return e.AllowPath == nil || e.AllowPath(ctx, t.rel, r.Peer, r.Receive, r.Recursive)
 	}
 	if !allowed(setup) {
 		return denied

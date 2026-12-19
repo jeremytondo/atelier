@@ -60,7 +60,7 @@ atelier --host HOST job wait JOB_ID --timeout 11m --json
 atelier --host HOST job get JOB_ID --json
 ```
 
-Check the pinned host before following the job. Inspect `result.session.expires_at`, progress and each step. Use `atelier --host HOST job cancel JOB_ID` to stop a known job and wait for teardown. A wait timeout leaves it running. After any uncertain start or input, inspect `atelier --host HOST job list --json` and the original job. Never replay or switch hosts.
+Check the pinned host before following the job. Only the initiating node can inspect or cancel it. Subscribe directly with `atelier --host HOST events --topic job.private.event --topic job.private.log --json` before starting for live progress. These events stay out of the shared fleet inventory. Inspect `result.session.expires_at`, progress and each step. Use `atelier --host HOST job cancel JOB_ID` to stop a known job and wait for teardown. A wait timeout leaves it running. After any uncertain start or input, inspect `atelier --host HOST job list --json` and the original job. Never replay or switch hosts.
 
 ## Inspect after teardown
 
@@ -72,6 +72,6 @@ Read `result.session.evidence` locally for `@self`. For a peer, confirm its live
 atelier cp -r 'HOST:~/atelier-mac-test/evidence/JOB_ID' '~/atelier-mac-test/evidence/received-JOB_ID'
 ```
 
-Inspect `guest-*.png`, `checks.json` and `result.json`. PNGs contain the isolated desktop's visible pixels with metadata stripped. Review them before sharing. A failed or canceled job may have partial evidence. Report the first failure and cleanup state. An interrupted job remains unknown even if startup recovered its clone. On missing history or unverified cleanup, preserve evidence and escalate locally. Never delete a VM by name.
+Inspect `guest-*.png`, `checks.json` and `result.json`. PNGs contain the isolated desktop's visible pixels with metadata stripped. Review them before sharing. A failed or canceled job may have partial evidence. Report the first failure and cleanup state. An interrupted job remains unknown even if startup recovered its clone. On missing history or unverified cleanup, preserve evidence and give the Mac operator the cleanup guidance. The operator can check local `mac_test.status` without reading a peer’s job. Never delete a VM by name.
 
 For operator-only local validation use `atelier api call mac_test.status`, check `ready_to_validate` and `busy`, then supply just `host_id` and `artifact` in `atelier api call mac_test.validate @validation.json`. Follow with `atelier job wait JOB_ID --timeout 5m --json`. This assesses without launching. Omitting the artifact leaves Developer ID acceptance `not_tested`. See `atelier skill show mac-test-setup`.

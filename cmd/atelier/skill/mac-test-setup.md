@@ -74,7 +74,7 @@ To cancel before final installation, use `atelier job cancel JOB_ID` locally. Af
 
 ## Allow sessions
 
-Local validation and pull policies grant no session access. After the approved digest passes, select the stopped installed base and explicitly set `session_image` to its complete digest reference. Add `peer_node_id` only for an authorized personal coordinator. Verify its stable Tailscale node ID against `atelier api call host.list` and the owner’s records. A hostname, login, tagged manager or notify grant is insufficient. Omit the peer field for local sessions only.
+Local validation and pull policies grant no session access. After the approved digest passes, select the stopped installed base and explicitly set `session_image` to its complete digest reference. Each Mac supports one stable personal coordinator at a time. Set `peer_node_id` only for that node. This also authorizes its nonrecursive ZIP uploads through the approved route, even before `session_image` is set. Verify its stable Tailscale node ID against `atelier api call host.list` and the owner’s records. A hostname, login, tagged manager or notify grant is insufficient. Omit the peer field for local sessions only.
 
 ```json
 {"host_id":"LIVE_HOST_ID","base":"atelier-27-DIGEST_HEX","session_image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:DIGEST_HEX","peer_node_id":"APPROVED_STABLE_NODE_ID"}
@@ -82,7 +82,11 @@ Local validation and pull policies grant no session access. After the approved d
 
 Retain the pull's private `~/.tart/atelier-27-DIGEST_HEX.json` alongside its stopped VM in `~/.tart/vms`. For an earlier verified installation place the original byte-exact OCI manifest there, mode 0600. The filename alone proves nothing. Every session rechecks the manifest digest and hashes all three VM members offline. Use `atelier api call mac_test.ready` and test from the intended coordinator. Remove the peer grant while idle to disable new remote jobs.
 
-The service supervises the isolated boot with a private pipe and inherited lock. On restart it can remove a recorded, stopped session clone only when its directory, files and any remaining socket still match. An interrupted job remains unknown. Preserve any unresolved workspace, inspect `cleanup_error` and check actual process ownership before manual cleanup. Never signal a recovered PID or rerun an uncertain action. Keep retained evidence private.
+Session contents, cancellation and whole-directory evidence retrieval belong to the initiating caller. The local operator checks `atelier api call mac_test.status` for sanitized `recovery` guidance and asks the initiating coordinator to inspect its own job. Job history lasts at most 24 hours or 200 finished jobs. Copy evidence before eviction. Evidence directories persist independently. After review, manually prune only confirmed completed job directories on both machines.
+
+If screen capture, foreground typing or permission checks fail or a ScreenCaptureKit consent prompt appears, stop. On a separate maintenance clone, check the Aqua user and agent signature, renew guest-only consent for the agent and exercise capture again. Revalidate headlessly on a fresh clone before approving a replacement digest.
+
+The service supervises the isolated boot with a private pipe and inherited lock. On restart it can remove a recorded, stopped session clone only when its directory, files and any remaining socket still match. An interrupted job remains unknown. A crash before the first observation of `control.sock` can leave a socket of uncertain ownership. Preserve the workspace and check process and file identities before any manual cleanup. Elapsed time cannot establish ownership. Never signal a recovered PID or rerun an uncertain action. Keep retained evidence private.
 
 ## Select or roll back
 
