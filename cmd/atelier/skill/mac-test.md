@@ -4,7 +4,7 @@ A Linux agent can stage the ZIP. An operator or agent on the opted-in Apple sili
 
 ## Stage the pinned ZIP
 
-Obtain the expected SHA-256, signing team, bundle ID, version and build from a trusted release record. Use a stapled, notarized Developer ID build for offline assessment. Keep the ZIP intact, with one top-level app bundle.
+Obtain the expected SHA-256, signing team, bundle ID, version and build from a trusted release record. Use a stapled, notarized Developer ID build for offline assessment. Keep the ZIP intact. Only the named top-level app bundle is assessed.
 
 On an approved source, confirm the destination with `atelier --host MacName whoami --json`. Substitute the intended Mac and filename. Wait for verified delivery and stop on conflicts.
 

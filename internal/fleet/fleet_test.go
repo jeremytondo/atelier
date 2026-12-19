@@ -1764,7 +1764,8 @@ func TestRelayRecoveryGuidance(t *testing.T) {
 		t.Fatal(report)
 	}
 	report = fleet.UnknownAcceptance("mini", "mac_test.validate", "id", rpc.NewError(rpc.CodeUnavailable, "reply lost"))
-	if report.Data.StateCheck != "api call mac_test.status" || !strings.Contains(report.Message, "check job.list and mac_test.status.") {
+	if report.Data.StateCheck != "api call mac_test.status" || report.Data.HostID != "id" || report.Data.Target != "mini" ||
+		!strings.Contains(report.Message, "Check job.list and mac_test.status on that Mac's local socket") || strings.Contains(report.Message, "host.call") {
 		t.Fatal(report)
 	}
 }
