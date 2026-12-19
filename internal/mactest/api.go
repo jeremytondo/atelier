@@ -53,7 +53,8 @@ type host struct {
 	verify                    func(context.Context, string) bool
 	// POSIX record locks are process-wide. Closing even a second status
 	// probe's descriptor would release the base lock held during clone.
-	slot sync.Mutex
+	admission sync.Mutex // serializes preflights and guards active
+	active    bool       // only an admitted job holds the slot
 }
 
 // Register exposes local readiness on all platforms so ineligible hosts can explain why.
@@ -79,12 +80,13 @@ func (h *host) register(s *server.Server) {
 		Examples:  []rpc.Example{{Title: "Available for validation", Params: struct{}{}, Result: status{HostID: example.HostID, Ready: true}}},
 	}, func(ctx context.Context, _ struct{}) (status, error) {
 		st := status{HostID: h.id}
-		if !h.slot.TryLock() {
+		h.admission.Lock()
+		defer h.admission.Unlock()
+		if h.active {
 			st.Busy = true
 			st.Reason = "validation in progress"
 			return st, nil
 		}
-		defer h.slot.Unlock()
 		_, lock, err := h.preflight(ctx)
 		if err != nil {
 			st.Reason = err.Message
@@ -107,24 +109,29 @@ func (h *host) register(s *server.Server) {
 		if p.HostID != h.id {
 			return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "host_id does not match this server").WithField("host_id")
 		}
-		if !h.slot.TryLock() {
+		h.admission.Lock()
+		defer h.admission.Unlock()
+		if h.active {
 			return job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, "validation slot busy. Check job.list")
 		}
 		// Transfer the slot and the locked, approved source to the worker only
 		// after job admission. No workspace exists before durable acceptance.
 		base, lock, err := h.preflight(ctx)
 		if err != nil {
-			h.slot.Unlock()
 			return job.Snapshot{}, err
 		}
 		snap, startErr := s.Jobs().Start(validate, func(ctx context.Context, j *job.Job) (any, error) {
-			defer h.slot.Unlock()
-			defer lock.Close()
+			defer func() {
+				h.admission.Lock()
+				lock.Close()
+				h.active = false
+				h.admission.Unlock()
+			}()
 			return h.run(ctx, j, base)
 		})
+		h.active = startErr == nil
 		if startErr != nil {
 			lock.Close()
-			h.slot.Unlock()
 		}
 		return snap, startErr
 	})
@@ -157,12 +164,12 @@ func (h *host) preflight(ctx context.Context) (string, *os.File, *rpc.Error) {
 		return "", nil, rpc.NewError(rpc.CodeRefused, "opt in with a private, owner-only ~/.config/atelier/mac-test.json for this host_id and a local base")
 	}
 	if !absent(h.workspace) {
-		return "", nil, rpc.NewError(rpc.CodeUnavailable, "inspect ~/.tart/atelier-validation and any previous job before another run")
+		return "", nil, rpc.NewError(rpc.CodeUnavailable, "previous validation workspace remains at ~/.tart/atelier-validation. Check job.list and confirm the owned Tart process has stopped before manual cleanup")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	if !h.verify(ctx, h.tart) {
-		return "", nil, rpc.NewError(rpc.CodeUnavailable, "check virtualization support and the signed mise Tart "+version+" installation")
+	if !h.verify(ctx, h.tart) || ctx.Err() != nil {
+		return "", nil, rpc.NewError(rpc.CodeUnavailable, "check virtualization support and signed Tart at ~/.local/share/mise/installs/tart/"+version+"/tart.app")
 	}
 	base := filepath.Join(h.home, ".tart/vms", p.Base)
 	lock := lockBase(base)

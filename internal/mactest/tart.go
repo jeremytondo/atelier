@@ -32,10 +32,10 @@ func verifyTart(ctx context.Context, bin string) bool {
 	return exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "--strict", "-R="+requirement, app).Run() == nil
 }
 
-func (h *host) command(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, h.tart, args...)
-	cmd.Dir = h.workspace
-	cmd.Env = []string{"HOME=" + h.workspace, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "TART_HOME=" + h.workspace, "TART_NO_AUTO_PRUNE=1"}
+func (w *workspace) command(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, w.tart, args...)
+	cmd.Dir = w.dir.Name()
+	cmd.Env = []string{"HOME=" + cmd.Dir, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "TART_HOME=" + cmd.Dir, "TART_NO_AUTO_PRUNE=1"}
 	cmd.WaitDelay = 3 * time.Second
 	return cmd
 }
@@ -51,14 +51,17 @@ func (b *output) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
-func (h *host) call(ctx context.Context, args ...string) (string, bool) {
+func (w *workspace) call(ctx context.Context, args ...string) (string, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	cmd := h.command(ctx, args...)
+	cmd := w.command(ctx, args...)
 	var out output
 	cmd.Stdout = &out
+	if !w.owned() {
+		return "", false
+	}
 	err := cmd.Run()
-	return strings.TrimSpace(out.buf.String()), err == nil
+	return strings.TrimSpace(out.buf.String()), w.owned() && err == nil
 }
 
 func (h *host) run(ctx context.Context, j *job.Job, base string) (r result, err error) {
@@ -80,33 +83,35 @@ func (h *host) run(ctx context.Context, j *job.Job, base string) (r result, err 
 		r.Failed = "reservation"
 		return r, rpc.NewError(rpc.CodeUnavailable, "could not reserve private Tart workspace")
 	}
-	owned, statErr := os.Lstat(h.workspace)
+	dir, openErr := os.OpenRoot(h.workspace)
+	if openErr != nil {
+		r.Failed = "reservation"
+		return r, rpc.NewError(rpc.CodeUnavailable, "could not pin private Tart workspace")
+	}
+	w := &workspace{host: h, dir: dir, cancel: cancel}
 	defer func() {
 		j.Progress("cleanup", nil)
-		current, e := os.Lstat(h.workspace)
-		if statErr == nil && e == nil && current.IsDir() && os.SameFile(owned, current) && os.RemoveAll(h.workspace) == nil && absent(h.workspace) {
-			r.Clean = true
-		} else {
-			err = rpc.NewError(rpc.CodeUnavailable, "could not verify cleanup. Inspect ~/.tart/atelier-validation locally")
+		r.Clean = w.cleanup()
+		if !r.Clean {
+			err = rpc.NewError(rpc.CodeUnavailable, "could not verify cleanup. Inspect ~/.tart/atelier-validation for moved or replaced entries. Do not remove unrelated files")
 		}
 	}()
 	if !check("clone", func() bool {
-		if statErr != nil || !owned.IsDir() {
+		if !sameDir(dir) || dir.Mkdir("vms", 0700) != nil {
 			return false
 		}
-		vms := filepath.Join(h.workspace, "vms")
-		source := filepath.Join(vms, "source")
-		if os.Mkdir(vms, 0700) != nil || os.Symlink(base, source) != nil {
+		vms, err := dir.OpenRoot("vms")
+		if err != nil {
 			return false
 		}
-		_, ok := h.call(ctx, "clone", "source", "probe")
-		return os.Remove(source) == nil && ok && absent(filepath.Join(vms, "probe", "state.vzvmsave"))
+		w.vms = vms
+		return w.clone(ctx, base)
 	}) {
 		return r, rpc.NewError(rpc.CodeUnavailable, "could not clone the stopped local base")
 	}
 
 	if !check("configure_clone_display", func() bool {
-		_, ok := h.call(ctx, "set", "probe", "--display", "1440x900px", "--no-display-refit")
+		_, ok := w.call(ctx, "set", "probe", "--display", "1440x900px", "--no-display-refit")
 		return ok
 	}) {
 		return r, rpc.NewError(rpc.CodeUnavailable, "could not configure the cloned display")
@@ -116,7 +121,7 @@ func (h *host) run(ctx context.Context, j *job.Job, base string) (r result, err 
 	defer stop()
 	var wait func() *int
 	if !check("launch_tart", func() bool {
-		wait = h.boot(guest, stop)
+		wait = w.boot(guest, stop)
 		return wait != nil
 	}) {
 		return r, rpc.NewError(rpc.CodeUnavailable, "could not launch isolated Tart")
@@ -129,7 +134,7 @@ func (h *host) run(ctx context.Context, j *job.Job, base string) (r result, err 
 			err = rpc.NewError(rpc.CodeUnavailable, "Tart exited before validation completed")
 		}
 	}()
-	if !validateGuest(guest, h.call, check) {
+	if !validateGuest(guest, w.call, check) {
 		return r, rpc.Errorf(rpc.CodeUnavailable, "guest validation failed at %s", r.Failed)
 	}
 	return r, nil
@@ -137,7 +142,7 @@ func (h *host) run(ctx context.Context, j *job.Job, base string) (r result, err 
 
 // boot owns the only run handle. An early exit cancels guest probes.
 // Wait reaps this exact process before cleanup, even on job cancellation.
-func (h *host) boot(ctx context.Context, cancel context.CancelFunc) func() *int {
+func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() *int {
 	syscall.ForkLock.RLock()
 	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err == nil {
@@ -156,10 +161,10 @@ func (h *host) boot(ctx context.Context, cancel context.CancelFunc) func() *int 
 		return nil
 	}
 	sink := os.NewFile(uintptr(pair[1]), "discard")
-	cmd := h.command(ctx, "run", "--net-fd=3", "--no-audio", "--no-clipboard", "--no-graphics", "probe")
+	cmd := w.command(ctx, "run", "--net-fd=3", "--no-audio", "--no-clipboard", "--no-graphics", "probe")
 	cmd.ExtraFiles = []*os.File{guest}
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
-	if cmd.Start() != nil {
+	if !w.owned() || cmd.Start() != nil {
 		sink.Close()
 		return nil
 	}

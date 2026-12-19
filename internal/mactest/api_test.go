@@ -26,16 +26,25 @@ test "$TART_NO_AUTO_PRUNE" = 1
 test -z "${GH_TOKEN:-}"
 printf '%s\n' "$*" >> ../calls
 echo sensitive-diagnostic >&2
+pause() {
+  if [ -e "../pause-$1" ]; then
+    touch ../paused
+    while [ -e "../pause-$1" ]; do sleep 0.01; done
+  fi
+}
 case "$*" in
  "clone source probe")
    test -L vms/source
    test -f vms/source/disk.img
    mkdir vms/probe
+   touch vms/probe/config.json vms/probe/disk.img vms/probe/nvram.bin
+   pause clone
    test ! -f ../fail-clone
    ;;
  "set probe --display 1440x900px --no-display-refit")
    test ! -L vms/source
    test -d vms/probe
+   pause set
    ;;
  "run --net-fd=3 --no-audio --no-clipboard --no-graphics probe")
    test ! -f ../fail-run
@@ -46,6 +55,7 @@ case "$*" in
  "exec probe /bin/launchctl managername")
    while [ ! -e booted ]; do sleep 0.01; done
    if [ -e ../busy ]; then exec /bin/sleep 60; fi
+   pause aqua
    echo Aqua ;;
  "exec probe /usr/bin/sw_vers -productVersion") echo 27.0 ;;
  "exec probe /usr/bin/csrutil status") echo 'System Integrity Protection status: enabled.' ;;
