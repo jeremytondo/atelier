@@ -42,6 +42,7 @@ func TestSurfaceAccess(t *testing.T) {
 		"events.subscribe":    {access: "admitted", transports: []string{"websocket"}},
 		"events.unsubscribe":  {access: "admitted", transports: []string{"websocket"}},
 		"mac_test.status":     {access: "local_only", transports: []string{"post", "websocket"}},
+		"mac_test.pull":       {access: "local_only", transports: []string{"post", "websocket"}},
 		"mac_test.validate":   {access: "local_only", transports: []string{"post", "websocket"}},
 		"transfer.start":      {access: "local_only", transports: []string{"post", "websocket"}},
 		"host.call":           {access: "local_only", transports: []string{"post", "websocket"}},
@@ -177,7 +178,7 @@ func TestSurfaceInvariants(t *testing.T) {
 				}
 			}
 			// RPC-only validation returns immediately through api call.
-			if m.Name != "mac_test.validate" {
+			if m.Name != "mac_test.validate" && m.Name != "mac_test.pull" {
 				needNoWait[m.Name] = true
 			}
 		}

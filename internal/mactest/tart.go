@@ -35,7 +35,7 @@ func verifyTart(ctx context.Context, bin string) bool {
 func (w *workspace) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, w.tart, args...)
 	cmd.Dir = w.dir.Name()
-	cmd.Env = []string{"HOME=" + cmd.Dir, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "TART_HOME=" + cmd.Dir, "TART_NO_AUTO_PRUNE=1"}
+	cmd.Env = []string{"HOME=" + cmd.Dir, systemPath, "TART_HOME=" + cmd.Dir, "TART_NO_AUTO_PRUNE=1"}
 	cmd.WaitDelay = 3 * time.Second
 	return cmd
 }
@@ -84,18 +84,8 @@ func (w *workspace) execute(ctx context.Context, stdin []byte, args ...string) (
 }
 
 func (h *host) run(ctx context.Context, j *job.Job, base *vmFiles, pin *artifact) (r result, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
-	defer cancel()
 	r = result{Passed: []string{}, DeveloperIDAssessment: "not_tested"}
-	check := func(name string, probe func() bool) bool {
-		j.Progress(name, nil)
-		if ctx.Err() != nil || !probe() {
-			r.Failed = name
-			return false
-		}
-		r.Passed = append(r.Passed, name)
-		return true
-	}
+	check := r.check(j, ctx)
 	var data []byte
 	if pin != nil && !check("artifact_sha256", func() bool {
 		data = pin.read(h.home)
@@ -104,16 +94,42 @@ func (h *host) run(ctx context.Context, j *job.Job, base *vmFiles, pin *artifact
 		r.Clean = true // No workspace or VM has been created.
 		return r, rpc.NewError(rpc.CodeRefused, "check the owner, size and SHA-256 of the regular, single-link ZIP in ~/atelier-mac-test/apps")
 	}
+	return h.validateClone(ctx, j, base, pin, data, r)
+}
+
+func (r *result) check(j *job.Job, ctx context.Context) func(string, func() bool) bool {
+	return func(name string, probe func() bool) bool {
+		j.Progress(name, nil)
+		if ctx.Err() != nil || !probe() {
+			r.Failed = name
+			return false
+		}
+		r.Passed = append(r.Passed, name)
+		return true
+	}
+}
+
+func (r result) reservationFailure(path string) (result, error) {
+	r.Clean = false
+	r.Failed = "reservation"
+	r.CleanupError = "Could not reserve a private workspace. Check job.list and inspect ~/.tart/" + filepath.Base(path) + " locally. Preserve files of uncertain ownership"
+	return r, rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
+}
+
+func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin *artifact, data []byte, initial result) (r result, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	r = initial
+	r.Clean = false
+	check := r.check(j, ctx)
 	// A private TART_HOME also confines Tart's automatic temporary-file GC.
 	// Never adopt another run's directory, even after a crash.
 	if os.Mkdir(h.workspace, 0700) != nil {
-		r.Failed = "reservation"
-		return r, rpc.NewError(rpc.CodeUnavailable, "could not reserve private Tart workspace")
+		return r.reservationFailure(h.workspace)
 	}
 	dir, openErr := os.OpenRoot(h.workspace)
 	if openErr != nil {
-		r.Failed = "reservation"
-		return r, rpc.NewError(rpc.CodeUnavailable, "could not pin private Tart workspace")
+		return r.reservationFailure(h.workspace)
 	}
 	w := &workspace{host: h, dir: dir, base: base, cancel: cancel}
 	defer func() {

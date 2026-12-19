@@ -1,6 +1,6 @@
 # Prepare a Mac test host
 
-These are **operator steps**. Atelier validates a local clone. Image acquisition, preparation, publication, rollback and interrupted-run recovery are manual.
+These are **operator steps**. Atelier can pull one approved private digest and validate a local clone. Image preparation, publication, base selection, rollback and interrupted-run recovery are manual.
 
 ## Host and capacity
 
@@ -8,7 +8,7 @@ Use an explicitly approved Apple silicon Mac with virtualization available. Once
 
 After updating Atelier, check `atelier skill status` on each participating machine. Run `atelier skill setup` to refresh outdated agent instructions.
 
-Allow one active guest. The ATE-174 spike used 4 vCPUs, 8192 MiB guest RAM and a 50 GB virtual disk on a 16 GB Mac. Allow RAM for the host and disk for the download (about 31 GB), working base (about 36 GB), candidate and clone growth. Check available space before a refresh. APFS copy-on-write savings vary. Status does not measure this headroom.
+Allow one active guest. The ATE-174 spike used 4 vCPUs, 8192 MiB guest RAM and a 50 GB virtual disk on a 16 GB Mac. Allow RAM for the host and disk for the download (about 31 GB), working base (about 36 GB), candidate and clone growth. A pull requires at least 60 GiB free on the Tart volume, 16 GiB of physical RAM and four logical CPUs. Allow more disk for larger images. APFS copy-on-write savings vary. Status does not measure this headroom.
 
 ## Build an isolated candidate
 
@@ -18,11 +18,12 @@ Start from the [ATE-174 spike’s public vanilla image](https://linear.app/eleve
 ghcr.io/cirruslabs/macos-golden-gate-vanilla@sha256:b78a521145ebef24e9916c0b3999e165bb12b587d11524c5fa3ba4fe7bf79bb9
 ```
 
-1. Set `INPUT` to the pinned reference above. With a new local name, run `TART_NO_AUTO_PRUNE=1 mise exec -- tart clone "$INPUT" candidate-v1` to create a standalone candidate. Keep SIP enabled. Use a disposable guest account with automatic Aqua login. Stage tools offline. Isolate all boots from the network and personal fleet. Validation runs headlessly with a discard-only network socket, no forwarding, host shares, clipboard or audio. Avoid default networked boots.
-2. In the guest, prepare the Tart guest agent (daemon and Aqua agent) and in-process Peekaboo at `/opt/homebrew/bin/peekaboo`. The spike used agent 0.16.0 and Peekaboo 4.9.12. Hide desktop widgets. Avoid AppleScript and Automation prompts.
-3. In an attended guest session, request Peekaboo Accessibility, Event Synthesizing and Screen Recording through the guest agent. In guest Privacy & Security, grant **tart-guest-agent** access under Device Control and Data Access and Screen & System Audio Recording. Grant no permissions to the app under test. Perform a real ScreenCaptureKit capture through the agent with `--capture-engine sck --no-remote` and respond to the private window picker prompt inside the guest. Permission flags alone are insufficient. If re-consent is due, repeat on a maintenance candidate.
-4. Confirm SIP and enable Gatekeeper in the guest. Under Privacy & Security → Allow applications from, choose **App Store & Known Developers** with guest-only admin authentication. Check `spctl --status --verbose` for enabled assessments and Developer ID. Plain status can also report enabled assessments under App Store-only policy. Require a fresh offline clone to pass actual `spctl --assess --type execute -vv` on the pinned build through validation.
-5. Remove staging files, captures, guest agent logs, shell history, caches and personal data. Inspect for secrets and retained copies. Never include personal accounts, fleet membership or registry credentials. Rebuild from clean inputs if sanitization is uncertain. Shut down cleanly and keep the stopped base free of saved state and overlays.
+1. Pull the pinned vanilla digest into a new private `TART_HOME` with signed Tart and `TART_NO_AUTO_PRUNE=1`. Verify the manifest SHA-256, leave the pristine input stopped and prepare a new standalone clone with a random MAC and 1440×900 display, refit off. Never reuse a previous guest, cache or snapshot.
+2. Verify archive checksums, binary signatures and expected signing teams for [tart-guest-agent 0.16.0](https://github.com/openai/tart-guest-agent/releases/tag/v0.16.0) and [Peekaboo CLI 4.9.12](https://github.com/openclaw/Peekaboo/releases/tag/v4.9.12), including `libswiftCompatibilitySpan.dylib`. Attach verified installation media read-only for preparation only. Keep the guest offline at every boot. Use `--net-fd` with a connected Unix datagram socketpair whose peer discards all packets, `--no-clipboard` and `--no-audio`. No forwarding, host shares, VNC, fleet access or host UI automation.
+3. Attend the guest console using a disposable account with automatic Aqua login. Before launching any tools, confirm SIP and Gatekeeper are enabled. In guest Privacy & Security → Allow applications from, choose **App Store & Known Developers** with guest-only admin authentication. Check `spctl --status --verbose` for both assessments and Developer ID. Stop on any rejection. Never override Gatekeeper, remove quarantine or edit consent databases.
+4. Install the signed guest agent as an Aqua user LaunchAgent with **only** `--run-rpc`. Omit the root daemon, automatic resizing and clipboard integration. Verify the actual binary, account and Aqua execution. Install the CLI at `/opt/homebrew/bin/peekaboo` with its compatibility library. A signature alone does not establish notarization or execution approval.
+5. Through the agent, run Peekaboo in-process with `--no-remote`. Grant Accessibility, Event Synthesizing and Screen Recording to **tart-guest-agent** inside the guest only. Grant nothing to the app under test. Exercise ScreenCaptureKit with `--capture-engine sck` and respond to the private window picker inside the guest. Renew consent on a maintenance candidate if needed. Avoid AppleScript and Automation prompts.
+6. Disable and verify remote login, screen sharing and file sharing. Hide widgets. Remove setup artifacts, captures, guest agent logs, histories, caches and snapshots. Inspect for retained copies or secrets. Never include personal accounts, fleet membership or registry credentials. Rebuild if sanitization is uncertain. Shut down cleanly, detach the media and retain a stopped standalone base without saved state or overlays. Require a fresh offline clone to pass the pinned build’s actual Gatekeeper execution assessment.
 
 ## Opt in and validate
 
@@ -42,4 +43,35 @@ Require explicit publisher authorization **after** sanitization and validation. 
 
 Interactive `atelier setup` requests package reads. Check **GitHub packages** in `atelier doctor` on the Mac. On older builds, use `env -u GH_TOKEN -u GITHUB_TOKEN gh auth status -h github.com --active` and check for `read:packages` or `write:packages`. For a missing grant, run `env -u GH_TOKEN -u GITHUB_TOKEN gh auth refresh -h github.com -s read:packages`, complete GitHub approval and recheck. Only a pull by the service proves access to the private image. Never copy the token or auth output into a job. Scope credentials to the pull subprocess with `TART_REGISTRY_HOSTNAME=ghcr.io` and the approved repository and digest. Never export them to the session.
 
-For distribution, use Tart to pull the approved private digest into a separate cache entry. Keep the working stopped base available offline. Prepare a second standalone copy under a new name. Save the previous config before switching. For tool refreshes, match the service’s Tart pin and update guest tools only in the candidate. Verify their identities, renew consent as needed and repeat validation on a fresh clone. If any check fails, restore the previous base selection while idle, recheck status and validate the retained version. Never overwrite the working base during refresh.
+## Pull an approved digest through the service
+
+Use the local socket on the opted-in Mac. Confirm the service build with `atelier version --json`, check `atelier api call mac_test.status` and record the live `host_id`. Stop if busy. An image-only policy will report no selected local base until you choose one. Prepare real owner-controlled `~/.tart` and `~/.tart/vms` directories on the same APFS volume. Use a service umask of `0022` or `0077`. A group-writable download directory fails verification. The service uses the installed binary under `~/.local/share/mise/installs/gh/latest` and the service user's default saved github.com login. Shell overrides such as `GH_CONFIG_DIR` and `XDG_CONFIG_HOME` do not apply. Unlock the login keychain if needed.
+
+Authenticated pulls require the deprecated macOS `/usr/bin/sandbox-exec` and system paths from `/usr/bin/getconf`. The service requires an existing, writable, user-owned `TemporaryItems` directory under the system user temp directory. It stops if confinement is unavailable. The pull profile denies access to Tart’s user caches and the temporary client’s entire `Library` directory and restricts writes to private staging, `/dev/null` and Foundation’s `TemporaryItems/NSIRD_tart_` prefix. The job’s cleanup check cannot verify removal of those Foundation items. Offline validation and VM boots do not use this profile.
+
+Save the old policy. In the mode-0600 `~/.config/atelier/mac-test.json`, set `image` to the approved private reference. Replace the placeholders with the live ID and 64 lowercase hex digest characters. Keep the current `base` during refresh. Omit `base` for the first pull.
+
+```json
+{"host_id":"LIVE_HOST_ID","base":"candidate-v1","image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:APPROVED_DIGEST_HEX"}
+```
+
+Use `atelier api describe mac_test.pull`. Prepare the same private `validation.json` as for local validation, with **both** the live host ID and the pinned artifact. Submit the following start **once** and save the returned job ID.
+
+```sh
+atelier api call mac_test.pull @validation.json
+atelier job wait JOB_ID --timeout 95m --json
+atelier job get JOB_ID --json
+```
+
+The job has a 90-minute deadline. It checks the unauthenticated GHCR challenge for the exact repository, pull scope and HTTPS token endpoint before reading credentials. Signed Tart makes its own HTTPS requests and trusts GHCR's subsequent challenges. Only the pull subprocess gets registry credentials. The service checks the manifest digest and standalone VM contents, validates a fresh offline clone and installs a stopped copy only after guest teardown. Stacked images are unsupported.
+
+Require the same host, `state: succeeded`, the approved `result.image`, matching `result.verified_artifact`, `developer_id_assessment: accepted`, `clean: true` and `result.installed_base`. Record timings, checks and any login or consent dependencies. The new name is `atelier-27-` followed by the full digest hex. A collision stops installation. If the final rename is unconfirmed, preserve and inspect that destination under `~/.tart/vms` before selecting or retrying. The name alone cannot establish ownership. No working base is replaced or automatically selected.
+
+To cancel before final installation, use `atelier job cancel JOB_ID` locally. After a lost reply, inspect `atelier job list --json` and status on the same socket. Never replay an uncertain start. A wait timeout leaves the job running. If `clean` is false, read `result.cleanup_error` before proceeding.
+
+- After the pull process exits, the service may retain partial downloads or client files privately in `~/.tart/atelier-pull-residue`. Residue can include the entire downloaded image and blocks another pull. You can still validate the selected base offline. Inspect locally and keep any client state out of logs and evidence.
+- A remaining `~/.tart/atelier-pull` or `~/.tart/atelier-validation` blocks both operations. Confirm the job’s processes have stopped and verify directory ownership and identity. Remove only proven job files. Preserve ambiguous entries for investigation.
+
+## Select or roll back
+
+While idle, set `base` to the verified `installed_base` and remove `image` to disable further pulls. Recheck status and run `mac_test.validate` with the artifact to verify offline use. Keep the previous stopped VM. To roll back, restore its `base` while idle and repeat validation. For tool refreshes, match the service’s Tart pin, update guest tools only in a new candidate, renew consent as needed and repeat validation before requesting publication.

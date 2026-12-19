@@ -15,6 +15,8 @@ var vmNames = [...]string{"config.json", "nvram.bin", "disk.img"}
 type vmFiles struct {
 	dir   *os.Root
 	files [len(vmNames)]*os.File
+	// A verified candidate must stay unchanged while its probe runs.
+	frozen [len(vmNames)]os.FileInfo
 }
 
 func (v *vmFiles) close() {
@@ -71,6 +73,14 @@ func (v *vmFiles) bound() bool {
 		pinned, e := f.Stat()
 		if err != nil || e != nil || !regular(current) || !os.SameFile(pinned, current) {
 			return false
+		}
+		// An in-place edit can restore size and mtime without changing
+		// the inode. Check the status change time of every frozen member.
+		if before := v.frozen[i]; before != nil {
+			if before.Mode() != current.Mode() || before.Size() != current.Size() || !before.ModTime().Equal(current.ModTime()) ||
+				changeTime(before.Sys().(*syscall.Stat_t)) != changeTime(current.Sys().(*syscall.Stat_t)) {
+				return false
+			}
 		}
 	}
 	return true
