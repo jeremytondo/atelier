@@ -4,16 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket/wsjson"
+
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/job"
-	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
@@ -23,21 +26,35 @@ func TestSessionPeerBinding(t *testing.T) {
 	f, p := appFixture(t)
 	var node atomic.Value
 	node.Store("nApproved")
+	h := &host{home: f.home, supported: true, verify: f.verify, capacity: f.capacity, cloneFile: fakeClone}
+	peers := map[string]*tailscale.Node{
+		"nApproved": {ID: "nApproved", Online: true, UserID: 1, TailscaleIPs: []string{"127.0.0.2"}},
+		"nOther":    {ID: "nOther", Online: true, UserID: 1, TailscaleIPs: []string{"127.0.0.3"}},
+	}
 	ts := testserver.StartWith(t, testserver.Options{
-		Tailscale: func(context.Context) (tailscale.Status, error) {
-			return tailscale.Status{BackendState: "Running", Self: &tailscale.Node{ID: "nMac", DNSName: "mini.example.ts.net.", TailscaleIPs: []string{"100.64.0.1"}, UserID: 1}, User: map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "test"}}}, nil
+		Configure: func(s *server.Server) {
+			s.EnableTransfers(f.home)
+			h.register(s)
 		},
-		WhoIs: func(context.Context, netip.Addr) (tailscale.WhoIs, error) {
-			return tailscale.WhoIs{Node: &tailscale.WhoIsNode{StableID: node.Load().(string), Name: "same.example.ts.net.", User: 1}, UserProfile: &tailscale.UserProfile{ID: 1, LoginName: "test"}}, nil
+		Tailscale: func(context.Context) (tailscale.Status, error) {
+			return tailscale.Status{BackendState: "Running", Self: &tailscale.Node{ID: "nMac", DNSName: "mini.example.ts.net.", TailscaleIPs: []string{"127.0.0.1"}, UserID: 1}, Peer: peers, User: map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "test"}}}, nil
+		},
+		WhoIs: func(_ context.Context, ip netip.Addr) (tailscale.WhoIs, error) {
+			id := node.Load().(string)
+			for _, peer := range peers {
+				if peer.TailscaleIPs[0] == ip.String() {
+					id = peer.ID
+				}
+			}
+			return tailscale.WhoIs{Node: &tailscale.WhoIsNode{StableID: id, Name: "same.example.ts.net.", User: 1}, UserProfile: &tailscale.UserProfile{ID: 1, LoginName: "test"}}, nil
 		},
 	})
-	h := &host{home: f.home, supported: true, verify: f.verify, capacity: f.capacity, cloneFile: fakeClone}
-	h.register(ts.Server)
 	p.HostID = h.id
 	target, err := client.Resolve(t.Context(), "http://"+ts.Tailnet)
 	if err != nil {
 		t.Fatal(err)
 	}
+	target.NodeID = "nMac"
 	c := client.New(target).ForHost(h.id)
 	defer c.Close()
 	policy := policy{HostID: h.id, Base: filepath.Base(f.dest), SessionImage: f.image}
@@ -123,24 +140,50 @@ func TestSessionPeerBinding(t *testing.T) {
 	if !progress || !done {
 		t.Fatal("missing private progress or terminal event")
 	}
-	// Use a real authenticated RPC context to exercise transfer policy.
-	rpc.Register(ts.Registry(), rpc.Spec{Name: "fixture.copy", Safety: rpc.ReadOnly, Summary: "Fixture path authorization."}, func(ctx context.Context, _ struct{}) (struct{}, error) {
-		dir := "atelier-mac-test/evidence"
-		zip := "atelier-mac-test/apps/Demo.zip"
-		if h.allowCopy(ctx, ts.Jobs(), dir+"/"+id, "nApproved", false, false) || h.allowCopy(ctx, ts.Jobs(), zip, "nApproved", true, true) || !h.allowCopy(ctx, ts.Jobs(), zip, "nApproved", true, false) {
-			t.Error("invalid recursive transfer permissions")
+	// Exercise /transfer up to admission using the same authenticated peer.
+	// Never start a bulk connection. Only the initiating peer may distinguish
+	// an existing ZIP or a missing evidence directory from a policy denial.
+	write(t, filepath.Join(f.home, ".config/atelier/transfers.json"), `{"read":["~/atelier-mac-test","~/ATELIER-MAC-TEST"],"write":["~/atelier-mac-test/apps"]}`)
+	check := func(peer, path string, receive, recursive bool, want string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		conn, err := c.Transfer(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
-		for _, name := range []string{"atelier-mac-test", dir, strings.ToUpper(dir), dir + "/job_unknown", dir + "/" + id + "/checks.json"} {
-			if h.allowCopy(ctx, ts.Jobs(), name, "nApproved", false, true) {
-				t.Error("accepted", name)
-			}
+		defer conn.CloseNow()
+		req := map[string]any{"Instance": ts.InstanceID(), "Node": "nMac", "Peer": peer, "Path": path, "Receive": receive, "Recursive": recursive}
+		if err := wsjson.Write(ctx, conn, req); err != nil {
+			t.Fatal(err)
 		}
-		if h.allowCopy(ctx, ts.Jobs(), dir+"/"+id, "nOther", false, true) || !h.allowCopy(ctx, ts.Jobs(), dir+"/"+id, "nApproved", false, true) {
-			t.Error("data peer not bound")
+		var msg struct{ Error string }
+		if err := wsjson.Read(ctx, conn, &msg); err != nil || msg.Error != want {
+			t.Errorf("caller %v peer %s path %s recursive %v: got %q (%v), want %q", node.Load(), peer, path, recursive, msg.Error, err, want)
 		}
-		return struct{}{}, nil
-	})
-	if _, err := testclient.Call(t, c, "fixture.copy", "{}"); err != nil {
+	}
+	zip := "~/atelier-mac-test/apps/Demo.zip"
+	dir := "~/atelier-mac-test/evidence/" + id
+	check("nApproved", zip, true, false, "exists")
+	check("nApproved", zip, true, true, "path")
+	check("nApproved", dir, false, false, "path")
+	check("nApproved", dir+"/checks.json", false, true, "path")
+	check("nApproved", "~/atelier-mac-test/evidence", false, true, "path")
+	check("nApproved", "~/ATELIER-MAC-TEST/EVIDENCE", false, true, "path")
+	check("nApproved", "~/atelier-mac-test/evidence/job_unknown", false, true, "path")
+	check("nOther", dir, false, true, "path")
+	node.Store("nOther")
+	c.Close()
+	check("nOther", zip, true, false, "path")
+	check("nOther", filepath.Join(f.home, "atelier-mac-test/apps/Absent.zip"), true, false, "path")
+	check("nOther", dir, false, true, "path")
+	check("nOther", dir+"/absent/result.json", false, true, "path")
+	check("nApproved", dir, false, true, "path")
+	if err := os.Rename(filepath.Join(f.home, "atelier-mac-test/evidence", id), filepath.Join(f.home, "retained")); err != nil {
 		t.Fatal(err)
 	}
+	check("nOther", dir, false, true, "path")
+	node.Store("nApproved")
+	c.Close()
+	check("nApproved", dir, false, true, "missing")
 }

@@ -137,19 +137,18 @@ func (e Endpoint) run(ctx context.Context, cancel context.CancelFunc, c *websock
 	if err != nil {
 		return err
 	}
-	t, err := approve(e.Home, r.Path, r.Receive, r.Overwrite, r.Recursive)
+	allowed := func(ctx context.Context, rel string) bool {
+		return e.AllowPath == nil || e.AllowPath(ctx, rel, r.Peer, r.Receive, r.Recursive)
+	}
+	t, err := approveFor(e.Home, r.Path, r.Receive, r.Overwrite, r.Recursive, func(rel string) bool {
+		return allowed(setup, rel)
+	})
 	if err != nil {
 		return err
 	}
 	defer t.parent.Close()
-	allowed := func(ctx context.Context) bool {
-		return e.AllowPath == nil || e.AllowPath(ctx, t.rel, r.Peer, r.Receive, r.Recursive)
-	}
-	if !allowed(setup) {
-		return denied
-	}
 	checkAccess := func(ctx context.Context) error {
-		if !e.Check(ctx) || !allowed(ctx) {
+		if !e.Check(ctx) || !allowed(ctx, t.rel) {
 			return identity
 		}
 		fresh, err := e.addresses(ctx, r.Node, r.Peer)
