@@ -63,7 +63,7 @@ func TestSkillShowMacTest(t *testing.T) {
 		"mac-test-accessibility": {"#!/bin/bash", ".mac.running.build", "api call atelier.version", "api call mac.window.list", "accessibility-ok"},
 		"mac-test-fleet":         {"#!/usr/bin/env python3", "--state=mem:", "--tun=userspace-networking", "--auth-key=file:/dev/stdin", "discard_output=private", "StableID", "ts logout", "job.cancel", "sha256"},
 		"mac-test": {
-			"# Test a signed Mac app", "revision 12", "preapproved", "clean", "offline", "standard", "app_accessibility", "mac-test-fleet", "result.approval", "netstat",
+			"# Test a signed Mac app", "revision 12", "allow_standard_network", "Tailscale node", "preapproved", "clean", "offline", "standard", "app_accessibility", "mac-test-fleet", "result.approval", "netstat",
 			"mac_test.select", "mac_test.ready", "mac_test.start @start.json", "mac_test.exec @command.json", "mac_test.capture @action.json", "mac_test.read", "mac_test.stop @action.json",
 			"next_sequence", "Never replay", "guest-01.png", "Copy Configuration Path", "pbcopy", "second seed", "parent directory", "mac config init", "Accessibility",
 			"atelier cp -r", "received-JOB_ID", "job cancel", "directly on Linux", "running_build",
@@ -73,7 +73,7 @@ func TestSkillShowMacTest(t *testing.T) {
 		},
 		"mac-test-setup": {
 			"# Prepare a Mac test host", "mac-test-accessibility", "approvals", "preapproved", "team_id", "bundle_id", "offline", "standard",
-			"session_image", "peer_node_id", "manifest", "interrupted job",
+			"session_image", "allow_standard_network", "Tailscale node", "peer_node_id", "manifest", "interrupted job",
 			"~/.config/atelier/mac-test.json", "ScreenCaptureKit", "App Store & Known Developers",
 			"spctl --status --verbose", "read:packages", "atelier skill show mac-test`",
 			"--run-rpc", "libswiftCompatibilitySpan.dylib", "read-only", "atelier-pull-residue", "/usr/bin/sandbox-exec",

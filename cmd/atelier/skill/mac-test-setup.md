@@ -105,7 +105,15 @@ Local validation and pull policies grant no session access. Enabling sessions al
 {"host_id":"LIVE_HOST_ID","sessions":true,"session_image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:DIGEST_HEX","peer_node_id":"APPROVED_STABLE_NODE_ID"}
 ```
 
-Interactive sessions now use **standard Tart networking by default**, including LAN access. **A standard guest can reach private services as the Mac’s Tailscale node without joining Tailscale.** Review the host’s network access and every authorized coordinator before upgrading. Use standard networking only for builds and callers trusted with that access. A guest test identity does not isolate the host route. Use API revision 12 on the CLI, relay and service. Pull, local validation and all preparation stay offline. For a first launch or unfamiliar app, pin the clean digest and request `"permissions":"clean","network":"offline"` on start.
+### Decide whether to allow standard networking
+
+**Even a clean standard guest can reach private IPv4 and IPv6 services as the Mac’s Tailscale node without joining Tailscale.** Standard Tart networking also allows internet and LAN access. A guest test identity leaves the host route available. Review the Mac’s access and trust every authorized coordinator, build and guest command with it before opting in.
+
+New and existing session policies, including legacy `base` and `session_image` pairs, allow **explicit offline only** until the owner opts in. Omitted `network` requests standard. With `allow_standard_network` absent or false, both omitted and explicit standard requests return `refused` before creating a job. Existing callers should add `"network":"offline"` before upgrading. Use API revision 12 on the CLI, relay and service.
+
+While idle, the Mac owner can add `"allow_standard_network":true` once at the top level of mode-0600 `~/.config/atelier/mac-test.json`. This enables standard by default for all session callers and images on that Mac. Explicit offline still works. To revoke, finish active sessions, remove the setting or set it to false while idle, then confirm `allow_standard_network: false` on `mac_test.ready` and `mac_test.select` for this Mac. No RPC can change it. Pulls, validation and preparation always stay offline. For first launch or unfamiliar apps, pin the clean digest and request `"permissions":"clean","network":"offline"` on start.
+
+### Configure named approvals
 
 Pull each distinct digest in turn. Keep clean in `session_image`. Add each approved digest and exact signing identity under a unique short name in `approvals`. Use one to 32 lowercase ASCII letters, digits or hyphens starting with a letter. Names `clean`, `preapproved`, `default`, `standard` and `offline` are reserved. Duplicate names or reused digests invalidate the policy. Keep it within 4096 bytes. Remove unused examples. Omit `peer_node_id` during offline acceptance.
 
@@ -113,6 +121,7 @@ Pull each distinct digest in turn. Keep clean in `session_image`. Add each appro
 {
   "host_id":"LIVE_HOST_ID",
   "sessions":true,
+  "allow_standard_network":false,
   "session_image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:CLEAN_DIGEST_HEX",
   "approvals":{
     "atelier":{
@@ -132,7 +141,7 @@ Pull each distinct digest in turn. Keep clean in `session_image`. Add each appro
 
 Check `mac_test.ready` with no arguments and with each name, for example `'{"permissions":"preapproved","approval":"atelier"}'`. Require the correct digest and identity in `choices` and the exact requested name in the reply. Local `mac_test.validate` still assesses the clean selection. Test preapproval with `network: offline` and require `app_accessibility` in the job's passed checks for each of two builds. The image probe has 20 seconds including the process recheck. Restore the previous approved digest or remove only that approval if this fails. For a negative control, add a separate named test entry during setup for a candidate containing the probe and agent grants only. Require `app_accessibility` failure and verified cleanup. Remove the negative control when finished. Never revoke consent on a working base to create a failure.
 
-Existing policies pairing `session_image` with its exact installed `base` still work. To migrate, replace `base` with `"sessions":true` in one edit. A bare `session_image` cannot enable a previously incomplete policy. Setting `"sessions":false` rejects the entire policy. To disable sessions, remove `approvals`, `sessions` and `session_image` and set `base` for standalone validation. Remove `peer_node_id` too to revoke uploads.
+Existing policies pairing `session_image` with its exact installed `base` still work. To migrate, replace `base` with `"sessions":true` in one edit. A bare `session_image` cannot enable a previously incomplete policy. Setting `"sessions":false` rejects the entire policy. To disable sessions, remove `allow_standard_network`, `approvals`, `sessions` and `session_image` and set `base` for standalone validation. Remove `peer_node_id` too to revoke uploads.
 
 Retain the pull's private `~/.tart/atelier-27-DIGEST_HEX.json` alongside its stopped VM in `~/.tart/vms`. For an earlier verified installation place the original byte-exact OCI manifest there, mode 0600. Installation publishes the manifest before the VM rename. If interrupted, inspect both paths while idle. A manifest alone cannot establish installation. Preserve it and verify its SHA-256 against the approved digest. A new authorized pull can reuse a valid manifest when the VM is absent. Preserve any conflicting file for investigation. Every session rechecks the manifest digest and hashes all three VM members offline. Use `atelier api call mac_test.ready` and test from the intended coordinator. Remove the peer grant while idle to disable new remote jobs.
 
