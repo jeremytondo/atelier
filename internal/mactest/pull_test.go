@@ -284,6 +284,13 @@ func TestPullAdmission(t *testing.T) {
 	// Refuse a pull targeting the selected digest even if its VM is absent.
 	write(t, f.policyFile, encode(policyFile{policy: policy{HostID: f.id, SessionImage: f.image, Image: f.image}, Sessions: new(true)}))
 	refuse(f.request, rpc.CodeRefused)
+	named := policy{HostID: f.id, SessionImage: imagePrefix + strings.Repeat("a", 64), Image: f.image,
+		Approvals: map[string]approval{"demo": {f.image, "12345ABCDE", "org.example.Demo"}}}
+	write(t, f.policyFile, encode(policyFile{policy: named, Sessions: new(true)}))
+	if _, ok := f.policy(); !ok {
+		t.Fatal("invalid named policy")
+	}
+	refuse(f.request, rpc.CodeRefused)
 	write(t, f.policyFile, string(original))
 	f.capacity = func(string) bool { return false }
 	refuse(f.request, rpc.CodeUnavailable)

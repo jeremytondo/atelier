@@ -41,7 +41,7 @@ func TestSelectLiveMac(t *testing.T) {
 	// Only the relay is simulated. Exercise the actual local RPC and preflight.
 	rpc.Register(f.reg, rpc.Spec{Name: "host.list", Safety: rpc.ReadOnly, Summary: "Fixture inventory."}, func(context.Context, struct{}) (fleet.Inventory, error) {
 		var inv fleet.Inventory
-		for _, name := range []string{"down", "replaced", "busy", "legacy", "idle", "missing", "invalid", "unsigned", "rebound", "different", "approved"} {
+		for _, name := range []string{"down", "replaced", "busy", "legacy", "idle", "inconsistent", "missing", "invalid", "unsigned", "rebound", "different", "approved"} {
 			m := fleet.ListEntry{Host: name, NodeID: "n" + name, HostID: "id" + name, Status: fleet.Online}
 			if name == "down" {
 				m.Status = fleet.Offline
@@ -61,7 +61,10 @@ func TestSelectLiveMac(t *testing.T) {
 		}
 		n := p.Hosts[0]
 		r := readiness{HostID: "id" + n, Permissions: clean, Slots: 1, Image: f.image}
+		r.Choices = map[string]approval{"clean": {Image: f.image}}
 		switch n {
+		case "inconsistent":
+			r.Choices["clean"] = approval{Image: imagePrefix + strings.Repeat("a", 64)}
 		case "missing", "invalid", "unsigned", "rebound", "different", "approved":
 			pins := approval{f.image, "12345ABCDE", "org.example.Test"}
 			r.Permissions, r.Approval = preapproved, "demo"
@@ -110,7 +113,7 @@ func TestSelectLiveMac(t *testing.T) {
 	}
 	check("", "@self")
 	check("idle", "idle")
-	for _, name := range []string{"busy", "down", "replaced", "legacy", "unknown"} {
+	for _, name := range []string{"busy", "down", "replaced", "legacy", "inconsistent", "unknown"} {
 		check(name, "")
 	}
 	write(t, f.policyFile, encode(policy{HostID: f.id, Base: "golden", Image: f.image}))
@@ -286,5 +289,18 @@ func TestReadySelectedBaseChanges(t *testing.T) {
 	var r readiness
 	if err != nil || json.Unmarshal(raw, &r) != nil || r.Slots != 0 || r.Choices["clean"].Image != "" {
 		t.Fatalf("unavailable image still selectable: %s %v", raw, err)
+	}
+}
+
+func TestReadyHostFailureHidesAllChoices(t *testing.T) {
+	f, clean := appFixture(t)
+	approved := approveApp(t, f, clean)
+	f.verify = func(context.Context, string) bool { return false }
+	for _, mode := range []modeParams{clean.modeParams, approved.modeParams} {
+		raw, err := testclient.Call(t, f.c, "mac_test.ready", encode(mode))
+		var r readiness
+		if err != nil || json.Unmarshal(raw, &r) != nil || r.Slots != 0 || len(r.Choices) != 0 || !strings.Contains(r.Reason, "Tart") {
+			t.Fatalf("partial choices after host failure: %s %v", raw, err)
+		}
 	}
 }

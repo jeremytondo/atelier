@@ -118,7 +118,7 @@ func (r readiness) matches(mode modeParams) bool {
 		return false
 	}
 	if r.Permissions == clean {
-		return r.TeamID == "" && r.BundleID == ""
+		return r.TeamID == "" && r.BundleID == "" && r.Choices["clean"] == (approval{Image: r.Image})
 	}
 	pins := approval{r.Image, r.TeamID, r.BundleID}
 	return pins.valid() && r.Choices[r.Approval] == pins
@@ -198,9 +198,11 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, discover bool) 
 	}
 	current, failure := h.prepare(ctx)
 	if failure != nil {
+		r.Choices = nil
 		return refuse(failure.Message)
 	}
 	if !current.equal(p) || ctx.Err() != nil {
+		r.Choices = nil
 		return refuse("policy changed or preflight expired")
 	}
 	base := lockBase(filepath.Join(root, "vms", destination(r.Image)))

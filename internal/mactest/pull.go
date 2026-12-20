@@ -25,6 +25,11 @@ func (h *host) pullPreflight(ctx context.Context) (policy, *rpc.Error) {
 	if p.Image == "" {
 		return policy{}, rpc.NewError(rpc.CodeRefused, "set image to the approved private GHCR digest in this host's mac-test.json")
 	}
+	for _, a := range p.Approvals {
+		if a.Image == p.Image {
+			return policy{}, rpc.NewError(rpc.CodeRefused, "digest already selected for a named approval. Pull and validate before adding the approval")
+		}
+	}
 	root := filepath.Dir(h.stage)
 	vms := filepath.Join(root, "vms")
 	stageParent, vmParent := ownedDirStat(root), ownedDirStat(vms)
