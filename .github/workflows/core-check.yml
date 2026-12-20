@@ -53,15 +53,22 @@ jobs:
         if: steps.scope.outputs.scope != 'none'
         id: go
         run: |
-          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
-          echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          {
+            echo "build=$(go env GOCACHE)"
+            echo "modules=$(go env GOMODCACHE)"
+            echo "prefix=core-${{ runner.os }}-${{ runner.arch }}-${{ steps.scope.outputs.scope }}-${{ hashFiles('go.mod', 'go.sum', 'mise.toml') }}"
+            echo "week=$(date -u +%G-%V)"
+          } >> "$GITHUB_OUTPUT"
+      # Exact hits are immutable. Seed each week with the last build for
+      # the same runner, scope, dependencies and toolchain.
       - uses: actions/cache@v5
         if: steps.scope.outputs.scope != 'none'
         with:
           path: |
             ${{ steps.go.outputs.build }}
             ${{ steps.go.outputs.modules }}
-          key: core-${{ runner.os }}-${{ runner.arch }}-${{ steps.scope.outputs.scope }}-${{ hashFiles('go.mod', 'go.sum', 'mise.toml') }}
+          key: ${{ steps.go.outputs.prefix }}-${{ steps.go.outputs.week }}
+          restore-keys: ${{ steps.go.outputs.prefix }}
       - name: Check Markdown links
         if: steps.scope.outputs.scope == 'links'
         run: go test -race -count=1 -run '^TestSurfaceLinks$' ./cmd/atelier
