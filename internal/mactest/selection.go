@@ -72,8 +72,13 @@ func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string) s
 			add("@self", h.ready(ctx))
 			return out
 		}
-		r := readiness{Reason: "offline, stale or ambiguous peer. Refresh host.list"}
-		if !m.Stale && m.Status == fleet.Online && m.HostID != "" && m.NodeID != "" {
+		var r readiness
+		switch {
+		case m.Stale || m.Status != fleet.Online || m.HostID == "" || m.NodeID == "":
+			r.Reason = "offline, stale or ambiguous peer. Refresh host.list"
+		case m.APIRevision < rpc.MinRevision(run) || m.APIMinRevision > rpc.APIRevision:
+			r.Reason = "incompatible API revision for guest sessions. Check server.status"
+		default:
 			args, _ := json.Marshal(fleet.CallParams{Hosts: []string{m.Host}, Method: "mac_test.ready"})
 			probe, stop := context.WithTimeout(ctx, 8*time.Second)
 			reply, err := reg.Call(probe, "host.call", args)

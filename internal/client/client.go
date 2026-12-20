@@ -458,7 +458,7 @@ func (c *Client) wireRevision(ctx context.Context, method string, params json.Ra
 	case "help.method":
 		var p rpc.HelpMethodParams
 		if json.Unmarshal(params, &p) == nil {
-			return rpc.MinRevision(p.Method)
+			return rpc.DiscoveryRevision(ctx, rpc.MinRevision(p.Method))
 		}
 	case "help.all":
 		var status struct {
@@ -466,8 +466,9 @@ func (c *Client) wireRevision(ctx context.Context, method string, params json.Ra
 		}
 		raw, err := c.Call(ctx, "server.status", nil)
 		if err == nil && json.Unmarshal(raw, &status) == nil && status.Revision >= rpc.APIMinRevision {
-			return min(status.Revision, rpc.APIRevision)
+			return rpc.DiscoveryRevision(ctx, min(status.Revision, rpc.APIRevision))
 		}
+		return rpc.DiscoveryRevision(ctx, rpc.APIMinRevision)
 	}
 	return rpc.MinRevision(method)
 }

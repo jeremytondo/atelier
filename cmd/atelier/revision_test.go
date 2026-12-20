@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -137,6 +138,7 @@ func wireSession(t *testing.T, socket string, revisions []string) func(string, s
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.CloseNow() })
+	c.SetReadLimit(1 << 20) // The full help catalog exceeds the WebSocket library’s 32 KiB default.
 	return func(method, params string) peerReply {
 		t.Helper()
 		request := fmt.Sprintf(`{"jsonrpc":"2.0","id":"app","method":%q,"params":%s}`, method, params)
@@ -239,16 +241,30 @@ func TestGuestChangeRevision(t *testing.T) {
 				call = wireSession(t, local.Socket, revision)
 			}
 			current := len(revision) == 1 && revision[0] == "11"
+			all := call("host.call", `{"hosts":["ws1"],"method":"help.all"}`)
+			var catalog rpc.Catalog
+			if json.Unmarshal(all.Result, &catalog) != nil {
+				t.Fatalf("relay catalog: %v", all.Error)
+			}
+			if !slices.ContainsFunc(catalog.Methods, func(doc rpc.MethodDoc) bool {
+				return doc.Name == "mac_test.exec" && doc.Available == current
+			}) {
+				t.Fatalf("wrong guest availability in relay catalog for %v", revision)
+			}
 			for _, name := range methods {
-				doc := call("help.method", fmt.Sprintf(`{"method":%q}`, name))
-				var live rpc.MethodDoc
-				if json.Unmarshal(doc.Result, &live) != nil || live.Available != current || !current && live.UnavailableReason != "incompatible_revision" {
-					t.Fatalf("%v %s: %s", revision, name, doc.Result)
-				}
 				for _, dst := range []string{"", "@self", "ws1"} {
 					method, params := name, "{}"
 					if dst != "" {
 						method, params = "host.call", fmt.Sprintf(`{"hosts":[%q],"method":%q}`, dst, name)
+					}
+					help, query := "help.method", fmt.Sprintf(`{"method":%q}`, name)
+					if dst != "" {
+						help, query = "host.call", fmt.Sprintf(`{"hosts":[%q],"method":"help.method","params":%s}`, dst, query)
+					}
+					doc := call(help, query)
+					var live rpc.MethodDoc
+					if json.Unmarshal(doc.Result, &live) != nil || live.Available != current || !current && live.UnavailableReason != "incompatible_revision" {
+						t.Fatalf("%v %s %s discovery: %s", revision, dst, name, doc.Result)
 					}
 					before := dispatched.Load()
 					r := call(method, params)

@@ -58,6 +58,18 @@ func CallTarget(method string, params json.RawMessage) (string, json.RawMessage)
 	return method, params
 }
 
+// DiscoveryRevision keeps forwarded help within the caller's contract.
+// Calls originating here have no incoming revision.
+func DiscoveryRevision(ctx context.Context, revision int) int {
+	if caller, ok := ctx.Value(revisionKey{}).(int); ok {
+		if caller > APIRevision {
+			return 0
+		}
+		return min(caller, revision)
+	}
+	return revision
+}
+
 // CheckRevision also applies to the caller of a relay, before the relay
 // opens a new request with its own revision.
 func CheckRevision(ctx context.Context, method string) *Error {
