@@ -175,12 +175,10 @@ func (p *plan) interact(ctx context.Context, w *workspace, r *result, j *job.Job
 		s.Last = &actionStatus{Sequence: s.Next, Outcome: "pending"}
 		s.Next++
 		if j.Checkpoint(*r) != nil {
+			s.Last.Outcome = "transport_error" // No guest input was sent.
 			return checkpointFailure(r)
 		}
 		reply, err := p.perform(ctx, w, r, q)
-		if reply.Outcome == "" {
-			return err
-		}
 		s.Last.Outcome, s.Last.File = reply.Outcome, reply.File
 		if err == nil {
 			err = ctx.Err()
@@ -194,7 +192,11 @@ func (p *plan) interact(ctx context.Context, w *workspace, r *result, j *job.Job
 			if j.Checkpoint(*r) != nil {
 				return checkpointFailure(r)
 			}
-			q.reply <- reply
+			// Keep a failed capture an RPC error. Its checkpoint tells the
+			// caller the outcome without advertising an incomplete PNG.
+			if q.argc != 0 || reply.Outcome == "captured" {
+				q.reply <- reply
+			}
 			return err
 		}
 		l, err = w.offer(j, r, done)
@@ -210,9 +212,8 @@ func (p *plan) perform(ctx context.Context, w *workspace, r *result, q request) 
 	seq := s.Last.Sequence
 	if q.argc == 0 {
 		if !p.capture(ctx, w, s) {
-			s.Last.Outcome = "unknown"
 			r.Failed = "capture"
-			return receipt{}, rpc.NewError(rpc.CodeUnavailable, "could not capture the guest desktop")
+			return receipt{Sequence: seq, Outcome: "unknown"}, rpc.NewError(rpc.CodeUnavailable, "could not capture the guest desktop")
 		}
 		return receipt{Sequence: seq, Outcome: "captured", File: s.Screenshots[len(s.Screenshots)-1]}, nil
 	}

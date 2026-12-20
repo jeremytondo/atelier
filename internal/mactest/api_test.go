@@ -99,6 +99,11 @@ case "$*" in
    test ! -f ../fail-run
    printf 'discard me' >&3
    touch booted
+   if [ -e ../exit-run ] || [ -e ../pause-shutdown ]; then
+     trap 'pause shutdown; exit 0' INT
+     while [ ! -e ../exit-now ]; do sleep 0.01; done
+     exit 42
+   fi
    exec /bin/sleep 60
    ;;
  "exec probe /bin/launchctl managername")

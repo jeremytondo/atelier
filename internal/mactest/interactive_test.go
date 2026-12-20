@@ -285,3 +285,114 @@ func TestInteractiveTransportFailure(t *testing.T) {
 		})
 	}
 }
+
+// Block the next atomic jobs.json replacement, even under a privileged test
+// runner. Only this fixture's private server uses the directory.
+func (f *pullTest) blockCheckpoint(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(f.c.Target().Socket), "jobs.json")
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInteractiveCheckpointFailure(t *testing.T) {
+	for _, phase := range []string{"before_dispatch", "after_dispatch", "failed_capture"} {
+		t.Run(phase, func(t *testing.T) {
+			f, p := appFixture(t)
+			ref := sessionRef{f.id, testclient.StartJob(t, f.c, run, encode(p))}
+			waitReady(t, f.c, ref, 1)
+			a := actionParams{ref, 1}
+			method, params := "mac_test.exec", encode(execParams{actionParams: a, Argv: []string{"/bin/echo", "once"}})
+			pause := filepath.Join(f.root, "pause-command")
+			if phase == "failed_capture" {
+				method, params = "mac_test.capture", encode(a)
+				pause = filepath.Join(f.root, "pause-export")
+				write(t, filepath.Join(f.root, "bad-capture"), "")
+			}
+			if phase == "before_dispatch" {
+				f.blockCheckpoint(t)
+			} else {
+				write(t, pause, "")
+				write(t, filepath.Join(f.root, "failed-transport"), "")
+			}
+			done := make(chan error, 1)
+			go func() {
+				raw, err := f.c.Call(t.Context(), method, json.RawMessage(params))
+				if raw != nil {
+					t.Errorf("uncheckpointed result: %s", raw)
+				}
+				done <- err
+			}()
+			if phase != "before_dispatch" {
+				testutil.WaitFor(t, 10*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
+				f.blockCheckpoint(t)
+				if err := os.Remove(pause); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := <-done; err == nil || rpc.AsError(err).Data.Code != rpc.CodeUnavailable || strings.Contains(err.Error(), "command-001.json") {
+				t.Fatalf("uncheckpointed reply: %v", err)
+			}
+			snap, r := f.waitSession(t, ref.SessionID)
+			want, calls := "unknown", ""
+			if phase == "before_dispatch" {
+				want = "transport_error"
+			}
+			if phase == "after_dispatch" {
+				calls = "x"
+			}
+			dispatched, _ := os.ReadFile(filepath.Join(f.root, "fake/dispatched"))
+			if snap.State != job.Failed || r.Failed != "checkpoint" || !r.Clean || !absent(f.workspace) || r.Session.Ready ||
+				r.Session.Last.Outcome != want || string(dispatched) != calls || len(r.Session.Screenshots) != 1 {
+				t.Fatalf("%q dispatches: %s", dispatched, snap.Result)
+			}
+		})
+	}
+}
+
+func TestFailedInteractiveCapture(t *testing.T) {
+	f, p := appFixture(t)
+	pause := filepath.Join(f.root, "pause-shutdown")
+	write(t, pause, "")
+	defer os.Remove(pause)
+	ref := sessionRef{f.id, testclient.StartJob(t, f.c, run, encode(p))}
+	waitReady(t, f.c, ref, 1)
+	write(t, filepath.Join(f.root, "bad-capture"), "")
+	if _, err := testclient.Call(t, f.c, "mac_test.capture", encode(actionParams{ref, 1})); err == nil || err.Data.Code != rpc.CodeUnavailable {
+		t.Fatalf("capture: %v", err)
+	}
+	// Keep fake Tart alive so the final job result cannot mask a stale checkpoint.
+	raw, err := testclient.Call(t, f.c, "job.get", encode(job.GetParams{JobID: ref.SessionID}))
+	var snap job.Snapshot
+	var r result
+	if err != nil || json.Unmarshal(raw, &snap) != nil || snap.State != job.Running || json.Unmarshal(snap.Result, &r) != nil || r.Session.Ready || r.Session.Last == nil ||
+		*r.Session.Last != (actionStatus{Sequence: 1, Outcome: "unknown"}) || len(r.Session.Screenshots) != 1 {
+		t.Fatalf("capture checkpoint: %s %v", raw, err)
+	}
+	if err := os.Remove(pause); err != nil {
+		t.Fatal(err)
+	}
+	snap, r = f.waitSession(t, ref.SessionID)
+	if snap.State != job.Failed || r.Failed != "capture" || !r.Clean || !absent(f.workspace) {
+		t.Fatal(string(snap.Result))
+	}
+	if _, err := testclient.Call(t, f.c, "mac_test.read", encode(readParams{ref, "guest-02.png", 0})); err == nil {
+		t.Fatal("published a failed capture")
+	}
+}
+
+func TestIdleSessionTartExit(t *testing.T) {
+	f, p := appFixture(t)
+	write(t, filepath.Join(f.root, "exit-run"), "")
+	ref := sessionRef{f.id, testclient.StartJob(t, f.c, run, encode(p))}
+	waitReady(t, f.c, ref, 1)
+	write(t, filepath.Join(f.root, "exit-now"), "")
+	snap, r := f.waitSession(t, ref.SessionID)
+	if snap.State != job.Failed || !r.Clean || !absent(f.workspace) || r.Session.Ready || r.Session.Expired || r.TartExit == nil || *r.TartExit != 42 {
+		t.Fatal(string(snap.Result))
+	}
+}
