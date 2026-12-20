@@ -1,15 +1,20 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/jeremytondo/atelier/internal/macapp"
+	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/serviceapi"
 	"github.com/jeremytondo/atelier/internal/version"
 )
 
@@ -55,7 +60,7 @@ func TestSkillShowMacTest(t *testing.T) {
 	// Guides must work offline, including on a Linux source machine.
 	t.Setenv("ATELIER_SOCKET", filepath.Join(skillHome(t), "missing.sock"))
 	for topic, want := range map[string][]string{
-		"mac-test-accessibility": {"#!/bin/bash", ".mac.running.build", "mac window list", "accessibility-ok"},
+		"mac-test-accessibility": {"#!/bin/bash", ".mac.running.build", "api call atelier.version", "api call mac.window.list", "accessibility-ok"},
 		"mac-test-fleet":         {"#!/usr/bin/env python3", "--state=mem:", "--tun=userspace-networking", "--auth-key=file:/dev/stdin", "discard_output=private", "StableID", "ts logout", "job.cancel", "sha256"},
 		"mac-test": {
 			"# Test a signed Mac app", "revision 12", "preapproved", "clean", "offline", "standard", "app_accessibility", "mac-test-fleet", "result.approval", "netstat",
@@ -271,5 +276,52 @@ func TestSkillSetupRemoveJSON(t *testing.T) {
 		if len(installs) != 1 || installs[0].Agent != "claude" || installs[0].State != step.state {
 			t.Errorf("skill %s --json = %s, want claude %s", step.cmd, stdout, step.state)
 		}
+	}
+}
+
+// Feed actual CLI output to the shipped probe. The human-facing version
+// command wraps its results in hosts, unlike the raw atelier.version RPC.
+func TestMacTestAccessibilityProbe(t *testing.T) {
+	home := skillHome(t)
+	ts := startServer(t)
+	t.Setenv("ATELIER_SOCKET", ts.Socket)
+	build := &macapp.Build{Version: "1.2.3", Build: "466"}
+	rpc.Register(ts.Registry(), rpc.Spec{Name: "atelier.version", Summary: "Version", Safety: rpc.ReadOnly}, func(context.Context, struct{}) (serviceapi.AtelierVersion, error) {
+		return serviceapi.AtelierVersion{Mac: &macapp.Versions{State: "running", Installed: build, Running: build}}, nil
+	})
+	type windows struct {
+		OnDesktop bool     `json:"on_desktop"`
+		Windows   []string `json:"windows"`
+	}
+	rpc.Register(ts.Registry(), rpc.Spec{Name: "mac.window.list", Summary: "Windows", Safety: rpc.ReadOnly}, func(context.Context, struct{}) (windows, error) {
+		return windows{true, []string{}}, nil
+	})
+	probe, stderr, code := cli(t, "", "skill", "show", "mac-test-accessibility")
+	if code != 0 {
+		t.Fatal(stderr)
+	}
+	for _, method := range []string{"atelier.version", "mac.window.list"} {
+		args := "--request-timeout 3s api call " + method + " --json"
+		out, stderr, code := cli(t, "", strings.Fields(args)...)
+		if code != 0 || !strings.Contains(probe, `"$cli" `+args) {
+			t.Fatalf("probe call %s: %d %s", args, code, stderr)
+		}
+		if err := os.WriteFile(filepath.Join(home, method), []byte(out), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jq, err := exec.LookPath("jq")
+	if _, e := os.Stat("/usr/bin/jq"); e == nil {
+		jq = "/usr/bin/jq"
+	} else if err != nil {
+		t.Skip("executing the probe requires jq")
+	}
+	// Replace guest-only paths and plist lookup, keeping the filters intact.
+	probe = strings.NewReplacer(`cli="$app/Contents/Helpers/atelier"`, `replay() { cat "$app/$5"; }
+cli=replay`, "/usr/local/share/atelier-test/jq", `"$JQ"`, "/usr/bin/plutil", "echo_version", "sleep 1", "exit 1").Replace(probe)
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", "echo_version() { echo 1.2.3; }\n"+probe, "probe", home, "123", build.Build)
+	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "JQ=" + jq}
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "accessibility-ok\n" {
+		t.Fatalf("probe: %v %s", err, out)
 	}
 }
