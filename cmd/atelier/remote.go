@@ -362,10 +362,15 @@ func (g *globalFlags) targetName() string { return cmp.Or(g.server, "local") }
 func (g *globalFlags) unknownAcceptance(method string, err error) *rpc.Error {
 	cause := rpc.AsError(err)
 	target, check := g.targetName(), job.StateCheck(method)
-	hint := "Check job list and " + check + " on the original server using the original selector."
+	prefix, suffix := "", " on the original server using the original selector"
 	if terminalField(target) == target {
-		hint = fmt.Sprintf("Check atelier %s job list and atelier %s %s.", g.selector(), g.selector(), check)
+		prefix, suffix = "atelier "+g.selector()+" ", ""
 	}
+	hint := "Check " + prefix + "job list"
+	if check != "job list" {
+		hint += " and " + prefix + check
+	}
+	hint += suffix + "."
 	e := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. %s Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, target, hint, cause.Message)
 	e.Data.Acceptance, e.Data.Target, e.Data.HostID, e.Data.StateCheck = "unknown", target, g.hostID, check
 	return e

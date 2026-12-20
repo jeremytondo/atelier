@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,7 +18,9 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/jeremytondo/atelier/internal/fleet"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/osapi"
+	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
@@ -44,12 +47,14 @@ func TestChangeRevision(t *testing.T) {
 	}{
 		{"missing", nil},
 		{"old", []string{"7"}},
-		{"future", []string{"11"}},
+		{"future", []string{"12"}},
 		{"duplicate", []string{"9", "7"}},
 		{"malformed", []string{"9, 7"}},
 		{"previous", []string{"9"}},
-		{"current", []string{"10"}},
+		{"baseline", []string{"10"}},
+		{"current", []string{"11"}},
 	} {
+		compatible := tc.name == "current" || tc.name == "baseline"
 		for _, transport := range []string{"post", "websocket"} {
 			t.Run(tc.name+"/"+transport, func(t *testing.T) {
 				call := func(method, params string) peerReply {
@@ -69,11 +74,11 @@ func TestChangeRevision(t *testing.T) {
 						t.Fatalf("read on %q: %+v", dst, r)
 					}
 					for _, c := range changes {
-						if tc.name == "current" && c.method != "tools.update" {
+						if compatible && c.method != "tools.update" {
 							continue
 						}
 						r := send(c.method, c.params)
-						if tc.name != "current" {
+						if !compatible {
 							if !r.valid() || r.Error == nil || r.Error.Data.Code != "not_supported" || !strings.Contains(r.Error.Message, "Atelier-API-Revision") {
 								t.Fatalf("%q %s returned %s error %+v", dst, c.method, r.Result, r.Error)
 							}
@@ -91,7 +96,7 @@ func TestChangeRevision(t *testing.T) {
 						}
 					}
 				}
-				if tc.name != "current" {
+				if !compatible {
 					for host, home := range homes {
 						if _, err := os.Stat(filepath.Join(home, "calls")); !os.IsNotExist(err) {
 							t.Fatalf("mise dispatched on %s", host)
@@ -107,7 +112,7 @@ func TestChangeRevision(t *testing.T) {
 						Available bool
 						Reason    string `json:"unavailable_reason"`
 					}
-					if !r.valid() || json.Unmarshal(r.Result, &doc) != nil || doc.Available != (tc.name == "current") || !doc.Available && doc.Reason != "incompatible_revision" || !strings.Contains(string(r.Result), "Atelier-API-Revision") {
+					if !r.valid() || json.Unmarshal(r.Result, &doc) != nil || doc.Available != compatible || !doc.Available && doc.Reason != "incompatible_revision" || !strings.Contains(string(r.Result), "Atelier-API-Revision") {
 						t.Fatalf("discovery of %s: %+v error %+v", c.method, doc, r.Error)
 					}
 				}
@@ -133,6 +138,7 @@ func wireSession(t *testing.T, socket string, revisions []string) func(string, s
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.CloseNow() })
+	c.SetReadLimit(1 << 20) // The full help catalog exceeds the WebSocket library’s 32 KiB default.
 	return func(method, params string) peerReply {
 		t.Helper()
 		request := fmt.Sprintf(`{"jsonrpc":"2.0","id":"app","method":%q,"params":%s}`, method, params)
@@ -206,6 +212,176 @@ func TestChangeRevisionOldServer(t *testing.T) {
 		}
 		if code != 4 || out != "" || !strings.Contains(stderr, "API revision") || sent.Load() != 0 {
 			t.Fatalf("%v exit %d stdout %s stderr %s, %d dispatches", args, code, out, stderr, sent.Load())
+		}
+	}
+}
+
+// A relay must check its caller before stamping a fresh request. In particular,
+// the revision sent by an older relay is insufficient even at the final hop.
+func TestGuestChangeRevision(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	local, peer := fleetServer(t)
+	methods := []string{"mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop"}
+	var dispatched atomic.Int32
+	for _, ts := range []*testserver.Server{local, peer} {
+		for _, name := range methods {
+			rpc.Register(ts.Registry(), rpc.Spec{Name: name, Safety: rpc.Mutating, RequireRevision: true, Summary: "Record dispatch."}, func(context.Context, struct{}) (job.Snapshot, error) {
+				dispatched.Add(1)
+				snap := job.ExampleStart(name)
+				snap.HostID = ts.HostID()
+				return snap, nil
+			})
+		}
+	}
+	target := "unix://" + local.Socket
+	for _, revision := range [][]string{nil, {"10"}, {"11"}} {
+		for _, transport := range []string{"post", "websocket"} {
+			call := func(method, params string) peerReply { return peerPOSTRevision(t, target, method, params, revision...) }
+			if transport == "websocket" {
+				call = wireSession(t, local.Socket, revision)
+			}
+			current := len(revision) == 1 && revision[0] == "11"
+			all := call("host.call", `{"hosts":["ws1"],"method":"help.all"}`)
+			var catalog rpc.Catalog
+			if json.Unmarshal(all.Result, &catalog) != nil {
+				t.Fatalf("relay catalog: %v", all.Error)
+			}
+			if !slices.ContainsFunc(catalog.Methods, func(doc rpc.MethodDoc) bool {
+				return doc.Name == "mac_test.exec" && doc.Available == current
+			}) {
+				t.Fatalf("wrong guest availability in relay catalog for %v", revision)
+			}
+			for _, name := range methods {
+				for _, dst := range []string{"", "@self", "ws1"} {
+					method, params := name, "{}"
+					if dst != "" {
+						method, params = "host.call", fmt.Sprintf(`{"hosts":[%q],"method":%q}`, dst, name)
+					}
+					help, query := "help.method", fmt.Sprintf(`{"method":%q}`, name)
+					if dst != "" {
+						help, query = "host.call", fmt.Sprintf(`{"hosts":[%q],"method":"help.method","params":%s}`, dst, query)
+					}
+					doc := call(help, query)
+					var live rpc.MethodDoc
+					if json.Unmarshal(doc.Result, &live) != nil || live.Available != current || !current && live.UnavailableReason != "incompatible_revision" {
+						t.Fatalf("%v %s %s discovery: %s", revision, dst, name, doc.Result)
+					}
+					before := dispatched.Load()
+					r := call(method, params)
+					if current {
+						if !r.valid() || r.Error != nil || dispatched.Load() != before+1 {
+							t.Fatalf("%s %s %s dispatch: %+v", transport, dst, name, r)
+						}
+					} else if !r.valid() || r.Error == nil || r.Error.Data.Code != "not_supported" || !strings.Contains(r.Error.Message, "Atelier-API-Revision") || dispatched.Load() != before {
+						t.Fatalf("%v %s %s %s: %s %+v", revision, transport, dst, name, r.Result, r.Error)
+					}
+				}
+			}
+		}
+	}
+	checkAvailable(t, target, "mac_test.exec")
+	for _, name := range methods {
+		before := dispatched.Load()
+		out, detail, code := cli(t, "", "--endpoint", target, "api", "call", "host.call", fmt.Sprintf(`{"hosts":["ws1"],"method":%q}`, name))
+		if code != 0 || dispatched.Load() != before+1 {
+			t.Fatalf("relay %s: %s %s", name, out, detail)
+		}
+	}
+}
+
+func checkAvailable(t *testing.T, target, method string) {
+	t.Helper()
+	for _, args := range [][]string{{"api", "list"}, {"api", "describe", method}} {
+		out, detail, code := cli(t, "", append([]string{"--endpoint", target, "--json"}, args...)...)
+		var catalog rpc.Catalog
+		if args[1] == "describe" {
+			catalog.Methods = make([]rpc.MethodDoc, 1)
+			if err := json.Unmarshal([]byte(out), &catalog.Methods[0]); err != nil {
+				t.Fatal(err, detail)
+			}
+		} else if err := json.Unmarshal([]byte(out), &catalog); err != nil {
+			t.Fatal(err, detail)
+		}
+		found := false
+		for _, doc := range catalog.Methods {
+			if doc.Name == method && doc.Available {
+				found = true
+			}
+		}
+		if code != 0 || !found {
+			t.Fatalf("%v: %s unavailable: %d %s", args, method, code, detail)
+		}
+	}
+}
+
+// Model a deployed revision 10 destination, including its revision checks
+// during help. Reject guest writes at the CLI or relay before sending them.
+func TestRevision10Peer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	peer := startServer(t)
+	serveTools(t, peer)
+	var sent atomic.Int32
+	old := recoveryProxy(t, peer, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
+		if r.Header.Get(rpc.RevisionHeader) != "10" {
+			t.Errorf("%s sent revision %q", method, r.Header.Get(rpc.RevisionHeader))
+		}
+		switch method {
+		case "server.status":
+			var req rpc.Request
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+				return
+			}
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"api_revision":10,"api_min_revision":10,"host_id":%q,"instance_id":%q}}`, req.ID, peer.HostID(), peer.InstanceID())
+		case "mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop", "host.call":
+			sent.Add(1)
+			http.Error(w, "unexpected dispatch", 500)
+		default:
+			next.ServeHTTP(w, r)
+		}
+	})
+	local := testserver.StartWith(t, testserver.Options{Hostname: "mini"})
+	fleet.Register(local.Server, fleet.Config{Source: func(context.Context) ([]fleet.Peer, error) { return []fleet.Peer{{Host: "ws1", Target: old.host}}, nil }})
+	relay := "unix://" + local.Socket
+	testutil.WaitFor(t, 5*time.Second, func() bool {
+		return strings.Contains(string(peerPOST(t, relay, "host.list", `{"hosts":["ws1"]}`).Result), `"status":"online"`)
+	})
+	for _, name := range []string{"mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop"} {
+		inner := fmt.Sprintf(`{"hosts":["ws1"],"method":%q}`, name)
+		for _, args := range [][]string{{old.host, name, "{}"}, {old.host, "host.call", inner}, {relay, "host.call", inner}} {
+			out, detail, code := cli(t, "", "--endpoint", args[0], "api", "call", args[1], args[2])
+			if code != 4 || !strings.Contains(detail, "API revision") || sent.Load() != 0 {
+				t.Fatalf("%v: %d %s %s", args, code, out, detail)
+			}
+		}
+	}
+	checkAvailable(t, old.host, "tools.update")
+	wait := func(raw []byte) {
+		t.Helper()
+		var snap job.Snapshot
+		if json.Unmarshal(raw, &snap) != nil || snap.JobID == "" {
+			t.Fatal(string(raw))
+		}
+		if r := peerPOST(t, old.host, "job.wait", fmt.Sprintf(`{"job_id":%q,"timeout":"5s"}`, snap.JobID)); !strings.Contains(string(r.Result), `"state":"succeeded"`) {
+			t.Fatal(string(r.Result), r.Error)
+		}
+	}
+	out, detail, code := cli(t, "", "--endpoint", old.host, "--json", "tools", "update", "--no-wait")
+	if code != 0 {
+		t.Fatalf("tools.update: %d %s %s", code, out, detail)
+	}
+	wait([]byte(out))
+	for _, method := range []string{"help.all", "help.method", "tools.update"} {
+		params := "{}"
+		if method == "help.method" {
+			params = `{"method":"tools.update"}`
+		}
+		r := peerPOSTRevision(t, relay, "host.call", fmt.Sprintf(`{"hosts":["ws1"],"method":%q,"params":%s}`, method, params), "11")
+		if !r.valid() || r.Error != nil || !strings.Contains(string(r.Result), "tools.update") {
+			t.Fatalf("relay %s: %s %+v", method, r.Result, r.Error)
+		}
+		if method == "tools.update" {
+			wait(r.Result)
 		}
 	}
 }

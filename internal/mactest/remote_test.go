@@ -17,7 +17,6 @@ import (
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/server"
-	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
 )
@@ -64,7 +63,7 @@ func TestSessionPeerBinding(t *testing.T) {
 	}
 	grant.Peer = "nApproved"
 	write(t, f.policyFile, encode(grant))
-	write(t, filepath.Join(f.root, "pause-aqua"), "")
+
 	// An authorized legacy fleet follower still subscribes to job.event.
 	// Subscribe another principal and an unauthenticated internal watcher too.
 	subscribe := func(client *client.Client, topics ...string) *client.Stream {
@@ -80,7 +79,11 @@ func TestSessionPeerBinding(t *testing.T) {
 	other := subscribe(testclient.New(t, ts), "job.*")
 	watcher := ts.Watch(t.Context(), []string{"job.*", "fixture.barrier"})
 	id := testclient.StartJob(t, c, run, encode(p))
-	testutil.WaitFor(t, 2*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
+	ref := sessionRef{h.id, id}
+	waitReady(t, c, ref, 1)
+	a := actionParams{ref, 1}
+	command := execParams{actionParams: a, Argv: []string{"/bin/echo", "sensitive-remote"}}
+	screen := readParams{ref, "guest-01.png", 0}
 	params := encode(job.CancelParams{JobID: id})
 	node.Store("nOther")
 	c.Close()
@@ -93,12 +96,20 @@ func TestSessionPeerBinding(t *testing.T) {
 			t.Fatal("foreign access", n)
 		}
 	}
+	for name, arg := range map[string]any{"mac_test.exec": command, "mac_test.stop": a, "mac_test.capture": a, "mac_test.read": screen} {
+		if _, err := testclient.Call(t, c, name, encode(arg)); err == nil {
+			t.Fatal("foreign access", name)
+		}
+	}
 	got, e := testclient.Call(t, c, "job.list", "{}")
 	if e != nil || strings.Contains(string(got), id) {
 		t.Fatalf("list: %s %v", got, e)
 	}
 	node.Store("nApproved")
 	c.Close()
+	if got := action(t, c, "exec", command); got.Stdout != "sensitive-remote\n" {
+		t.Fatal("peer command failed")
+	}
 	if _, e := testclient.Call(t, c, "job.cancel", params); e != nil {
 		t.Fatal(e)
 	}
@@ -131,7 +142,7 @@ func TestSessionPeerBinding(t *testing.T) {
 			break
 		}
 		var data job.Event
-		if ev.Topic != job.PrivateTopic || json.Unmarshal(ev.Data, &data) != nil || data.JobID != id {
+		if strings.Contains(string(ev.Data), "sensitive-remote") || ev.Topic != job.PrivateTopic || json.Unmarshal(ev.Data, &data) != nil || data.JobID != id {
 			t.Fatalf("invalid event %v", ev)
 		}
 		progress = progress || data.Kind == job.EventProgress
@@ -174,6 +185,9 @@ func TestSessionPeerBinding(t *testing.T) {
 	write(t, f.policyFile, encode(grant))
 	check("nApproved", zip, true, false, "exists")
 	check("nApproved", zip, true, true, "path")
+	if !strings.Contains(string(evidenceFile(t, c, ref, "command-001.json")), "sensitive-remote") {
+		t.Fatal("missing retained peer command")
+	}
 	check("nApproved", dir, false, false, "path")
 	check("nApproved", dir+"/checks.json", false, true, "path")
 	check("nApproved", "~/atelier-mac-test/evidence", false, true, "path")
@@ -182,6 +196,9 @@ func TestSessionPeerBinding(t *testing.T) {
 	check("nOther", dir, false, true, "path")
 	node.Store("nOther")
 	c.Close()
+	if _, err := testclient.Call(t, c, "mac_test.read", encode(readParams{ref, "command-001.json", 0})); err == nil {
+		t.Fatal("foreign evidence read after teardown")
+	}
 	check("nOther", zip, true, false, "path")
 	check("nOther", filepath.Join(f.home, "atelier-mac-test/apps/Absent.zip"), true, false, "path")
 	check("nOther", dir, false, true, "path")

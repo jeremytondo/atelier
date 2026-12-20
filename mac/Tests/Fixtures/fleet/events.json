@@ -33,7 +33,7 @@
         "last_seen": "2026-12-02T20:00:04.123456789Z",
         "compatibility": "compatible",
         "api_min_revision": 10,
-        "api_revision": 10,
+        "api_revision": 11,
         "capabilities": [
           "server",
           "help",
@@ -93,7 +93,7 @@
         "last_seen": "2026-12-02T20:00:07.123456789Z",
         "compatibility": "compatible",
         "api_min_revision": 10,
-        "api_revision": 10,
+        "api_revision": 11,
         "capabilities": [
           "server",
           "help",
@@ -201,7 +201,7 @@
         "last_seen": "2026-12-02T20:00:11.123456789Z",
         "compatibility": "compatible",
         "api_min_revision": 10,
-        "api_revision": 10,
+        "api_revision": 11,
         "capabilities": [
           "server",
           "help",

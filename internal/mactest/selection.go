@@ -24,7 +24,7 @@ type readiness struct {
 	Reason string `json:"reason,omitempty"`
 }
 type selection struct {
-	Selected *readiness  `json:"selected,omitempty" doc:"Live preflight only. Pin host_id and image on mac_test.run. Failure to start never selects another host."`
+	Selected *readiness  `json:"selected,omitempty" doc:"Live preflight only. Pin host_id and image on mac_test.start. Failure to start never selects another host."`
 	Checked  []readiness `json:"checked"`
 }
 type target struct {
@@ -72,8 +72,13 @@ func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string) s
 			add("@self", h.ready(ctx))
 			return out
 		}
-		r := readiness{Reason: "offline, stale or ambiguous peer. Refresh host.list"}
-		if !m.Stale && m.Status == fleet.Online && m.HostID != "" && m.NodeID != "" {
+		var r readiness
+		switch {
+		case m.Stale || m.Status != fleet.Online || m.HostID == "" || m.NodeID == "":
+			r.Reason = "offline, stale or ambiguous peer. Refresh host.list"
+		case m.APIRevision < rpc.MinRevision(run) || m.APIMinRevision > rpc.APIRevision:
+			r.Reason = "incompatible API revision for guest sessions. Check server.status"
+		default:
 			args, _ := json.Marshal(fleet.CallParams{Hosts: []string{m.Host}, Method: "mac_test.ready"})
 			probe, stop := context.WithTimeout(ctx, 8*time.Second)
 			reply, err := reg.Call(probe, "host.call", args)
@@ -157,10 +162,14 @@ func (h *host) sessionBase(ctx context.Context) (readiness, *vmFiles, *imageMani
 }
 
 func (h *host) privateExchange() bool {
-	for _, name := range []string{"", "apps", "evidence"} {
+	return h.privateDirs(unix.R_OK|unix.W_OK|unix.X_OK, "", "apps", "evidence")
+}
+
+func (h *host) privateDirs(access uint32, names ...string) bool {
+	for _, name := range names {
 		path := filepath.Join(h.home, "atelier-mac-test", name)
 		st := ownedDirStat(path)
-		if st == nil || st.Mode&0777 != 0700 || unix.Access(path, unix.R_OK|unix.W_OK|unix.X_OK) != nil {
+		if st == nil || st.Mode&0777 != 0700 || unix.Access(path, access) != nil {
 			return false
 		}
 	}

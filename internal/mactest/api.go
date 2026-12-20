@@ -91,8 +91,9 @@ type host struct {
 	cloneFile                        func(*os.File, *os.Root, string) (*os.File, error)
 	// POSIX record locks are process-wide. Closing even a second status
 	// probe's descriptor would release the base lock held during clone.
-	admission sync.Mutex // serializes preflights and guards active
-	active    bool       // only an admitted job holds the slot
+	admission sync.Mutex // serializes preflights and guards active and live
+	live      *liveSession
+	active    bool // only an admitted job holds the slot
 	probeMu   sync.Mutex
 	probe     *statusProbe
 }
@@ -129,7 +130,7 @@ func (h *host) register(s *server.Server) {
 		st, err := h.status(ctx)
 		if err == nil && !st.Busy {
 			for _, snap := range s.Jobs().List("") {
-				if snap.Kind != run || !snap.Done() {
+				if !sessionKind(snap.Kind) || !snap.Done() {
 					continue
 				}
 				var summary struct{ Clean bool }

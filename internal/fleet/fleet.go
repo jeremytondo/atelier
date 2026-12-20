@@ -910,7 +910,7 @@ func eventChange(ev rpc.Event, hs *host.Status) func(s *Snapshot) bool {
 		var meta struct {
 			Kind string `json:"job_kind"`
 		}
-		if json.Unmarshal(ev.Data, &meta) == nil && meta.Kind == "mac_test.run" {
+		if json.Unmarshal(ev.Data, &meta) == nil && (meta.Kind == "mac_test.run" || meta.Kind == "mac_test.start") {
 			return func(*Snapshot) bool { return false }
 		}
 	}
@@ -1273,7 +1273,7 @@ func (f *manager) call(ctx context.Context, host, method string, params json.Raw
 		}
 	}
 	if verify || snap.NodeID != "" {
-		if err := relayIdentity(ctx, p.client.Call, snap, verify); err != nil {
+		if err := relayIdentity(ctx, p.client.Call, snap, method, verify); err != nil {
 			return nil, err
 		}
 		if _, gap := f.memberCaller(snap.ListEntry); gap != "" {
@@ -1295,7 +1295,7 @@ func (f *manager) call(ctx context.Context, host, method string, params json.Raw
 
 // Revision 9 added identity to server.ping. Select the preflight from the
 // hydrated revision, never by retrying a failed or inconsistent ping.
-func relayIdentity(ctx context.Context, call caller, snap Snapshot, change bool) error {
+func relayIdentity(ctx context.Context, call caller, snap Snapshot, method string, change bool) error {
 	var hostID, instanceID string
 	if !change && snap.APIRevision >= 9 {
 		pong, err := callAs[server.Pong](ctx, call, "server.ping")
@@ -1311,7 +1311,7 @@ func relayIdentity(ctx context.Context, call caller, snap Snapshot, change bool)
 		if err != nil {
 			return err
 		}
-		if change && live.Compatibility() != "compatible" {
+		if change && (live.Compatibility() != "compatible" || live.APIRevision < rpc.MinRevision(method)) {
 			return rpc.Errorf(rpc.CodeNotSupported, "incompatible API revision on %s. Upgrade Atelier on that machine before making changes", snap.Host)
 		}
 		hostID, instanceID = live.HostID, live.InstanceID
@@ -1328,7 +1328,7 @@ func UnknownAcceptance(host, method, hostID string, err error) *rpc.Error {
 	cause := rpc.AsError(err)
 	check := job.StateCheck(method)
 	var hint string
-	if method == "mac_test.run" {
+	if method == "mac_test.run" || method == "mac_test.start" {
 		hint = fmt.Sprintf(`On the same relay, use host.call with "hosts":[%q] to inspect job.list. Do not replay or switch Macs.`, host)
 	} else if method == "mac_test.validate" || method == "mac_test.pull" {
 		// A local caller can relay to itself. Only the local socket can

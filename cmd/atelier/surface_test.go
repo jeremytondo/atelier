@@ -168,8 +168,16 @@ func TestSurfaceInvariants(t *testing.T) {
 		}
 		// A new job starter must opt in to all three parts of revision 8.
 		starts := m.Safety == rpc.Mutating && m.Result != nil && m.Result.Properties["job_id"] != nil && m.Name != "job.cancel" && m.Name != "service.logs"
-		if starts != job.StartsChange(m.Name) || starts != slices.Contains(m.Notes, rpc.RevisionNote) {
-			t.Errorf("%s: job acceptance, registration and revision checks disagree", m.Name)
+		if starts != job.StartsChange(m.Name) {
+			t.Errorf("%s: job acceptance and registration disagree", m.Name)
+		}
+		// Interactive actions mutate an existing guest without starting a job.
+		guestAction := strings.HasPrefix(m.Name, "mac_test.") && m.Safety == rpc.Mutating && !starts
+		if guestAction && !rpc.ChangesState(m.Name) {
+			t.Errorf("%s: missing mutation checks", m.Name)
+		}
+		if (starts || guestAction) != slices.Contains(m.Notes, rpc.RevisionNote) {
+			t.Errorf("%s: revision requirement disagrees with registration", m.Name)
 		}
 		if starts {
 			for _, ex := range m.Examples {
@@ -178,7 +186,7 @@ func TestSurfaceInvariants(t *testing.T) {
 				}
 			}
 			// RPC-only validation returns immediately through api call.
-			if m.Name != "mac_test.validate" && m.Name != "mac_test.pull" && m.Name != "mac_test.run" {
+			if m.Name != "mac_test.validate" && m.Name != "mac_test.pull" && m.Name != "mac_test.start" {
 				needNoWait[m.Name] = true
 			}
 		}

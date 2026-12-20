@@ -41,12 +41,16 @@ func TestSelectLiveMac(t *testing.T) {
 	// Only the relay is simulated. Exercise the actual local RPC and preflight.
 	rpc.Register(f.reg, rpc.Spec{Name: "host.list", Safety: rpc.ReadOnly, Summary: "Fixture inventory."}, func(context.Context, struct{}) (fleet.Inventory, error) {
 		var inv fleet.Inventory
-		for _, name := range []string{"down", "replaced", "busy", "idle"} {
+		for _, name := range []string{"down", "replaced", "busy", "legacy", "idle"} {
 			m := fleet.ListEntry{Host: name, NodeID: "n" + name, HostID: "id" + name, Status: fleet.Online}
 			if name == "down" {
 				m.Status = fleet.Offline
 			}
-			inv.Hosts = append(inv.Hosts, fleet.Snapshot{ListEntry: m})
+			revision := rpc.APIRevision
+			if name == "legacy" {
+				revision = 10
+			}
+			inv.Hosts = append(inv.Hosts, fleet.Snapshot{ListEntry: m, APIRevision: revision})
 		}
 		return inv, nil
 	})
@@ -58,8 +62,8 @@ func TestSelectLiveMac(t *testing.T) {
 		n := p.Hosts[0]
 		r := readiness{HostID: "id" + n, Slots: 1, Image: f.image}
 		switch n {
-		case "down":
-			t.Error("contacted offline peer")
+		case "down", "legacy":
+			t.Errorf("contacted ineligible peer %s", n)
 		case "replaced":
 			r.HostID = "other"
 		case "busy":
@@ -76,10 +80,13 @@ func TestSelectLiveMac(t *testing.T) {
 		if err != nil || json.Unmarshal(raw, &got) != nil || len(got.Checked) == 0 || want == "" && got.Selected != nil || want != "" && (got.Selected == nil || got.Selected.Host != want) {
 			t.Fatalf("%s: %s %v", name, raw, err)
 		}
+		if name == "legacy" && !strings.Contains(got.Checked[0].Reason, "incompatible API revision") {
+			t.Fatalf("missing upgrade guidance: %s", raw)
+		}
 	}
 	check("", "@self")
 	check("idle", "idle")
-	for _, name := range []string{"busy", "down", "replaced", "unknown"} {
+	for _, name := range []string{"busy", "down", "replaced", "legacy", "unknown"} {
 		check(name, "")
 	}
 	write(t, f.policyFile, encode(policy{HostID: f.id, Base: "golden", Image: f.image}))

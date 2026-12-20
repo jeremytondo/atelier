@@ -163,7 +163,8 @@ error.data.code maps to. See atelier --host @self skill show.`,
 				return err
 			}
 			if job.StartsChange(args[0]) || rpc.ChangesState(args[0]) || args[0] == "host.call" {
-				if err := g.checkRevision(cmd, args[0]); err != nil {
+				method, _ := rpc.CallTarget(args[0], params)
+				if err := g.checkRevision(cmd, method); err != nil {
 					return err
 				}
 			}

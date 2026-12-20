@@ -65,7 +65,7 @@ func (w *workspace) execute(ctx context.Context, stdin []byte, args ...string) (
 	var out, diagnostic output
 	cmd.Stdout = &out
 	ps := len(args) > 2 && args[0] == "exec" && args[2] == "/bin/ps"
-	if ps || len(args) > 2 && args[0] == "exec" && (strings.HasPrefix(args[2], "/Applications/") || args[2] == "/usr/bin/stat") {
+	if ps || len(args) > 2 && args[0] == "exec" && args[2] == "/usr/bin/stat" {
 		cmd.Stderr = &diagnostic
 	}
 	if stdin != nil {
@@ -201,7 +201,7 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 	defer func() {
 		stop()
 		r.TartExit = wait()
-		if r.TartExit != nil && err == nil {
+		if r.TartExit != nil && (err == nil || err == context.Canceled) {
 			r.Failed = "unexpected_exit"
 			err = rpc.NewError(rpc.CodeUnavailable, "Tart exited before validation completed")
 		}
@@ -218,8 +218,19 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 	if !w.validateGuest(guest, check) || pin != nil && !w.assess(guest, pin, data, check, &r) {
 		return r, rpc.Errorf(rpc.CodeUnavailable, "guest validation failed at %s", r.Failed)
 	}
-	if plan != nil && !plan.test(guest, w, &r, j, check) {
-		return r, rpc.Errorf(rpc.CodeUnavailable, "guest check failed at %s", r.Failed)
+	if plan != nil {
+		if !plan.launch(guest, w, &r, check) {
+			return r, rpc.Errorf(rpc.CodeUnavailable, "guest launch failed at %s", r.Failed)
+		}
+		err = plan.interact(guest, w, &r, j)
+		r.Session.Expired = err != nil && ctx.Err() == context.DeadlineExceeded
+		if r.Session.Expired && (r.Failed == "" || r.Failed == "guest_transport") {
+			r.Failed = "session_expired"
+		} else if err == context.Canceled && ctx.Err() == nil {
+			r.Failed = "guest_transport"
+			err = rpc.NewError(rpc.CodeUnavailable, "guest session interrupted. Do not replay input")
+		}
+		return r, err
 	}
 	return r, nil
 }

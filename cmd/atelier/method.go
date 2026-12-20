@@ -291,12 +291,13 @@ func (g *globalFlags) validateRevision(status server.Status, method string) erro
 	if status.HostID != "" {
 		g.hostID = status.HostID
 	}
-	if status.Compatibility() != "compatible" {
+	minimum := rpc.MinRevision(method)
+	if status.Compatibility() != "compatible" || status.APIRevision < minimum {
 		advice := "Update the older build"
-		if status.APIRevision > 0 && status.APIRevision < server.APIMinRevision {
+		if status.APIRevision > 0 && status.APIRevision < minimum {
 			advice += ". Upgrade Atelier locally on the server machine, then confirm all active work has finished before running atelier --host @self server restart. Verify with atelier --host @self status --json"
 		}
-		return rpc.Errorf(rpc.CodeNotSupported, "%s requires compatible API revisions (CLI %d–%d, server %d–%d). %s", method, server.APIMinRevision, server.APIRevision, status.APIMinRevision, status.APIRevision, advice)
+		return rpc.Errorf(rpc.CodeNotSupported, "%s requires compatible API revisions (CLI %d–%d, server %d–%d). %s", method, minimum, server.APIRevision, status.APIMinRevision, status.APIRevision, advice)
 	}
 	if job.StartsChange(method) || strings.HasPrefix(method, "job.") || method == "service.logs" {
 		if status.HostID == "" || g.hostID != "" && g.hostID != status.HostID {

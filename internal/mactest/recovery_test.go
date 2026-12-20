@@ -23,12 +23,15 @@ import (
 // Model a process crash by restoring the exact running record into a new
 // private server. No PID is trusted and no prior job is launched again.
 func TestSessionRestart(t *testing.T) {
-	for _, mode := range []string{"owned", "unrecorded", "replacement", "socket", "foreign"} {
+	for _, mode := range []string{"owned", "legacy", "unrecorded", "replacement", "socket", "foreign"} {
 		t.Run(mode, func(t *testing.T) {
 			f := sessionFixture(t)
 			ts := testserver.Start(t)
 			ts.Stop(t)
 			snap := job.ExampleStart(run)
+			if mode == "legacy" {
+				snap = job.ExampleStart(legacyRun)
+			}
 			snap.HostID = ts.HostID()
 			snap.StartedAt = time.Now().UTC()
 			if err := os.MkdirAll(filepath.Join(f.workspace, "vms"), 0700); err != nil {
@@ -50,7 +53,7 @@ func TestSessionRestart(t *testing.T) {
 			if !w.clone(t.Context()) {
 				t.Fatal("clone")
 			}
-			s := &session{Owner: fmt.Sprintf("%x", sha256.Sum256([]byte("mac_test.run:@self"))), Clone: w.binding(snap.JobID)}
+			s := &session{Ready: true, Last: &actionStatus{Sequence: 1, Outcome: "pending"}, Owner: fmt.Sprintf("%x", sha256.Sum256([]byte("mac_test.run:@self"))), Clone: w.binding(snap.JobID)}
 			path := w.probe.dir.Name()
 			s.Expires = time.Now().UTC().Add(-time.Second)
 			if s.Clone == "" {
@@ -58,6 +61,10 @@ func TestSessionRestart(t *testing.T) {
 			}
 			if mode == "unrecorded" {
 				s.Clone = ""
+			}
+			if mode == "legacy" {
+				s.Screenshots = []string{"guest-01.png"}
+				write(t, filepath.Join(f.home, "atelier-mac-test/evidence", snap.JobID, "guest-01.png"), "legacy pixels")
 			}
 			if mode == "foreign" {
 				write(t, filepath.Join(path, "foreign"), "preserve")
@@ -85,9 +92,12 @@ func TestSessionRestart(t *testing.T) {
 			raw, e := testclient.Call(t, testclient.New(t, ts), "job.get", encode(job.GetParams{JobID: snap.JobID}))
 			var got job.Snapshot
 			var r result
-			clean := mode == "owned"
-			if e != nil || json.Unmarshal(raw, &got) != nil || got.State != job.Unknown || json.Unmarshal(got.Result, &r) != nil || r.Clean != clean || absent(f.workspace) != clean || (r.CleanupError == "") != clean || !absent(filepath.Join(f.root, "calls")) {
+			clean := mode == "owned" || mode == "legacy"
+			if e != nil || json.Unmarshal(raw, &got) != nil || got.State != job.Unknown || json.Unmarshal(got.Result, &r) != nil || r.Clean != clean || r.Session.Ready || r.Session.Last.Outcome != "unknown" || absent(f.workspace) != clean || (r.CleanupError == "") != clean || !absent(filepath.Join(f.root, "calls")) {
 				t.Fatalf("restart %s %v", raw, e)
+			}
+			if mode == "legacy" && string(evidenceFile(t, testclient.New(t, ts), sessionRef{snap.HostID, snap.JobID}, "guest-01.png")) != "legacy pixels" {
+				t.Fatal("legacy screenshot unavailable")
 			}
 			raw, e = testclient.Call(t, testclient.New(t, ts), "mac_test.status", "{}")
 			var status status
@@ -220,8 +230,9 @@ func TestMain(m *testing.M) {
 func TestGuardedSession(t *testing.T) {
 	f, p := appFixture(t)
 	f.guard = true
-	p.Steps = []step{{Op: "capture"}}
-	snap, r := f.waitSession(t, testclient.StartJob(t, f.c, run, encode(p)))
+	id := testclient.StartJob(t, f.c, run, encode(p))
+	f.stopReady(t, id)
+	snap, r := f.waitSession(t, id)
 	if snap.State != job.Succeeded || !r.Clean || r.Session.Clone == "" || !absent(f.workspace) {
 		t.Fatal(string(snap.Result))
 	}
