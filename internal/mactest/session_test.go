@@ -46,7 +46,7 @@ const fakeActions = `
   touch initial-capture
   echo '{"success":true}' ;;
  "exec -i probe /bin/bash -c "*)
-   test "$#" = 9 && test "$7" = atelier
+   test "$#" = 10 && test "$7" = atelier
    test -e launched
    printf x >> dispatched
    pause command
@@ -55,7 +55,7 @@ const fakeActions = `
    if [ -e ../short-input ]; then cat >/dev/null; exec </dev/null; fi
    export TMPDIR="$PWD"
    exec /bin/bash -c 'if ! command -v shasum >/dev/null; then shasum() { sha256sum; }; fi
-'"$6" "$7" "$8" "$9" ;;
+'"$6" "$7" "$8" "$9" "${10}" ;;
 `
 
 func appFixture(t *testing.T) (*pullTest, runParams) {

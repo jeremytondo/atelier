@@ -43,6 +43,7 @@ type liveSession struct {
 	done        <-chan struct{}
 }
 type request struct {
+	discard bool
 	payload []byte
 	argc    int
 	stop    bool
@@ -56,14 +57,14 @@ func (h *host) registerInteractive(s *server.Server) {
 	rpc.Register(s.Registry(), rpc.Spec{
 		Name: "mac_test.exec", Capability: "mac_test", Safety: rpc.Mutating, RequireRevision: true,
 		Summary:     "Execute a single argv as the disposable guest user and return both streams and exit status.",
-		Description: "Requires a ready session owned by this caller. One minute per command within the session deadline. Up to 128 actions plus stop. No secrets. A lost reply does not cancel the action. Inspect job.get and mac_test.read on this host. Never replay uncertain input. An unknown Tart outcome ends the session.",
+		Description: "Requires a ready session owned by this caller. One minute per command within the session deadline. Up to 128 actions plus stop. Keep credentials out of argv and scripts. Only use an ephemeral test key via stdin with discard_output for trusted noninteractive enrollment. A lost reply does not cancel the action. Inspect job.get and mac_test.read on this host. Never replay uncertain input. An unknown Tart outcome ends the session.",
 		Examples:    []rpc.Example{{Title: "Read a native UI snapshot", Params: execParams{actionParams: a, Argv: []string{"/opt/homebrew/bin/peekaboo", "see", "--no-remote", "--json"}}}},
 	}, func(ctx context.Context, p execParams) (receipt, error) {
 		data, err := p.payload()
 		if err != nil {
 			return receipt{}, err
 		}
-		return h.submit(ctx, p.actionParams, request{payload: data, argc: len(p.Argv)})
+		return h.submit(ctx, p.actionParams, request{payload: data, argc: len(p.Argv), discard: p.DiscardOutput})
 	})
 	rpc.Register(s.Registry(), rpc.Spec{
 		Name: "mac_test.capture", Capability: "mac_test", Safety: rpc.Mutating, RequireRevision: true,
@@ -225,7 +226,7 @@ func (p *plan) perform(ctx context.Context, w *workspace, r *result, q request) 
 		}
 		return receipt{Sequence: seq, Outcome: "captured", File: s.Screenshots[len(s.Screenshots)-1]}, nil
 	}
-	reply := w.dispatch(ctx, q.payload, q.argc)
+	reply := w.dispatch(ctx, q.payload, q.argc, q.discard)
 	reply.Sequence = seq
 	reply.File = fmt.Sprintf("command-%03d.json", seq)
 	if !saveJSON(p.evidence, reply.File, reply) {

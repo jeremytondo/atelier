@@ -453,3 +453,23 @@ func TestCanceledCapture(t *testing.T) {
 		t.Fatal(string(snap.Result))
 	}
 }
+
+func TestDiscardGuestOutput(t *testing.T) {
+	f, p := appFixture(t)
+	id := testclient.StartJob(t, f.c, run, encode(p))
+	ref := sessionRef{f.id, id}
+	waitReady(t, f.c, ref, 1)
+	q := execParams{actionParams: actionParams{ref, 1}, Argv: []string{"/bin/sh", "-c", "test -s /dev/stdin || exit 9; cat | tee /dev/stderr; exit 7"}, Stdin: "sensitive-test-input", DiscardOutput: true}
+	reply := action(t, f.c, "exec", q)
+	want := receipt{Sequence: 1, Outcome: "exited", ExitCode: new(7), File: "command-001.json", OutputDiscarded: true}
+	if encode(reply) != encode(want) || string(evidenceFile(t, f.c, ref, reply.File)) != encode(want)+"\n" {
+		t.Fatal("unexpected private receipt")
+	}
+	waitReady(t, f.c, ref, 2)
+	action(t, f.c, "stop", actionParams{ref, 2})
+	done, r := f.waitSession(t, id)
+	if done.State != job.Succeeded || !r.Clean || strings.Contains(encode(done), q.Stdin) || strings.Contains(checkNoReplay(t, f.root), q.Stdin) {
+		t.Fatal("private input escaped")
+	}
+	f.checkExport(t, done)
+}
