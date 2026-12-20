@@ -33,10 +33,24 @@ func TestPrivateJobControl(t *testing.T) {
 	if _, err := reg.Call(owner, "job.get", params); err != nil {
 		t.Fatal(err)
 	}
+	checkWait := func(done bool) {
+		t.Helper()
+		p := json.RawMessage(`{"job_id":"` + s.JobID + `","timeout":"0s"}`)
+		if _, err := reg.Call(t.Context(), "job.wait", p); err == nil || rpc.AsError(err).Data.Code != rpc.CodeRefused {
+			t.Fatalf("private poll: %v", err)
+		}
+		raw, err := reg.Call(owner, "job.wait", p)
+		var got Waited
+		if err != nil || json.Unmarshal(raw, &got) != nil || got.JobID != s.JobID || got.Done != done || got.Snapshot.Done() != done {
+			t.Fatalf("owner poll: %s %v", raw, err)
+		}
+	}
+	checkWait(false)
 	if _, err := reg.Call(owner, "job.cancel", params); err != nil {
 		t.Fatal(err)
 	}
 	e.Wait()
+	checkWait(true)
 }
 
 func TestPrivateJobIdleLog(t *testing.T) {

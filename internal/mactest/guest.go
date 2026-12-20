@@ -11,7 +11,7 @@ import (
 
 // Only these fixed commands cross the guest-agent channel. Poll observations
 // during boot and focus, never dispatch a second launch or input action.
-func (w *workspace) validateGuest(ctx context.Context, check func(string, func() bool) bool, session bool) bool {
+func (w *workspace) validateGuest(ctx context.Context, check func(string, func() bool) bool) bool {
 	exec := w.guest
 	if !check("guest_agent_aqua", func() bool {
 		return poll(ctx, 90*time.Second, func(ctx context.Context) bool {
@@ -75,7 +75,7 @@ func (w *workspace) validateGuest(ctx context.Context, check func(string, func()
 			// Never measure a file left by an earlier failed capture.
 			png = "/tmp/atelier-" + rand.Text() + ".png"
 			// Measure pixels here. Only the TextEdit checks need an AX tree.
-			return w.peek(ctx, nil, "see", "--mode", "screen", "--screen-index", "0", "--capture-engine", "sck", "--format", "png", "--path", png, "--no-elements")
+			return w.captureScreen(ctx, png)
 		})
 	}) {
 		return false
@@ -88,7 +88,7 @@ func (w *workspace) validateGuest(ctx context.Context, check func(string, func()
 	}
 
 	editor := &application{workspace: w, process: process{Bundle: textEditBundle}, binary: textEditBinary}
-	if session && !check("textedit_absent_before_open", func() bool { return w.textEditAbsent(ctx, 0) }) {
+	if !check("textedit_absent_before_open", func() bool { return w.textEditAbsent(ctx, 0) }) {
 		return false
 	}
 	var editorWindow int
@@ -100,18 +100,14 @@ func (w *workspace) validateGuest(ctx context.Context, check func(string, func()
 				Value  string `json:"value"`
 			} `json:"ui_elements"`
 		}
-		if session {
-			if !editor.running(ctx, true) {
-				return false
-			}
-			id := editor.see(ctx, &window, 0, false)
-			if id == 0 || editorWindow != 0 && editorWindow != id {
-				return false
-			}
-			editorWindow = id
-		} else if !w.peek(ctx, &window, "see", "--app", "TextEdit", "--capture-engine", "sck") {
+		if !editor.running(ctx, true) {
 			return false
 		}
+		id := editor.see(ctx, &window, 0, false)
+		if id == 0 || editorWindow != 0 && editorWindow != id {
+			return false
+		}
+		editorWindow = id
 		for _, element := range window.Elements {
 			if element.AXRole == "AXTextArea" && element.Value == want {
 				return true
@@ -134,28 +130,22 @@ func (w *workspace) validateGuest(ctx context.Context, check func(string, func()
 		// A dispatched_unverified receipt alone proves nothing. Generate the
 		// challenge after opening the document, then observe a fresh AX value.
 		token := strings.ToLower(rand.Text())
-		var expected *process
-		if session {
-			if !editor.running(ctx, true) {
-				return false
-			}
-			expected = &editor.process
-		}
-		if !w.typeText(ctx, expected, token) {
+		if !editor.running(ctx, true) || !editor.typeText(ctx, editorWindow, token) {
 			return false
 		}
 		return poll(ctx, 5*time.Second, func(ctx context.Context) bool { return textArea(ctx, token) })
 	}) {
 		return false
 	}
-	if !session {
-		return true
-	}
 	return check("textedit_identity_before_quit", func() bool { return editor.running(ctx, false) }) &&
 		check("quit_textedit", func() bool { return editor.quitTextEdit(ctx) }) &&
 		check("textedit_exit", func() bool {
 			return poll(ctx, 5*time.Second, func(ctx context.Context) bool { return w.textEditAbsent(ctx, editor.PID) })
 		})
+}
+
+func (w *workspace) captureScreen(ctx context.Context, path string) bool {
+	return w.peek(ctx, nil, "see", "--mode", "screen", "--screen-index", "0", "--capture-engine", "sck", "--format", "png", "--path", path, "--no-elements")
 }
 
 const textEditBundle = "com.apple.TextEdit"
