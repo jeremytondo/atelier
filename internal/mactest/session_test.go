@@ -355,6 +355,7 @@ func TestEditorGuards(t *testing.T) {
 				t.Fatal(string(snap.Result))
 			}
 			log := checkNoReplay(t, root)
+			checkNoAppInstallOrLaunch(t, log)
 			if strings.Contains(log, "app quit") != (tc.flag == "wrong-quit") || strings.Contains(log, "open -a TextEdit") != (tc.fail != "textedit_absent_before_open") {
 				t.Fatal("unsafe editor launch or quit")
 			}
