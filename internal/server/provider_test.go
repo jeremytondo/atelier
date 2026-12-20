@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -142,12 +143,16 @@ const macParams = `{"namespace":"mac","methods":[{
 func registerMac(t *testing.T, ts *testServer) *fakeProvider {
 	t.Helper()
 	p := dialProvider(t, ts.socket, nil)
-	r := p.register(macParams)
-	got := result[Registered](t, r)
-	if !got.Registered || got.Namespace != "mac" || !slices.Equal(got.Methods, []string{"mac.notify", "mac.space.focus"}) {
-		t.Fatalf("provider.register = %+v", got)
-	}
+	p.registerMac()
 	return p
+}
+
+func (p *fakeProvider) registerMac() {
+	p.t.Helper()
+	got := result[Registered](p.t, p.register(macParams))
+	if !got.Registered || got.Namespace != "mac" || !slices.Equal(got.Methods, []string{"mac.notify", "mac.space.focus"}) {
+		p.t.Fatalf("provider.register = %+v", got)
+	}
 }
 
 // asyncCall makes a POST /rpc call in the background. It's safe to use from
@@ -745,12 +750,61 @@ func TestProviderConcurrentCalls(t *testing.T) {
 	wg.Wait()
 }
 
+// A registration reply can reach the provider before readLoop releases
+// its slot. Run the loops on a private socket so we can join the registration
+// goroutine before filling every slot with the provider's own calls.
+func idleProvider(t *testing.T, ts *testServer) *fakeProvider {
+	t.Helper()
+	socket := ts.dir + "/burst.sock"
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls sync.WaitGroup
+	done := make(chan struct{})
+	srv := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		ctx, cancel := context.WithCancel(r.Context())
+		c := &wsConn{
+			conn: conn, ctx: ctx, cancel: cancel,
+			out:     make(chan wsMessage, wsMaxCalls+wsEventQueue),
+			dropped: make(chan struct{}),
+		}
+		var writer sync.WaitGroup
+		writer.Go(func() { c.writeLoop(ts.Server) })
+		ts.readLoop(withCall(ctx, Call{Listener: Listener{Admission: PeerCredentials}}), c, &calls)
+		cancel()
+		ts.dropProvider(c)
+		calls.Wait()
+		writer.Wait()
+	})}
+	go srv.Serve(listener)
+	t.Cleanup(func() { srv.Close() })
+	t.Cleanup(func() {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("provider connection did not close")
+		}
+	})
+	p := dialProvider(t, newClient("unix", socket), nil)
+	p.registerMac()
+	calls.Wait()
+	return p
+}
+
 // TestProviderOwnCallsDontBlockAnswers checks a provider with wsMaxCalls
 // calls of its own in flight still has its answers to forwarded calls read:
 // its excess requests fail with unavailable rather than stall the reader.
 func TestProviderOwnCallsDontBlockAnswers(t *testing.T) {
 	ts := newTestServer(t, nil)
-	p := registerMac(t, ts)
+	p := idleProvider(t, ts)
 
 	// The provider calls its own method, so each call waits on its answer.
 	for id := 1; id <= wsMaxCalls+1; id++ {
@@ -761,9 +815,12 @@ func TestProviderOwnCallsDontBlockAnswers(t *testing.T) {
 		forwarded = append(forwarded, p.next())
 	}
 	got := map[string]rpc.Response{}
-	r := <-p.resps
+	r := wait(t, p.resps)
 	got[string(r.ID)] = r
 	wantCode(t, "the call past the limit", r, rpc.CodeUnavailable)
+	if string(r.ID) != fmt.Sprint(wsMaxCalls+1) {
+		t.Errorf("refused call %s, want %d", r.ID, wsMaxCalls+1)
+	}
 	for _, req := range forwarded {
 		p.answer(req, "result", `{"ok":true}`)
 	}

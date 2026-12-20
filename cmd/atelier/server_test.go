@@ -67,7 +67,7 @@ func TestMacDevServer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	core := buildCLI(t, "")(t.Context()).Path
+	core := testCLI(t)
 	if err := os.Symlink(core, filepath.Join(bin, "atelier")); err != nil {
 		t.Fatal(err)
 	}

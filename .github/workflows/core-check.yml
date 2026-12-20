@@ -1,46 +1,16 @@
 name: Core check
 
-# Vets, tests and builds the core on pull requests and pushes to main that
-# touch it, on Linux and macOS, the two systems it runs on. Linux also lints
-# install.sh.
-
 on:
   pull_request:
-    paths:
-      - cmd/**
-      - internal/**
-      - go.mod
-      - go.sum
-      - install.sh
-      - mise.toml
-      - mac/*.go
-      - mac/Sources/AtelierKit/Provider/provider-register.json
-      - mac/Tests/Fixtures/**
-      - '**/*.md'
-      - .github/workflows/core-check.yml
-      - .github/workflows/core-release.yml
-      - mac/scripts/core-version.sh
-      - scripts/core-release-test.py
   push:
     branches: [main]
-    paths:
-      - cmd/**
-      - internal/**
-      - go.mod
-      - go.sum
-      - install.sh
-      - mise.toml
-      - mac/*.go
-      - mac/Sources/AtelierKit/Provider/provider-register.json
-      - mac/Tests/Fixtures/**
-      - '**/*.md'
-      - .github/workflows/core-check.yml
-      - .github/workflows/core-release.yml
-      - mac/scripts/core-version.sh
-      - scripts/core-release-test.py
 
 permissions:
   contents: read
+
+concurrency:
+  group: core-check-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -53,19 +23,73 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
+      # Keep both check names on every PR. Compare the whole merge to its
+      # base, including deletions and both sides of renames. If the base is
+      # unavailable, err on the side of running everything.
+      - name: Select Core checks (attempt ${{ github.run_attempt }})
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          scope=full
+          if git diff --quiet --no-renames "$BASE" HEAD -- \
+              cmd internal go.mod go.sum install.sh mise.toml README.md os/README.md \
+              '*.go' mac/Sources/AtelierKit/Provider/provider-register.json \
+              mac/App/LaunchAgents/dev.atelier.server.plist \
+              mac/Tests/Fixtures mac/scripts/core-version.sh mac/scripts/dev.sh \
+              scripts/core-release-test.py scripts/core-race.py \
+              .github/workflows/core-check.yml .github/workflows/core-release.yml; then
+            if git diff --quiet --no-renames "$BASE" HEAD -- '*.md'; then
+              scope=none
+            elif git diff --quiet --no-renames "$BASE" HEAD -- . ':(exclude)*.md'; then
+              scope=links
+            fi
+          fi
+          echo "scope=$scope" | tee -a "$GITHUB_OUTPUT"
       - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4.2.5
-      - run: mise run core:test
-      - run: mise run core:build
-      - name: Check Core release channels with mise
-        if: runner.os == 'Linux'
-        run: mise run core:release-test
+        if: steps.scope.outputs.scope != 'none'
+      - name: Locate Go caches
+        if: steps.scope.outputs.scope != 'none'
+        id: go
+        run: |
+          {
+            echo "build=$(go env GOCACHE)"
+            echo "modules=$(go env GOMODCACHE)"
+            echo "prefix=core-${{ runner.os }}-${{ runner.arch }}-${{ steps.scope.outputs.scope }}-${{ hashFiles('go.mod', 'go.sum', 'mise.toml') }}"
+            echo "week=$(date -u +%G-%V)"
+          } >> "$GITHUB_OUTPUT"
+      # Exact hits are immutable. Seed each week with the last build for
+      # the same runner, scope, dependencies and toolchain.
+      - uses: actions/cache@v5
+        if: steps.scope.outputs.scope != 'none'
+        with:
+          path: |
+            ${{ steps.go.outputs.build }}
+            ${{ steps.go.outputs.modules }}
+          key: ${{ steps.go.outputs.prefix }}-${{ steps.go.outputs.week }}
+          restore-keys: ${{ steps.go.outputs.prefix }}
+      - name: Check Markdown links
+        if: steps.scope.outputs.scope == 'links'
+        run: go test -race -count=1 -run '^TestSurfaceLinks$' ./cmd/atelier
       - name: Check formatting
+        if: steps.scope.outputs.scope == 'full'
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
             echo "::error::not gofmt-formatted: $unformatted"
             exit 1
           fi
+      - if: steps.scope.outputs.scope == 'full'
+        run: go vet ./...
+      - name: Race tests (attempt ${{ github.run_attempt }})
+        if: steps.scope.outputs.scope == 'full'
+        run: python3 scripts/core-race.py
+      - if: steps.scope.outputs.scope == 'full'
+        run: mise run core:build
+      - name: Check Core release channels with mise
+        if: steps.scope.outputs.scope == 'full' && runner.os == 'Linux'
+        run: mise run core:release-test
       - name: Lint install.sh
-        if: runner.os == 'Linux'
+        if: steps.scope.outputs.scope == 'full' && runner.os == 'Linux'
         run: shellcheck --shell=sh install.sh

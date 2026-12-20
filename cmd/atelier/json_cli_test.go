@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,13 +11,19 @@ import (
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
+func testCLI(t *testing.T) string {
+	t.Helper()
+	binary, err := buildTestCLI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return binary
+}
+
 // Give the binary an empty home and PATH, and only the test's socket.
 func buildCLI(t *testing.T, socket string) func(context.Context, ...string) *exec.Cmd {
 	t.Helper()
-	binary := filepath.Join(t.TempDir(), "atelier")
-	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("building atelier: %v\n%s", err, out)
-	}
+	binary := testCLI(t)
 	home := t.TempDir()
 	return func(ctx context.Context, args ...string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, binary, args...)

@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,10 +21,6 @@ import (
 // TestServerSelection drives the binary with two working destinations. Count
 // calls on both sides so a successful result can't hide a second request.
 func TestServerSelection(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "atelier")
-	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("building atelier: %v: %s", err, out)
-	}
 	fixture := func(host string, calls *atomic.Int32) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
@@ -40,6 +35,7 @@ func TestServerSelection(t *testing.T) {
 	}
 	var local, peer atomic.Int32
 	socket := filepath.Join(testutil.SocketDir(t), "server.sock")
+	command := buildCLI(t, socket)
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
@@ -82,8 +78,8 @@ func TestServerSelection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			local.Store(0)
 			peer.Store(0)
-			cmd := exec.Command(binary, tc.args...)
-			cmd.Env = []string{"ATELIER_SOCKET=" + socket, "ATELIER_SERVER=" + tc.env, "ATELIER_HOST=" + tc.stale}
+			cmd := command(t.Context(), tc.args...)
+			cmd.Env = append(cmd.Env, "ATELIER_SERVER="+tc.env, "ATELIER_HOST="+tc.stale)
 			var stderr strings.Builder
 			cmd.Stderr = &stderr
 			stdout, err := cmd.Output()
