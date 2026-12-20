@@ -332,7 +332,7 @@ func TestPullFailure(t *testing.T) {
 		{"no-read", "pull_digest", true}, {"pull-error", "pull_digest", true},
 		{"payload/manifest.json", "verify_image", false}, {"payload/nvram.bin", "verify_image", false},
 		{"unsafe-record", "verify_image", false}, {"payload/disk.img", "verify_image", false}, {"foreign", "verify_image", false},
-		{"stapled-rejected", "gatekeeper_execute", true},
+		{"stapled-rejected", "gatekeeper_execute", true}, {"wrong-quit", "quit_textedit", true},
 	} {
 		t.Run(tc.flag, func(t *testing.T) {
 			f := pullFixture(t)
@@ -342,7 +342,7 @@ func TestPullFailure(t *testing.T) {
 				t.Fatal(string(snap.Result))
 			}
 			calls, _ := os.ReadFile(filepath.Join(f.root, "calls"))
-			if tc.flag == "no-read" && len(calls) != 0 || tc.flag == "foreign" && absent(filepath.Join(f.root, residue, "tmp/foreign")) || tc.flag != "stapled-rejected" && strings.Contains(string(calls), "run --net-fd") {
+			if tc.flag == "no-read" && len(calls) != 0 || tc.flag == "foreign" && absent(filepath.Join(f.root, residue, "tmp/foreign")) || tc.flag != "stapled-rejected" && tc.flag != "wrong-quit" && strings.Contains(string(calls), "run --net-fd") {
 				t.Fatal("unexpected work or cleanup")
 			}
 			if old, _ := os.ReadFile(filepath.Join(f.root, "vms/golden/disk.img")); string(old) != `{"os":"darwin"}` {

@@ -62,7 +62,7 @@ func saveJSON(dir *os.Root, name string, data any) bool {
 // chunk transport, then encode pixels alone (no guest PNG metadata).
 func (p *plan) capture(ctx context.Context, w *workspace, s *session) bool {
 	file := "/private/tmp/atelier-" + rand.Text() + ".png"
-	if !w.peek(ctx, nil, "see", "--mode", "screen", "--screen-index", "0", "--capture-engine", "sck", "--format", "png", "--path", file, "--no-elements") {
+	if !w.captureScreen(ctx, file) {
 		return false
 	}
 	out, ok := w.guest(ctx, "/usr/bin/stat", "-f", "%z", file)

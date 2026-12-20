@@ -42,54 +42,6 @@ const fakeActions = `
  "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo see --mode screen --screen-index 0 --capture-engine sck --format png --path /private/tmp/atelier-"*".png --no-elements --no-remote --json")
   pause export
   echo '{"success":true}' ;;
- "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo app list --include-hidden --include-background --no-remote --json")
-  if [ -e ../empty-inventory ]; then
-    echo '{"success":true,"data":{"apps":[]}}'
-  elif [ -e ../prior-editor ] || { [ -e opened ] && [ ! -e quit ]; }; then
-    start=80; active=true
-    if [ -e readback ]; then
-      active=false
-      if [ -e ../new-editor ]; then start=81; fi
-    fi
-    printf '{"success":true,"data":{"apps":[{"pid":42,"bundle_id":"com.apple.TextEdit","process_start_identity_decimal":"%s","is_active":%s}]}}\n' "$start" "$active"
-  elif [ ! -e launched ]; then
-    echo '{"success":true,"data":{"apps":[{"pid":99,"bundle_id":"com.apple.finder"}]}}'
-  else
-    start=100; active=false
-    if [ -e focused ]; then active=true; fi
-    if [ -e ../menu-process ] && [ -e ocr ]; then start=101; fi
-    if [ -e ../replaced-process ] && [ -e seen ];then start=101;fi
-    printf '{"success":true,"data":{"apps":[{"pid":123,"bundle_id":"com.example.Demo","process_start_identity_decimal":"%s","is_active":%s}]}}\n' "$start" "$active"
-  fi ;;
- "exec probe /usr/bin/open -a TextEdit /tmp/atelier-"*".txt") test ! -e opened; touch opened ;;
- "exec probe /bin/ps -ww -p 42 -o comm=")
-  if [ -e quit ]; then
-    if [ -e ../stale-pid ]; then echo /other; else touch exit-verified; fi
-    exit 1
-  fi
-  echo /System/Applications/TextEdit.app/Contents/MacOS/TextEdit ;;
- "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo see --pid 42 --capture-engine sck --no-remote --json")
-  value=$(cat typed 2>/dev/null || true)
-  if [ -n "$value" ]; then touch readback; fi
-  printf '{"success":true,"target_receipt":{"pid":42,"process_start_identity_decimal":"80","window_id":24},"data":{"ui_elements":[{"ax_role":"AXTextArea","value":"%s"}]}}\n' "$value" ;;
- "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo type "*" --pid 42 --foreground --input-strategy synthOnly --accept-dispatched --no-remote --json")
-  test ! -e typed
-  echo "$7" > typed
-  if [ -e ../type-conflict ]; then
-    echo '{"success":true,"target_receipt":{"pid":43,"process_start_identity_decimal":"80"}}'
-  elif [ -e ../type-refused ]; then
-    echo '{"success":true,"outcome":{"state":"refused"}}'
-  else
-    echo '{"success":true,"outcome":{"state":"dispatched_unverified"}}'
-  fi ;;
- "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo app quit --pid 42 --expected-process-start-identity 80 --force --no-remote --json")
-  test -e readback
-  test ! -e launched
-  test ! -e quit
-  touch quit
-  start=80
-  if [ -e ../wrong-quit ]; then start=81; fi
-  printf '{"success":true,"effect":"confirmed","outcome":{"state":"confirmed_change"},"data":{"action":"quit","force":true,"results":[{"pid":42,"process_start_identity_decimal":"%s","success":true}]}}\n' "$start" ;;
  "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo type "*" --pid 123 --foreground --input-strategy synthOnly --accept-dispatched --no-remote --json")
   test ! -e menu
   test "$7" = 'nonsecret\\n\\t\\b\\e\\\\'
@@ -185,7 +137,7 @@ func appFixture(t *testing.T) (*pullTest, runParams) {
 func prepareFakeApp(t *testing.T, f *pullTest) runParams {
 	t.Helper()
 	b, _ := os.ReadFile(f.tart)
-	write(t, f.tart, strings.Replace(strings.Replace(string(b), "echo sensitive-diagnostic >&2", "", 1), fakeArtifact, fakeActions+fakeArtifact, 1))
+	write(t, f.tart, strings.Replace(string(b), fakeArtifact, fakeActions+fakeArtifact, 1))
 	var screen bytes.Buffer
 	if err := png.Encode(&screen, image.NewRGBA(image.Rect(0, 0, 1440, 900))); err != nil {
 		t.Fatal(err)
@@ -213,6 +165,7 @@ func TestAppSession(t *testing.T) {
 		{"empty-inventory", "textedit_absent_before_open"},
 		{"new-editor", "textedit_identity_before_quit"},
 		{"type-refused", "foreground_typing"},
+		{"wrong-type-window", "foreground_typing"},
 		{"type-conflict", "foreground_typing"},
 		{"wrong-quit", "quit_textedit"},
 		{"stale-pid", "textedit_exit"},
