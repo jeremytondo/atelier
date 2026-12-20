@@ -38,7 +38,7 @@ jobs:
               '*.go' mac/Sources/AtelierKit/Provider/provider-register.json \
               mac/App/LaunchAgents/dev.atelier.server.plist \
               mac/Tests/Fixtures mac/scripts/core-version.sh mac/scripts/dev.sh \
-              scripts/core-release-test.py scripts/core-race.py \
+              scripts/core-release-test.py scripts/core-race.py scripts/mac-test-fleet-test.py \
               .github/workflows/core-check.yml .github/workflows/core-release.yml; then
             if git diff --quiet --no-renames "$BASE" HEAD -- '*.md'; then
               scope=none
@@ -82,6 +82,9 @@ jobs:
           fi
       - if: steps.scope.outputs.scope == 'full'
         run: go vet ./...
+      - name: Check the isolated Mac fleet proof
+        if: steps.scope.outputs.scope == 'full'
+        run: python3 -I -B scripts/mac-test-fleet-test.py
       - name: Race tests (attempt ${{ github.run_attempt }})
         if: steps.scope.outputs.scope == 'full'
         run: python3 scripts/core-race.py
@@ -90,6 +93,8 @@ jobs:
       - name: Check Core release channels with mise
         if: steps.scope.outputs.scope == 'full' && runner.os == 'Linux'
         run: mise run core:release-test
-      - name: Lint install.sh
+      - name: Lint installer and guest probe
         if: steps.scope.outputs.scope == 'full' && runner.os == 'Linux'
-        run: shellcheck --shell=sh install.sh
+        run: |
+          shellcheck --shell=sh install.sh
+          shellcheck cmd/atelier/skill/mac-test-accessibility.sh

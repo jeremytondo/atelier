@@ -51,7 +51,7 @@ run = "CGO_ENABLED=0 go build -o bin/atelier ./cmd/atelier"
 
 [tasks."core:test"]
 description = "Check the core's formatting, vet it and run its tests with the race detector"
-run = ['test -z "$(gofmt -l .)" || { gofmt -l .; echo "not gofmt-formatted" >&2; exit 1; }', "go vet ./...", "go test -race ./..."]
+run = ['test -z "$(gofmt -l .)" || { gofmt -l .; echo "not gofmt-formatted" >&2; exit 1; }', "go vet ./...", "python3 -I -B scripts/mac-test-fleet-test.py", "go test -race ./..."]
 
 [tasks."core:release-test"]
 description = "Exercise stable and dev Core selection with mise and a local release feed on Linux x64"
