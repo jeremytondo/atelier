@@ -142,7 +142,11 @@ func Register(reg *rpc.Registry, e *Engine) {
 		Safety:     rpc.ReadOnly,
 		Capability: Capability,
 	}, func(ctx context.Context, p GetParams) (Snapshot, error) {
-		return e.authorized(ctx, p.JobID, p.IncludeLogs)
+		s, err := e.Get(p.JobID, p.IncludeLogs)
+		if err == nil && !e.Visible(ctx, s.Kind, s.Result) {
+			return Snapshot{}, privateJob()
+		}
+		return s, err
 	})
 
 	rpc.Register(reg, rpc.Spec{
@@ -166,15 +170,12 @@ func Register(reg *rpc.Registry, e *Engine) {
 		if err != nil {
 			return Waited{}, err
 		}
-		s, err := e.authorized(ctx, p.JobID, false)
-		if err != nil {
+		if err := e.checkAccess(ctx, p.JobID); err != nil {
 			return Waited{}, err
 		}
-		if !s.Done() && timeout > 0 {
-			s, err = e.Await(ctx, p.JobID, timeout)
-			if err != nil {
-				return Waited{}, err
-			}
+		s, err := e.Await(ctx, p.JobID, timeout)
+		if err != nil {
+			return Waited{}, err
 		}
 		return Waited{Snapshot: s, Done: s.Done()}, nil
 	})
@@ -192,13 +193,12 @@ func Register(reg *rpc.Registry, e *Engine) {
 		Safety:     rpc.Mutating,
 		Capability: Capability,
 	}, func(ctx context.Context, p CancelParams) (Snapshot, error) {
-		snap, err := e.authorized(ctx, p.JobID, false)
-		if err != nil {
+		if err := e.checkAccess(ctx, p.JobID); err != nil {
 			return Snapshot{}, err
 		}
 		// A peer can observe sanitized job events but cannot control a
 		// local Mac test job through the generic cancellation method.
-		if snap.Kind == "mac_test.validate" || snap.Kind == "mac_test.pull" {
+		if snap, err := e.Get(p.JobID, false); err == nil && (snap.Kind == "mac_test.validate" || snap.Kind == "mac_test.pull") {
 			if doc, ok := reg.Describe(ctx, snap.Kind); !ok || doc.UnavailableReason == "local_only" {
 				return Snapshot{}, rpc.NewError(rpc.CodeRefused, "only a local caller can cancel a Mac test job")
 			}
@@ -299,10 +299,10 @@ func (e *Engine) Visible(ctx context.Context, kind string, result json.RawMessag
 
 func privateJob() error { return rpc.NewError(rpc.CodeRefused, "job belongs to another caller") }
 
-func (e *Engine) authorized(ctx context.Context, id string, logs bool) (Snapshot, error) {
-	s, err := e.Get(id, logs)
+func (e *Engine) checkAccess(ctx context.Context, id string) error {
+	s, err := e.Get(id, false)
 	if err == nil && !e.Visible(ctx, s.Kind, s.Result) {
-		return Snapshot{}, privateJob()
+		return privateJob()
 	}
-	return s, err
+	return err
 }

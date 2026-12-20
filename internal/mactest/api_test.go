@@ -27,10 +27,7 @@ test -z "${GH_TOKEN:-}"
 mkdir -p cache tmp ../fake
 cd ../fake
 printf '%s\n' "$*" >> ../calls
-case "${3:-}" in
- /bin/ps|/Applications/*) ;;
- *) echo sensitive-diagnostic >&2 ;;
-esac
+echo sensitive-diagnostic >&2
 pause() {
   if [ -e "../pause-$1" ]; then
     touch ../paused
@@ -38,58 +35,7 @@ pause() {
   fi
 }
 case "$*" in
-` + fakeActions + fakeArtifact + `
- "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo app list --include-hidden --include-background --no-remote --json")
-  if [ -e ../empty-inventory ]; then
-    echo '{"success":true,"data":{"apps":[]}}'
-  elif [ -e ../prior-editor ] || { [ -e opened ] && [ ! -e quit ]; }; then
-    start=80; active=true
-    if [ -e readback ]; then
-      active=false
-      if [ -e ../new-editor ]; then start=81; fi
-    fi
-    printf '{"success":true,"data":{"apps":[{"pid":42,"bundle_id":"com.apple.TextEdit","process_start_identity_decimal":"%s","is_active":%s}]}}\n' "$start" "$active"
-  elif [ ! -e launched ]; then
-    echo '{"success":true,"data":{"apps":[{"pid":99,"bundle_id":"com.apple.finder"}]}}'
-  else
-    start=100; active=false
-    if [ -e focused ]; then active=true; fi
-    if [ -e ../menu-process ] && [ -e ocr ]; then start=101; fi
-    if [ -e ../replaced-process ] && [ -e seen ];then start=101;fi
-    printf '{"success":true,"data":{"apps":[{"pid":123,"bundle_id":"com.example.Demo","process_start_identity_decimal":"%s","is_active":%s}]}}\n' "$start" "$active"
-  fi ;;
- "exec probe /usr/bin/open -a TextEdit /tmp/atelier-"*".txt") test ! -e opened; touch opened ;;
- "exec probe /bin/ps -ww -p 42 -o comm=")
-  if [ -e quit ]; then
-    if [ -e ../stale-pid ]; then echo /other; else touch exit-verified; fi
-    exit 1
-  fi
-  echo /System/Applications/TextEdit.app/Contents/MacOS/TextEdit ;;
- "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo see --pid 42 --capture-engine sck --no-remote --json")
-  value=$(cat typed 2>/dev/null || true)
-  if [ -n "$value" ]; then touch readback; fi
-  printf '{"success":true,"target_receipt":{"pid":42,"process_start_identity_decimal":"80","window_id":24},"data":{"ui_elements":[{"ax_role":"AXTextArea","value":"%s"}]}}\n' "$value" ;;
- "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo type "*" --pid 42 --foreground --input-strategy synthOnly --accept-dispatched --no-remote --json")
-  test ! -e typed
-  if [ ! -e ../no-input ]; then echo "$7" > typed; fi
-  if [ -e ../type-conflict ]; then
-    echo '{"success":true,"target_receipt":{"pid":43,"process_start_identity_decimal":"80"}}'
-  elif [ -e ../wrong-type-window ]; then
-    echo '{"success":true,"target_receipt":{"pid":42,"process_start_identity_decimal":"80","window_id":25}}'
-  elif [ -e ../type-refused ]; then
-    echo '{"success":true,"outcome":{"state":"refused"}}'
-  else
-    echo '{"success":true,"outcome":{"state":"dispatched_unverified"}}'
-  fi ;;
- "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo app quit --pid 42 --expected-process-start-identity 80 --force --no-remote --json")
-  test -e readback
-  test ! -e launched
-  test ! -e quit
-  touch quit
-  start=80
-  if [ -e ../wrong-quit ]; then start=81; fi
-  printf '{"success":true,"effect":"confirmed","outcome":{"state":"confirmed_change"},"data":{"action":"quit","force":true,"results":[{"pid":42,"process_start_identity_decimal":"%s","success":true}]}}\n' "$start" ;;
-
+` + fakeArtifact + `
  "set probe --display 1440x900px --no-display-refit --random-mac")
    test ! -L "$TART_HOME/vms/source"
    for name in config.json nvram.bin disk.img; do
@@ -119,7 +65,7 @@ case "$*" in
    else
      printf 'pixelWidth: 1440\npixelHeight: 900\n'
    fi ;;
- "exec probe /usr/bin/touch "*) ;;
+ "exec probe /usr/bin/touch "*|"exec probe /usr/bin/open -a TextEdit "*) ;;
  "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo "*" --no-remote --json")
    shift 5
    case "$*" in
@@ -139,6 +85,12 @@ case "$*" in
       fi
       echo "${11}" > captured
       echo '{"success":true}' ;;
+    "see --app TextEdit --capture-engine sck --no-remote --json")
+      value=$(cat typed 2>/dev/null || true)
+      printf '{"success":true,"data":{"ui_elements":[{"ax_role":"AXTextArea","value":"%s"}]}}\n' "$value" ;;
+    "type "*" --foreground --input-strategy synthOnly --accept-dispatched --no-remote --json")
+      if [ ! -e ../no-input ]; then echo "$2" > typed; fi
+      echo '{"success":true,"data":{"outcome":"dispatched_unverified"}}' ;;
     *) exit 2 ;;
    esac ;;
  *) exit 2 ;;
@@ -165,20 +117,15 @@ func fixture(t *testing.T) (*host, *client.Client, string, *rpc.Registry) {
 		return !absent(path) && strings.HasSuffix(path, "/installs/tart/2.43.0/tart.app/Contents/MacOS/tart")
 	}}
 	h.register(ts.Server)
-	setupFakeTart(t, h)
-	write(t, filepath.Join(home, ".config/atelier/mac-test.json"), `{"host_id":"`+h.id+`","base":"golden"}`)
-	return h, testclient.New(t, ts), `{"host_id":"` + h.id + `"}`, ts.Registry()
-}
-
-func setupFakeTart(t *testing.T, h *host) {
-	t.Helper()
 	write(t, h.tart, fakeTart)
 	if err := os.Chmod(h.tart, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range vmNames {
-		write(t, filepath.Join(h.home, ".tart/vms/golden", name), `{"os":"darwin"}`)
+	for _, name := range []string{"disk.img", "config.json", "nvram.bin"} {
+		write(t, filepath.Join(home, ".tart/vms/golden", name), `{"os":"darwin"}`)
 	}
+	write(t, filepath.Join(home, ".config/atelier/mac-test.json"), `{"host_id":"`+h.id+`","base":"golden"}`)
+	return h, testclient.New(t, ts), `{"host_id":"` + h.id + `"}`, ts.Registry()
 }
 
 func TestAdmission(t *testing.T) {
@@ -228,18 +175,6 @@ func TestAdmission(t *testing.T) {
 	}
 }
 
-// Validation and pull may open TextEdit for the typing check. Only a
-// session may install or launch the assessed app.
-func checkNoAppInstallOrLaunch(t *testing.T, trace string) {
-	t.Helper()
-	for line := range strings.Lines(trace) {
-		if strings.HasPrefix(line, "exec probe /bin/mv ") ||
-			strings.HasPrefix(line, "exec probe /usr/bin/open ") && !strings.HasPrefix(line, "exec probe /usr/bin/open -a TextEdit ") {
-			t.Fatalf("unexpected guest command: %s", line)
-		}
-	}
-}
-
 func TestValidation(t *testing.T) {
 	for _, tc := range []struct{ flag, failed string }{
 		{"", ""}, {"capture-retry", ""}, {"wrong-size", "screen_capture_1440x900"},
@@ -269,7 +204,6 @@ func TestValidation(t *testing.T) {
 				t.Fatalf("incorrect Tart exit evidence %s", snap.Result)
 			}
 			trace := string(calls)
-			checkNoAppInstallOrLaunch(t, trace)
 			if strings.Contains(trace, "clone ") || strings.Count(trace, "set probe ") > 1 || strings.Count(trace, "run --net-fd") > 1 || absent(filepath.Join(h.home, ".tart/vms/golden/disk.img")) {
 				t.Fatalf("unexpected changes: %s", trace)
 			}
@@ -277,7 +211,7 @@ func TestValidation(t *testing.T) {
 				t.Fatalf("expected fresh capture and one size check: %s", trace)
 			}
 			if tc.failed == "" {
-				if snap.State != job.Succeeded || len(r.Passed) == 0 || r.Passed[len(r.Passed)-1] != "textedit_exit" || strings.Count(trace, "/usr/bin/open -a TextEdit ") != 1 || strings.Count(trace, "peekaboo type ") != 1 || strings.Count(trace, "see --pid 42 ") != 2 || strings.Count(trace, "app quit --pid 42 ") != 1 || absent(filepath.Join(h.home, ".tart/fake/exit-verified")) {
+				if snap.State != job.Succeeded || len(r.Passed) == 0 || r.Passed[len(r.Passed)-1] != "foreground_typing" || strings.Count(trace, "/usr/bin/open -a TextEdit ") != 1 || strings.Count(trace, "peekaboo type ") != 1 || strings.Count(trace, "see --app TextEdit") != 2 {
 					t.Fatalf("%+v %s", snap, trace)
 				}
 			} else if snap.State != job.Failed || strings.Contains(trace, "/usr/bin/open -a TextEdit ") || strings.Contains(trace, "peekaboo type ") {

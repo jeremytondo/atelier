@@ -298,7 +298,7 @@ func (s *staging) cleanup() bool {
 // private staging file, never a partial digest-named manifest. Never
 // replace a previous file, even if it is invalid.
 func (s *staging) publishManifest(parent *os.Root, p policy) bool {
-	name := destination(p.Image) + ".json"
+	name := p.destination() + ".json"
 	if _, err := parent.Lstat(name); !os.IsNotExist(err) {
 		return err == nil && offlineManifest(parent, p.Image) != nil
 	}

@@ -57,13 +57,13 @@ func TestSessionPeerBinding(t *testing.T) {
 	target.NodeID = "nMac"
 	c := client.New(target).ForHost(h.id)
 	defer c.Close()
-	grant := policyFile{policy: policy{HostID: h.id, SessionImage: f.image}, Sessions: new(true)}
-	write(t, f.policyFile, encode(grant))
+	policy := policy{HostID: h.id, Base: filepath.Base(f.dest), SessionImage: f.image}
+	write(t, f.policyFile, encode(policy))
 	if _, err := testclient.Call(t, c, run, encode(p)); err == nil {
 		t.Fatal("remote admission without explicit grant")
 	}
-	grant.Peer = "nApproved"
-	write(t, f.policyFile, encode(grant))
+	policy.Peer = "nApproved"
+	write(t, f.policyFile, encode(policy))
 	write(t, filepath.Join(f.root, "pause-aqua"), "")
 	// An authorized legacy fleet follower still subscribes to job.event.
 	// Subscribe another principal and an unauthenticated internal watcher too.
@@ -164,14 +164,6 @@ func TestSessionPeerBinding(t *testing.T) {
 	}
 	zip := "~/atelier-mac-test/apps/Demo.zip"
 	dir := "~/atelier-mac-test/evidence/" + id
-	// An incomplete legacy selection must not start authorizing ZIPs or
-	// sessions just because the server learned to derive a base name.
-	write(t, f.policyFile, encode(grant.policy))
-	check("nApproved", zip, true, false, "path")
-	if _, err := testclient.Call(t, c, run, encode(p)); err == nil {
-		t.Fatal("legacy policy without base enabled sessions")
-	}
-	write(t, f.policyFile, encode(grant))
 	check("nApproved", zip, true, false, "exists")
 	check("nApproved", zip, true, true, "path")
 	check("nApproved", dir, false, false, "path")

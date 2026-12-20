@@ -103,7 +103,6 @@ func TestArtifactAssessment(t *testing.T) {
 			if err != nil || strings.Count(string(trace), "exec -i probe /bin/dd ") != 2 || tc.forbidden != "" && strings.Contains(string(trace), tc.forbidden) || strings.Count(string(trace), "spctl --assess") > 1 {
 				t.Fatalf("unexpected commands %v %s", err, trace)
 			}
-			checkNoAppInstallOrLaunch(t, string(trace))
 		})
 	}
 }

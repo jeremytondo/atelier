@@ -502,37 +502,31 @@ func bindControlSocket(t *testing.T, sock string) {
 	}
 }
 
-func cloneFixture(t *testing.T, h *host, cancel context.CancelFunc) *workspace {
-	t.Helper()
-	base := lockBase(filepath.Join(h.home, ".tart/vms/golden"))
-	if base == nil {
-		t.Fatal("failed to lock base")
-	}
-	if err := os.MkdirAll(filepath.Join(h.workspace, "vms"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	dir, err := os.OpenRoot(h.workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	vms, err := dir.OpenRoot("vms")
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := &workspace{host: h, dir: dir, vms: vms, base: base, cancel: cancel}
-	if !w.clone(t.Context()) {
-		t.Fatal("clone failed")
-	}
-	return w
-}
-
 func TestCancelBetweenGuestProbes(t *testing.T) {
 	for _, scenario := range []string{"between-probes", "replacement", "after-exit", "before-launch"} {
 		t.Run(scenario, func(t *testing.T) {
 			h, c, p, _ := fixture(t)
+			base := lockBase(filepath.Join(h.home, ".tart/vms/golden"))
+			if base == nil {
+				t.Fatal("failed to lock base")
+			}
+			if err := os.MkdirAll(filepath.Join(h.workspace, "vms"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			dir, err := os.OpenRoot(h.workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			vms, err := dir.OpenRoot("vms")
+			if err != nil {
+				t.Fatal(err)
+			}
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
-			w := cloneFixture(t, h, stop)
+			w := &workspace{host: h, dir: dir, vms: vms, base: base, cancel: stop}
+			if !w.clone(ctx) {
+				t.Fatal("clone failed")
+			}
 			sock := filepath.Join(w.probe.dir.Name(), "control.sock")
 			switch scenario {
 			case "before-launch":
@@ -579,7 +573,7 @@ func TestCancelBetweenGuestProbes(t *testing.T) {
 				finish()
 			}
 			clean := w.cleanup()
-			w.base.close()
+			base.close()
 			if (wait == nil) != (scenario == "before-launch") {
 				t.Fatal("unexpected boot result")
 			}

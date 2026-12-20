@@ -161,10 +161,13 @@ func (a *application) see(ctx context.Context, dst any, window int, ocr bool) in
 	return *reply.Target.Window
 }
 
-func (a *application) typeText(ctx context.Context, window int, text string) bool {
+func (w *workspace) typeText(ctx context.Context, expected *process, text string) bool {
 	// Peekaboo interprets backslash escapes as keys, even in synthOnly mode.
-	return a.peekTarget(ctx, nil, &a.process, window, "type", strings.ReplaceAll(text, `\`, `\\`),
-		"--pid", strconv.Itoa(a.PID), "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched")
+	args := []string{"type", strings.ReplaceAll(text, `\`, `\\`)}
+	if expected != nil {
+		args = append(args, "--pid", strconv.Itoa(expected.PID))
+	}
+	return w.peekTarget(ctx, nil, expected, 0, append(args, "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched")...)
 }
 
 type process struct {
@@ -293,7 +296,7 @@ func (a *application) do(ctx context.Context, s step) bool {
 			return code == 0 && value == a.path
 		})
 	case "type":
-		return a.menu == nil && a.typeText(ctx, 0, s.Text) && a.running(ctx, false)
+		return a.menu == nil && a.typeText(ctx, &a.process, s.Text) && a.running(ctx, false)
 	case "menubar":
 		return a.openMenu(ctx, s.Text)
 	case "expect_menu", "menu_click":

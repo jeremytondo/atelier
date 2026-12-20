@@ -33,14 +33,7 @@ type policy struct {
 	Image        string `json:"image,omitempty"`
 }
 
-// A missing base used to disable sessions, including when a pending pull
-// made the rest of the policy valid. Derive it only on explicit opt-in.
-type policyFile struct {
-	policy
-	Sessions *bool `json:"sessions,omitempty"`
-}
-
-var policySchema = rpc.SchemaFor[policyFile]()
+var policySchema = rpc.SchemaFor[policy]()
 
 type status struct {
 	Recovery string `json:"recovery,omitempty" doc:"Historical cleanup warning for the last finished session. Check reason for current blockers."`
@@ -147,7 +140,7 @@ func (h *host) register(s *server.Server) {
 		Summary:     "Validate a fresh offline clone of this Mac's opted-in local base, then remove it.",
 		Safety:      rpc.Mutating,
 		LocalOnly:   true,
-		Description: "Requires the owner to opt in on this Mac with a private ~/.config/atelier/mac-test.json containing host_id. Select a stopped standalone VM in ~/.tart/vms with base, or set sessions to true and supply an approved session_image to enable sessions and validate that installed VM. With an artifact, verify its SHA-256 here and in the guest, then check its Developer ID signature, build identity and Gatekeeper execution assessment in the guest without launching the app. Without an artifact, the Gatekeeper check only confirms assessments are enabled. Neither mode approves image publication.",
+		Description: "Requires a private ~/.config/atelier/mac-test.json containing host_id and base (a stopped standalone VM in ~/.tart/vms). Only the owner may enable this on each Mac. With an artifact, verify its SHA-256 here and in the guest, then check its Developer ID signature, build identity and Gatekeeper execution assessment in the guest without launching the app. Without an artifact, the Gatekeeper check only confirms assessments are enabled. Neither mode approves image publication.",
 		Notes:       []string{"Use job.wait for checks and cleanup. After a lost reply inspect job.list on this host. Never replay an uncertain start. An interrupted workspace blocks another run until inspected locally."},
 		Examples:    []rpc.Example{{Title: "Validate this host", Params: params{HostID: example.HostID}, Result: example}},
 	}, func(ctx context.Context, p params) (job.Snapshot, error) {
@@ -302,33 +295,10 @@ func (h *host) policy() (policy, bool) {
 		return p, false
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 4097))
-	var file policyFile
-	if err != nil || len(data) > 4096 || policySchema.ValidateParams(data) != nil || json.Unmarshal(data, &file) != nil {
-		return policy{}, false
-	}
-	p = file.policy
-	if p.HostID != h.id || p.Peer != "" && !localName.MatchString(p.Peer) || p.Image != "" && !validImage(p.Image) {
-		return policy{}, false
-	}
-	switch {
-	case file.Sessions != nil:
-		if !*file.Sessions || p.Base != "" || !validImage(p.SessionImage) {
-			return policy{}, false
-		}
-		p.Base = destination(p.SessionImage)
-	case p.SessionImage != "":
-		// Preserve only the exact pairing accepted by earlier servers.
-		if !validImage(p.SessionImage) || p.Base != destination(p.SessionImage) {
-			return policy{}, false
-		}
-	case p.Base != "":
-		if !localName.MatchString(p.Base) {
-			return policy{}, false
-		}
-	case p.Image == "":
-		return policy{}, false
-	}
-	return p, true
+	ok := err == nil && len(data) <= 4096 && policySchema.ValidateParams(data) == nil && json.Unmarshal(data, &p) == nil && p.HostID == h.id &&
+		(p.Base != "" || p.Image != "") && (p.Base == "" || localName.MatchString(p.Base)) &&
+		(p.SessionImage == "" || validImage(p.SessionImage)) && (p.Peer == "" || localName.MatchString(p.Peer)) && (p.Image == "" || validImage(p.Image))
+	return p, ok
 }
 
 func (h *host) prepare(ctx context.Context) (policy, *rpc.Error) {
@@ -337,7 +307,7 @@ func (h *host) prepare(ctx context.Context) (policy, *rpc.Error) {
 	}
 	p, ok := h.policy()
 	if !ok {
-		return policy{}, rpc.NewError(rpc.CodeRefused, "opt in with a private, owner-only ~/.config/atelier/mac-test.json for this host_id and a local base, approved pull image or explicit session selection")
+		return policy{}, rpc.NewError(rpc.CodeRefused, "opt in with a private, owner-only ~/.config/atelier/mac-test.json for this host_id and a local base or approved image")
 	}
 	if !absent(h.stage) {
 		return policy{}, rpc.NewError(rpc.CodeUnavailable, "pull workspace remains at ~/.tart/atelier-pull. Check job.list and inspect locally before cleanup")

@@ -67,12 +67,13 @@ func (a *artifact) read(home string) []byte {
 // Everything below runs in the offline guest. Destroying the owned clone
 // discards both the ZIP and the extracted tree, even on a failed check.
 func (w *workspace) assess(ctx context.Context, a *artifact, data []byte, check func(string, func() bool) bool, r *result) bool {
+	guest := func(args ...string) (string, bool) { return w.call(ctx, append([]string{"exec", "probe"}, args...)...) }
 	dir := "/private/tmp/atelier-" + rand.Text()
 	zip := dir + "/app.zip"
 	app := dir + "/unpacked/" + a.AppName
 	plist := app + "/Contents/Info.plist"
 	if !check("guest_transfer", func() bool {
-		if _, ok := w.guest(ctx, "/bin/mkdir", "-m", "700", dir); !ok {
+		if _, ok := guest("/bin/mkdir", "-m", "700", dir); !ok {
 			return false
 		}
 		// Large stdin streams can be truncated by the guest agent. Never
@@ -89,23 +90,23 @@ func (w *workspace) assess(ctx context.Context, a *artifact, data []byte, check 
 		return false
 	}
 	if !check("guest_sha256", func() bool {
-		out, ok := w.guest(ctx, "/usr/bin/shasum", "-a", "256", zip)
+		out, ok := guest("/usr/bin/shasum", "-a", "256", zip)
 		return ok && out == a.SHA256+"  "+zip
 	}) {
 		return false
 	}
 	if !check("extract_app", func() bool {
-		if _, ok := w.guest(ctx, "/usr/bin/ditto", "-x", "-k", zip, dir+"/unpacked"); !ok {
+		if _, ok := guest("/usr/bin/ditto", "-x", "-k", zip, dir+"/unpacked"); !ok {
 			return false
 		}
-		path, ok := w.guest(ctx, "/bin/realpath", plist)
+		path, ok := guest("/bin/realpath", plist)
 		return ok && path == plist
 	}) {
 		return false
 	}
 	if !check("developer_id_signature", func() bool {
 		req := `anchor apple generic and identifier "` + a.BundleID + `" and certificate leaf[subject.OU] = "` + a.TeamID + `" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists`
-		_, ok := w.guest(ctx, "/usr/bin/codesign", "--verify", "--deep", "--strict", "-R="+req, app)
+		_, ok := guest("/usr/bin/codesign", "--verify", "--deep", "--strict", "-R="+req, app)
 		return ok
 	}) {
 		return false

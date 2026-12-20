@@ -35,7 +35,7 @@ Work in the service user's home. Record the live `host_id` from `atelier api cal
 
 For approved transfers, create a mode-0700 `~/atelier-mac-test` and private mode-0700 `~/atelier-mac-test/apps` and `~/atelier-mac-test/evidence` directories on both machines. Preserve existing approvals in mode-0600 `~/.config/atelier/transfers.json`. Grant the source read access to apps and write access to evidence, with the inverse on the Mac. See `atelier cp --help`.
 
-Use the local validation instructions in `atelier skill show mac-test` through the actual service. Require a new headless clone, Aqua, 1440×900 capture, foreground typing read back in the same TextEdit process and window, confirmed editor exit, pinned app acceptance and verified cleanup without prompting. If `~/.tart/atelier-validation` remains, inspect job history, process ownership and directory identity. Confirm the owned run has stopped before removing only proven job files. Leave ambiguous entries untouched.
+Use the local validation instructions in `atelier skill show mac-test` through the actual service. Require a new headless clone, Aqua, 1440×900 capture, observed foreground typing, pinned app acceptance and verified cleanup without prompting. If `~/.tart/atelier-validation` remains, inspect job history, process ownership and directory identity. Confirm the owned run has stopped before removing only proven job files. Leave ambiguous entries untouched.
 
 ## Publish, refresh and roll back
 
@@ -61,7 +61,7 @@ Use the local socket on the opted-in Mac. Confirm the service build with `atelie
 
 Authenticated pulls require the deprecated macOS `/usr/bin/sandbox-exec` and system paths from `/usr/bin/getconf`. The service requires an existing, writable, user-owned `TemporaryItems` directory under the system user temp directory. It stops if confinement is unavailable. The pull profile denies access to Tart’s user caches and the temporary client’s entire `Library` directory and restricts writes to private staging, `/dev/null` and Foundation’s `TemporaryItems/NSIRD_tart_` prefix. The job’s cleanup check cannot verify removal of those Foundation items. Offline validation and VM boots do not use this profile.
 
-Save the old policy. In the mode-0600 `~/.config/atelier/mac-test.json`, set `image` to the approved private reference. Replace the placeholders with the live ID and 64 lowercase hex digest characters. For the first pull, omit `base`. During refresh keep the current selection and change only `image`.
+Save the old policy. In the mode-0600 `~/.config/atelier/mac-test.json`, set `image` to the approved private reference. Replace the placeholders with the live ID and 64 lowercase hex digest characters. Keep the current `base` during refresh. Omit `base` for the first pull.
 
 ```json
 {"host_id":"LIVE_HOST_ID","base":"local-candidate","image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:APPROVED_DIGEST_HEX"}
@@ -86,13 +86,11 @@ To cancel before final installation, use `atelier job cancel JOB_ID` locally. Af
 
 ## Allow sessions
 
-Local validation and pull policies grant no session access. After the approved digest passes, remove `image` and `base` while idle. Set `sessions` to `true` and `session_image` to the complete approved digest reference. This selects the installed VM for sessions and local validation. Each Mac supports one stable personal coordinator at a time. Set `peer_node_id` only for that node. This also authorizes its nonrecursive ZIP uploads through the approved route, even before `session_image` is set. Verify its stable Tailscale node ID against `atelier api call host.list` and the owner’s records. A hostname, login, tagged manager or notify grant is insufficient. Omit the peer field for local sessions only.
+Local validation and pull policies grant no session access. After the approved digest passes, select the stopped installed base and explicitly set `session_image` to its complete digest reference. Each Mac supports one stable personal coordinator at a time. Set `peer_node_id` only for that node. This also authorizes its nonrecursive ZIP uploads through the approved route, even before `session_image` is set. Verify its stable Tailscale node ID against `atelier api call host.list` and the owner’s records. A hostname, login, tagged manager or notify grant is insufficient. Omit the peer field for local sessions only.
 
 ```json
-{"host_id":"LIVE_HOST_ID","sessions":true,"session_image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:DIGEST_HEX","peer_node_id":"APPROVED_STABLE_NODE_ID"}
+{"host_id":"LIVE_HOST_ID","base":"atelier-27-DIGEST_HEX","session_image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:DIGEST_HEX","peer_node_id":"APPROVED_STABLE_NODE_ID"}
 ```
-
-Existing policies pairing `session_image` with its exact installed `base` still work. To migrate, replace `base` with `"sessions":true` in one edit. A bare `session_image` cannot enable a previously incomplete policy. Setting `"sessions":false` rejects the entire policy. To disable sessions, remove `sessions` and `session_image` and set `base` for standalone validation. Remove `peer_node_id` too to revoke uploads.
 
 Retain the pull's private `~/.tart/atelier-27-DIGEST_HEX.json` alongside its stopped VM in `~/.tart/vms`. For an earlier verified installation place the original byte-exact OCI manifest there, mode 0600. Installation publishes the manifest before the VM rename. If interrupted, inspect both paths while idle. A manifest alone cannot establish installation. Preserve it and verify its SHA-256 against the approved digest. A new authorized pull can reuse a valid manifest when the VM is absent. Preserve any conflicting file for investigation. Every session rechecks the manifest digest and hashes all three VM members offline. Use `atelier api call mac_test.ready` and test from the intended coordinator. Remove the peer grant while idle to disable new remote jobs.
 
@@ -108,4 +106,4 @@ Older servers lack private job filtering and session transfer rules. While idle,
 
 ## Select or roll back
 
-Keep both stopped VMs and their manifests. A refresh pull leaves the active selection unchanged. While idle, remove `image` to disable further pulls. For standalone validation, set `base` to the verified `installed_base`. With `"sessions":true`, change only `session_image` to switch to the new digest or restore the previous one. For legacy policies, update `base` and `session_image` together or migrate first. Recheck status, run `mac_test.validate` with the artifact offline and confirm the selected digest with `mac_test.ready` from the coordinator. For tool refreshes, match the service’s Tart pin, update guest tools only in a new candidate, renew consent as needed and repeat validation before requesting publication.
+While idle, set `base` to the verified `installed_base` and remove `image` to disable further pulls. Recheck status and run `mac_test.validate` with the artifact to verify offline use. Keep the previous stopped VM. Refresh alongside the working base by changing only `image` for the pull. To switch or roll back sessions, restore the matching `base` and `session_image` together while idle, keep both manifests and repeat validation. For tool refreshes, match the service’s Tart pin, update guest tools only in a new candidate, renew consent as needed and repeat validation before requesting publication.
