@@ -16,17 +16,18 @@ import (
 )
 
 type readiness struct {
-	Permissions permissionMode      `json:"permissions,omitempty" doc:"Mode checked by this preflight. Pin it with image on mac_test.start."`
-	Approval    string              `json:"approval,omitempty" doc:"Exact preapproved name checked for this caller. Pin it on mac_test.start."`
-	Choices     map[string]approval `json:"choices,omitempty" doc:"Installed digests by short name while idle. Clean has no grants. Each other entry pins team_id and bundle_id. Member hashes and guest grants are checked on start."`
-	TeamID      string              `json:"team_id,omitempty"`
-	BundleID    string              `json:"bundle_id,omitempty"`
-	Host        string              `json:"host,omitempty"`
-	HostID      string              `json:"host_id,omitempty"`
-	Image       string              `json:"image,omitempty"`
-	Slots       int                 `json:"available_slots"`
-	Busy        bool                `json:"busy"`
-	Reason      string              `json:"reason,omitempty"`
+	AllowStandardNetwork bool                `json:"allow_standard_network" doc:"Whether the owner permits standard Tart networking. Omitting network requests standard. When false, mac_test.start requires explicit offline."`
+	Permissions          permissionMode      `json:"permissions,omitempty" doc:"Mode checked by this preflight. Pin it with image on mac_test.start."`
+	Approval             string              `json:"approval,omitempty" doc:"Exact preapproved name checked for this caller. Pin it on mac_test.start."`
+	Choices              map[string]approval `json:"choices,omitempty" doc:"Installed digests by short name while idle. Clean has no grants. Each other entry pins team_id and bundle_id. Member hashes and guest grants are checked on start."`
+	TeamID               string              `json:"team_id,omitempty"`
+	BundleID             string              `json:"bundle_id,omitempty"`
+	Host                 string              `json:"host,omitempty"`
+	HostID               string              `json:"host_id,omitempty"`
+	Image                string              `json:"image,omitempty"`
+	Slots                int                 `json:"available_slots"`
+	Busy                 bool                `json:"busy"`
+	Reason               string              `json:"reason,omitempty"`
 }
 type selection struct {
 	Selected *readiness  `json:"selected,omitempty" doc:"Live preflight only. Pin host_id, permissions, approval and image on mac_test.start. Failure to start never selects another host."`
@@ -38,13 +39,13 @@ type target struct {
 }
 
 func (h *host) registerSelection(s *server.Server) {
-	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.ready", Summary: "Check this host's session policy, stopped image, resources and single slot without booting.", Safety: rpc.ReadOnly, Examples: []rpc.Example{{Title: "Live readiness", Params: struct{}{}}}}, func(ctx context.Context, p modeParams) (readiness, error) {
+	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.ready", Summary: "Check permissions, network policy, stopped image, resources and single slot without booting.", Safety: rpc.ReadOnly, Examples: []rpc.Example{{Title: "Live readiness", Params: struct{}{}}}}, func(ctx context.Context, p modeParams) (readiness, error) {
 		if err := p.validate(); err != nil {
 			return readiness{}, err
 		}
 		return h.ready(ctx, p), nil
 	})
-	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.select", Summary: "Find a live, eligible Mac for one disposable app test.", Safety: rpc.ReadOnly, LocalOnly: true, Examples: []rpc.Example{{Title: "Prefer local", Params: target{}}}}, func(ctx context.Context, t target) (selection, error) {
+	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.select", Summary: "Find a live Mac for a disposable app test. An eligible Mac may require explicit offline networking.", Safety: rpc.ReadOnly, LocalOnly: true, Examples: []rpc.Example{{Title: "Prefer local", Params: target{}}}}, func(ctx context.Context, t target) (selection, error) {
 		if err := t.validate(); err != nil {
 			return selection{}, err
 		}
@@ -131,7 +132,11 @@ func validImage(image string) bool {
 func (h *host) ready(ctx context.Context, mode modeParams) readiness {
 	h.admission.Lock()
 	defer h.admission.Unlock()
-	r, base, _ := h.sessionBase(ctx, mode, true)
+	p, err := h.sessionPolicy(ctx)
+	if err != nil {
+		return readiness{HostID: h.id, Reason: err.Message}
+	}
+	r, base, _ := h.sessionBase(ctx, mode, p, true)
 	if base != nil {
 		base.close()
 	}
@@ -140,17 +145,21 @@ func (h *host) ready(ctx context.Context, mode modeParams) readiness {
 
 // The local owner opts in to a specific installed digest. A peer also
 // needs an exact stable personal node grant. Never trust a request field.
-func (h *host) sessionBase(ctx context.Context, mode modeParams, discover bool) (readiness, *vmFiles, *imageManifest) {
-	r := readiness{HostID: h.id}
-	refuse := func(reason string) (readiness, *vmFiles, *imageManifest) { r.Reason = reason; return r, nil, nil }
+func (h *host) sessionPolicy(ctx context.Context) (policy, *rpc.Error) {
 	if !h.supported {
-		return refuse("requires an Apple silicon Mac")
+		return policy{}, rpc.NewError(rpc.CodeUnavailable, "requires an Apple silicon Mac")
 	}
 	p, ok := h.policy()
 	node := server.PersonalNode(ctx)
 	if !ok || node == "" || node != "@self" && p.Peer != node || p.SessionImage == "" {
-		return refuse("sessions unavailable. Ask the owner to select an approved session_image and grant this node")
+		return policy{}, rpc.NewError(rpc.CodeUnavailable, "sessions unavailable. Ask the owner to select an approved session_image and grant this node")
 	}
+	return p, nil
+}
+
+func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, discover bool) (readiness, *vmFiles, *imageManifest) {
+	r := readiness{HostID: h.id, AllowStandardNetwork: p.AllowStandardNetwork}
+	refuse := func(reason string) (readiness, *vmFiles, *imageManifest) { r.Reason = reason; return r, nil, nil }
 	r.Permissions, r.Approval = mode.mode(), mode.name()
 	r.Image = p.SessionImage
 	selected := "clean"

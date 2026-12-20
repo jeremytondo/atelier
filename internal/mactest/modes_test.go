@@ -64,6 +64,7 @@ func TestSessionModes(t *testing.T) {
 	f.guard = true
 	approved := approveApp(t, f, first)
 	second := first
+	second.Network = standard
 	second.Artifact = demo("different app")
 	second.Artifact.TeamID = "BBBBB23456"
 	second.Artifact.BundleID = "org.example.Other"
@@ -193,7 +194,7 @@ func TestGuestModeDiscovery(t *testing.T) {
 	f := sessionFixture(t)
 	raw, e := testclient.Call(t, f.c, "help.method", `{"method":"mac_test.start"}`)
 	var doc rpc.MethodDoc
-	if e != nil || json.Unmarshal(raw, &doc) != nil || !doc.Available || !strings.Contains(string(raw), `"enum":["standard","offline"]`) || !strings.Contains(string(raw), `"enum":["clean","preapproved"]`) {
+	if e != nil || json.Unmarshal(raw, &doc) != nil || !doc.Available || !strings.Contains(doc.Description, "allow_standard_network") || !strings.Contains(string(raw), "Tailscale") || !strings.Contains(string(raw), `"enum":["standard","offline"]`) || !strings.Contains(string(raw), `"enum":["clean","preapproved"]`) {
 		t.Fatalf("discovery %s %v", raw, e)
 	}
 }
@@ -236,5 +237,103 @@ func TestInvalidNamedApprovals(t *testing.T) {
 	var r readiness
 	if err != nil || json.Unmarshal(raw, &r) != nil || r.Slots != 0 || r.Image != "" || r.Approval != "absent" || r.Choices["demo"] != a || !absent(filepath.Join(f.root, "calls")) {
 		t.Fatalf("unknown approval: %s", raw)
+	}
+}
+
+func TestStandardNetworkOptIn(t *testing.T) {
+	f, cleanApp := appFixture(t)
+	approved := approveApp(t, f, cleanApp)
+	cfg, ok := f.policy()
+	if !ok {
+		t.Fatal("missing fixture policy")
+	}
+	cfg.AllowStandardNetwork = false
+	legacy := encode(cfg)
+	cfg.Base = ""
+	current := encode(policyFile{policy: cfg, Sessions: new(true)})
+	flag := func(allowed bool) string {
+		return fmt.Sprintf(`{"allow_standard_network":%t,%s`, allowed, current[1:])
+	}
+	for _, tc := range []struct {
+		name, policy string
+		allowed      bool
+	}{
+		{"legacy", legacy, false},
+		{"absent", current, false},
+		{"opt-in", flag(true), true},
+		{"revoked", flag(false), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, f.policyFile, tc.policy)
+			for _, p := range []runParams{cleanApp, approved} {
+				raw, e := testclient.Call(t, f.c, "mac_test.ready", encode(p.modeParams))
+				var ready readiness
+				if e != nil || json.Unmarshal(raw, &ready) != nil || ready.Slots != 1 || ready.Image != p.Image || ready.AllowStandardNetwork != tc.allowed || !strings.Contains(string(raw), `"allow_standard_network":`) {
+					t.Fatalf("ready: %s %v", raw, e)
+				}
+				raw, e = testclient.Call(t, f.c, "mac_test.select", encode(target{Host: "@self", modeParams: p.modeParams}))
+				var s selection
+				if e != nil || json.Unmarshal(raw, &s) != nil || s.Selected == nil || s.Selected.Image != p.Image || s.Selected.AllowStandardNetwork != tc.allowed {
+					t.Fatalf("select: %s %v", raw, e)
+				}
+				if tc.allowed {
+					continue
+				}
+				for _, network := range []networkMode{"", standard} {
+					p.Network = network
+					_, e := testclient.Call(t, f.c, run, encode(p))
+					if e == nil || e.Data.Code != rpc.CodeRefused || !strings.Contains(e.Message, `"network":"offline"`) || !strings.Contains(e.Message, `"allow_standard_network":true`) || !strings.Contains(e.Message, "mac-test.json") {
+						t.Fatalf("start %s %q: %v", p.mode(), network, e)
+					}
+				}
+			}
+		})
+	}
+	const override = `{"allow_standard_network":true}`
+	for method, params := range map[string]string{
+		"mac_test.ready": override, "mac_test.select": override,
+		run: `{"allow_standard_network":true,` + encode(cleanApp)[1:],
+	} {
+		if _, e := testclient.Call(t, f.c, method, params); e == nil || e.Data.Code != rpc.CodeBadRequest {
+			t.Fatalf("owner-only setting accepted by %s: %v", method, e)
+		}
+	}
+
+	// Revoke only this flag between the admission snapshot and the second
+	// policy read. A stale grant must never make it into a job.
+	write(t, f.policyFile, flag(true))
+	f.capacity = func(string) bool {
+		return os.WriteFile(f.policyFile, []byte(flag(false)), 0600) == nil
+	}
+	if _, e := testclient.Call(t, f.c, run, encode(cleanApp)); e == nil || !strings.Contains(e.Message, "policy changed") {
+		t.Fatalf("stale network permission: %v", e)
+	}
+	raw, e := testclient.Call(t, f.c, "job.list", "{}")
+	var list job.List
+	evidence, err := os.ReadDir(filepath.Join(f.home, "atelier-mac-test/evidence"))
+	if e != nil || json.Unmarshal(raw, &list) != nil || len(list.Jobs) != 0 || err != nil || len(evidence) != 0 || !absent(f.workspace) || !absent(filepath.Join(f.root, "calls")) {
+		t.Fatalf("refusal left side effects: %s %v %v", raw, e, err)
+	}
+}
+
+func TestOfflineWithoutNetworkOptIn(t *testing.T) {
+	for _, name := range []string{"legacy-clean", "named"} {
+		t.Run(name, func(t *testing.T) {
+			f, p := appFixture(t)
+			write(t, f.policyFile, encode(policy{HostID: f.id, Base: destination(f.image), SessionImage: f.image}))
+			if name == "named" {
+				p = approveApp(t, f, p)
+				f.image = p.Image
+				write(t, filepath.Join(f.root, "payload/disk.img"), "testpart")
+			}
+			p.Network = offline
+			id := testclient.StartJob(t, f.c, run, encode(p))
+			f.stopReady(t, id)
+			snap, r := f.waitSession(t, id)
+			log, err := os.ReadFile(filepath.Join(f.root, "calls"))
+			if err != nil || snap.State != job.Succeeded || !r.Clean || r.Network != offline || r.Approval != p.name() || !strings.Contains(string(log), "run --net-fd=3 ") {
+				t.Fatalf("offline launch: %s %v", snap.Result, err)
+			}
+		})
 	}
 }

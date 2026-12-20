@@ -21,7 +21,7 @@ func sessionKind(kind string) bool { return kind == run || kind == legacyRun }
 
 type runParams struct {
 	modeParams
-	Network        networkMode `json:"network,omitempty" doc:"Standard (default) connects to the internet and LAN through Tart and can reach private services as the Mac’s Tailscale node. Choose offline before launching unfamiliar software."`
+	Network        networkMode `json:"network,omitempty" doc:"Omitting network requests standard. Standard requires owner opt-in and can reach the internet, LAN and private services as the Mac’s Tailscale node without a guest login. Choose offline before launching unfamiliar software."`
 	HostID         string      `json:"host_id" doc:"Pin the live host selected by mac_test.select."`
 	Image          string      `json:"image" doc:"Pin the selected host's exact approved image digest reference."`
 	Artifact       artifact    `json:"artifact"`
@@ -76,9 +76,9 @@ func (h *host) registerSessions(s *server.Server) {
 	})
 	example := job.ExampleStart(run)
 	job.RegisterStart[result](s.Registry(), rpc.Spec{
-		Name: run, Safety: rpc.Mutating, Capability: "mac_test", Summary: "Start a private Mac guest with standard networking and no app grants by default.",
-		Description: "Use mac_test.ready to check permissions and pin the matching image. For unfamiliar apps request clean and offline before boot. Preapproved requires an exact approval name, matching team and bundle and a successful guest app Accessibility check. The job_id is the session ID. Stage a trusted pinned ZIP with atelier cp before starting. Reconnect with job.get until result.session.ready, then use mac_test.exec, mac_test.capture, mac_test.read and mac_test.stop. Check job.wait for cleanup even after job.cancel. After a lost reply inspect job.list on the same host. Never replay a launch or input. See atelier skill show mac-test.",
-		Examples:    []rpc.Example{{Title: "Inspect a verified app", Params: runParams{HostID: example.HostID, Image: imagePrefix + strings.Repeat("0", 64), Artifact: artifact{Basename: "Example.zip", SHA256: strings.Repeat("0", 64), AppName: "Example.app", TeamID: "12345ABCDE", BundleID: "com.example.Example", Version: "1.0", Build: "1"}}, Result: example}},
+		Name: run, Safety: rpc.Mutating, Capability: "mac_test", Summary: "Start a private Mac guest. Standard networking requires owner opt-in. App grants default to clean.",
+		Description: "Use mac_test.ready to check permissions and pin the matching image. Omitting network requests standard. When allow_standard_network is false, request offline explicitly or the start is refused before job creation. For unfamiliar apps request clean and offline before boot. Preapproved requires an exact approval name, matching team and bundle and a successful guest app Accessibility check. The job_id is the session ID. Stage a trusted pinned ZIP with atelier cp before starting. Reconnect with job.get until result.session.ready, then use mac_test.exec, mac_test.capture, mac_test.read and mac_test.stop. Check job.wait for cleanup even after job.cancel. After a lost reply inspect job.list on the same host. Never replay a launch or input. See atelier skill show mac-test.",
+		Examples:    []rpc.Example{{Title: "Inspect a verified app offline", Params: runParams{Network: offline, HostID: example.HostID, Image: imagePrefix + strings.Repeat("0", 64), Artifact: artifact{Basename: "Example.zip", SHA256: strings.Repeat("0", 64), AppName: "Example.app", TeamID: "12345ABCDE", BundleID: "com.example.Example", Version: "1.0", Build: "1"}}, Result: example}},
 	}, func(ctx context.Context, p runParams) (job.Snapshot, error) { return h.startSession(ctx, s.Jobs(), p) })
 }
 
@@ -131,7 +131,14 @@ func (h *host) startSession(ctx context.Context, e *job.Engine, p runParams) (jo
 	if p.Network == "" {
 		p.Network = standard
 	}
-	ready, base, manifest := h.sessionBase(ctx, p.modeParams, false)
+	cfg, failure := h.sessionPolicy(ctx)
+	if failure != nil {
+		return job.Snapshot{}, failure
+	}
+	if p.Network == standard && !cfg.AllowStandardNetwork {
+		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, `standard networking can use the Mac’s Tailscale identity. Request "network":"offline" explicitly or ask the Mac owner to set "allow_standard_network":true in private ~/.config/atelier/mac-test.json while idle`)
+	}
+	ready, base, manifest := h.sessionBase(ctx, p.modeParams, cfg, false)
 	if base == nil {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, ready.Reason)
 	}

@@ -29,7 +29,7 @@ func sessionFixture(t *testing.T) *pullTest {
 	}
 	b, _ := os.ReadFile(filepath.Join(f.root, "payload/manifest.json"))
 	write(t, filepath.Join(f.root, filepath.Base(f.dest)+".json"), string(b))
-	write(t, f.policyFile, encode(policyFile{policy: policy{HostID: f.id, SessionImage: f.image}, Sessions: new(true)}))
+	write(t, f.policyFile, encode(policyFile{policy: policy{HostID: f.id, SessionImage: f.image, AllowStandardNetwork: true}, Sessions: new(true)}))
 	if err := os.Mkdir(filepath.Join(f.home, "atelier-mac-test/evidence"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -99,6 +99,9 @@ func TestSelectLiveMac(t *testing.T) {
 		var got selection
 		if err != nil || json.Unmarshal(raw, &got) != nil || len(got.Checked) == 0 || want == "" && got.Selected != nil || want != "" && (got.Selected == nil || got.Selected.Host != want) {
 			t.Fatalf("%s: %s %v", name, raw, err)
+		}
+		if name == "idle" && (got.Selected.AllowStandardNetwork || !strings.Contains(string(raw), `"allow_standard_network":false`)) {
+			t.Fatalf("lost offline-only peer policy: %s", raw)
 		}
 		if name == "legacy" && !strings.Contains(got.Checked[0].Reason, "incompatible API revision") {
 			t.Fatalf("missing upgrade guidance: %s", raw)
@@ -196,6 +199,8 @@ func TestSessionPolicy(t *testing.T) {
 		canValidate, canRun bool
 	}{
 		{`"sessions":true,"session_image":"` + f.image + `"`, true, true},
+		{`"sessions":true,"session_image":"` + f.image + `","allow_standard_network":"true"`, false, false},
+		{`"sessions":true,"session_image":"` + f.image + `","allow_standard_network":false,"allow_standard_network":true`, false, false},
 		{`"base":"` + base + `","session_image":"` + f.image + `"`, true, true},
 		{`"base":"` + base + `"`, true, false},
 		{`"base":"golden","sessions":false`, false, false},

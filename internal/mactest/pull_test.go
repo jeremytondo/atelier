@@ -608,6 +608,7 @@ func TestPullManifestInstall(t *testing.T) {
 				}
 				write(t, f.policyFile, encode(policyFile{policy: policy{HostID: f.id, SessionImage: f.image}, Sessions: new(true)}))
 				p := prepareFakeApp(t, f)
+				p.Network = offline
 				id := testclient.StartJob(t, f.c, run, encode(p))
 				f.stopReady(t, id)
 				snap, r = f.waitSession(t, id)

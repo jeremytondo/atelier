@@ -26,12 +26,13 @@ const pull = "mac_test.pull"
 const slotBusy = "Mac test slot busy. Check job.list"
 
 type policy struct {
-	Approvals    map[string]approval `json:"approvals,omitempty"`
-	SessionImage string              `json:"session_image,omitempty"`
-	Peer         string              `json:"peer_node_id,omitempty"`
-	HostID       string              `json:"host_id"`
-	Base         string              `json:"base,omitempty"`
-	Image        string              `json:"image,omitempty"`
+	AllowStandardNetwork bool                `json:"allow_standard_network,omitempty"`
+	Approvals            map[string]approval `json:"approvals,omitempty"`
+	SessionImage         string              `json:"session_image,omitempty"`
+	Peer                 string              `json:"peer_node_id,omitempty"`
+	HostID               string              `json:"host_id"`
+	Base                 string              `json:"base,omitempty"`
+	Image                string              `json:"image,omitempty"`
 }
 
 // A missing base used to disable sessions, including when a pending pull
