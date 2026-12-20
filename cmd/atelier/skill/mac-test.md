@@ -1,11 +1,13 @@
 # Test a signed Mac app from Linux or macOS
 
-Guest changes require API revision 11 on the CLI, any relay and the Mac service. Check each server with `atelier --host HOST api call server.status --json` before staging. Use one private session on one opted-in Mac. The host boots a fresh offline clone, verifies and launches the signed app and handles teardown. Run native commands as the guest user. Your project decides what to inspect, what to do next and whether the checks passed. Use public test data only. Never supply credentials, use host UI automation or grant the app extra permissions.
+Guest changes require API revision 12 on the CLI, any relay and the Mac service. Check each server with `atelier --host HOST api call server.status --json` before staging. Use one private session on one opted-in Mac. The host boots a fresh clone, verifies and launches the signed app and handles teardown. Run native commands as the guest user. Your project decides what to inspect, what to do next and whether the checks passed. Use public test data only, with the sole enrollment exception below. Never use host UI automation or grant consent in test sessions.
+
+**Standard Tart networking is the default**, including internet and LAN access. The default `permissions` is `clean` with no app grants. Before launching an unfamiliar app or testing refusal, explicitly select clean and use `"network":"offline"` in the start request. There is no live mode switch or fallback. Ordinary sessions require no Tailscale enrollment.
 
 ## Pin the host and build
 
 1. Run `atelier whoami --json` and `atelier --request-timeout 40s api call mac_test.select --json`. Selection checks locally first, then eligible peers. For a required target add `'{"host":"NAME"}'` after the method. If there is no `selected`, report the `checked` reasons and stop.
-2. Keep `selected.host` as HOST (including `@self`), plus its exact `host_id` and `image`. Use the same caller and target throughout. Check `atelier --host HOST whoami --json`, `atelier --host HOST api call mac_test.ready --json` and `atelier --host HOST api describe mac_test.start`. Require the same host ID and digest, one available slot and `busy: false`. Selection reserves nothing.
+2. Keep `selected.host` as HOST (including `@self`), plus its exact `host_id` and `image`. Use the same caller and target throughout. Check `atelier --host HOST whoami --json`, `atelier --host HOST api call mac_test.ready --json` and `atelier --host HOST api describe mac_test.start`. Inspect `choices` for clean and each installed approval name. For clean omit `approval`. For preapproved use the same `permissions` and exact `approval` on select, ready and start. Names are local to the selected Mac. Never infer an approval from an app name or team. Require the same host ID and digest, one available slot and `busy: false`. Selection reserves nothing.
 3. Place the intact, stapled Developer ID ZIP in `~/atelier-mac-test/apps` on the coordinator. Use a regular file under 64 MiB and trusted release pins. For a peer only, substitute HOST and the filename and wait for verified delivery.
 
 ```sh
@@ -18,6 +20,8 @@ Prepare private `start.json` with the real values. Stop on conflicts or identity
 {
   "host_id": "SELECTED_HOST_ID",
   "image": "SELECTED_IMAGE",
+  "permissions": "clean",
+  "network": "offline",
   "artifact": {
     "basename": "Example.zip",
     "sha256": "TRUSTED_ZIP_SHA256",
@@ -37,7 +41,7 @@ atelier --host HOST api call mac_test.start @start.json --json
 atelier --host HOST job get JOB_ID --json
 ```
 
-Save the returned `job_id` as JOB_ID and use it as `session_id`. Check the pinned host and `result.image`. Reconnect or poll with the same job get until the job ends or `result.session.ready` is true. The ten-minute budget includes startup. Check `expires_at` and use `timeout_seconds` at start to shorten it. Require matching `result.verified_artifact`, `developer_id_assessment: accepted` and `running_build` in `result.passed`. Keep the verified guest `pid` and `process_start_identity_decimal`.
+Save the returned `job_id` as JOB_ID and use it as `session_id`. Check the pinned host, `result.image`, `result.permissions`, `result.approval` (absent for clean) and `result.network` on acceptance and every reconnect. Reconnect or poll with the same job get until the job ends or `result.session.ready` is true. The ten-minute budget includes startup. Check `expires_at` and use `timeout_seconds` at start to shorten it. Require matching `result.verified_artifact`, `developer_id_assessment: accepted` and `running_build` in `result.passed`. Keep the verified guest `pid` and `process_start_identity_decimal`.
 
 If the start reply is lost, inspect `atelier --host HOST job list --json` on that same Mac. Never replay an uncertain start or input, or switch hosts. Missing history cannot prove nothing happened.
 
@@ -82,7 +86,37 @@ with open(name, "xb") as f:
 PY
 ```
 
-## Example project checks for Atelier
+## Preapproved Atelier checks
+
+On a trusted build select `atelier api call mac_test.select '{"host":"HOST","permissions":"preapproved","approval":"atelier"}' --json`. Supply `"permissions":"preapproved","approval":"atelier"` on `mac_test.ready` and in `start.json`. Substitute the owner's exact name on every call. Pin the selected digest, team and bundle. Use `"network":"standard"` for the connected run. Require `app_accessibility` in the passed checks. If this fails, stop and ask the owner to verify guest Login Items, app Accessibility and the probe on an offline candidate. Never approve a prompt or retry in clean mode.
+
+Run each of two different pinned releases in succession on fresh guests from that same digest. Use `mac_test.exec` for all commands below, with the bundled helper as `atelier` and guest Peekaboo with `--no-remote --json`. Check exit status and actual observations at each step.
+
+1. Require `atelier version --json` to show the requested `mac.running.version` and `mac.running.build`. Match the app process and generation to the launch receipt. Before writing anything require prior run markers, saved documents and `/private/tmp/atelier-fleet` absent. Create a unique marker and two empty, saved `.txt` files under `/private/tmp`. Open them in order using `/usr/bin/open -a TextEdit FILE`. Use two separate windows, with the second in front.
+2. Read `atelier mac window list --json`. Match both titles and IDs with the TextEdit PID and fresh Peekaboo snapshots. Use `atelier api call mac.window.focus '{"slot":S,"id":W}'` for the first window. Require a change, focused ID W and the same frontmost TextEdit generation. Use `peekaboo type RANDOMLETTERS --input-strategy synthOnly --accept-dispatched` **without** any app, PID, window or focus target. Read both AX text areas again. Only W may contain the challenge. Capture the result.
+3. With default bindings send Option-Space via guest Peekaboo hotkey, observe the leader overlay, press S and verify the Spaces submenu, then Escape. Use `atelier mac space list --json` to record the original Desktop. Create two disposable Desktops with `atelier mac desktop create --json`. Match the two new IDs to Desktop numbers and alternate `atelier mac space focus --desktop N`. After each transition require the expected active ID from a fresh list and capture the display. Return to the original and delete only the two recorded test IDs.
+4. On standard networking use bounded guest `curl -qfsS --max-time 10` reads against a public HTTPS test asset and an authorized LAN-only test endpoint. Verify expected content hashes. Install or upgrade a checksum-pinned public tool in a fresh guest directory and check its version. The optional fleet proof below also installs test tools.
+5. Stop, wait and check cleanup between builds. Then use a clean offline guest. Repeat the bounded network reads with the same endpoints and a known reachable LAN IP. Require both to fail, guest exec and capture to succeed, all markers and enrollment state absent, and the refusal below. Check `/usr/sbin/netstat -rn -f inet` and `/usr/sbin/netstat -rn -f inet6` for no usable default route. A DNS error or the exit status of `route -n get default` alone is insufficient.
+
+For negative tests, change just the requested preapproved team or bundle to another valid identifier. Expect `refused` before job admission. Select the operator's separate named missing-grant fixture with its own digest and offline networking. Expect a failed job, permission and renewal guidance, no ready session and `clean: true`. Exercise cancellation and a short expiry too. Verify both manifests and all three members still match via fresh sessions and have the operator confirm the host desktop stayed unchanged. Record sanitized build, digest, mode, checked IDs, hashes, outcomes and gaps for ATE-133. Never share raw receipts or captures.
+
+## Optional ephemeral fleet proof
+
+Use only a trusted preapproved standard session with the guest tools from `mac-test-setup`. The authorized Linux coordinator also acts as the test peer. Use an existing test grant for a tagged ephemeral node to reach an unused, allowed TCP port on its Tailscale IPv4 address. Confirm the Linux stable node ID independently. The helper binds only that address for a single bounded synthetic upload. It checks the guest's new stable ID and sole test tag on Linux, the Linux stable ID from the guest and the actual connection's source via WhoIs. It reads a random Linux challenge and compares the guest file's SHA-256 before, on Linux and after return.
+
+Use a private directory on Linux. Supply a fresh short-lived, one-use, preauthorized **ephemeral** auth key for the existing test tag from the approved nonpersonal issuer on a pipe. Substitute that issuer's command for `issue-test-key`. Never use shell tracing, a literal key, personal credentials, a reusable OAuth secret in the guest, or a key in JSON files, arguments, logs or captures. Keep exclusive control of the session. The helper passes the key through CLI stdin and `mac_test.exec` stdin with `discard_output: true`. This suppresses both streams even on failure. It cannot protect secrets displayed or saved by a guest program.
+
+```sh
+umask 077
+atelier skill show mac-test-fleet > proof.py
+issue-test-key | python3 -I proof.py HOST JOB_ID start.json LINUX_STABLE_ID tag:TEST PORT
+```
+
+Keep the private output and the printed cleanup record. The helper saves the guest and Linux IDs with the job ID after seeing both nodes. The helper uses a guest-only [userspace daemon](https://tailscale.com/docs/concepts/userspace-networking) with memory state, logs out, and waits for the guest ID to disappear from the same live Linux peer map. Finish with stop and wait. For interrupted teardown use a fresh session and key and append `interrupt` to cancel instead of logging out. Check job history separately after expiry, interruption or recovery. `result.clean` covers the VM only.
+
+[Ephemeral removal](https://tailscale.com/docs/features/ephemeral-nodes) may take longer than the one-minute observation. While outstanding, keep the stable ID and use `python3 -I proof.py check RECORD.json` on the same peer. Require a positive sighting before accepting removal. An offline flag, a disconnected observer or a missing enrollment receipt cannot prove loss of access. If enrollment or cleanup is uncertain, stop the job, report outstanding cleanup, and reconcile the one-use key and stable ID with the issuer's device records. Confirm removal there before closing the test. Never delete a device by name or retry enrollment in the same session.
+
+## Clean offline first-launch and refusal checks for Atelier
 
 Use the guest helper `/Applications/Atelier.app/Contents/Helpers/atelier` and guest Peekaboo with `--no-remote --json`. Inspect snapshots, target receipts and actual pixels. Recheck PID, process generation and window before input. Stop on ambiguity. A dispatch receipt alone proves no UI change.
 

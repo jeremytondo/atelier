@@ -182,7 +182,11 @@ jobs:
           previous=${PREVIOUS:-$(git describe --tags --match 'core/v*' --abbrev=0 HEAD^ 2>/dev/null || true)}
           if [[ -z $previous ]] || ! git grep -qF mac_test.start "$previous" -- internal/mactest; then
             # shellcheck disable=SC2016 # Markdown inline code
-            migration=('' '**Disposable Mac tests** — Replace `mac_test.run` steps with `mac_test.start`, reconnect with `job.get`, then use `mac_test.exec`, `mac_test.capture` and `mac_test.read`. Finish with `mac_test.stop` and verify cleanup with `job.wait`. Guest changes require API revision 11 on the CLI, any relay and the Mac service. Existing grants now allow arbitrary guest-user commands. Review peer access before upgrading. See `atelier skill show mac-test`.')
+            migration=('' '**Disposable Mac tests** — Replace `mac_test.run` steps with `mac_test.start`, reconnect with `job.get`, then use `mac_test.exec`, `mac_test.capture` and `mac_test.read`. Finish with `mac_test.stop` and verify cleanup with `job.wait`. Existing grants now allow arbitrary guest-user commands. Review peer access before upgrading. See `atelier skill show mac-test`.')
+          fi
+          if [[ -z $previous ]] || ! git grep -qF app_accessibility "$previous" -- internal/mactest/actions.go; then
+            # shellcheck disable=SC2016 # Markdown inline code
+            migration+=('' '**Mac test networking changed** — Interactive guests now use standard Tart internet and LAN access by default. Review existing grants before upgrading. Guest changes require API revision 12 on the CLI, any relay and the Mac service. For unfamiliar apps request `"permissions":"clean","network":"offline"` on `mac_test.start` before boot. App grants require a separate owner-approved image per app. Select `preapproved` and its exact `approval` name on select, ready and start. Validation and pulls still boot offline. See `atelier skill show mac-test-setup`.')
           fi
           if [[ $BUMP == dev ]]; then
             # A retry can find a published build or an interrupted draft.

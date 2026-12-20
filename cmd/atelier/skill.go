@@ -21,7 +21,7 @@ import (
 //go:embed skill/skill.md
 var agentGuide string
 
-//go:embed skill/mac-test.md skill/mac-test-setup.md
+//go:embed skill/mac-test.md skill/mac-test-setup.md skill/mac-test-accessibility.sh skill/mac-test-fleet.py
 var topicGuides embed.FS
 
 // guide is the agent guide skill show prints, for this binary's version and
@@ -166,17 +166,24 @@ installed, and remove deletes what setup installed.`,
 
 func newSkillShowCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:       "show [mac-test|mac-test-setup]",
-		Short:     "Print the agent guide or a topic as Markdown",
-		Long:      "Print the agent guide, mac-test for disposable fleet app tests or mac-test-setup for operators. Output is Markdown, so --json doesn't apply.",
-		ValidArgs: []string{"mac-test", "mac-test-setup"},
+		Use:       "show [mac-test|mac-test-setup|mac-test-accessibility|mac-test-fleet]",
+		Short:     "Print an agent guide or a Mac test script",
+		Long:      "Print the agent guide, mac-test for disposable app tests or mac-test-setup for operators. mac-test-accessibility prints the guest shell probe. mac-test-fleet prints the Linux Python helper.",
+		ValidArgs: []string{"mac-test", "mac-test-setup", "mac-test-accessibility", "mac-test-fleet"},
 		Args:      cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := g.refuseJSON(cmd, "prints the guide as Markdown"); err != nil {
+			if err := g.refuseJSON(cmd, "prints plain text"); err != nil {
 				return err
 			}
 			if len(args) == 1 {
-				data, err := topicGuides.ReadFile("skill/" + args[0] + ".md")
+				ext := ".md"
+				switch args[0] {
+				case "mac-test-accessibility":
+					ext = ".sh"
+				case "mac-test-fleet":
+					ext = ".py"
+				}
+				data, err := topicGuides.ReadFile("skill/" + args[0] + ext)
 				if err != nil {
 					return err
 				}
