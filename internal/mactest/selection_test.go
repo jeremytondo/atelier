@@ -272,3 +272,19 @@ func TestSessionRefreshAndRollback(t *testing.T) {
 		t.Fatal(string(snap.Result))
 	}
 }
+
+func TestReadySelectedBaseChanges(t *testing.T) {
+	f := sessionFixture(t)
+	// The selected image disappears while Tart is being verified.
+	f.verify = func(context.Context, string) bool {
+		if err := os.Rename(f.dest, f.dest+".moved"); err != nil {
+			t.Error(err)
+		}
+		return true
+	}
+	raw, err := testclient.Call(t, f.c, "mac_test.ready", "{}")
+	var r readiness
+	if err != nil || json.Unmarshal(raw, &r) != nil || r.Slots != 0 || r.Choices["clean"].Image != "" {
+		t.Fatalf("unavailable image still selectable: %s %v", raw, err)
+	}
+}

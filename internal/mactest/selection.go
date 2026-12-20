@@ -153,7 +153,9 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, discover bool) 
 	}
 	r.Permissions, r.Approval = mode.mode(), mode.name()
 	r.Image = p.SessionImage
+	selected := "clean"
 	if r.Permissions == preapproved {
+		selected = r.Approval
 		a := p.Approvals[r.Approval]
 		r.Image, r.TeamID, r.BundleID = a.Image, a.TeamID, a.BundleID
 	}
@@ -174,7 +176,7 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, discover bool) 
 	if discover {
 		r.Choices = make(map[string]approval)
 		installed := func(name string, a approval) {
-			if h.manifest(a.Image) == nil {
+			if name == selected || h.manifest(a.Image) == nil {
 				return
 			}
 			if base := lockBase(filepath.Join(root, "vms", destination(a.Image))); base != nil {
@@ -204,6 +206,10 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, discover bool) 
 	base := lockBase(filepath.Join(root, "vms", destination(r.Image)))
 	if base == nil {
 		return refuse("check the selected base is present, stopped and standalone")
+	}
+	if discover {
+		// Report the selected choice from the same lock that made it ready.
+		r.Choices[selected] = approval{r.Image, r.TeamID, r.BundleID}
 	}
 	r.Slots = 1
 	return r, base, manifest

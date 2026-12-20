@@ -300,11 +300,16 @@ func TestMacTestAccessibilityProbe(t *testing.T) {
 	if code != 0 {
 		t.Fatal(stderr)
 	}
+	var validWindows string
 	for _, method := range []string{"atelier.version", "mac.window.list"} {
 		args := "--request-timeout 3s api call " + method + " --json"
 		out, stderr, code := cli(t, "", strings.Fields(args)...)
 		if code != 0 || !strings.Contains(probe, `"$cli" `+args) {
 			t.Fatalf("probe call %s: %d %s", args, code, stderr)
+		}
+		if method == "mac.window.list" {
+			validWindows = out
+			continue
 		}
 		if err := os.WriteFile(filepath.Join(home, method), []byte(out), 0600); err != nil {
 			t.Fatal(err)
@@ -319,9 +324,29 @@ func TestMacTestAccessibilityProbe(t *testing.T) {
 	// Replace guest-only paths and plist lookup, keeping the filters intact.
 	probe = strings.NewReplacer(`cli="$app/Contents/Helpers/atelier"`, `replay() { cat "$app/$5"; }
 cli=replay`, "/usr/local/share/atelier-test/jq", `"$JQ"`, "/usr/bin/plutil", "echo_version", "sleep 1", "exit 1").Replace(probe)
-	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", "echo_version() { echo 1.2.3; }\n"+probe, "probe", home, "123", build.Build)
-	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "JQ=" + jq}
-	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "accessibility-ok\n" {
-		t.Fatalf("probe: %v %s", err, out)
+	for _, tc := range []struct {
+		name, requested, windows string
+		wantOK                   bool
+	}{
+		{"success", build.Build, validWindows, true},
+		{"wrong build", "999", validWindows, false},
+		{"refused", build.Build, `{"error":{"data":{"code":"refused"}}}`, false},
+		{"malformed", build.Build, `{"on_desktop":true,"windows":null}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(home, "mac.window.list"), []byte(tc.windows), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", "echo_version() { echo 1.2.3; }\n"+probe, "probe", home, "123", tc.requested)
+			cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "JQ=" + jq}
+			out, err := cmd.CombinedOutput()
+			if tc.wantOK {
+				if err != nil || string(out) != "accessibility-ok\n" {
+					t.Fatalf("probe: %v %s", err, out)
+				}
+			} else if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || len(out) != 0 {
+				t.Fatalf("expected silent refusal, got %v %s", err, out)
+			}
+		})
 	}
 }
