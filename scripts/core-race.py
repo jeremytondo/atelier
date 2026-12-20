@@ -6,18 +6,39 @@ from concurrent.futures import ThreadPoolExecutor
 
 
 def race(args):
-    result = subprocess.run(
-        ["go", "test", "-race", "-count=1", "-json", *args], stdout=subprocess.PIPE,
+    return subprocess.run(
+        ["go", "test", "-race", "-count=1", "-json", *args],
+        capture_output=True, text=True, errors="replace",
     )
+
+
+def report(result):
+    print(result.stderr, end="")
+    events = []
+    malformed = False
     for line in result.stdout.splitlines():
-        event = json.loads(line)
-        if result.returncode:
-            print(event.get("Output", ""), end="")
-        elif event["Action"] == "pass":
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            print(line)
+            malformed = True
+
+    # A race or panic can be reported outside the test that failed.
+    failed = {e["Package"] for e in events if e["Action"] == "fail"}
+    for event in events:
+        action = event["Action"]
+        if action == "build-output":
+            print(event["Output"], end="")
+        elif action == "output" and event["Package"] in failed:
+            output = event["Output"]
+            if not output.lstrip().startswith(("=== ", "--- PASS: ")):
+                print(output, end="")
+        elif action in ("pass", "fail"):
             test = event.get("Test", "")
-            if not test or event["Elapsed"] >= 1:
-                print(f'{event["Elapsed"]:7.2f}s  {event["Package"]} {test}')
-    return result.returncode
+            elapsed = event.get("Elapsed", 0)
+            if not test or elapsed >= 1 or action == "fail":
+                print(f'{elapsed:7.2f}s  {action}  {event["Package"]} {test}')
+    return result.returncode or malformed
 
 
 # Session fixtures set process-wide environment variables. Split the longest
@@ -28,5 +49,7 @@ sessions = "github.com/jeremytondo/atelier/internal/mactest"
 packages.remove(sessions)
 pattern = "^TestAppSession$"
 with ThreadPoolExecutor(max_workers=3) as pool:
-    results = list(pool.map(race, [["-run", pattern, sessions], ["-skip", pattern, sessions], packages]))
-raise SystemExit(any(results))
+    results = pool.map(race, [["-run", pattern, sessions], ["-skip", pattern, sessions], packages])
+    # Print each invocation together, even if an earlier group failed.
+    failures = [report(result) for result in results]
+raise SystemExit(any(failures))
