@@ -144,7 +144,11 @@ func (p *plan) interact(ctx context.Context, w *workspace, r *result, j *job.Job
 		w.admission.Lock()
 		w.live = nil
 		w.admission.Unlock()
-		s.Ready = false
+		if s.Ready {
+			// Idle interruption. Withdraw readiness while Tart shuts down.
+			s.Ready = false
+			_ = j.Checkpoint(*r)
+		}
 		close(done)
 	}()
 	s.Next = 1
@@ -212,8 +216,12 @@ func (p *plan) perform(ctx context.Context, w *workspace, r *result, q request) 
 	seq := s.Last.Sequence
 	if q.argc == 0 {
 		if !p.capture(ctx, w, s) {
+			reply := receipt{Sequence: seq, Outcome: "unknown"}
+			if err := ctx.Err(); err != nil {
+				return reply, err
+			}
 			r.Failed = "capture"
-			return receipt{Sequence: seq, Outcome: "unknown"}, rpc.NewError(rpc.CodeUnavailable, "could not capture the guest desktop")
+			return reply, rpc.NewError(rpc.CodeUnavailable, "could not capture the guest desktop")
 		}
 		return receipt{Sequence: seq, Outcome: "captured", File: s.Screenshots[len(s.Screenshots)-1]}, nil
 	}

@@ -238,12 +238,15 @@ func TestLostInteractiveReply(t *testing.T) {
 }
 
 func TestInteractiveTransportFailure(t *testing.T) {
-	for _, flag := range []string{"short-input", "lost-command", "failed-transport", "cancel"} {
+	for _, flag := range []string{"short-input", "lost-command", "failed-transport", "cancel", "expire"} {
 		t.Run(flag, func(t *testing.T) {
 			f, p := appFixture(t)
+			if flag == "expire" {
+				p.TimeoutSeconds = 5
+			}
 			ref := sessionRef{f.id, testclient.StartJob(t, f.c, run, encode(p))}
 			waitReady(t, f.c, ref, 1)
-			if flag == "cancel" {
+			if flag == "cancel" || flag == "expire" {
 				write(t, filepath.Join(f.root, "pause-command"), "")
 			} else {
 				write(t, filepath.Join(f.root, flag), "")
@@ -279,6 +282,9 @@ func TestInteractiveTransportFailure(t *testing.T) {
 				action(t, f.c, "stop", actionParams{ref, 2})
 			}
 			snap, r := f.waitSession(t, ref.SessionID)
+			if flag == "expire" && (!r.Session.Expired || r.Failed != "session_expired" || r.Session.Last.Outcome != "unknown") {
+				t.Fatal(string(snap.Result))
+			}
 			if snap.State != state || !r.Clean || !absent(f.workspace) || !absent(filepath.Join(f.root, "fake/effect")) || len(r.Session.Commands) != 1 {
 				t.Fatalf("transport: %s %s", snap.State, snap.Result)
 			}
@@ -393,6 +399,57 @@ func TestIdleSessionTartExit(t *testing.T) {
 	write(t, filepath.Join(f.root, "exit-now"), "")
 	snap, r := f.waitSession(t, ref.SessionID)
 	if snap.State != job.Failed || !r.Clean || !absent(f.workspace) || r.Session.Ready || r.Session.Expired || r.TartExit == nil || *r.TartExit != 42 {
+		t.Fatal(string(snap.Result))
+	}
+}
+
+func TestIdleSessionExpiry(t *testing.T) {
+	f, p := appFixture(t)
+	p.TimeoutSeconds = 5
+	pause := filepath.Join(f.root, "pause-shutdown")
+	write(t, pause, "")
+	defer os.Remove(pause)
+	ref := sessionRef{f.id, testclient.StartJob(t, f.c, run, encode(p))}
+	waitReady(t, f.c, ref, 1)
+	testutil.WaitFor(t, 10*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
+	// A running job must stop advertising input before teardown finishes.
+	testutil.WaitFor(t, 3*time.Second, func() bool {
+		raw, err := testclient.Call(t, f.c, "job.get", encode(job.GetParams{JobID: ref.SessionID}))
+		var snap job.Snapshot
+		var r result
+		if err != nil || json.Unmarshal(raw, &snap) != nil || snap.State != job.Running || json.Unmarshal(snap.Result, &r) != nil {
+			t.Fatalf("teardown: %s %v", raw, err)
+		}
+		return !r.Session.Ready
+	})
+	if err := os.Remove(pause); err != nil {
+		t.Fatal(err)
+	}
+	snap, r := f.waitSession(t, ref.SessionID)
+	if snap.State != job.Failed || r.Failed != "session_expired" || !r.Session.Expired || !r.Clean || !absent(f.workspace) {
+		t.Fatal(string(snap.Result))
+	}
+}
+
+func TestCanceledCapture(t *testing.T) {
+	f, p := appFixture(t)
+	ref := sessionRef{f.id, testclient.StartJob(t, f.c, run, encode(p))}
+	waitReady(t, f.c, ref, 1)
+	write(t, filepath.Join(f.root, "pause-export"), "")
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.c.Call(t.Context(), "mac_test.capture", json.RawMessage(encode(actionParams{ref, 1})))
+		done <- err
+	}()
+	testutil.WaitFor(t, 5*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
+	if _, err := testclient.Call(t, f.c, "job.cancel", encode(job.CancelParams{JobID: ref.SessionID})); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err == nil || rpc.AsError(err).Data.Code != rpc.CodeUnavailable {
+		t.Fatalf("interrupted capture: %v", err)
+	}
+	snap, r := f.waitSession(t, ref.SessionID)
+	if snap.State != job.Canceled || r.Failed != "" || r.Session.Last.Outcome != "unknown" || len(r.Session.Screenshots) != 1 || !r.Clean {
 		t.Fatal(string(snap.Result))
 	}
 }
