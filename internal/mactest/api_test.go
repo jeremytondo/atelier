@@ -52,11 +52,9 @@ case "$*" in
   elif [ ! -e launched ]; then
     echo '{"success":true,"data":{"apps":[{"pid":99,"bundle_id":"com.apple.finder"}]}}'
   else
-    start=100; active=false
-    if [ -e focused ]; then active=true; fi
-    if [ -e ../menu-process ] && [ -e ocr ]; then start=101; fi
-    if [ -e ../replaced-process ] && [ -e seen ];then start=101;fi
-    printf '{"success":true,"data":{"apps":[{"pid":123,"bundle_id":"com.example.Demo","process_start_identity_decimal":"%s","is_active":%s}]}}\n' "$start" "$active"
+    start=100
+    if [ -e ../replaced-process ] && [ -e initial-capture ]; then start=101; fi
+    printf '{"success":true,"data":{"apps":[{"pid":123,"bundle_id":"com.example.Demo","process_start_identity_decimal":"%s"}]}}\n' "$start"
   fi ;;
  "exec probe /usr/bin/open -a TextEdit /tmp/atelier-"*".txt") test ! -e opened; touch opened ;;
  "exec probe /bin/ps -ww -p 42 -o comm=")

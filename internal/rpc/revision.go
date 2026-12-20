@@ -47,7 +47,7 @@ var RevisionNote = fmt.Sprintf("Check server.status first. Send %s: %d on POST /
 // A generic call or relay must also check compatibility before these writes.
 func ChangesState(method string) bool {
 	switch method {
-	case "job.cancel", "rex.focus", "mac.notify", "mac.app.open", "mac.window.focus", "mac.window.cycle", "mac.window.move", "mac.window.arrange", "mac.space.focus", "mac.space.next", "mac.space.previous", "mac.space.move", "mac.space.shift", "mac.desktop.create", "mac.desktop.delete", "mac.quick_app.toggle", "mac.config.init", "mac.config.reload":
+	case "mac_test.exec", "mac_test.capture", "mac_test.stop", "job.cancel", "rex.focus", "mac.notify", "mac.app.open", "mac.window.focus", "mac.window.cycle", "mac.window.move", "mac.window.arrange", "mac.space.focus", "mac.space.next", "mac.space.previous", "mac.space.move", "mac.space.shift", "mac.desktop.create", "mac.desktop.delete", "mac.quick_app.toggle", "mac.config.init", "mac.config.reload":
 		return true
 	}
 	return false

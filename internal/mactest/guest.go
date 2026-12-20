@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Only these fixed commands cross the guest-agent channel. Poll observations
+// Use fixed commands for readiness. Poll observations
 // during boot and focus, never dispatch a second launch or input action.
 func (w *workspace) validateGuest(ctx context.Context, check func(string, func() bool) bool) bool {
 	exec := w.guest
@@ -103,7 +103,7 @@ func (w *workspace) validateGuest(ctx context.Context, check func(string, func()
 		if !editor.running(ctx, true) {
 			return false
 		}
-		id := editor.see(ctx, &window, 0, false)
+		id := editor.see(ctx, &window, 0)
 		if id == 0 || editorWindow != 0 && editorWindow != id {
 			return false
 		}

@@ -64,6 +64,10 @@ func (h *host) recover(ctx context.Context, snap job.Snapshot) job.HistoricalRes
 		return nil
 	}
 	r.Failed = "interrupted"
+	r.Session.Ready = false
+	if last := r.Session.Last; last != nil && last.Outcome == "pending" {
+		last.Outcome = "unknown"
+	}
 	r.Clean = false
 	r.CleanupError = "Interrupted session. Inspect ~/.tart/atelier-validation and confirm process and clone ownership locally. Do not replay"
 	if r.Session.Clone != "" && h.reclaim(ctx, snap.JobID, r.Session) {

@@ -16,7 +16,6 @@ import (
 )
 
 type plan struct {
-	steps    []step
 	evidence *os.Root
 }
 
@@ -99,19 +98,20 @@ func (p *plan) capture(ctx context.Context, w *workspace, s *session) bool {
 func (p *plan) export(ctx context.Context, w *workspace, r *result, id string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	// Best effort after failures too. Never retain diagnostics, clipboard,
-	// typed text, selectors or arbitrary guest output.
-	captured := ctx.Err() == nil && p.capture(ctx, w, r.Session)
+	// Best effort on startup failure. After handoff, only the caller
+	// decides when to capture the guest desktop.
+	if r.Session.Next == 0 && ctx.Err() == nil {
+		p.capture(ctx, w, r.Session)
+	}
 	log := struct {
-		JobID  string    `json:"job_id"`
-		HostID string    `json:"host_id"`
-		Passed []string  `json:"passed"`
-		Failed string    `json:"failed,omitempty"`
-		Steps  []outcome `json:"steps"`
-	}{id, w.id, r.Passed, r.Failed, r.Session.Steps}
+		JobID  string   `json:"job_id"`
+		HostID string   `json:"host_id"`
+		Passed []string `json:"passed"`
+		Failed string   `json:"failed,omitempty"`
+	}{id, w.id, r.Passed, r.Failed}
 	if !saveJSON(p.evidence, "checks.json", log) {
 		return false
 	}
 	r.Session.Log = "checks.json"
-	return captured
+	return true
 }

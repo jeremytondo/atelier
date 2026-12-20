@@ -24,7 +24,7 @@ type readiness struct {
 	Reason string `json:"reason,omitempty"`
 }
 type selection struct {
-	Selected *readiness  `json:"selected,omitempty" doc:"Live preflight only. Pin host_id and image on mac_test.run. Failure to start never selects another host."`
+	Selected *readiness  `json:"selected,omitempty" doc:"Live preflight only. Pin host_id and image on mac_test.start. Failure to start never selects another host."`
 	Checked  []readiness `json:"checked"`
 }
 type target struct {
