@@ -300,21 +300,16 @@ func TestMacTestAccessibilityProbe(t *testing.T) {
 	if code != 0 {
 		t.Fatal(stderr)
 	}
-	var validWindows string
-	for _, method := range []string{"atelier.version", "mac.window.list"} {
+	read := func(method string) string {
+		t.Helper()
 		args := "--request-timeout 3s api call " + method + " --json"
 		out, stderr, code := cli(t, "", strings.Fields(args)...)
 		if code != 0 || !strings.Contains(probe, `"$cli" `+args) {
 			t.Fatalf("probe call %s: %d %s", args, code, stderr)
 		}
-		if method == "mac.window.list" {
-			validWindows = out
-			continue
-		}
-		if err := os.WriteFile(filepath.Join(home, method), []byte(out), 0600); err != nil {
-			t.Fatal(err)
-		}
+		return out
 	}
+	version, validWindows := read("atelier.version"), read("mac.window.list")
 	jq, err := exec.LookPath("jq")
 	if _, e := os.Stat("/usr/bin/jq"); e == nil {
 		jq = "/usr/bin/jq"
@@ -325,19 +320,23 @@ func TestMacTestAccessibilityProbe(t *testing.T) {
 	probe = strings.NewReplacer(`cli="$app/Contents/Helpers/atelier"`, `replay() { cat "$app/$5"; }
 cli=replay`, "/usr/local/share/atelier-test/jq", `"$JQ"`, "/usr/bin/plutil", "echo_version", "sleep 1", "exit 1").Replace(probe)
 	for _, tc := range []struct {
-		name, requested, windows string
-		wantOK                   bool
+		name, version, windows string
+		wantOK                 bool
 	}{
-		{"success", build.Build, validWindows, true},
-		{"wrong build", "999", validWindows, false},
-		{"refused", build.Build, `{"error":{"data":{"code":"refused"}}}`, false},
-		{"malformed", build.Build, `{"on_desktop":true,"windows":null}`, false},
+		{"success", version, validWindows, true},
+		{"wrong running build", `{"mac":{"state":"running","running":{"build":"405","version":"1.2.3"},"installed":{"build":"466"}}}`, validWindows, false},
+		{"wrong installed build", `{"mac":{"state":"running","running":{"build":"466","version":"1.2.3"},"installed":{"build":"405"}}}`, validWindows, false},
+		{"refused", version, `{"error":{"data":{"code":"refused"}}}`, false},
+		{"malformed", version, `{"on_desktop":true,"windows":null}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(home, "atelier.version"), []byte(tc.version), 0600); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.WriteFile(filepath.Join(home, "mac.window.list"), []byte(tc.windows), 0600); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", "echo_version() { echo 1.2.3; }\n"+probe, "probe", home, "123", tc.requested)
+			cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", "echo_version() { echo 1.2.3; }\n"+probe, "probe", home, "123", build.Build)
 			cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "JQ=" + jq}
 			out, err := cmd.CombinedOutput()
 			if tc.wantOK {

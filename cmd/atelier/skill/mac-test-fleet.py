@@ -59,7 +59,7 @@ def save(path, record, initial=False):
     # Reserve the name before enrollment, then atomically advance each
     # checkpoint without losing the last good record on a failed write.
     target = path if initial else path + ".new"
-    with open(target, "x") as f:
+    with os.fdopen(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
         json.dump(record, f)
         f.flush()
         os.fsync(f.fileno())
@@ -161,7 +161,8 @@ shasum -a 256 sent returned
 
 def run(host, job, pins, peer, tag, port, finish="logout"):
     require(finish in ("logout", "interrupt") and re.fullmatch(r"tag:[A-Za-z][A-Za-z0-9-]*", tag)
-            and re.fullmatch(r"[A-Za-z0-9_-]+", peer) and 1024 <= int(port) <= 65535)
+            and re.fullmatch(r"[A-Za-z0-9_-]+", peer)
+            and re.fullmatch(r"[1-9][0-9]{3,4}", port) and 1024 <= int(port) <= 65535)
     with open(pins) as f:
         start = json.load(f)
     ip, before = inventory(peer)

@@ -160,6 +160,21 @@ class ProofTest(unittest.TestCase):
                 if case not in ("before-join", "no-id", "lost-record"):
                     self.assertEqual(saved["guest"], "guest")
 
+    def test_record_permissions(self):
+        with workspace() as home:
+            previous = os.umask(0o022)
+            try:
+                for initial in (True, False):
+                    proof.save("proof.json", {"seen": not initial}, initial=initial)
+                    self.assertEqual((home / "proof.json").stat().st_mode & 0o777, 0o600)
+            finally:
+                os.umask(previous)
+
+    def test_invalid_port(self):
+        for port in (" 1234", "01234", "12_34", "1023", "65536"):
+            with self.subTest(port=port), self.assertRaises(ValueError):
+                proof.run("mac", "job", "unused", "linux", "tag:test", port)
+
     def test_cleanup_outstanding(self):
         with patch.object(proof.time, "sleep"), patch.object(proof, "inventory") as status:
             for remaining in ({}, {"observer": {"Online": True}, "guest": {"Online": False}}):
