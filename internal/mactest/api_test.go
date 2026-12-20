@@ -228,6 +228,18 @@ func TestAdmission(t *testing.T) {
 	}
 }
 
+// Validation and pull may open TextEdit for the typing check. Only a
+// session may install or launch the assessed app.
+func checkNoAppInstallOrLaunch(t *testing.T, trace string) {
+	t.Helper()
+	for line := range strings.Lines(trace) {
+		if strings.HasPrefix(line, "exec probe /bin/mv ") ||
+			strings.HasPrefix(line, "exec probe /usr/bin/open ") && !strings.HasPrefix(line, "exec probe /usr/bin/open -a TextEdit ") {
+			t.Fatalf("unexpected guest command: %s", line)
+		}
+	}
+}
+
 func TestValidation(t *testing.T) {
 	for _, tc := range []struct{ flag, failed string }{
 		{"", ""}, {"capture-retry", ""}, {"wrong-size", "screen_capture_1440x900"},
@@ -257,6 +269,7 @@ func TestValidation(t *testing.T) {
 				t.Fatalf("incorrect Tart exit evidence %s", snap.Result)
 			}
 			trace := string(calls)
+			checkNoAppInstallOrLaunch(t, trace)
 			if strings.Contains(trace, "clone ") || strings.Count(trace, "set probe ") > 1 || strings.Count(trace, "run --net-fd") > 1 || absent(filepath.Join(h.home, ".tart/vms/golden/disk.img")) {
 				t.Fatalf("unexpected changes: %s", trace)
 			}
