@@ -80,6 +80,17 @@ func TestInteractiveGuest(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := actionParams{ref, 1}
+	for name, params := range map[string]any{
+		run: p, "mac_test.exec": execParams{actionParams: a, Argv: []string{"true"}},
+		"mac_test.capture": a, "mac_test.stop": a,
+	} {
+		for _, revision := range [][]string{nil, {"9"}} {
+			ctx := rpc.WithClientRevision(t.Context(), revision)
+			if _, err := f.reg.Call(ctx, name, json.RawMessage(encode(params))); err == nil || rpc.AsError(err).Data.Code != rpc.CodeNotSupported {
+				t.Fatalf("%s without a compatible revision: %v", name, err)
+			}
+		}
+	}
 	for _, bad := range []execParams{
 		{actionParams: a},
 		{actionParams: a, Argv: []string{"a\x00b"}},
@@ -255,6 +266,10 @@ func TestInteractiveTransportFailure(t *testing.T) {
 			}
 			if _, err := testclient.Call(t, f.c, "mac_test.exec", encode(q)); err == nil {
 				t.Fatal("replayed command")
+			}
+			// The returned file must already be published, even during teardown.
+			if reply.File == "" || string(evidenceFile(t, f.c, ref, reply.File)) != encode(reply)+"\n" {
+				t.Fatal("returned an unreadable receipt")
 			}
 			if state == job.Succeeded {
 				action(t, f.c, "stop", actionParams{ref, 2})

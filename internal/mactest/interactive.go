@@ -52,7 +52,7 @@ func (h *host) registerInteractive(s *server.Server) {
 	ref := sessionRef{ex.HostID, ex.JobID}
 	a := actionParams{ref, 1}
 	rpc.Register(s.Registry(), rpc.Spec{
-		Name: "mac_test.exec", Capability: "mac_test", Safety: rpc.Mutating,
+		Name: "mac_test.exec", Capability: "mac_test", Safety: rpc.Mutating, RequireRevision: true,
 		Summary:     "Execute a single argv as the offline guest user and return both streams and exit status.",
 		Description: "Requires a ready session owned by this caller. One minute per command within the session deadline. Up to 128 actions plus stop. No secrets. A lost reply does not cancel the action. Inspect job.get and mac_test.read on this host. Never replay uncertain input. An unknown Tart outcome ends the session.",
 		Examples:    []rpc.Example{{Title: "Read a native UI snapshot", Params: execParams{actionParams: a, Argv: []string{"/opt/homebrew/bin/peekaboo", "see", "--no-remote", "--json"}}}},
@@ -64,13 +64,13 @@ func (h *host) registerInteractive(s *server.Server) {
 		return h.submit(ctx, p.actionParams, request{payload: data, argc: len(p.Argv)})
 	})
 	rpc.Register(s.Registry(), rpc.Spec{
-		Name: "mac_test.capture", Capability: "mac_test", Safety: rpc.Mutating,
+		Name: "mac_test.capture", Capability: "mac_test", Safety: rpc.Mutating, RequireRevision: true,
 		Summary:     "Save a private guest desktop PNG. Read it with mac_test.read.",
 		Description: "Up to 16 screenshots including the initial verified launch. Check job.get after a lost reply.",
 		Examples:    []rpc.Example{{Title: "Save the current screen", Params: a}},
 	}, func(ctx context.Context, p actionParams) (receipt, error) { return h.submit(ctx, p, request{}) })
 	rpc.Register(s.Registry(), rpc.Spec{
-		Name: "mac_test.stop", Capability: "mac_test", Safety: rpc.Mutating,
+		Name: "mac_test.stop", Capability: "mac_test", Safety: rpc.Mutating, RequireRevision: true,
 		Summary:     "End a ready session. Check job.wait for teardown and result.clean.",
 		Description: "Use job.cancel to interrupt startup or an in-flight action. Never repeat a lost input.",
 		Examples:    []rpc.Example{{Title: "Finish testing", Params: a}},
@@ -180,14 +180,17 @@ func (p *plan) interact(ctx context.Context, w *workspace, r *result, j *job.Job
 			return err
 		}
 		s.Last.Outcome, s.Last.File = reply.Outcome, reply.File
-		if err == nil && (reply.Outcome == "unknown" || ctx.Err() != nil) {
-			r.Failed = "guest_transport"
-			err = rpc.NewError(rpc.CodeUnavailable, "guest session interrupted. Do not replay input")
+		if err == nil {
+			err = ctx.Err()
+			if err == nil && reply.Outcome == "unknown" {
+				r.Failed = "guest_transport"
+				err = rpc.NewError(rpc.CodeUnavailable, "guest session interrupted. Do not replay input")
+			}
 		}
 		if err != nil {
 			// Record the final receipt before teardown, without offering another action.
 			if j.Checkpoint(*r) != nil {
-				err = checkpointFailure(r)
+				return checkpointFailure(r)
 			}
 			q.reply <- reply
 			return err
@@ -233,7 +236,7 @@ func checkpointFailure(r *result) error {
 func (h *host) read(ctx context.Context, e *job.Engine, p readParams) (chunk, error) {
 	snap, err := e.Get(p.SessionID, false)
 	var r result
-	if err != nil || snap.Kind != run || p.HostID != h.id || snap.HostID != h.id ||
+	if err != nil || !sessionKind(snap.Kind) || p.HostID != h.id || snap.HostID != h.id ||
 		json.Unmarshal(snap.Result, &r) != nil || r.Session == nil || r.Session.Owner == "" || r.Session.Owner != owner(ctx) ||
 		!localName.MatchString(p.File) || !localName.MatchString(p.SessionID) ||
 		!slices.Contains(r.Session.Screenshots, p.File) && !slices.Contains(r.Session.Commands, p.File) {

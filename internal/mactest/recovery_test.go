@@ -62,6 +62,10 @@ func TestSessionRestart(t *testing.T) {
 			if mode == "unrecorded" {
 				s.Clone = ""
 			}
+			if mode == "legacy" {
+				s.Screenshots = []string{"guest-01.png"}
+				write(t, filepath.Join(f.home, "atelier-mac-test/evidence", snap.JobID, "guest-01.png"), "legacy pixels")
+			}
 			if mode == "foreign" {
 				write(t, filepath.Join(path, "foreign"), "preserve")
 			}
@@ -91,6 +95,9 @@ func TestSessionRestart(t *testing.T) {
 			clean := mode == "owned" || mode == "legacy"
 			if e != nil || json.Unmarshal(raw, &got) != nil || got.State != job.Unknown || json.Unmarshal(got.Result, &r) != nil || r.Clean != clean || r.Session.Ready || r.Session.Last.Outcome != "unknown" || absent(f.workspace) != clean || (r.CleanupError == "") != clean || !absent(filepath.Join(f.root, "calls")) {
 				t.Fatalf("restart %s %v", raw, e)
+			}
+			if mode == "legacy" && string(evidenceFile(t, testclient.New(t, ts), sessionRef{snap.HostID, snap.JobID}, "guest-01.png")) != "legacy pixels" {
+				t.Fatal("legacy screenshot unavailable")
 			}
 			raw, e = testclient.Call(t, testclient.New(t, ts), "mac_test.status", "{}")
 			var status status

@@ -223,7 +223,7 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 			return r, rpc.Errorf(rpc.CodeUnavailable, "guest launch failed at %s", r.Failed)
 		}
 		err = plan.interact(guest, w, &r, j)
-		r.Session.Expired = ctx.Err() == context.DeadlineExceeded
+		r.Session.Expired = err != nil && ctx.Err() == context.DeadlineExceeded
 		if r.Session.Expired && (r.Failed == "" || r.Failed == "guest_transport") {
 			r.Failed = "session_expired"
 		} else if err == context.Canceled && ctx.Err() == nil {
