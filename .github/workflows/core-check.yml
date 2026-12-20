@@ -36,6 +36,7 @@ jobs:
           if git diff --quiet --no-renames "$BASE" HEAD -- \
               cmd internal go.mod go.sum install.sh mise.toml README.md os/README.md \
               '*.go' mac/Sources/AtelierKit/Provider/provider-register.json \
+              mac/App/LaunchAgents/dev.atelier.server.plist \
               mac/Tests/Fixtures mac/scripts/core-version.sh mac/scripts/dev.sh \
               scripts/core-release-test.py scripts/core-race.py \
               .github/workflows/core-check.yml .github/workflows/core-release.yml; then
@@ -60,7 +61,7 @@ jobs:
           path: |
             ${{ steps.go.outputs.build }}
             ${{ steps.go.outputs.modules }}
-          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'mise.toml') }}
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ steps.scope.outputs.scope }}-${{ hashFiles('go.mod', 'go.sum', 'mise.toml') }}
       - name: Check Markdown links
         if: steps.scope.outputs.scope == 'links'
         run: go test -race -count=1 -run '^TestSurfaceLinks$' ./cmd/atelier

@@ -771,7 +771,11 @@ func idleProvider(t *testing.T, ts *testServer) *fakeProvider {
 		}
 		defer conn.CloseNow()
 		ctx, cancel := context.WithCancel(r.Context())
-		c := &wsConn{conn: conn, ctx: ctx, cancel: cancel, out: make(chan wsMessage, wsMaxCalls+wsEventQueue)}
+		c := &wsConn{
+			conn: conn, ctx: ctx, cancel: cancel,
+			out:     make(chan wsMessage, wsMaxCalls+wsEventQueue),
+			dropped: make(chan struct{}),
+		}
 		var writer sync.WaitGroup
 		writer.Go(func() { c.writeLoop(ts.Server) })
 		ts.readLoop(withCall(ctx, Call{Listener: Listener{Admission: PeerCredentials}}), c, &calls)
