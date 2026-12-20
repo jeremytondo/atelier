@@ -200,6 +200,7 @@ func TestPullAndSelectOffline(t *testing.T) {
 				t.Fatalf("offline: %+v", snap)
 			}
 			calls, _ := os.ReadFile(filepath.Join(f.root, "calls"))
+			checkNoAppInstallOrLaunch(t, string(calls))
 			confined, _ := os.ReadFile(filepath.Join(f.root, "sandbox-calls"))
 			if string(confined) != "pull\n" || strings.Count(string(calls), "pull ") != 1 || strings.Count(string(calls), "run --net-fd") != 2 {
 				t.Fatal(string(calls))

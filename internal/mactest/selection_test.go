@@ -158,29 +158,36 @@ func TestSessionPolicy(t *testing.T) {
 	f := sessionFixture(t)
 	base := filepath.Base(f.dest)
 	for _, tc := range []struct {
-		fields string
-		ready  bool
+		fields              string
+		canValidate, canRun bool
 	}{
-		{`"sessions":true,"session_image":"` + f.image + `"`, true},
-		{`"base":"` + base + `","session_image":"` + f.image + `"`, true},
-		{`"base":"` + base + `"`, false},
-		{`"image":"` + f.image + `"`, false},
-		{`"session_image":"` + f.image + `"`, false},
-		{`"session_image":"` + f.image + `","image":"` + f.image + `"`, false},
-		{`"base":"golden","session_image":"` + f.image + `"`, false},
-		{`"base":"golden","sessions":true,"session_image":"` + f.image + `"`, false},
-		{`"base":"` + base + `","sessions":false,"session_image":"` + f.image + `"`, false},
-		{`"sessions":true,"image":"` + f.image + `"`, false},
-		{`"sessions":true,"session_image":"` + f.image + `","image":"latest"`, false},
-		{`"sessions":true,"session_image":"` + f.image + `","sessions":true`, false},
-		{`"sessions":true,"session_image":"` + f.image + `","peer_node_id":"../invalid"`, false},
-		{`"sessions":true,"session_image":"ghcr.io/` + repository + `:latest"`, false},
+		{`"sessions":true,"session_image":"` + f.image + `"`, true, true},
+		{`"base":"` + base + `","session_image":"` + f.image + `"`, true, true},
+		{`"base":"` + base + `"`, true, false},
+		{`"base":"golden","sessions":false`, false, false},
+		{`"base":"` + base + `","sessions":true,"session_image":"` + f.image + `"`, false, false},
+		{`"image":"` + f.image + `"`, false, false},
+		{`"session_image":"` + f.image + `"`, false, false},
+		{`"session_image":"` + f.image + `","image":"` + f.image + `"`, false, false},
+		{`"base":"golden","session_image":"` + f.image + `"`, false, false},
+		{`"base":"golden","sessions":true,"session_image":"` + f.image + `"`, false, false},
+		{`"base":"` + base + `","sessions":false,"session_image":"` + f.image + `"`, false, false},
+		{`"sessions":true,"image":"` + f.image + `"`, false, false},
+		{`"sessions":true,"session_image":"` + f.image + `","image":"latest"`, false, false},
+		{`"sessions":true,"session_image":"` + f.image + `","sessions":true`, false, false},
+		{`"sessions":true,"session_image":"` + f.image + `","peer_node_id":"../invalid"`, false, false},
+		{`"sessions":true,"session_image":"ghcr.io/` + repository + `:latest"`, false, false},
 	} {
 		write(t, f.policyFile, `{"host_id":"`+f.id+`",`+tc.fields+`}`)
-		raw, err := testclient.Call(t, f.c, "mac_test.ready", "{}")
+		raw, err := testclient.Call(t, f.c, "mac_test.status", "{}")
+		var st status
+		if err != nil || json.Unmarshal(raw, &st) != nil || st.Ready != tc.canValidate {
+			t.Errorf("mac_test.status for %s: %s %v", tc.fields, raw, err)
+		}
+		raw, err = testclient.Call(t, f.c, "mac_test.ready", "{}")
 		var got readiness
-		if err != nil || json.Unmarshal(raw, &got) != nil || (got.Slots == 1) != tc.ready || (got.Image == f.image) != tc.ready {
-			t.Errorf("%s: %s %v", tc.fields, raw, err)
+		if err != nil || json.Unmarshal(raw, &got) != nil || (got.Slots == 1) != tc.canRun || (got.Image == f.image) != tc.canRun {
+			t.Errorf("mac_test.ready for %s: %s %v", tc.fields, raw, err)
 		}
 	}
 }
@@ -220,6 +227,11 @@ func TestSessionRefreshAndRollback(t *testing.T) {
 	check(f.image)
 	p.SessionImage = old
 	write(t, f.policyFile, encode(p))
+	// Both VMs have identical contents. Only the prior base can satisfy
+	// selection and validation once the refreshed VM is out of the way.
+	if err := os.Rename(filepath.Join(f.root, "vms", r.InstalledBase), filepath.Join(f.root, "unavailable")); err != nil {
+		t.Fatal(err)
+	}
 	check(old)
 	if err := os.RemoveAll(filepath.Join(f.root, "fake")); err != nil {
 		t.Fatal(err)
