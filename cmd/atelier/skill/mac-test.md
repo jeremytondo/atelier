@@ -1,6 +1,6 @@
 # Test a signed Mac app from Linux or macOS
 
-Upgrade the CLI, any relay and the Mac service together for matching membership checks and lost-reply guidance. Use one private session on one opted-in Mac. The host boots a fresh offline clone, verifies and launches the signed app and handles teardown. Run native commands as the guest user. Your project decides what to inspect, what to do next and whether the checks passed. Use public test data only. Never supply credentials, use host UI automation or grant the app extra permissions.
+Guest changes require API revision 11 on the CLI, any relay and the Mac service. Check each server with `atelier --host HOST api call server.status --json` before staging. Use one private session on one opted-in Mac. The host boots a fresh offline clone, verifies and launches the signed app and handles teardown. Run native commands as the guest user. Your project decides what to inspect, what to do next and whether the checks passed. Use public test data only. Never supply credentials, use host UI automation or grant the app extra permissions.
 
 ## Pin the host and build
 

@@ -2,15 +2,16 @@ package rpc
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 )
 
 // APIRevision grows when the API gains something clients may depend on.
-// APIMinRevision grows when a contract changes or goes away. Revision 10
-// retires fleet.* and changes tool and Atelier update contracts.
+// Keep revision 10 for existing clients and providers. Revision 11 adds
+// the caller and relay checks required for interactive guest mutations.
 const (
-	APIRevision    = 10
+	APIRevision    = 11
 	APIMinRevision = 10
 	HostHeader     = "Atelier-Expected-Host"
 	NodeHeader     = "Atelier-Expected-Node"
@@ -31,12 +32,39 @@ func WithClientRevision(ctx context.Context, values []string) context.Context {
 	return context.WithValue(ctx, revisionKey{}, revision)
 }
 
+// MinRevision is the oldest wire contract that can dispatch method.
+// A revision 10 relay would otherwise lend its own revision to an
+// unversioned caller because it does not recognize these as mutations.
+func MinRevision(method string) int {
+	switch method {
+	case "mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop":
+		return 11
+	}
+	return APIMinRevision
+}
+
+// CallTarget lets clients select a contract for the change inside host.call.
+// The relay validates the actual request and forbids nested forwarding.
+func CallTarget(method string, params json.RawMessage) (string, json.RawMessage) {
+	if method == "host.call" {
+		var call struct {
+			Method string
+			Params json.RawMessage
+		}
+		if json.Unmarshal(params, &call) == nil && call.Method != "" {
+			return call.Method, call.Params
+		}
+	}
+	return method, params
+}
+
 // CheckRevision also applies to the caller of a relay, before the relay
 // opens a new request with its own revision.
 func CheckRevision(ctx context.Context, method string) *Error {
 	rev, _ := ctx.Value(revisionKey{}).(int)
-	if rev < APIMinRevision || rev > APIRevision {
-		return Errorf(CodeNotSupported, "%s requires a compatible API revision (%d–%d). Update the client. Independent clients must send %s: %d on POST /rpc or the GET /ws handshake", method, APIMinRevision, APIRevision, RevisionHeader, APIRevision)
+	minimum := MinRevision(method)
+	if rev < minimum || rev > APIRevision {
+		return Errorf(CodeNotSupported, "%s requires a compatible API revision (%d–%d). Update the client. Independent clients must send %s: %d on POST /rpc or the GET /ws handshake", method, minimum, APIRevision, RevisionHeader, APIRevision)
 	}
 	return nil
 }

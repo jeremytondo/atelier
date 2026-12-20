@@ -84,7 +84,7 @@ func TestInteractiveGuest(t *testing.T) {
 		run: p, "mac_test.exec": execParams{actionParams: a, Argv: []string{"true"}},
 		"mac_test.capture": a, "mac_test.stop": a,
 	} {
-		for _, revision := range [][]string{nil, {"9"}} {
+		for _, revision := range [][]string{nil, {"9"}, {"10"}} {
 			ctx := rpc.WithClientRevision(t.Context(), revision)
 			if _, err := f.reg.Call(ctx, name, json.RawMessage(encode(params))); err == nil || rpc.AsError(err).Data.Code != rpc.CodeNotSupported {
 				t.Fatalf("%s without a compatible revision: %v", name, err)

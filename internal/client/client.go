@@ -251,6 +251,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	if len(bytes.TrimSpace(params)) == 0 {
 		params = json.RawMessage("{}")
 	}
+	revision := c.wireRevision(ctx, method, params)
 	id := c.id()
 	body, err := json.Marshal(rpc.Request{JSONRPC: "2.0", ID: id, Method: method, Params: params})
 	if err != nil {
@@ -273,7 +274,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	c.headers(req.Header)
+	c.headers(req.Header, revision)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, c.transportError(ctx, err, connected.Load())
@@ -447,8 +448,32 @@ func (c *Client) transportError(ctx context.Context, err error, sent bool) error
 	return connectionFailure(err, rpc.NewError(rpc.CodeUnavailable, msg))
 }
 
-func (c *Client) headers(h http.Header) {
-	h.Set(rpc.RevisionHeader, strconv.Itoa(rpc.APIRevision))
+// Use the oldest sufficient revision for each call, including discovery
+// of a single method. Only a full catalog spans both contracts. Read the
+// server's range first so revision 10 servers still report writable methods
+// as available. Never probe by retrying a change.
+func (c *Client) wireRevision(ctx context.Context, method string, params json.RawMessage) int {
+	method, params = rpc.CallTarget(method, params)
+	switch method {
+	case "help.method":
+		var p rpc.HelpMethodParams
+		if json.Unmarshal(params, &p) == nil {
+			return rpc.MinRevision(p.Method)
+		}
+	case "help.all":
+		var status struct {
+			Revision int `json:"api_revision"`
+		}
+		raw, err := c.Call(ctx, "server.status", nil)
+		if err == nil && json.Unmarshal(raw, &status) == nil && status.Revision >= rpc.APIMinRevision {
+			return min(status.Revision, rpc.APIRevision)
+		}
+	}
+	return rpc.MinRevision(method)
+}
+
+func (c *Client) headers(h http.Header, revision int) {
+	h.Set(rpc.RevisionHeader, strconv.Itoa(revision))
 	if c.target.HostID != "" {
 		h.Set(rpc.HostHeader, c.target.HostID)
 	}

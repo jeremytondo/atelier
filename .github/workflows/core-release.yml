@@ -182,7 +182,7 @@ jobs:
           previous=${PREVIOUS:-$(git describe --tags --match 'core/v*' --abbrev=0 HEAD^ 2>/dev/null || true)}
           if [[ -z $previous ]] || ! git grep -qF mac_test.start "$previous" -- internal/mactest; then
             # shellcheck disable=SC2016 # Markdown inline code
-            migration=('' '**Disposable Mac tests** — Replace `mac_test.run` steps with `mac_test.start`, reconnect with `job.get`, then use `mac_test.exec`, `mac_test.capture` and `mac_test.read`. Finish with `mac_test.stop` and verify cleanup with `job.wait`. Existing grants now allow arbitrary guest-user commands. Review peer access before upgrading. See `atelier skill show mac-test`.')
+            migration=('' '**Disposable Mac tests** — Replace `mac_test.run` steps with `mac_test.start`, reconnect with `job.get`, then use `mac_test.exec`, `mac_test.capture` and `mac_test.read`. Finish with `mac_test.stop` and verify cleanup with `job.wait`. Guest changes require API revision 11 on the CLI, any relay and the Mac service. Existing grants now allow arbitrary guest-user commands. Review peer access before upgrading. See `atelier skill show mac-test`.')
           fi
           if [[ $BUMP == dev ]]; then
             # A retry can find a published build or an interrupted draft.

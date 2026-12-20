@@ -476,3 +476,43 @@ func TestEndpointRequiresAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestRevision10Transfer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(rpc.RevisionHeader) != "10" || r.Header.Get(rpc.HostHeader) != "mac" || r.Header.Get(rpc.NodeHeader) != "node" {
+			t.Errorf("missing revision 10 or identity constraints on %s", r.URL.Path)
+			http.Error(w, "rejected", 403)
+			return
+		}
+		if r.URL.Path == "/transfer" {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			conn.CloseNow()
+			return
+		}
+		var q rpc.Request
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil || q.Method != "transfer.start" {
+			t.Errorf("unexpected call %s: %v", q.Method, err)
+		}
+		json.NewEncoder(w).Encode(rpc.Response{JSONRPC: "2.0", ID: q.ID, Result: json.RawMessage("{}")})
+	}))
+	defer srv.Close()
+	target, err := Resolve(t.Context(), srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.NodeID = "node"
+	c := New(target).ForHost("mac")
+	defer c.Close()
+	if _, err := c.Call(t.Context(), "transfer.start", nil); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := c.Transfer(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.CloseNow()
+}

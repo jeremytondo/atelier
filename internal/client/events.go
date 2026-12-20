@@ -29,7 +29,7 @@ type Stream struct {
 // Close, or until the server ends it.
 func (c *Client) Subscribe(ctx context.Context, topics []string) (*Stream, error) {
 	header := http.Header{}
-	c.headers(header)
+	c.headers(header, rpc.APIMinRevision)
 	conn, resp, err := websocket.Dial(ctx, c.target.base+"/ws", &websocket.DialOptions{HTTPClient: c.http, HTTPHeader: header})
 	if err != nil {
 		if resp != nil {
@@ -168,7 +168,7 @@ func (s *Stream) Ping(ctx context.Context) error {
 // constraints and transport as a normal RPC. It never carries file data.
 func (c *Client) Transfer(ctx context.Context) (*websocket.Conn, error) {
 	header := http.Header{}
-	c.headers(header)
+	c.headers(header, rpc.APIMinRevision)
 	conn, resp, err := websocket.Dial(ctx, c.target.base+"/transfer", &websocket.DialOptions{HTTPClient: c.http, HTTPHeader: header})
 	if err != nil && resp != nil {
 		switch resp.StatusCode {
