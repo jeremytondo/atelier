@@ -119,7 +119,7 @@ func (h *host) sessionBase(ctx context.Context) (readiness, *vmFiles, *imageMani
 	}
 	p, ok := h.policy()
 	node := server.PersonalNode(ctx)
-	if !ok || node == "" || node != "@self" && p.Peer != node || !validImage(p.SessionImage) || p.Base != (policy{Image: p.SessionImage}).destination() {
+	if !ok || node == "" || node != "@self" && p.Peer != node || p.SessionImage == "" {
 		return refuse("sessions unavailable. Ask the owner to select an approved session_image and grant this node")
 	}
 	r.Image = p.SessionImage
@@ -176,7 +176,7 @@ func (h *host) manifest(image string) *imageManifest {
 	return offlineManifest(root, image)
 }
 func offlineManifest(root *os.Root, image string) *imageManifest {
-	name := (policy{Image: image}).destination() + ".json"
+	name := destination(image) + ".json"
 	f, err := openMember(root, name)
 	if err != nil {
 		return nil

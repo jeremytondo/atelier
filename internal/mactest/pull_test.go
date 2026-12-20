@@ -142,7 +142,7 @@ func pullFixture(t *testing.T) *pullTest {
 	path := filepath.Join(h.home, ".config/atelier/mac-test.json")
 	raw, _ := json.Marshal(p)
 	write(t, path, string(raw))
-	return &pullTest{h, c, reg, image, h.request(pin), root, filepath.Join(root, "vms", p.destination()), path}
+	return &pullTest{h, c, reg, image, h.request(pin), root, filepath.Join(root, "vms", destination(p.Image)), path}
 }
 
 func (f *pullTest) wait(t *testing.T, id string) (job.Snapshot, result) {
@@ -594,7 +594,7 @@ func TestPullManifestInstall(t *testing.T) {
 				if err := os.Mkdir(filepath.Join(f.home, "atelier-mac-test/evidence"), 0700); err != nil {
 					t.Fatal(err)
 				}
-				write(t, f.policyFile, encode(policy{HostID: f.id, Base: r.InstalledBase, SessionImage: f.image}))
+				write(t, f.policyFile, encode(policyFile{policy: policy{HostID: f.id, SessionImage: f.image}, Sessions: new(true)}))
 				p := prepareFakeApp(t, f)
 				p.Steps = []step{{Op: "capture"}}
 				snap, r = f.waitSession(t, testclient.StartJob(t, f.c, run, encode(p)))
