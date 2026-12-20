@@ -2,13 +2,16 @@ package mactest
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/jeremytondo/atelier/internal/fleet"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 )
@@ -26,7 +29,7 @@ func sessionFixture(t *testing.T) *pullTest {
 	}
 	b, _ := os.ReadFile(filepath.Join(f.root, "payload/manifest.json"))
 	write(t, filepath.Join(f.root, filepath.Base(f.dest)+".json"), string(b))
-	write(t, f.policyFile, encode(policy{HostID: f.id, Base: filepath.Base(f.dest), SessionImage: f.image}))
+	write(t, f.policyFile, encode(policyFile{policy: policy{HostID: f.id, SessionImage: f.image}, Sessions: new(true)}))
 	if err := os.Mkdir(filepath.Join(f.home, "atelier-mac-test/evidence"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -148,5 +151,93 @@ func TestSessionExchangePermissions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSessionPolicy(t *testing.T) {
+	f := sessionFixture(t)
+	base := filepath.Base(f.dest)
+	for _, tc := range []struct {
+		fields              string
+		canValidate, canRun bool
+	}{
+		{`"sessions":true,"session_image":"` + f.image + `"`, true, true},
+		{`"base":"` + base + `","session_image":"` + f.image + `"`, true, true},
+		{`"base":"` + base + `"`, true, false},
+		{`"base":"golden","sessions":false`, false, false},
+		{`"base":"` + base + `","sessions":true,"session_image":"` + f.image + `"`, false, false},
+		{`"image":"` + f.image + `"`, false, false},
+		{`"session_image":"` + f.image + `"`, false, false},
+		{`"session_image":"` + f.image + `","image":"` + f.image + `"`, false, false},
+		{`"base":"golden","session_image":"` + f.image + `"`, false, false},
+		{`"base":"golden","sessions":true,"session_image":"` + f.image + `"`, false, false},
+		{`"base":"` + base + `","sessions":false,"session_image":"` + f.image + `"`, false, false},
+		{`"sessions":true,"image":"` + f.image + `"`, false, false},
+		{`"sessions":true,"session_image":"` + f.image + `","image":"latest"`, false, false},
+		{`"sessions":true,"session_image":"` + f.image + `","sessions":true`, false, false},
+		{`"sessions":true,"session_image":"` + f.image + `","peer_node_id":"../invalid"`, false, false},
+		{`"sessions":true,"session_image":"ghcr.io/` + repository + `:latest"`, false, false},
+	} {
+		write(t, f.policyFile, `{"host_id":"`+f.id+`",`+tc.fields+`}`)
+		raw, err := testclient.Call(t, f.c, "mac_test.status", "{}")
+		var st status
+		if err != nil || json.Unmarshal(raw, &st) != nil || st.Ready != tc.canValidate {
+			t.Errorf("mac_test.status for %s: %s %v", tc.fields, raw, err)
+		}
+		raw, err = testclient.Call(t, f.c, "mac_test.ready", "{}")
+		var got readiness
+		if err != nil || json.Unmarshal(raw, &got) != nil || (got.Slots == 1) != tc.canRun || (got.Image == f.image) != tc.canRun {
+			t.Errorf("mac_test.ready for %s: %s %v", tc.fields, raw, err)
+		}
+	}
+}
+
+func TestSessionRefreshAndRollback(t *testing.T) {
+	f := sessionFixture(t)
+	// A distinct, valid manifest over the same tiny VM contents.
+	raw, err := os.ReadFile(filepath.Join(f.root, "payload/manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := append(raw, '\n')
+	write(t, filepath.Join(f.root, "payload/manifest.json"), string(updated))
+	old := f.image
+	f.image = fmt.Sprintf("%s%x", imagePrefix, sha256.Sum256(updated))
+	f.transport = registryFixture{f.image, challenge, 401}
+	write(t, filepath.Join(f.root, "image"), f.image)
+	p := policyFile{policy: policy{HostID: f.id, SessionImage: old, Image: f.image}, Sessions: new(true)}
+	write(t, f.policyFile, encode(p))
+	check := func(want string) {
+		t.Helper()
+		raw, e := testclient.Call(t, f.c, "mac_test.select", encode(target{Host: "@self"}))
+		var got selection
+		if e != nil || json.Unmarshal(raw, &got) != nil || got.Selected == nil || got.Selected.Image != want {
+			t.Fatalf("select %s: %s %v", want, raw, e)
+		}
+	}
+	check(old)
+	snap, r := f.wait(t, testclient.StartJob(t, f.c, pull, f.request))
+	if snap.State != job.Succeeded || !r.Clean || r.InstalledBase != destination(f.image) {
+		t.Fatal(string(snap.Result))
+	}
+	check(old)
+	p.Image = ""
+	p.SessionImage = f.image
+	write(t, f.policyFile, encode(p))
+	check(f.image)
+	p.SessionImage = old
+	write(t, f.policyFile, encode(p))
+	// Both VMs have identical contents. Only the prior base can satisfy
+	// selection and validation once the refreshed VM is out of the way.
+	if err := os.Rename(filepath.Join(f.root, "vms", r.InstalledBase), filepath.Join(f.root, "unavailable")); err != nil {
+		t.Fatal(err)
+	}
+	check(old)
+	if err := os.RemoveAll(filepath.Join(f.root, "fake")); err != nil {
+		t.Fatal(err)
+	}
+	snap = testclient.Wait(t, f.c, testclient.StartJob(t, f.c, validate, f.request))
+	if snap.State != job.Succeeded {
+		t.Fatal(string(snap.Result))
 	}
 }

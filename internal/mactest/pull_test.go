@@ -142,7 +142,7 @@ func pullFixture(t *testing.T) *pullTest {
 	path := filepath.Join(h.home, ".config/atelier/mac-test.json")
 	raw, _ := json.Marshal(p)
 	write(t, path, string(raw))
-	return &pullTest{h, c, reg, image, h.request(pin), root, filepath.Join(root, "vms", p.destination()), path}
+	return &pullTest{h, c, reg, image, h.request(pin), root, filepath.Join(root, "vms", destination(p.Image)), path}
 }
 
 func (f *pullTest) wait(t *testing.T, id string) (job.Snapshot, result) {
@@ -200,6 +200,7 @@ func TestPullAndSelectOffline(t *testing.T) {
 				t.Fatalf("offline: %+v", snap)
 			}
 			calls, _ := os.ReadFile(filepath.Join(f.root, "calls"))
+			checkNoAppInstallOrLaunch(t, string(calls))
 			confined, _ := os.ReadFile(filepath.Join(f.root, "sandbox-calls"))
 			if string(confined) != "pull\n" || strings.Count(string(calls), "pull ") != 1 || strings.Count(string(calls), "run --net-fd") != 2 {
 				t.Fatal(string(calls))
@@ -280,6 +281,9 @@ func TestPullAdmission(t *testing.T) {
 		// Empty image is the old local-only policy.
 		refuse(f.request, rpc.CodeRefused)
 	}
+	// Refuse a pull targeting the selected digest even if its VM is absent.
+	write(t, f.policyFile, encode(policyFile{policy: policy{HostID: f.id, SessionImage: f.image, Image: f.image}, Sessions: new(true)}))
+	refuse(f.request, rpc.CodeRefused)
 	write(t, f.policyFile, string(original))
 	f.capacity = func(string) bool { return false }
 	refuse(f.request, rpc.CodeUnavailable)
@@ -332,7 +336,7 @@ func TestPullFailure(t *testing.T) {
 		{"no-read", "pull_digest", true}, {"pull-error", "pull_digest", true},
 		{"payload/manifest.json", "verify_image", false}, {"payload/nvram.bin", "verify_image", false},
 		{"unsafe-record", "verify_image", false}, {"payload/disk.img", "verify_image", false}, {"foreign", "verify_image", false},
-		{"stapled-rejected", "gatekeeper_execute", true},
+		{"stapled-rejected", "gatekeeper_execute", true}, {"wrong-quit", "quit_textedit", true},
 	} {
 		t.Run(tc.flag, func(t *testing.T) {
 			f := pullFixture(t)
@@ -342,7 +346,8 @@ func TestPullFailure(t *testing.T) {
 				t.Fatal(string(snap.Result))
 			}
 			calls, _ := os.ReadFile(filepath.Join(f.root, "calls"))
-			if tc.flag == "no-read" && len(calls) != 0 || tc.flag == "foreign" && absent(filepath.Join(f.root, residue, "tmp/foreign")) || tc.flag != "stapled-rejected" && strings.Contains(string(calls), "run --net-fd") {
+			checkNoAppInstallOrLaunch(t, string(calls))
+			if tc.flag == "no-read" && len(calls) != 0 || tc.flag == "foreign" && absent(filepath.Join(f.root, residue, "tmp/foreign")) || tc.flag != "stapled-rejected" && tc.flag != "wrong-quit" && strings.Contains(string(calls), "run --net-fd") {
 				t.Fatal("unexpected work or cleanup")
 			}
 			if old, _ := os.ReadFile(filepath.Join(f.root, "vms/golden/disk.img")); string(old) != `{"os":"darwin"}` {
@@ -594,7 +599,7 @@ func TestPullManifestInstall(t *testing.T) {
 				if err := os.Mkdir(filepath.Join(f.home, "atelier-mac-test/evidence"), 0700); err != nil {
 					t.Fatal(err)
 				}
-				write(t, f.policyFile, encode(policy{HostID: f.id, Base: r.InstalledBase, SessionImage: f.image}))
+				write(t, f.policyFile, encode(policyFile{policy: policy{HostID: f.id, SessionImage: f.image}, Sessions: new(true)}))
 				p := prepareFakeApp(t, f)
 				p.Steps = []step{{Op: "capture"}}
 				snap, r = f.waitSession(t, testclient.StartJob(t, f.c, run, encode(p)))
