@@ -103,7 +103,7 @@ func (w *workspace) validateGuest(ctx context.Context, check func(string, func()
 		if !editor.running(ctx, true) {
 			return false
 		}
-		id := editor.see(ctx, &window, 0)
+		id := editor.see(ctx, &window)
 		if id == 0 || editorWindow != 0 && editorWindow != id {
 			return false
 		}

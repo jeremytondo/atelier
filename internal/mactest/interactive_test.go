@@ -159,6 +159,31 @@ func TestInteractiveGuest(t *testing.T) {
 	}
 }
 
+func TestCommandReceiptWriteFailure(t *testing.T) {
+	f, p := appFixture(t)
+	id := testclient.StartJob(t, f.c, run, encode(p))
+	ref := sessionRef{f.id, id}
+	waitReady(t, f.c, ref, 1)
+	// An existing file must neither be replaced nor published as our receipt.
+	name := "command-001.json"
+	path := filepath.Join(f.home, "atelier-mac-test/evidence", id, name)
+	write(t, path, "preserve")
+	reply := action(t, f.c, "exec", execParams{actionParams: actionParams{ref, 1}, Argv: []string{"/bin/echo", "once"}})
+	if reply.File != "" || reply.Outcome != "exited" || reply.ExitCode == nil || *reply.ExitCode != 0 || reply.Stdout != "once\n" {
+		t.Fatalf("lost command result: %+v", reply)
+	}
+	snap, r := f.waitSession(t, id)
+	if snap.State != job.Failed || !r.Clean || r.Failed != "export_command" || r.Session.Last.Outcome != "exited" || len(r.Session.Commands) != 0 {
+		t.Fatal(string(snap.Result))
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "preserve" {
+		t.Fatal("replaced existing file")
+	}
+	if _, err := testclient.Call(t, f.c, "mac_test.read", encode(readParams{ref, name, 0})); err == nil {
+		t.Fatal("published unrelated receipt")
+	}
+}
+
 func TestLostInteractiveReply(t *testing.T) {
 	f, p := appFixture(t)
 	id := testclient.StartJob(t, f.c, run, encode(p))

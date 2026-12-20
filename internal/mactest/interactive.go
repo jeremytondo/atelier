@@ -176,14 +176,21 @@ func (p *plan) interact(ctx context.Context, w *workspace, r *result, j *job.Job
 			return checkpointFailure(r)
 		}
 		reply, err := p.perform(ctx, w, r, q)
-		if err != nil {
+		if reply.Outcome == "" {
 			return err
 		}
 		s.Last.Outcome, s.Last.File = reply.Outcome, reply.File
-		if reply.Outcome == "unknown" || ctx.Err() != nil {
-			q.reply <- reply
+		if err == nil && (reply.Outcome == "unknown" || ctx.Err() != nil) {
 			r.Failed = "guest_transport"
-			return rpc.NewError(rpc.CodeUnavailable, "guest session interrupted. Do not replay input")
+			err = rpc.NewError(rpc.CodeUnavailable, "guest session interrupted. Do not replay input")
+		}
+		if err != nil {
+			// Record the final receipt before teardown, without offering another action.
+			if j.Checkpoint(*r) != nil {
+				err = checkpointFailure(r)
+			}
+			q.reply <- reply
+			return err
 		}
 		l, err = w.offer(j, r, done)
 		if err != nil {
@@ -208,9 +215,9 @@ func (p *plan) perform(ctx context.Context, w *workspace, r *result, q request) 
 	reply.Sequence = seq
 	reply.File = fmt.Sprintf("command-%03d.json", seq)
 	if !saveJSON(p.evidence, reply.File, reply) {
-		s.Last.Outcome = reply.Outcome
+		reply.File = ""
 		r.Failed = "export_command"
-		return receipt{}, rpc.NewError(rpc.CodeUnavailable, "could not save private command result. Do not replay")
+		return reply, rpc.NewError(rpc.CodeUnavailable, "could not save private command result. Do not replay")
 	}
 	s.Commands = append(s.Commands, reply.File)
 	return reply, nil

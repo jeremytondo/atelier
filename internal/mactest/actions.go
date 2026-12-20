@@ -51,12 +51,6 @@ func (r peekResponse) matches(p process, window int) bool {
 		(t.Window == nil || *t.Window > 0 && (window == 0 || *t.Window == window))
 }
 
-// A scoped see must attest a window. A PID-only
-// see discovers its ID on the first observation.
-func (r peekResponse) windowMatches(p process, window int) bool {
-	return r.Target != nil && r.Target.Window != nil && r.matches(p, window)
-}
-
 func (r peekResponse) refused() bool {
 	return r.Effect == "refused" || r.Outcome.State == "refused" || r.Outcome.Effect == "refused"
 }
@@ -73,14 +67,10 @@ func (w *workspace) peekTarget(ctx context.Context, dst any, expected *process, 
 		(dst == nil || json.Unmarshal(reply.Data, dst) == nil)
 }
 
-func (a *application) see(ctx context.Context, dst any, window int) int {
-	args := []string{"see", "--pid", strconv.Itoa(a.PID)}
-	if window != 0 {
-		args = append(args, "--window-id", strconv.Itoa(window))
-	}
-	args = append(args, "--capture-engine", "sck")
-	reply, code := a.peekReply(ctx, args...)
-	if !reply.succeeded(code) || !reply.windowMatches(a.process, window) || json.Unmarshal(reply.Data, dst) != nil {
+func (a *application) see(ctx context.Context, dst any) int {
+	reply, code := a.peekReply(ctx, "see", "--pid", strconv.Itoa(a.PID), "--capture-engine", "sck")
+	if !reply.succeeded(code) || reply.Target == nil || reply.Target.Window == nil ||
+		!reply.matches(a.process, 0) || json.Unmarshal(reply.Data, dst) != nil {
 		return 0
 	}
 	return *reply.Target.Window

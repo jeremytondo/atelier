@@ -224,6 +224,12 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 		}
 		err = plan.interact(guest, w, &r, j)
 		r.Session.Expired = ctx.Err() == context.DeadlineExceeded
+		if r.Session.Expired && (r.Failed == "" || r.Failed == "guest_transport") {
+			r.Failed = "session_expired"
+		} else if err == context.Canceled && ctx.Err() == nil {
+			r.Failed = "guest_transport"
+			err = rpc.NewError(rpc.CodeUnavailable, "guest session interrupted. Do not replay input")
+		}
 		return r, err
 	}
 	return r, nil
