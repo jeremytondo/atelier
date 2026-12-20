@@ -165,6 +165,7 @@ func TestSessionPolicy(t *testing.T) {
 		{`"base":"` + base + `","session_image":"` + f.image + `"`, true, true},
 		{`"base":"` + base + `"`, true, false},
 		{`"base":"golden","sessions":false`, false, false},
+		{`"sessions":"true","session_image":"` + f.image + `"`, false, false},
 		{`"base":"` + base + `","sessions":true,"session_image":"` + f.image + `"`, false, false},
 		{`"image":"` + f.image + `"`, false, false},
 		{`"session_image":"` + f.image + `"`, false, false},
