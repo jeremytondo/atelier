@@ -4,6 +4,8 @@ Guest changes require API revision 12 on the CLI, any relay and the Mac service.
 
 **Standard Tart networking is the default**, including internet and LAN access. The default `permissions` is `clean` with no app grants. Before launching an unfamiliar app or testing refusal, explicitly select clean and use `"network":"offline"` in the start request. There is no live mode switch or fallback. Ordinary sessions require no Tailscale enrollment.
 
+**A standard guest can reach private services as the Mac’s Tailscale node.** This includes clean guests. Only use standard networking when you trust the app and all guest commands with the Mac’s network access. A separate guest login covers traffic routed through the guest daemon. It leaves the host route available.
+
 ## Pin the host and build
 
 1. Run `atelier whoami --json` and `atelier --request-timeout 40s api call mac_test.select --json`. Selection checks locally first, then eligible peers. For a required target add `'{"host":"NAME"}'` after the method. If there is no `selected`, report the `checked` reasons and stop.

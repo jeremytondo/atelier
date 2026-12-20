@@ -186,7 +186,7 @@ jobs:
           fi
           if [[ -z $previous ]] || ! git grep -qF app_accessibility "$previous" -- internal/mactest/actions.go; then
             # shellcheck disable=SC2016 # Markdown inline code
-            migration+=('' '**Mac test networking changed** — Interactive guests now use standard Tart internet and LAN access by default. Review existing grants before upgrading. Guest changes require API revision 12 on the CLI, any relay and the Mac service. For unfamiliar apps request `"permissions":"clean","network":"offline"` on `mac_test.start` before boot. App grants require a separate owner-approved image per app. Select `preapproved` and its exact `approval` name on select, ready and start. Validation and pulls still boot offline. See `atelier skill show mac-test-setup`.')
+            migration+=('' '**Mac test networking changed** — Interactive guests now use standard Tart internet and LAN access by default. Even a clean guest can reach private services as the Mac’s Tailscale node without its own login. Review host and coordinator access before upgrading. Guest changes require API revision 12 on the CLI, any relay and the Mac service. For unfamiliar apps request `"permissions":"clean","network":"offline"` on `mac_test.start` before boot. App grants require a separate owner-approved image per app. Select `preapproved` and its exact `approval` name on select, ready and start. Validation and pulls still boot offline. See `atelier skill show mac-test-setup`.')
           fi
           if [[ $BUMP == dev ]]; then
             # A retry can find a published build or an interrupted draft.

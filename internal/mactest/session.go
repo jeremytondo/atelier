@@ -21,7 +21,7 @@ func sessionKind(kind string) bool { return kind == run || kind == legacyRun }
 
 type runParams struct {
 	modeParams
-	Network        networkMode `json:"network,omitempty" doc:"Standard (default) connects to the internet and LAN through Tart. Choose offline before launching unfamiliar software."`
+	Network        networkMode `json:"network,omitempty" doc:"Standard (default) connects to the internet and LAN through Tart and can reach private services as the Mac’s Tailscale node. Choose offline before launching unfamiliar software."`
 	HostID         string      `json:"host_id" doc:"Pin the live host selected by mac_test.select."`
 	Image          string      `json:"image" doc:"Pin the selected host's exact approved image digest reference."`
 	Artifact       artifact    `json:"artifact"`
