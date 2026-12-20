@@ -281,6 +281,9 @@ func TestPullAdmission(t *testing.T) {
 		// Empty image is the old local-only policy.
 		refuse(f.request, rpc.CodeRefused)
 	}
+	// Refuse a pull targeting the selected digest even if its VM is absent.
+	write(t, f.policyFile, encode(policyFile{policy: policy{HostID: f.id, SessionImage: f.image, Image: f.image}, Sessions: new(true)}))
+	refuse(f.request, rpc.CodeRefused)
 	write(t, f.policyFile, string(original))
 	f.capacity = func(string) bool { return false }
 	refuse(f.request, rpc.CodeUnavailable)
