@@ -11,7 +11,7 @@
 
 Use a temporary home and a private socket for test servers. Keep the process handle or PID returned at launch and stop only that process during cleanup. Never kill by name or pattern, including with `pkill` or `killall`. A test binary can share its name with the user's running Atelier service.
 
-- Core — run `mise run core:test` for formatting, vet and race detector tests.
+- Core — run `mise run core:test` for formatting, vet and tests with the race detector.
 - Mac — run `mise run mac:test` on macOS with Xcode 26. Follow [Mac test precautions](mac/AGENTS.md).
 - OS — run `mise run os:build` with Podman or Docker.
 
