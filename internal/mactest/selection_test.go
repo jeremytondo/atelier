@@ -204,6 +204,7 @@ func TestSessionPolicy(t *testing.T) {
 		{`"base":"` + base + `","session_image":"` + f.image + `"`, true, true},
 		{`"base":"` + base + `"`, true, false},
 		{`"base":"golden","sessions":false`, false, false},
+		{`"base":"golden","allow_standard_network":true`, false, false},
 		{`"base":"` + base + `","sessions":true,"session_image":"` + f.image + `"`, false, false},
 		{`"image":"` + f.image + `"`, false, false},
 		{`"session_image":"` + f.image + `"`, false, false},
@@ -301,11 +302,24 @@ func TestReadyHostFailureHidesAllChoices(t *testing.T) {
 	f, clean := appFixture(t)
 	approved := approveApp(t, f, clean)
 	f.verify = func(context.Context, string) bool { return false }
-	for _, mode := range []modeParams{clean.modeParams, approved.modeParams} {
+	for _, mode := range []modeParams{clean.modeParams, approved.modeParams, {Permissions: preapproved, Approval: new("absent")}} {
 		raw, err := testclient.Call(t, f.c, "mac_test.ready", encode(mode))
 		var r readiness
-		if err != nil || json.Unmarshal(raw, &r) != nil || r.Slots != 0 || len(r.Choices) != 0 || !strings.Contains(r.Reason, "Tart") {
+		if err != nil || json.Unmarshal(raw, &r) != nil || r.Slots != 0 || len(r.Choices) != 0 || r.AllowStandardNetwork || !strings.Contains(r.Reason, "Tart") {
 			t.Fatalf("partial choices after host failure: %s %v", raw, err)
 		}
+	}
+}
+
+func TestReadyNetworkRevoked(t *testing.T) {
+	f := sessionFixture(t)
+	revoked := policyFile{policy: policy{HostID: f.id, SessionImage: f.image}, Sessions: new(true)}
+	f.capacity = func(string) bool {
+		return os.WriteFile(f.policyFile, []byte(encode(revoked)), 0600) == nil
+	}
+	raw, err := testclient.Call(t, f.c, "mac_test.ready", "{}")
+	var r readiness
+	if err != nil || json.Unmarshal(raw, &r) != nil || r.Slots != 0 || len(r.Choices) != 0 || r.AllowStandardNetwork || !strings.Contains(r.Reason, "policy changed") {
+		t.Fatalf("stale network approval: %s %v", raw, err)
 	}
 }

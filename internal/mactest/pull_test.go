@@ -276,6 +276,8 @@ func TestPullAdmission(t *testing.T) {
 		refuse(strings.TrimSuffix(f.request, "}")+`,"`+field+`":"caller"}`, rpc.CodeBadRequest)
 	}
 	original, _ := os.ReadFile(f.policyFile)
+	write(t, f.policyFile, encode(policy{HostID: f.id, Image: f.image, AllowStandardNetwork: true}))
+	refuse(f.request, rpc.CodeRefused)
 	for _, value := range []string{"", "ghcr.io/" + repository + ":latest", strings.ToUpper(f.image), f.image + "/suffix", strings.Replace(f.image, "jeremytondo", "unknown", 1), "https://" + f.image} {
 		write(t, f.policyFile, strings.Replace(string(original), f.image, value, 1))
 		// Empty image is the old local-only policy.

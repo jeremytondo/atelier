@@ -158,7 +158,7 @@ func (h *host) sessionPolicy(ctx context.Context) (policy, *rpc.Error) {
 }
 
 func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, discover bool) (readiness, *vmFiles, *imageManifest) {
-	r := readiness{HostID: h.id, AllowStandardNetwork: p.AllowStandardNetwork}
+	r := readiness{HostID: h.id}
 	refuse := func(reason string) (readiness, *vmFiles, *imageManifest) { r.Reason = reason; return r, nil, nil }
 	r.Permissions, r.Approval = mode.mode(), mode.name()
 	r.Image = p.SessionImage
@@ -182,6 +182,14 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, disco
 	if !h.privateExchange() {
 		return refuse("prepare mode-0700 ~/atelier-mac-test and its apps and evidence directories")
 	}
+	current, failure := h.prepare(ctx)
+	if failure != nil {
+		return refuse(failure.Message)
+	}
+	if !current.equal(p) || ctx.Err() != nil {
+		return refuse("policy changed or preflight expired")
+	}
+	r.AllowStandardNetwork = p.AllowStandardNetwork
 	if discover {
 		r.Choices = make(map[string]approval)
 		installed := func(name string, a approval) {
@@ -204,15 +212,6 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, disco
 	manifest := h.manifest(r.Image)
 	if manifest == nil {
 		return refuse("missing or invalid offline manifest. Check mode 0600, the selected digest and local pull")
-	}
-	current, failure := h.prepare(ctx)
-	if failure != nil {
-		r.Choices = nil
-		return refuse(failure.Message)
-	}
-	if !current.equal(p) || ctx.Err() != nil {
-		r.Choices = nil
-		return refuse("policy changed or preflight expired")
 	}
 	base := lockBase(filepath.Join(root, "vms", destination(r.Image)))
 	if base == nil {

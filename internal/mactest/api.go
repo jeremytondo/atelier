@@ -334,7 +334,7 @@ func (h *host) policy() (policy, bool) {
 	case p.Image == "":
 		return policy{}, false
 	}
-	if !p.validApprovals() {
+	if (p.AllowStandardNetwork && p.SessionImage == "") || !p.validApprovals() {
 		return policy{}, false
 	}
 	return p, true
