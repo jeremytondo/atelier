@@ -97,7 +97,7 @@ func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string, m
 			reply, err := reg.Call(probe, "host.call", args)
 			stop()
 			var live readiness
-			if err != nil || json.Unmarshal(reply, &live) != nil || live.HostID != m.HostID || live.Slots == 1 && (live.Permissions != mode.mode() || live.Approval != mode.name()) {
+			if err != nil || json.Unmarshal(reply, &live) != nil || live.HostID != m.HostID || live.Slots == 1 && !live.matches(mode) {
 				r.Reason = "live identity or readiness unavailable. Check host.list, version and access"
 			} else {
 				r = live
@@ -111,6 +111,17 @@ func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string, m
 		add(name, readiness{Reason: "unknown target. Check host.list"})
 	}
 	return out
+}
+
+func (r readiness) matches(mode modeParams) bool {
+	if r.Permissions != mode.mode() || r.Approval != mode.name() {
+		return false
+	}
+	if r.Permissions == clean {
+		return r.TeamID == "" && r.BundleID == ""
+	}
+	pins := approval{r.Image, r.TeamID, r.BundleID}
+	return pins.valid() && r.Choices[r.Approval] == pins
 }
 
 func validImage(image string) bool {

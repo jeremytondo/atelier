@@ -41,7 +41,7 @@ func TestSelectLiveMac(t *testing.T) {
 	// Only the relay is simulated. Exercise the actual local RPC and preflight.
 	rpc.Register(f.reg, rpc.Spec{Name: "host.list", Safety: rpc.ReadOnly, Summary: "Fixture inventory."}, func(context.Context, struct{}) (fleet.Inventory, error) {
 		var inv fleet.Inventory
-		for _, name := range []string{"down", "replaced", "busy", "legacy", "idle"} {
+		for _, name := range []string{"down", "replaced", "busy", "legacy", "idle", "missing", "invalid", "unsigned", "rebound", "different", "approved"} {
 			m := fleet.ListEntry{Host: name, NodeID: "n" + name, HostID: "id" + name, Status: fleet.Online}
 			if name == "down" {
 				m.Status = fleet.Offline
@@ -62,6 +62,23 @@ func TestSelectLiveMac(t *testing.T) {
 		n := p.Hosts[0]
 		r := readiness{HostID: "id" + n, Permissions: clean, Slots: 1, Image: f.image}
 		switch n {
+		case "missing", "invalid", "unsigned", "rebound", "different", "approved":
+			pins := approval{f.image, "12345ABCDE", "org.example.Test"}
+			r.Permissions, r.Approval = preapproved, "demo"
+			r.TeamID, r.BundleID = pins.TeamID, pins.BundleID
+			switch n {
+			case "missing":
+				r.BundleID = ""
+			case "invalid":
+				r.TeamID, pins.TeamID = "bad", "bad"
+			case "rebound":
+				pins.TeamID = "ABCDEFGHIJ"
+			case "different":
+				pins.Image = imagePrefix + strings.Repeat("a", 64)
+			}
+			if n != "unsigned" {
+				r.Choices = map[string]approval{"demo": pins}
+			}
 		case "down", "legacy":
 			t.Errorf("contacted ineligible peer %s", n)
 		case "replaced":
@@ -82,6 +99,13 @@ func TestSelectLiveMac(t *testing.T) {
 		}
 		if name == "legacy" && !strings.Contains(got.Checked[0].Reason, "incompatible API revision") {
 			t.Fatalf("missing upgrade guidance: %s", raw)
+		}
+	}
+	for _, host := range []string{"missing", "invalid", "unsigned", "rebound", "different", "approved"} {
+		raw, err := testclient.Call(t, f.c, "mac_test.select", encode(target{Host: host, modeParams: modeParams{Permissions: preapproved, Approval: new("demo")}}))
+		var got selection
+		if err != nil || json.Unmarshal(raw, &got) != nil || (got.Selected != nil) != (host == "approved") {
+			t.Fatalf("approval pins %s: %s %v", host, raw, err)
 		}
 	}
 	check("", "@self")

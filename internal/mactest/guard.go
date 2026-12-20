@@ -54,6 +54,14 @@ func guard(verify func(context.Context, string) bool) int {
 	var files []*os.File
 	switch mode {
 	case offline:
+		kind, err := unix.GetsockoptInt(3, unix.SOL_SOCKET, unix.SO_TYPE)
+		if err != nil || kind != unix.SOCK_DGRAM {
+			return 1
+		}
+		peer, err := unix.Getpeername(3)
+		if _, ok := peer.(*unix.SockaddrUnix); err != nil || !ok {
+			return 1
+		}
 		net := os.NewFile(3, "discard")
 		if net == nil {
 			return 1
