@@ -3,9 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -16,6 +20,8 @@ import (
 	"github.com/jeremytondo/atelier/internal/service"
 )
 
+var buildTestCLI func() (string, error)
+
 // TestMain clears server settings a developer's shell may export, so
 // tests that run local-only commands aren't refused for it. Tests that
 // need it set it themselves. And atelier os never runs sudo or bootc on
@@ -25,7 +31,32 @@ func TestMain(m *testing.M) {
 	os.Unsetenv(client.ServerEnv)
 	os.Unsetenv("ATELIER_HOST")
 	localBootc = func(command.Streams) bootc.Bootc { return bootc.Bootc{Runner: refuseBootc{}} }
-	os.Exit(m.Run())
+	// Capture the build environment before individual tests change HOME,
+	// PATH or the working directory. Only tests driving the binary need it.
+	cmd := exec.Command("go", "build")
+	cmd.Env = os.Environ()
+	cwd, err := os.Getwd()
+	if err != nil {
+		panic(err)
+	}
+	cmd.Dir = cwd
+	var dir string
+	buildTestCLI = sync.OnceValues(func() (string, error) {
+		dir, err = os.MkdirTemp("", "atelier-cli-")
+		if err != nil {
+			return "", err
+		}
+		binary := filepath.Join(dir, "atelier")
+		cmd.Args = append(cmd.Args, "-o", binary, ".")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return "", fmt.Errorf("building atelier: %w\n%s", err, out)
+		}
+		return binary, nil
+	})
+	m.Run()
+	if dir != "" {
+		os.RemoveAll(dir)
+	}
 }
 
 // localOnlyPaths is the path of every local-only command and its
@@ -138,6 +169,7 @@ func TestLocalOnlyRefusesRemote(t *testing.T) {
 			"json after":  append(slices.Clone(path), "--host", "ws1", "--json"),
 		} {
 			t.Run(strings.Join(path, "_")+"/"+name, func(t *testing.T) {
+				t.Parallel()
 				ran, stdout, stderr, code := runStubbed(t, args)
 				checkRefused(t, args, ran, stdout, stderr, code, flagRefusal("atelier "+strings.Join(path, " ")))
 			})
@@ -149,15 +181,18 @@ func TestLocalOnlyRefusesAtelierServer(t *testing.T) {
 	t.Setenv("ATELIER_HOST", "")
 	paths := append(localOnlyPaths(t), []string{"server", "run", "--log"}, []string{"server", "run", "--socket", "/isolated/server.sock"})
 	for _, env := range []string{"local", "ws1", "unix:///run/user/1000/atelier/server.sock", "http://ws1.example.ts.net:8443"} {
-		t.Setenv(client.ServerEnv, env)
-		for _, path := range paths {
-			for _, args := range [][]string{path, append(slices.Clone(path), "--json")} {
-				t.Run(env+"/"+strings.Join(args, "_"), func(t *testing.T) {
-					ran, stdout, stderr, code := runStubbed(t, args)
-					checkRefused(t, args, ran, stdout, stderr, code, envRefusal)
-				})
+		t.Run(env, func(t *testing.T) {
+			t.Setenv(client.ServerEnv, env)
+			for _, path := range paths {
+				for _, args := range [][]string{path, append(slices.Clone(path), "--json")} {
+					t.Run(strings.Join(args, "_"), func(t *testing.T) {
+						t.Parallel()
+						ran, stdout, stderr, code := runStubbed(t, args)
+						checkRefused(t, args, ran, stdout, stderr, code, envRefusal)
+					})
+				}
 			}
-		}
+		})
 	}
 }
 
