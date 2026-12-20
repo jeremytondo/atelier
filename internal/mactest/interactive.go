@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
@@ -66,7 +68,7 @@ func (h *host) registerInteractive(s *server.Server) {
 	rpc.Register(s.Registry(), rpc.Spec{
 		Name: "mac_test.capture", Capability: "mac_test", Safety: rpc.Mutating, RequireRevision: true,
 		Summary:     "Save a private guest desktop PNG. Read it with mac_test.read.",
-		Description: "Up to 16 screenshots including the initial verified launch. Check job.get after a lost reply.",
+		Description: "Up to 16 screenshots including the initial verified launch. A failed guest capture ends the session. Check job.get after a lost reply.",
 		Examples:    []rpc.Example{{Title: "Save the current screen", Params: a}},
 	}, func(ctx context.Context, p actionParams) (receipt, error) { return h.submit(ctx, p, request{}) })
 	rpc.Register(s.Registry(), rpc.Spec{
@@ -244,7 +246,7 @@ func (h *host) read(ctx context.Context, e *job.Engine, p readParams) (chunk, er
 	}
 	unavailable := rpc.NewError(rpc.CodeUnavailable, "private evidence unavailable")
 	path := filepath.Join(h.home, "atelier-mac-test/evidence", p.SessionID)
-	if !h.privateExchange() || ownedDirStat(path) == nil {
+	if !h.privateDirs(unix.R_OK|unix.X_OK, "", "evidence", filepath.Join("evidence", p.SessionID)) {
 		return chunk{}, unavailable
 	}
 	dir, err := os.OpenRoot(path)

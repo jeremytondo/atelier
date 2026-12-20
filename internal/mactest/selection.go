@@ -157,10 +157,14 @@ func (h *host) sessionBase(ctx context.Context) (readiness, *vmFiles, *imageMani
 }
 
 func (h *host) privateExchange() bool {
-	for _, name := range []string{"", "apps", "evidence"} {
+	return h.privateDirs(unix.R_OK|unix.W_OK|unix.X_OK, "", "apps", "evidence")
+}
+
+func (h *host) privateDirs(access uint32, names ...string) bool {
+	for _, name := range names {
 		path := filepath.Join(h.home, "atelier-mac-test", name)
 		st := ownedDirStat(path)
-		if st == nil || st.Mode&0777 != 0700 || unix.Access(path, unix.R_OK|unix.W_OK|unix.X_OK) != nil {
+		if st == nil || st.Mode&0777 != 0700 || unix.Access(path, access) != nil {
 			return false
 		}
 	}

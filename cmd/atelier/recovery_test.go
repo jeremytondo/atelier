@@ -222,6 +222,24 @@ func TestRecoveryFirstReply(t *testing.T) {
 	}
 }
 
+func TestMacStartLostReply(t *testing.T) {
+	ts := startServer(t)
+	run := compiledCLI(t, ts.Socket)
+	t.Setenv("HOME", t.TempDir())
+	var attempts atomic.Int32
+	proxy := recoveryProxy(t, ts, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
+		if method == "mac_test.start" {
+			attempts.Add(1)
+			panic(http.ErrAbortHandler)
+		}
+		next.ServeHTTP(w, r)
+	})
+	_, detail, code := run(t, "--endpoint", proxy.host, "api", "call", "mac_test.start", "{}")
+	if code != 7 || attempts.Load() != 1 || strings.Count(detail, "job list") != 1 || !strings.Contains(detail, proxy.host) {
+		t.Fatalf("lost start reply: %d %s", code, detail)
+	}
+}
+
 func TestRecoveryInterrupt(t *testing.T) {
 	ts := startServer(t)
 	build := buildCLI(t, ts.Socket)

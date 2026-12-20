@@ -150,6 +150,10 @@ func TestInteractiveGuest(t *testing.T) {
 		t.Fatal(string(snap.Result))
 	}
 	f.checkExport(t, snap)
+	// Staging may have been removed after the verified installation.
+	if err := os.Rename(filepath.Join(f.home, "atelier-mac-test/apps"), filepath.Join(f.home, "old-apps")); err != nil {
+		t.Fatal(err)
+	}
 	if got := evidenceFile(t, f.c, ref, failed.File); string(got) != encode(failed)+"\n" {
 		t.Fatal("retained receipt mismatch")
 	}
