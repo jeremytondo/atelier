@@ -19,7 +19,7 @@ type readiness struct {
 	AllowStandardNetwork bool                `json:"allow_standard_network" doc:"Whether the owner permits standard Tart networking. Omitting network requests standard. When false, mac_test.start requires explicit offline."`
 	Permissions          permissionMode      `json:"permissions,omitempty" doc:"Mode checked by this preflight. Pin it with image on mac_test.start."`
 	Approval             string              `json:"approval,omitempty" doc:"Exact preapproved name checked for this caller. Pin it on mac_test.start."`
-	Choices              map[string]approval `json:"choices,omitempty" doc:"Installed digests by short name while idle. Clean has no grants. Each other entry pins team_id and bundle_id. Member hashes and guest grants are checked on start."`
+	Choices              map[string]approval `json:"choices,omitempty" doc:"Installed digests by short name while idle. Clean has no grants. Each other entry pins team_id, bundle_id and required checks. Member hashes and guest grants are checked on start."`
 	TeamID               string              `json:"team_id,omitempty"`
 	BundleID             string              `json:"bundle_id,omitempty"`
 	Host                 string              `json:"host,omitempty"`
@@ -119,10 +119,11 @@ func (r readiness) matches(mode modeParams) bool {
 		return false
 	}
 	if r.Permissions == clean {
-		return r.TeamID == "" && r.BundleID == "" && r.Choices["clean"] == (approval{Image: r.Image})
+		a := r.Choices["clean"]
+		return r.TeamID == "" && r.BundleID == "" && a.Image == r.Image && a.TeamID == "" && a.BundleID == "" && len(a.Checks) == 0
 	}
-	pins := approval{r.Image, r.TeamID, r.BundleID}
-	return pins.valid() && r.Choices[r.Approval] == pins
+	a := r.Choices[r.Approval]
+	return a.valid() && a.Image == r.Image && a.TeamID == r.TeamID && a.BundleID == r.BundleID
 }
 
 func validImage(image string) bool {
@@ -161,13 +162,13 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, disco
 	r := readiness{HostID: h.id}
 	refuse := func(reason string) (readiness, *vmFiles, *imageManifest) { r.Reason = reason; return r, nil, nil }
 	r.Permissions, r.Approval = mode.mode(), mode.name()
-	r.Image = p.SessionImage
+	choice := approval{Image: p.SessionImage}
 	selected := "clean"
 	if r.Permissions == preapproved {
 		selected = r.Approval
-		a := p.Approvals[r.Approval]
-		r.Image, r.TeamID, r.BundleID = a.Image, a.TeamID, a.BundleID
+		choice = p.Approvals[r.Approval]
 	}
+	r.Image, r.TeamID, r.BundleID = choice.Image, choice.TeamID, choice.BundleID
 	if h.active {
 		r.Busy = true
 		return refuse(slotBusy)
@@ -219,7 +220,7 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, disco
 	}
 	if discover {
 		// Report the selected choice from the same lock that made it ready.
-		r.Choices[selected] = approval{r.Image, r.TeamID, r.BundleID}
+		r.Choices[selected] = choice
 	}
 	r.Slots = 1
 	return r, base, manifest

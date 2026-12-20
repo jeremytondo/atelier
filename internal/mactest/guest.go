@@ -14,8 +14,6 @@ import (
 func guestFailure(check string) error {
 	var advice string
 	switch check {
-	case "app_accessibility":
-		advice = "Check the signed app's Accessibility, required Login Items and guest probe on a separate offline candidate. Renew consent there and revalidate the image"
 	case "peekaboo_permissions":
 		advice = "Verify guest agent Accessibility, Screen Recording and Event Synthesizing on an offline candidate. Renew consent there and revalidate"
 	case "initial_capture", "capture", "screen_capture", "screen_capture_1440x900":
@@ -23,6 +21,9 @@ func guestFailure(check string) error {
 	case "textedit", "foreground_typing", "textedit_identity_before_quit", "quit_textedit":
 		advice = "Check guest agent Accessibility and Event Synthesizing on an offline candidate and revalidate"
 	default:
+		if name, ok := strings.CutPrefix(check, "app_"); ok {
+			return rpc.Errorf(rpc.CodeUnavailable, "guest check failed at %s. Verify the app's %s permission and atelier-test-%s probe on a separate offline candidate. Renew consent there and revalidate the image", check, name, name)
+		}
 		return rpc.Errorf(rpc.CodeUnavailable, "guest validation failed at %s", check)
 	}
 	return rpc.Errorf(rpc.CodeUnavailable, "guest check failed at %s. %s", check, advice)

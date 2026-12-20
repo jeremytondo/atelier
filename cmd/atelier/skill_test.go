@@ -62,7 +62,7 @@ func TestSkillShowMacTest(t *testing.T) {
 	for topic, want := range map[string][]string{
 		"mac-test-accessibility": {"#!/bin/bash", ".mac.running.build", "api call atelier.version", "api call mac.window.list", "accessibility-ok"},
 		"mac-test": {
-			"# Test a signed Mac app", "revision 12", "allow_standard_network", "Tailscale node", "owner access", "preapproved", "clean", "offline", "standard", "app_accessibility", "result.approval", "netstat",
+			"# Test a signed Mac app", "revision 12", "allow_standard_network", "Tailscale node", "owner access", "preapproved", "clean", "offline", "standard", "app_accessibility", "result.app_checks", "result.approval", "netstat",
 			"mac_test.select", "mac_test.ready", "mac_test.start @start.json", "mac_test.exec @command.json", "mac_test.capture @action.json", "mac_test.read", "mac_test.stop @action.json",
 			"next_sequence", "Never replay", "guest-01.png", "Copy Configuration Path", "pbcopy", "second seed", "parent directory", "mac config init", "Accessibility",
 			"atelier cp -r", "received-JOB_ID", "job cancel", "directly on Linux", "running_build",
@@ -71,7 +71,7 @@ func TestSkillShowMacTest(t *testing.T) {
 			"result.clean", "result.verified_artifact", "not_tested", "atelier skill show mac-test-setup",
 		},
 		"mac-test-setup": {
-			"# Prepare a Mac test host", "mac-test-accessibility", "approvals", "preapproved", "team_id", "bundle_id", "offline", "standard",
+			"# Prepare a Mac test host", "mac-test-accessibility", "atelier-test-NAME", "approvals", `"checks":["screen-recording","microphone"]`, "preapproved", "team_id", "bundle_id", "offline", "standard",
 			"session_image", "allow_standard_network", "Tailscale node", "owner access", "peer_node_id", "manifest", "interrupted job",
 			"~/.config/atelier/mac-test.json", "ScreenCaptureKit", "App Store & Known Developers",
 			"spctl --status --verbose", "read:packages", "atelier skill show mac-test`",

@@ -41,7 +41,7 @@ func TestSelectLiveMac(t *testing.T) {
 	// Only the relay is simulated. Exercise the actual local RPC and preflight.
 	rpc.Register(f.reg, rpc.Spec{Name: "host.list", Safety: rpc.ReadOnly, Summary: "Fixture inventory."}, func(context.Context, struct{}) (fleet.Inventory, error) {
 		var inv fleet.Inventory
-		for _, name := range []string{"down", "replaced", "busy", "legacy", "idle", "inconsistent", "missing", "invalid", "unsigned", "rebound", "different", "approved"} {
+		for _, name := range []string{"down", "replaced", "busy", "legacy", "idle", "inconsistent", "missing", "invalid", "unsigned", "unchecked", "rebound", "different", "approved"} {
 			m := fleet.ListEntry{Host: name, NodeID: "n" + name, HostID: "id" + name, Status: fleet.Online}
 			if name == "down" {
 				m.Status = fleet.Offline
@@ -65,8 +65,8 @@ func TestSelectLiveMac(t *testing.T) {
 		switch n {
 		case "inconsistent":
 			r.Choices["clean"] = approval{Image: imagePrefix + strings.Repeat("a", 64)}
-		case "missing", "invalid", "unsigned", "rebound", "different", "approved":
-			pins := approval{f.image, "12345ABCDE", "org.example.Test"}
+		case "missing", "invalid", "unsigned", "unchecked", "rebound", "different", "approved":
+			pins := approval{f.image, "12345ABCDE", "org.example.Test", []string{"microphone"}}
 			r.Permissions, r.Approval = preapproved, "demo"
 			r.TeamID, r.BundleID = pins.TeamID, pins.BundleID
 			switch n {
@@ -74,6 +74,8 @@ func TestSelectLiveMac(t *testing.T) {
 				r.BundleID = ""
 			case "invalid":
 				r.TeamID, pins.TeamID = "bad", "bad"
+			case "unchecked":
+				pins.Checks = nil
 			case "rebound":
 				pins.TeamID = "ABCDEFGHIJ"
 			case "different":
@@ -107,7 +109,7 @@ func TestSelectLiveMac(t *testing.T) {
 			t.Fatalf("missing upgrade guidance: %s", raw)
 		}
 	}
-	for _, host := range []string{"missing", "invalid", "unsigned", "rebound", "different", "approved"} {
+	for _, host := range []string{"missing", "invalid", "unsigned", "unchecked", "rebound", "different", "approved"} {
 		raw, err := testclient.Call(t, f.c, "mac_test.select", encode(target{Host: host, modeParams: modeParams{Permissions: preapproved, Approval: new("demo")}}))
 		var got selection
 		if err != nil || json.Unmarshal(raw, &got) != nil || (got.Selected != nil) != (host == "approved") {

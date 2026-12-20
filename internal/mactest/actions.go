@@ -165,13 +165,15 @@ func (p *plan) launch(ctx context.Context, w *workspace, r *result, check func(s
 	r.Session.PID, r.Session.Start = a.PID, a.Start
 	// The approved image owns the app-specific protected operation. Never
 	// mistake Peekaboo's grant or a successful launch for app permission.
-	if r.Permissions == preapproved && !check("app_accessibility", func() bool {
-		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		defer cancel()
-		out, code := w.execute(ctx, nil, "exec", "probe", "/usr/local/libexec/atelier-test-accessibility", dest, strconv.Itoa(a.PID), pin.Build)
-		return code == 0 && out == "accessibility-ok\n" && a.running(ctx, false)
-	}) {
-		return false
+	for _, name := range r.AppChecks {
+		if !check("app_"+name, func() bool {
+			ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			out, code := w.execute(ctx, nil, "exec", "probe", "/usr/local/libexec/atelier-test-"+name, dest, strconv.Itoa(a.PID), pin.Build)
+			return code == 0 && out == name+"-ok\n" && a.running(ctx, false)
+		}) {
+			return false
+		}
 	}
 	return check("initial_capture", func() bool { return p.capture(ctx, w, r.Session) && a.running(ctx, false) })
 }

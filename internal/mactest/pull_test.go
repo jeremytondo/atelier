@@ -287,7 +287,7 @@ func TestPullAdmission(t *testing.T) {
 	write(t, f.policyFile, encode(policyFile{policy: policy{HostID: f.id, SessionImage: f.image, Image: f.image}, Sessions: new(true)}))
 	refuse(f.request, rpc.CodeRefused)
 	named := policy{HostID: f.id, SessionImage: imagePrefix + strings.Repeat("a", 64), Image: f.image,
-		Approvals: map[string]approval{"demo": {f.image, "12345ABCDE", "org.example.Demo"}}}
+		Approvals: map[string]approval{"demo": {f.image, "12345ABCDE", "org.example.Demo", []string{"accessibility"}}}}
 	write(t, f.policyFile, encode(policyFile{policy: named, Sessions: new(true)}))
 	if _, ok := f.policy(); !ok {
 		t.Fatal("invalid named policy")

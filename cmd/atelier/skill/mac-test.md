@@ -9,7 +9,7 @@ Guest changes require API revision 12 on the CLI, any relay and the Mac service.
 ## Pin the host and build
 
 1. Run `atelier whoami --json` and `atelier --request-timeout 40s api call mac_test.select --json`. Selection checks locally first, then eligible peers. For a required target add `'{"host":"NAME"}'` after the method. If there is no `selected`, report the `checked` reasons and stop.
-2. Keep `selected.host` as HOST (including `@self`), plus its exact `host_id` and `image`. Use the same caller and target throughout. Check `atelier --host HOST whoami --json`, `atelier --host HOST api call mac_test.ready --json` and `atelier --host HOST api describe mac_test.start`. Inspect `choices` for clean and each installed approval name. For clean omit `approval`. For preapproved use the same `permissions` and exact `approval` on select, ready and start. Names are local to the selected Mac. Never infer an approval from an app name or team. Require the same host ID and digest, one available slot and `busy: false`. Selection reserves nothing. An offline-only Mac can be selected. For a connected run require `selected.allow_standard_network: true` and `allow_standard_network: true` on ready. If this Mac only allows offline sessions, select a known opted-in Mac by name or ask the owner to review `mac-test-setup`. Never pass the owner setting as an RPC argument.
+2. Keep `selected.host` as HOST (including `@self`), plus its exact `host_id` and `image`. Use the same caller and target throughout. Check `atelier --host HOST whoami --json`, `atelier --host HOST api call mac_test.ready --json` and `atelier --host HOST api describe mac_test.start`. Inspect `choices` for clean and each installed approval name. Use clean for apps needing no saved permissions. For a named image verify its signing identity and `checks` list against your test requirements. Only the Mac owner can set those checks. For clean omit `approval`. For preapproved use the same `permissions` and exact `approval` on select, ready and start. Names are local to the selected Mac. Never infer an approval from an app name or team. Require the same host ID and digest, one available slot and `busy: false`. Selection reserves nothing. An offline-only Mac can be selected. For a connected run require `selected.allow_standard_network: true` and `allow_standard_network: true` on ready. If this Mac only allows offline sessions, select a known opted-in Mac by name or ask the owner to review `mac-test-setup`. Never pass the owner setting as an RPC argument.
 3. Place the intact, stapled Developer ID ZIP in `~/atelier-mac-test/apps` on the coordinator. Use a regular file under 64 MiB and trusted release pins. For a peer only, substitute HOST and the filename and wait for verified delivery.
 
 ```sh
@@ -43,7 +43,7 @@ atelier --host HOST api call mac_test.start @start.json --json
 atelier --host HOST job get JOB_ID --json
 ```
 
-Save the returned `job_id` as JOB_ID and use it as `session_id`. Check the pinned host, `result.image`, `result.permissions`, `result.approval` (absent for clean) and `result.network` on acceptance and every reconnect. Reconnect or poll with the same job get until the job ends or `result.session.ready` is true. The ten-minute budget includes startup. Check `expires_at` and use `timeout_seconds` at start to shorten it. Require matching `result.verified_artifact`, `developer_id_assessment: accepted` and `running_build` in `result.passed`. Keep the verified guest `pid` and `process_start_identity_decimal`.
+Save the returned `job_id` as JOB_ID and use it as `session_id`. Check the pinned host, `result.image`, `result.permissions`, `result.approval` (absent for clean) and `result.network` on acceptance and every reconnect. Reconnect or poll with the same job get until the job ends or `result.session.ready` is true. The ten-minute budget includes startup. Check `expires_at` and use `timeout_seconds` at start to shorten it. Require matching `result.verified_artifact`, `developer_id_assessment: accepted` and `running_build` in `result.passed`. For a named image compare `result.app_checks` to the expected list and require `app_NAME` in `result.passed` for each check. For example, `screen-recording` must yield `app_screen-recording`. Stop on any discrepancy. A missing grant needs offline image renewal. Keep the verified guest `pid` and `process_start_identity_decimal`.
 
 If the start reply is lost, inspect `atelier --host HOST job list --json` on that same Mac. Never replay an uncertain start or input, or switch hosts. Missing history cannot prove nothing happened.
 
@@ -89,7 +89,7 @@ with open(name, "xb") as f:
 PY
 ```
 
-## Preapproved Atelier checks
+## Example for preapproved Atelier
 
 On a trusted build select `atelier api call mac_test.select '{"host":"HOST","permissions":"preapproved","approval":"atelier"}' --json`. Supply `"permissions":"preapproved","approval":"atelier"` on `mac_test.ready` and in `start.json`. Substitute the owner's exact name on every call. Pin the selected digest, team and bundle. Use `"network":"standard"` for the connected run. Require `app_accessibility` in the passed checks. If this fails, stop and ask the owner to verify guest Login Items, app Accessibility and the probe on an offline candidate. Never approve a prompt or retry in clean mode.
 

@@ -3,6 +3,7 @@ package mactest
 import (
 	"reflect"
 	"regexp"
+	"slices"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
 )
@@ -31,7 +32,7 @@ func (permissionMode) JSONSchema() *rpc.Schema {
 
 type modeParams struct {
 	Approval    *string        `json:"approval,omitempty" doc:"Exact short name in mac_test.ready choices. Required with preapproved. Omit for clean."`
-	Permissions permissionMode `json:"permissions,omitempty" doc:"Select clean (default, no app grants) or preapproved (owner-approved app Accessibility). Never falls back."`
+	Permissions permissionMode `json:"permissions,omitempty" doc:"Select clean (default, no app grants) or preapproved (run the checks configured for this signed app). Never falls back."`
 }
 
 func (p modeParams) mode() permissionMode {
@@ -68,13 +69,25 @@ func (p modeParams) validate() *rpc.Error {
 // The owner pins the signing identity, not a particular build. Session ZIP
 // and bundle checks still apply independently to every requested version.
 type approval struct {
-	Image    string `json:"image"`
-	TeamID   string `json:"team_id,omitempty"`
-	BundleID string `json:"bundle_id,omitempty"`
+	Image    string   `json:"image"`
+	TeamID   string   `json:"team_id,omitempty"`
+	BundleID string   `json:"bundle_id,omitempty"`
+	Checks   []string `json:"checks,omitempty" doc:"Required app permission probes, in order. Only clean has no checks."`
 }
 
 func (a approval) valid() bool {
-	return validImage(a.Image) && teamID.MatchString(a.TeamID) && len(a.BundleID) <= 200 && bundleID.MatchString(a.BundleID)
+	if !validImage(a.Image) || !teamID.MatchString(a.TeamID) || len(a.BundleID) > 200 || !bundleID.MatchString(a.BundleID) {
+		return false
+	}
+	if len(a.Checks) == 0 || len(a.Checks) > 8 {
+		return false
+	}
+	for i, name := range a.Checks {
+		if !shortName.MatchString(name) || slices.Contains(a.Checks[:i], name) {
+			return false
+		}
+	}
+	return true
 }
 
 // Admission and pull must compare the entire policy across preflight,

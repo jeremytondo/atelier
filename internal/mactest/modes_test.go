@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -19,10 +20,10 @@ import (
 // ensure a preapproved session cannot pass by silently cloning clean.
 func approveApp(t *testing.T, f *pullTest, p runParams) runParams {
 	t.Helper()
-	return installApproval(t, f, p, "demo", "test")
+	return installApproval(t, f, p, "demo", "test", "accessibility")
 }
 
-func installApproval(t *testing.T, f *pullTest, p runParams, name, block string) runParams {
+func installApproval(t *testing.T, f *pullTest, p runParams, name, block string, checks ...string) runParams {
 	t.Helper()
 	manifest, err := os.ReadFile(filepath.Join(f.root, "payload/manifest.json"))
 	if err != nil {
@@ -52,7 +53,7 @@ func installApproval(t *testing.T, f *pullTest, p runParams, name, block string)
 	if cfg.Approvals == nil {
 		cfg.Approvals = map[string]approval{}
 	}
-	cfg.Approvals[name] = approval{p.Image, p.Artifact.TeamID, p.Artifact.BundleID}
+	cfg.Approvals[name] = approval{p.Image, p.Artifact.TeamID, p.Artifact.BundleID, checks}
 	cfg.Base = ""
 	write(t, f.policyFile, encode(policyFile{policy: cfg, Sessions: new(true)}))
 	write(t, filepath.Join(f.root, "expected-build"), p.Artifact.Build+"\n")
@@ -70,7 +71,8 @@ func TestSessionModes(t *testing.T) {
 	second.Artifact.BundleID = "org.example.Other"
 	second.Artifact.AppName = "Other.app"
 	second.Artifact.Build = "512"
-	second = installApproval(t, f, second, "other", "more")
+	otherChecks := []string{"screen-recording", "microphone"}
+	second = installApproval(t, f, second, "other", "more", otherChecks...)
 	// Model the two guest tools in one fake Tart. The host policy and
 	// installed VMs remain unchanged across all four runs.
 	driver := strings.ReplaceAll(fakeTart, "../vms/golden/$name", "$source/$name")
@@ -103,7 +105,7 @@ func TestSessionModes(t *testing.T) {
 		write(t, filepath.Join(f.root, "expected-build"), p.Artifact.Build+"\n")
 		raw, e := testclient.Call(t, f.c, "mac_test.select", encode(target{Host: "@self", modeParams: p.modeParams}))
 		var got selection
-		if e != nil || json.Unmarshal(raw, &got) != nil || got.Selected == nil || got.Selected.Image != p.Image || got.Selected.Permissions != p.mode() || got.Selected.Approval != p.name() || got.Selected.Choices["clean"].Image != first.Image || got.Selected.Choices["demo"].Image != approved.Image || got.Selected.Choices["other"] != (approval{second.Image, second.Artifact.TeamID, second.Artifact.BundleID}) {
+		if e != nil || json.Unmarshal(raw, &got) != nil || got.Selected == nil || got.Selected.Image != p.Image || got.Selected.Permissions != p.mode() || got.Selected.Approval != p.name() || got.Selected.Choices["clean"].Image != first.Image || got.Selected.Choices["demo"].Image != approved.Image || !reflect.DeepEqual(got.Selected.Choices["other"], approval{second.Image, second.Artifact.TeamID, second.Artifact.BundleID, otherChecks}) {
 			t.Fatalf("selection %s %v", raw, e)
 		}
 		// The simulated Tart set command compares all members before boot.
@@ -126,10 +128,27 @@ func TestSessionModes(t *testing.T) {
 		if e != nil || json.Unmarshal(raw, &snap) != nil || json.Unmarshal(snap.Result, &initial) != nil || initial.Image != p.Image || initial.Network != network || initial.Permissions != p.mode() || initial.Approval != p.name() {
 			t.Fatalf("initial %s %v", raw, e)
 		}
+		want := map[string][]string{"demo": {"accessibility"}, "other": otherChecks}[p.name()]
+		key := p.name()
+		if key == "" {
+			key = "clean"
+		}
+		if !slices.Equal(got.Selected.Choices[key].Checks, want) || !slices.Equal(initial.AppChecks, want) {
+			t.Fatalf("wrong checks on selection or start: %s %s", encode(got), encode(initial))
+		}
 		ref := sessionRef{f.id, snap.JobID}
 		r := waitReady(t, f.c, ref, 1)
-		if r.Network != network || r.Permissions != p.mode() || r.Approval != p.name() || r.Image != p.Image || r.VerifiedArtifact == nil || *r.VerifiedArtifact != p.Artifact || !slices.Contains(r.Passed, "running_build") || slices.Contains(r.Passed, "app_accessibility") != (p.Permissions == preapproved) {
+		if r.Network != network || r.Permissions != p.mode() || r.Approval != p.name() || r.Image != p.Image || r.VerifiedArtifact == nil || *r.VerifiedArtifact != p.Artifact || !slices.Contains(r.Passed, "running_build") || !slices.Equal(r.AppChecks, want) {
 			t.Fatal(encode(r))
+		}
+		var passed []string
+		for _, check := range r.Passed {
+			if name, ok := strings.CutPrefix(check, "app_"); ok {
+				passed = append(passed, name)
+			}
+		}
+		if !slices.Equal(passed, want) {
+			t.Fatalf("wrong probes %v, want %v", passed, want)
 		}
 		action(t, f.c, "stop", actionParams{ref, 1})
 		done, r := f.waitSession(t, snap.JobID)
@@ -138,7 +157,7 @@ func TestSessionModes(t *testing.T) {
 		}
 	}
 	log, _ := os.ReadFile(filepath.Join(f.root, "calls"))
-	if strings.Count(string(log), "run --no-audio --no-clipboard --no-graphics probe\n") != 3 || strings.Count(string(log), "run --net-fd=3 --no-audio --no-clipboard --no-graphics probe\n") != 1 || strings.Count(string(log), "/usr/local/libexec/atelier-test-accessibility") != 3 {
+	if strings.Count(string(log), "run --no-audio --no-clipboard --no-graphics probe\n") != 3 || strings.Count(string(log), "run --net-fd=3 --no-audio --no-clipboard --no-graphics probe\n") != 1 || strings.Count(string(log), "/usr/local/libexec/atelier-test-accessibility") != 2 || strings.Count(string(log), "/usr/local/libexec/atelier-test-") != 4 {
 		t.Fatal("wrong boot or grant checks")
 	}
 }
@@ -170,7 +189,7 @@ func TestRejectSessionMode(t *testing.T) {
 		change(&q)
 		reject(q)
 	}
-	write(t, f.policyFile, encode(policyFile{policy: policy{SessionImage: f.image, HostID: f.id, Approvals: map[string]approval{"demo": {f.image, a.Artifact.TeamID, a.Artifact.BundleID}}}, Sessions: new(true)}))
+	write(t, f.policyFile, encode(policyFile{policy: policy{SessionImage: f.image, HostID: f.id, Approvals: map[string]approval{"demo": {f.image, a.Artifact.TeamID, a.Artifact.BundleID, []string{"accessibility"}}}}, Sessions: new(true)}))
 	reject(p)
 }
 
@@ -183,7 +202,27 @@ func TestMissingAppGrant(t *testing.T) {
 			write(t, filepath.Join(f.root, "payload/disk.img"), "testpart")
 			write(t, filepath.Join(f.root, flag), "")
 			snap, r := f.waitSession(t, testclient.StartJob(t, f.c, run, encode(p)))
-			if snap.State != job.Failed || r.Failed != "app_accessibility" || !r.Clean || r.Session.Ready || !absent(f.workspace) || !slices.Contains(r.Passed, "peekaboo_permissions") || snap.Error == nil || !strings.Contains(snap.Error.Message, "Accessibility") || !strings.Contains(snap.Error.Message, "offline") || strings.Contains(encode(snap), "sensitive-") {
+			if snap.State != job.Failed || r.Failed != "app_accessibility" || !r.Clean || r.Session.Ready || !absent(f.workspace) || !slices.Contains(r.Passed, "peekaboo_permissions") || snap.Error == nil || !strings.Contains(snap.Error.Message, "accessibility") || !strings.Contains(snap.Error.Message, "offline") || strings.Contains(encode(snap), "sensitive-") {
+				t.Fatalf("%s %v", snap.Result, snap.Error)
+			}
+		})
+	}
+}
+
+func TestSecondAppCheckFailure(t *testing.T) {
+	for _, flag := range []string{"missing-mic", "wrong-mic"} {
+		t.Run(flag, func(t *testing.T) {
+			f, p := appFixture(t)
+			p = installApproval(t, f, p, "recorder", "test", "screen-recording", "microphone", "accessibility")
+			f.image = p.Image
+			write(t, filepath.Join(f.root, "payload/disk.img"), "testpart")
+			write(t, filepath.Join(f.root, flag), "")
+			if _, e := testclient.Call(t, f.c, run, `{"checks":["screen-recording"],`+encode(p)[1:]); e == nil || e.Data.Code != rpc.CodeBadRequest {
+				t.Fatal("caller changed checks", e)
+			}
+			snap, r := f.waitSession(t, testclient.StartJob(t, f.c, run, encode(p)))
+			log, _ := os.ReadFile(filepath.Join(f.root, "calls"))
+			if snap.State != job.Failed || !r.Clean || r.Session.Ready || !absent(f.workspace) || !slices.Contains(r.Passed, "app_screen-recording") || r.Failed != "app_microphone" || strings.Contains(string(log), "atelier-test-accessibility") || snap.Error == nil || !strings.Contains(snap.Error.Message, "microphone") || !strings.Contains(snap.Error.Message, "offline") {
 				t.Fatalf("%s %v", snap.Result, snap.Error)
 			}
 		})
@@ -202,7 +241,7 @@ func TestGuestModeDiscovery(t *testing.T) {
 func TestInvalidNamedApprovals(t *testing.T) {
 	f, p := appFixture(t)
 	approved := approveApp(t, f, p)
-	a := approval{approved.Image, p.Artifact.TeamID, p.Artifact.BundleID}
+	a := approval{approved.Image, p.Artifact.TeamID, p.Artifact.BundleID, []string{"accessibility"}}
 	cfg := policyFile{policy: policy{SessionImage: f.image, HostID: f.id}, Sessions: new(true)}
 	invalid := func(policy string) {
 		t.Helper()
@@ -220,11 +259,18 @@ func TestInvalidNamedApprovals(t *testing.T) {
 	cfg.Approvals = map[string]approval{"one": a, "two": a}
 	invalid(encode(cfg))
 	invalid(strings.Replace(encode(cfg), `"two"`, `"one"`, 1))
-	for _, bad := range []approval{{f.image, a.TeamID, a.BundleID}, {a.Image, "", a.BundleID}, {a.Image, a.TeamID, ""}, {a.Image, a.TeamID, "not-dotted"}} {
+	for _, bad := range []approval{{f.image, a.TeamID, a.BundleID, a.Checks}, {a.Image, "", a.BundleID, a.Checks}, {a.Image, a.TeamID, "", a.Checks}, {a.Image, a.TeamID, "not-dotted", a.Checks}} {
+		cfg.Approvals = map[string]approval{"demo": bad}
+		invalid(encode(cfg))
+	}
+	for _, checks := range [][]string{nil, {""}, {"../bad"}, {"a b"}, {"Camera"}, {strings.Repeat("a", 33)}, {"camera", "camera"}, {"a", "b", "c", "d", "e", "f", "g", "h", "i"}} {
+		bad := a
+		bad.Checks = checks
 		cfg.Approvals = map[string]approval{"demo": bad}
 		invalid(encode(cfg))
 	}
 	cfg.Approvals = map[string]approval{"demo": a}
+	invalid(strings.Replace(encode(cfg), `["accessibility"]`, `[]`, 1))
 	write(t, f.policyFile, encode(cfg))
 	for _, method := range []string{"mac_test.ready", "mac_test.select"} {
 		for _, params := range []string{`{"permissions":"preapproved"}`, `{"approval":"demo"}`, `{"approval":""}`, `{"permissions":"clean","approval":"demo"}`, `{"permissions":"preapproved","approval":"clean"}`} {
@@ -235,7 +281,7 @@ func TestInvalidNamedApprovals(t *testing.T) {
 	}
 	raw, err := testclient.Call(t, f.c, "mac_test.ready", `{"permissions":"preapproved","approval":"absent"}`)
 	var r readiness
-	if err != nil || json.Unmarshal(raw, &r) != nil || r.Slots != 0 || r.Image != "" || r.Approval != "absent" || r.Choices["demo"] != a || !absent(filepath.Join(f.root, "calls")) {
+	if err != nil || json.Unmarshal(raw, &r) != nil || r.Slots != 0 || r.Image != "" || r.Approval != "absent" || !reflect.DeepEqual(r.Choices["demo"], a) || !absent(filepath.Join(f.root, "calls")) {
 		t.Fatalf("unknown approval: %s", raw)
 	}
 }

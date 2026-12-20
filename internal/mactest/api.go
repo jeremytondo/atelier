@@ -63,9 +63,10 @@ type pullParams struct {
 }
 
 type result struct {
+	AppChecks             []string       `json:"app_checks,omitempty" doc:"Owner-required checks for this image. Require app_NAME in passed for every listed name before interacting. Absent for clean."`
 	Approval              string         `json:"approval,omitempty" doc:"Exact owner-approved name for a preapproved session."`
 	Network               networkMode    `json:"network,omitempty" doc:"Effective interactive boot network. Standard uses stock Tart networking. Offline discards guest packets."`
-	Permissions           permissionMode `json:"permissions,omitempty" doc:"Selected app permission policy. Require app_accessibility in passed for a verified preapproved launch."`
+	Permissions           permissionMode `json:"permissions,omitempty" doc:"Selected app permission policy."`
 	Session               *session       `json:"session,omitempty"`
 	Image                 string         `json:"image,omitempty" doc:"Approved immutable digest selected for this session or pull."`
 	InstalledBase         string         `json:"installed_base,omitempty" doc:"New stopped standalone base. Selection remains manual."`
