@@ -14,7 +14,7 @@ Use `--json` for structured output (stdout for results, stderr for errors). `--r
 
 ## Mac app testing
 
-For signed Mac app testing from Linux or macOS, run `atelier skill show mac-test` to select a host, run the app’s checks in a disposable guest and collect evidence. Operators preparing or refreshing a base should read `atelier skill show mac-test-setup`.
+For signed Mac app testing from Linux or macOS, run `atelier skill show mac-test` to select a host, run native commands and Peekaboo in a disposable guest and collect evidence. Operators preparing or refreshing a base should read `atelier skill show mac-test-setup`.
 
 ## Jobs and recovery
 
