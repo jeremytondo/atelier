@@ -343,6 +343,7 @@ func TestPullFailure(t *testing.T) {
 				t.Fatal(string(snap.Result))
 			}
 			calls, _ := os.ReadFile(filepath.Join(f.root, "calls"))
+			checkNoAppInstallOrLaunch(t, string(calls))
 			if tc.flag == "no-read" && len(calls) != 0 || tc.flag == "foreign" && absent(filepath.Join(f.root, residue, "tmp/foreign")) || tc.flag != "stapled-rejected" && tc.flag != "wrong-quit" && strings.Contains(string(calls), "run --net-fd") {
 				t.Fatal("unexpected work or cleanup")
 			}
