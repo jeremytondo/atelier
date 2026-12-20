@@ -38,7 +38,7 @@ pause() {
   fi
 }
 case "$*" in
-` + fakeArtifact + `
+` + fakeActions + fakeArtifact + `
  "exec probe /usr/bin/env PEEKABOO_NO_REMOTE=1 /opt/homebrew/bin/peekaboo app list --include-hidden --include-background --no-remote --json")
   if [ -e ../empty-inventory ]; then
     echo '{"success":true,"data":{"apps":[]}}'
@@ -165,15 +165,20 @@ func fixture(t *testing.T) (*host, *client.Client, string, *rpc.Registry) {
 		return !absent(path) && strings.HasSuffix(path, "/installs/tart/2.43.0/tart.app/Contents/MacOS/tart")
 	}}
 	h.register(ts.Server)
+	setupFakeTart(t, h)
+	write(t, filepath.Join(home, ".config/atelier/mac-test.json"), `{"host_id":"`+h.id+`","base":"golden"}`)
+	return h, testclient.New(t, ts), `{"host_id":"` + h.id + `"}`, ts.Registry()
+}
+
+func setupFakeTart(t *testing.T, h *host) {
+	t.Helper()
 	write(t, h.tart, fakeTart)
 	if err := os.Chmod(h.tart, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"disk.img", "config.json", "nvram.bin"} {
-		write(t, filepath.Join(home, ".tart/vms/golden", name), `{"os":"darwin"}`)
+	for _, name := range vmNames {
+		write(t, filepath.Join(h.home, ".tart/vms/golden", name), `{"os":"darwin"}`)
 	}
-	write(t, filepath.Join(home, ".config/atelier/mac-test.json"), `{"host_id":"`+h.id+`","base":"golden"}`)
-	return h, testclient.New(t, ts), `{"host_id":"` + h.id + `"}`, ts.Registry()
 }
 
 func TestAdmission(t *testing.T) {

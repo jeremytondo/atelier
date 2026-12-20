@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -134,16 +135,23 @@ func appFixture(t *testing.T) (*pullTest, runParams) {
 	f := sessionFixture(t)
 	return f, prepareFakeApp(t, f)
 }
+
+// Generate the immutable fake screen once. Each actual capture still
+// transfers, verifies and re-encodes the guest PNG.
+var fakeScreen = sync.OnceValues(func() (string, error) {
+	var screen bytes.Buffer
+	err := png.Encode(&screen, image.NewRGBA(image.Rect(0, 0, 1440, 900)))
+	return screen.String(), err
+})
+
 func prepareFakeApp(t *testing.T, f *pullTest) runParams {
 	t.Helper()
-	b, _ := os.ReadFile(f.tart)
-	write(t, f.tart, strings.Replace(string(b), fakeArtifact, fakeActions+fakeArtifact, 1))
-	var screen bytes.Buffer
-	if err := png.Encode(&screen, image.NewRGBA(image.Rect(0, 0, 1440, 900))); err != nil {
+	screen, err := fakeScreen()
+	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(f.root, "fake/screen"), screen.String())
-	write(t, filepath.Join(f.root, "fake/sum"), fmt.Sprintf("%x", sha256.Sum256(screen.Bytes())))
+	write(t, filepath.Join(f.root, "fake/screen"), screen)
+	write(t, filepath.Join(f.root, "fake/sum"), fmt.Sprintf("%x", sha256.Sum256([]byte(screen))))
 	return runParams{HostID: f.id, Image: f.image, Artifact: demo("signed"), Steps: []step{
 		{Op: "path", Helper: "demo", Command: "mac config path"}, {Op: "path_absent"}, {Op: "expect", Text: "Copy"}, {Op: "capture"}, {Op: "click", Text: "Copy"}, {Op: "clipboard_matches"}, {Op: "path_absent"},
 		{Op: "menubar", Text: "Demo"}, {Op: "expect_menu", Text: "Copy"}, {Op: "capture"}, {Op: "menu_click", Text: "Copy"}, {Op: "clipboard_matches"}, {Op: "path_absent"},
@@ -151,8 +159,8 @@ func prepareFakeApp(t *testing.T, f *pullTest) runParams {
 	}}
 }
 
-// Negative UI checks can spend four seconds waiting for readback in addition
-// to processing multiple 1440x900 PNGs under -race and tearing down the guest.
+// One bounded wait includes guest readback, multiple 1440x900 PNGs under
+// -race and teardown. A slow capture must never trigger another start.
 func (f *pullTest) waitSession(t *testing.T, id string) (job.Snapshot, result) {
 	t.Helper()
 	return f.checkedResult(t, testclient.WaitFor(t, f.c, id, 30*time.Second))
@@ -161,23 +169,8 @@ func (f *pullTest) waitSession(t *testing.T, id string) (job.Snapshot, result) {
 func TestAppSession(t *testing.T) {
 	for _, tc := range []struct{ flag, fail string }{
 		{"", ""},
-		{"prior-editor", "textedit_absent_before_open"},
-		{"empty-inventory", "textedit_absent_before_open"},
-		{"new-editor", "textedit_identity_before_quit"},
-		{"type-refused", "foreground_typing"},
-		{"wrong-type-window", "foreground_typing"},
-		{"type-conflict", "foreground_typing"},
-		{"wrong-quit", "quit_textedit"},
 		{"stale-pid", "textedit_exit"},
-		{"missing-press-receipt", "step_05_click"},
-		{"wrong-move", "step_03_expect"},
 		{"lose-click", "step_05_click"},
-		{"lost-move", "step_03_expect"},
-		{"replaced-process", "step_03_expect"},
-		{"no-write", "step_06_clipboard_matches"},
-		{"no-menu-write", "step_12_clipboard_matches"},
-		{"lost-menu-click", "step_11_menu_click"},
-		{"stuck-menu", "step_11_menu_click"},
 		{"bad-capture", "initial_capture"},
 		{"stapled-rejected", "gatekeeper_execute"},
 		{"fail-run", "guest_agent_aqua"},
@@ -194,23 +187,12 @@ func TestAppSession(t *testing.T) {
 				log, _ := os.ReadFile(filepath.Join(f.root, "calls"))
 				t.Fatalf("%s %v: %s", r.Failed, snap.Error, log[max(0, len(log)-480):])
 			}
-			log, _ := os.ReadFile(filepath.Join(f.root, "calls"))
-			for _, action := range []string{"open -a TextEdit", "app quit", "--pid 42 --foreground", "open -n /Applications", "action AXPress", "window move", "app focus", "menubar click", "click --at"} {
-				if strings.Count(string(log), action) > 1 {
-					t.Fatalf("replayed %s", action)
-				}
+			log := checkNoReplay(t, f.root)
+			if tc.flag == "stale-pid" && (!strings.Contains(log, "app quit") || strings.Contains(log, "open -n /Applications")) {
+				t.Fatal("launched without confirming editor exit")
 			}
-			if strings.Contains(string(log), "click --on") || strings.Contains(string(log), "--snapshot ps1_11223344556677889900aabbccddeeff --pid") {
-				t.Fatal("action replay")
-			}
-			if strings.HasPrefix(tc.fail, "textedit") || tc.fail == "foreground_typing" || tc.fail == "quit_textedit" {
-				quit := tc.fail == "textedit_exit" || tc.fail == "quit_textedit"
-				if tc.fail == "textedit_absent_before_open" && strings.Contains(string(log), "open -a TextEdit") {
-					t.Fatal("launched editor before proving absence")
-				}
-				if strings.Contains(string(log), "app quit") != quit || strings.Contains(string(log), "open -n /Applications") {
-					t.Fatal("unsafe editor quit or app launch")
-				}
+			if tc.flag == "lose-click" && (!strings.Contains(log, "action AXPress") || len(r.Session.Screenshots) != 3 || len(r.Session.Steps) != 5 || r.Session.Steps[4].Passed || r.Session.Log != "checks.json") {
+				t.Fatal("missing failed action evidence")
 			}
 			if tc.fail != "" {
 				return
@@ -335,30 +317,137 @@ func TestExpiredCleanupFailure(t *testing.T) {
 	}
 }
 
-func TestSessionNoTypingThroughMenu(t *testing.T) {
-	f, p := appFixture(t)
-	p.Steps = []step{{Op: "menubar", Text: "Demo"}, {Op: "type", Text: "must-not-type"}}
-	snap, r := f.waitSession(t, testclient.StartJob(t, f.c, run, encode(p)))
-	log, _ := os.ReadFile(filepath.Join(f.root, "calls"))
-	if snap.State != job.Failed || r.Failed != "step_02_type" || !r.Clean || strings.Contains(string(log), "must-not-type") {
-		t.Fatal(string(snap.Result))
+func checkNoReplay(t *testing.T, root string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	for _, action := range []string{"open -a TextEdit", "app quit", "--pid 42 --foreground", "open -n /Applications", "action AXPress", "window move", "app focus", "menubar click", "click --at"} {
+		if strings.Count(log, action) > 1 {
+			t.Fatalf("replayed %s", action)
+		}
+	}
+	if strings.Contains(log, "click --on") || strings.Contains(log, "--snapshot ps1_11223344556677889900aabbccddeeff --pid") {
+		t.Fatal("action replay")
+	}
+	return log
+}
+
+func TestEditorGuards(t *testing.T) {
+	for _, tc := range []struct{ flag, fail string }{
+		{"prior-editor", "textedit_absent_before_open"},
+		{"empty-inventory", "textedit_absent_before_open"},
+		{"new-editor", "textedit_identity_before_quit"},
+		{"type-refused", "foreground_typing"},
+		{"wrong-type-window", "foreground_typing"},
+		{"type-conflict", "foreground_typing"},
+		{"wrong-quit", "quit_textedit"},
+	} {
+		t.Run(tc.flag, func(t *testing.T) {
+			h, c, p, _ := fixture(t)
+			root := filepath.Dir(h.workspace)
+			write(t, filepath.Join(root, tc.flag), "")
+			snap := testclient.Wait(t, c, testclient.StartJob(t, c, validate, p))
+			var r result
+			if snap.State != job.Failed || json.Unmarshal(snap.Result, &r) != nil || !r.Clean || r.Failed != tc.fail || !absent(h.workspace) {
+				t.Fatal(string(snap.Result))
+			}
+			log := checkNoReplay(t, root)
+			if strings.Contains(log, "app quit") != (tc.flag == "wrong-quit") || strings.Contains(log, "open -a TextEdit") != (tc.fail != "textedit_absent_before_open") {
+				t.Fatal("unsafe editor launch or quit")
+			}
+		})
+	}
+}
+
+// Start at the verified launch boundary. Exercise the actual guest commands
+// and ownership checks without a server, boot, install or evidence export.
+func actionFixture(t *testing.T, flag string) (*application, string) {
+	t.Helper()
+	home := t.TempDir()
+	root := filepath.Join(home, ".tart")
+	h := &host{home: home, tart: filepath.Join(home, "tart"), workspace: filepath.Join(root, "atelier-validation"), cloneFile: fakeClone}
+	setupFakeTart(t, h)
+	write(t, filepath.Join(root, flag), "")
+	for _, marker := range []string{"launched", "exit-verified"} {
+		write(t, filepath.Join(root, "fake", marker), "")
+	}
+	w := cloneFixture(t, h, func() {})
+	t.Cleanup(func() {
+		defer w.base.close()
+		if !w.cleanup() || !absent(h.workspace) {
+			t.Error("guest cleanup failed")
+		}
+	})
+	w.app = "/Applications/Demo App.app"
+	a := &application{workspace: w, process: process{Bundle: "com.example.Demo"}, binary: w.app + "/Contents/MacOS/Demo"}
+	if !a.running(t.Context(), false) {
+		t.Fatal("missing app")
+	}
+	return a, root
+}
+
+func TestActionGuards(t *testing.T) {
+	for _, tc := range []struct{ flag, fail string }{
+		{"wrong-move", "expect"}, {"lost-move", "expect"}, {"replaced-process", "expect"},
+		{"missing-press-receipt", "click"}, {"no-write", "first readback"},
+		{"lost-menu-click", "menu_click"}, {"stuck-menu", "menu_click"}, {"no-menu-write", "second readback"},
+	} {
+		t.Run(tc.flag, func(t *testing.T) {
+			t.Parallel()
+			a, root := actionFixture(t, tc.flag)
+			for _, op := range []struct {
+				name string
+				step step
+			}{
+				{"path", step{Op: "path", Helper: "demo", Command: "mac config path"}},
+				{"expect", step{Op: "expect", Text: "Copy"}},
+				{"click", step{Op: "click", Text: "Copy"}},
+				{"first readback", step{Op: "clipboard_matches"}},
+				{"menubar", step{Op: "menubar", Text: "Demo"}},
+				{"menu_click", step{Op: "menu_click", Text: "Copy"}},
+				{"second readback", step{Op: "clipboard_matches"}},
+			} {
+				if !a.do(t.Context(), op.step) {
+					if op.name != tc.fail {
+						t.Fatalf("failed at %s, want %s", op.name, tc.fail)
+					}
+					log := checkNoReplay(t, root)
+					if op.name == "menu_click" && (!strings.Contains(log, "click --at") || a.menu == nil) {
+						t.Fatal("uncertain click marked dismissed")
+					}
+					if op.step.Op == "clipboard_matches" && (a.seed != "" || a.menu != nil || a.do(t.Context(), op.step)) {
+						t.Fatal("reused a clipboard challenge or left menu open")
+					}
+					return
+				}
+			}
+			t.Fatal("accepted unsafe action")
+		})
 	}
 }
 
 func TestMenuGuards(t *testing.T) {
-	for _, flag := range []string{"lost-open", "menu-refused", "wrong-menubar", "invalid-probe", "two-menus", "wrong-ocr", "covered", "moved-menu", "menu-process", "duplicate-item", "outside", "ax-only"} {
+	for _, flag := range []string{"lost-open", "menu-refused", "wrong-menubar", "invalid-probe", "two-menus", "wrong-ocr", "covered", "moved-menu", "menu-process", "duplicate-item", "outside", "ax-only", "typing"} {
 		t.Run(flag, func(t *testing.T) {
-			f, p := appFixture(t)
-			write(t, filepath.Join(f.root, flag), "")
-			p.Steps = []step{{Op: "menubar", Text: "Demo"}, {Op: "menu_click", Text: "Copy"}}
-			snap, r := f.waitSession(t, testclient.StartJob(t, f.c, run, encode(p)))
-			want := "step_02_menu_click"
-			if flag == "lost-open" || flag == "menu-refused" || flag == "wrong-menubar" || flag == "invalid-probe" || flag == "two-menus" {
-				want = "step_01_menubar"
+			t.Parallel()
+			a, root := actionFixture(t, flag)
+			wantOpen := flag != "lost-open" && flag != "menu-refused" && flag != "wrong-menubar" && flag != "invalid-probe" && flag != "two-menus"
+			if a.do(t.Context(), step{Op: "menubar", Text: "Demo"}) != wantOpen {
+				t.Fatal("unexpected menu state")
 			}
-			log, _ := os.ReadFile(filepath.Join(f.root, "calls"))
-			if snap.State != job.Failed || r.Failed != want || !r.Clean || strings.Count(string(log), "menubar click") != 1 || strings.Contains(string(log), "click --at") {
-				t.Fatal(string(snap.Result))
+			next := step{Op: "menu_click", Text: "Copy"}
+			if flag == "typing" {
+				next = step{Op: "type", Text: "must-not-type"}
+			}
+			if wantOpen && a.do(t.Context(), next) {
+				t.Fatal("accepted unsafe action")
+			}
+			log := checkNoReplay(t, root)
+			if strings.Count(log, "menubar click") != 1 || strings.Contains(log, "click --at") || strings.Contains(log, "must-not-type") {
+				t.Fatal("unsafe dispatch")
 			}
 		})
 	}
