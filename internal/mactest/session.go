@@ -21,7 +21,7 @@ func sessionKind(kind string) bool { return kind == run || kind == legacyRun }
 
 type runParams struct {
 	modeParams
-	Network        networkMode `json:"network,omitempty" doc:"Omitting network requests standard. Standard requires owner opt-in and can reach the internet, LAN and private services as the Mac’s Tailscale node without a guest login. Choose offline before launching unfamiliar software."`
+	Network        networkMode `json:"network,omitempty" doc:"Omitting network requests standard. Standard requires owner opt-in and can reach the internet, LAN and private services as the Mac’s Tailscale node without a guest login. Other Atelier machines may grant the guest owner access, including service restarts and permitted file transfers. Choose offline before launching unfamiliar software."`
 	HostID         string      `json:"host_id" doc:"Pin the live host selected by mac_test.select."`
 	Image          string      `json:"image" doc:"Pin the selected host's exact approved image digest reference."`
 	Artifact       artifact    `json:"artifact"`

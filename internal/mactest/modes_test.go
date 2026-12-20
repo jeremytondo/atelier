@@ -194,7 +194,7 @@ func TestGuestModeDiscovery(t *testing.T) {
 	f := sessionFixture(t)
 	raw, e := testclient.Call(t, f.c, "help.method", `{"method":"mac_test.start"}`)
 	var doc rpc.MethodDoc
-	if e != nil || json.Unmarshal(raw, &doc) != nil || !doc.Available || !strings.Contains(doc.Description, "allow_standard_network") || !strings.Contains(string(raw), "Tailscale") || !strings.Contains(string(raw), `"enum":["standard","offline"]`) || !strings.Contains(string(raw), `"enum":["clean","preapproved"]`) {
+	if e != nil || json.Unmarshal(raw, &doc) != nil || !doc.Available || !strings.Contains(doc.Description, "allow_standard_network") || !strings.Contains(string(raw), "Tailscale") || !strings.Contains(string(raw), "owner access") || !strings.Contains(string(raw), `"enum":["standard","offline"]`) || !strings.Contains(string(raw), `"enum":["clean","preapproved"]`) {
 		t.Fatalf("discovery %s %v", raw, e)
 	}
 }
