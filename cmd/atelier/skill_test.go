@@ -61,9 +61,8 @@ func TestSkillShowMacTest(t *testing.T) {
 	t.Setenv("ATELIER_SOCKET", filepath.Join(skillHome(t), "missing.sock"))
 	for topic, want := range map[string][]string{
 		"mac-test-accessibility": {"#!/bin/bash", ".mac.running.build", "api call atelier.version", "api call mac.window.list", "accessibility-ok"},
-		"mac-test-fleet":         {"#!/usr/bin/env python3", "--state=mem:", "--tun=userspace-networking", "--auth-key=file:/dev/stdin", "discard_output=private", "StableID", "ts logout", "job.cancel", "sha256"},
 		"mac-test": {
-			"# Test a signed Mac app", "revision 12", "allow_standard_network", "Tailscale node", "owner access", "preapproved", "clean", "offline", "standard", "app_accessibility", "mac-test-fleet", "result.approval", "netstat",
+			"# Test a signed Mac app", "revision 12", "allow_standard_network", "Tailscale node", "owner access", "preapproved", "clean", "offline", "standard", "app_accessibility", "result.approval", "netstat",
 			"mac_test.select", "mac_test.ready", "mac_test.start @start.json", "mac_test.exec @command.json", "mac_test.capture @action.json", "mac_test.read", "mac_test.stop @action.json",
 			"next_sequence", "Never replay", "guest-01.png", "Copy Configuration Path", "pbcopy", "second seed", "parent directory", "mac config init", "Accessibility",
 			"atelier cp -r", "received-JOB_ID", "job cancel", "directly on Linux", "running_build",

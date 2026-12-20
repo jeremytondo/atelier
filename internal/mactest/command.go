@@ -16,7 +16,7 @@ import (
 
 type execParams struct {
 	actionParams
-	DiscardOutput bool     `json:"discard_output,omitempty" doc:"Run with umask 077, discard both streams inside the guest and omit them from replies and evidence. Required for ephemeral test enrollment via stdin. Does not prevent a command writing files or displaying input."`
+	DiscardOutput bool     `json:"discard_output,omitempty" doc:"Run with umask 077, discard both streams inside the guest and omit them from replies and evidence. Does not prevent a command writing files or displaying input."`
 	Argv          []string `json:"argv" doc:"Program and literal arguments, up to 1024 strings and 128 KiB. Use /bin/sh -s with stdin for a script. No NUL bytes in arguments."`
 	Stdin         string   `json:"stdin,omitempty" doc:"Exact UTF-8 input, up to 256 KiB. No newline is added."`
 	StdinBase64   []byte   `json:"stdin_base64,omitempty" doc:"Alternative binary input in standard base64, up to 256 KiB decoded."`

@@ -57,7 +57,7 @@ func (h *host) registerInteractive(s *server.Server) {
 	rpc.Register(s.Registry(), rpc.Spec{
 		Name: "mac_test.exec", Capability: "mac_test", Safety: rpc.Mutating, RequireRevision: true,
 		Summary:     "Execute a single argv as the disposable guest user and return both streams and exit status.",
-		Description: "Requires a ready session owned by this caller. One minute per command within the session deadline. Up to 128 actions plus stop. Keep credentials out of argv and scripts. Only use an ephemeral test key via stdin with discard_output for trusted noninteractive enrollment. A lost reply does not cancel the action. Inspect job.get and mac_test.read on this host. Never replay uncertain input. An unknown Tart outcome ends the session.",
+		Description: "Requires a ready session owned by this caller. One minute per command within the session deadline. Up to 128 actions plus stop. Keep credentials out of the guest. Use discard_output to omit command output from receipts. A lost reply does not cancel the action. Inspect job.get and mac_test.read on this host. Never replay uncertain input. An unknown Tart outcome ends the session.",
 		Examples:    []rpc.Example{{Title: "Read a native UI snapshot", Params: execParams{actionParams: a, Argv: []string{"/opt/homebrew/bin/peekaboo", "see", "--no-remote", "--json"}}}},
 	}, func(ctx context.Context, p execParams) (receipt, error) {
 		data, err := p.payload()

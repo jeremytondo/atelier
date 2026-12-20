@@ -21,7 +21,7 @@ import (
 //go:embed skill/skill.md
 var agentGuide string
 
-//go:embed skill/mac-test.md skill/mac-test-setup.md skill/mac-test-accessibility.sh skill/mac-test-fleet.py
+//go:embed skill/mac-test.md skill/mac-test-setup.md skill/mac-test-accessibility.sh
 var topicGuides embed.FS
 
 // guide is the agent guide skill show prints, for this binary's version and
@@ -166,10 +166,10 @@ installed, and remove deletes what setup installed.`,
 
 func newSkillShowCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:       "show [mac-test|mac-test-setup|mac-test-accessibility|mac-test-fleet]",
+		Use:       "show [mac-test|mac-test-setup|mac-test-accessibility]",
 		Short:     "Print an agent guide or a Mac test script",
-		Long:      "Print the agent guide, mac-test for disposable app tests or mac-test-setup for operators. mac-test-accessibility prints the guest shell probe. mac-test-fleet prints the Linux Python helper.",
-		ValidArgs: []string{"mac-test", "mac-test-setup", "mac-test-accessibility", "mac-test-fleet"},
+		Long:      "Print the agent guide, mac-test for disposable app tests or mac-test-setup for operators. mac-test-accessibility prints the guest shell probe.",
+		ValidArgs: []string{"mac-test", "mac-test-setup", "mac-test-accessibility"},
 		Args:      cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := g.refuseJSON(cmd, "prints plain text"); err != nil {
@@ -177,11 +177,8 @@ func newSkillShowCmd(g *globalFlags) *cobra.Command {
 			}
 			if len(args) == 1 {
 				ext := ".md"
-				switch args[0] {
-				case "mac-test-accessibility":
+				if args[0] == "mac-test-accessibility" {
 					ext = ".sh"
-				case "mac-test-fleet":
-					ext = ".py"
 				}
 				data, err := topicGuides.ReadFile("skill/" + args[0] + ext)
 				if err != nil {
