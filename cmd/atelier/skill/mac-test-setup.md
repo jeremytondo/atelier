@@ -1,6 +1,6 @@
 # Prepare a Mac test host
 
-These are **operator steps**. Atelier can pull one approved private digest and validate a fresh local clone. The owner controls image preparation, publication, base selection, session access and rollback.
+These are **operator steps**. Atelier can pull one approved private digest and validate a local clone. The owner controls image preparation, publication, base selection, session access and rollback.
 
 ## Host and capacity
 
