@@ -44,7 +44,7 @@ def report(result):
 # Session fixtures set process-wide environment variables. Split the longest
 # test from the rest of its package in separate processes. Both halves use the
 # same expression so a new or renamed test always runs in exactly one of them.
-packages = subprocess.check_output(["go", "list", "./..."], text=True).splitlines()
+packages = subprocess.check_output(["go", "list", "-race", "./..."], text=True).splitlines()
 sessions = "github.com/jeremytondo/atelier/internal/mactest"
 packages.remove(sessions)
 pattern = "^TestAppSession$"
