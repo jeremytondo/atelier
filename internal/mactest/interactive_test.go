@@ -73,7 +73,7 @@ func TestInteractiveGuest(t *testing.T) {
 	r := waitReady(t, f.c, ref, 1)
 	if r.Session.PID != 123 || r.Session.Start != "100" ||
 		r.VerifiedArtifact == nil || *r.VerifiedArtifact != p.Artifact || r.DeveloperIDAssessment != "accepted" ||
-		r.Image != p.Image || time.Until(r.Session.Expires) <= 0 || r.Clean || len(r.Session.Screenshots) != 1 {
+		r.Network != standard || r.Permissions != clean || r.Image != p.Image || time.Until(r.Session.Expires) <= 0 || r.Clean || len(r.Session.Screenshots) != 1 {
 		t.Fatal(encode(r))
 	}
 	if _, err := png.Decode(bytes.NewReader(evidenceFile(t, f.c, ref, "guest-01.png"))); err != nil {
@@ -84,7 +84,7 @@ func TestInteractiveGuest(t *testing.T) {
 		run: p, "mac_test.exec": execParams{actionParams: a, Argv: []string{"true"}},
 		"mac_test.capture": a, "mac_test.stop": a,
 	} {
-		for _, revision := range [][]string{nil, {"9"}, {"10"}} {
+		for _, revision := range [][]string{nil, {"9"}, {"10"}, {"11"}} {
 			ctx := rpc.WithClientRevision(t.Context(), revision)
 			if _, err := f.reg.Call(ctx, name, json.RawMessage(encode(params))); err == nil || rpc.AsError(err).Data.Code != rpc.CodeNotSupported {
 				t.Fatalf("%s without a compatible revision: %v", name, err)

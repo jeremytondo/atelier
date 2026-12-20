@@ -20,10 +20,12 @@ const legacyRun = "mac_test.run"
 func sessionKind(kind string) bool { return kind == run || kind == legacyRun }
 
 type runParams struct {
-	HostID         string   `json:"host_id" doc:"Pin the live host selected by mac_test.select."`
-	Image          string   `json:"image" doc:"Pin the selected host's exact approved image digest reference."`
-	Artifact       artifact `json:"artifact"`
-	TimeoutSeconds int      `json:"timeout_seconds,omitempty" doc:"Whole session budget in seconds (1–600, default 600), followed by bounded teardown."`
+	modeParams
+	Network        networkMode `json:"network,omitempty" doc:"Standard (default) connects to the internet and LAN through Tart. Choose offline before launching unfamiliar software."`
+	HostID         string      `json:"host_id" doc:"Pin the live host selected by mac_test.select."`
+	Image          string      `json:"image" doc:"Pin the selected host's exact approved image digest reference."`
+	Artifact       artifact    `json:"artifact"`
+	TimeoutSeconds int         `json:"timeout_seconds,omitempty" doc:"Whole session budget in seconds (1–600, default 600), followed by bounded teardown."`
 }
 
 type session struct {
@@ -74,8 +76,8 @@ func (h *host) registerSessions(s *server.Server) {
 	})
 	example := job.ExampleStart(run)
 	job.RegisterStart[result](s.Registry(), rpc.Spec{
-		Name: run, Safety: rpc.Mutating, Capability: "mac_test", Summary: "Start a private offline Mac guest and launch a verified signed app.",
-		Description: "The job_id is the session ID. Stage a trusted pinned ZIP with atelier cp before starting. Reconnect with job.get until result.session.ready, then use mac_test.exec, mac_test.capture, mac_test.read and mac_test.stop. Check job.wait for cleanup even after job.cancel. After a lost reply inspect job.list on the same host. Never replay a launch or input. See atelier skill show mac-test.",
+		Name: run, Safety: rpc.Mutating, Capability: "mac_test", Summary: "Start a private Mac guest with standard networking and no app grants by default.",
+		Description: "Use mac_test.ready to check permissions and pin the matching image. For unfamiliar apps request clean and offline before boot. Preapproved requires a matching team and bundle and a successful guest app Accessibility check. The job_id is the session ID. Stage a trusted pinned ZIP with atelier cp before starting. Reconnect with job.get until result.session.ready, then use mac_test.exec, mac_test.capture, mac_test.read and mac_test.stop. Check job.wait for cleanup even after job.cancel. After a lost reply inspect job.list on the same host. Never replay a launch or input. See atelier skill show mac-test.",
 		Examples:    []rpc.Example{{Title: "Inspect a verified app", Params: runParams{HostID: example.HostID, Image: imagePrefix + strings.Repeat("0", 64), Artifact: artifact{Basename: "Example.zip", SHA256: strings.Repeat("0", 64), AppName: "Example.app", TeamID: "12345ABCDE", BundleID: "com.example.Example", Version: "1.0", Build: "1"}}, Result: example}},
 	}, func(ctx context.Context, p runParams) (job.Snapshot, error) { return h.startSession(ctx, s.Jobs(), p) })
 }
@@ -123,9 +125,16 @@ func (h *host) startSession(ctx context.Context, e *job.Engine, p runParams) (jo
 	}
 	h.admission.Lock()
 	defer h.admission.Unlock()
-	ready, base, manifest := h.sessionBase(ctx)
+	if p.Network == "" {
+		p.Network = standard
+	}
+	ready, base, manifest := h.sessionBase(ctx, p.mode(), false)
 	if base == nil {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, ready.Reason)
+	}
+	if p.mode() == preapproved && (p.Artifact.TeamID != ready.Preapproved.TeamID || p.Artifact.BundleID != ready.Preapproved.BundleID) {
+		base.close()
+		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "artifact team_id or bundle_id does not match the owner-approved app. Inspect mac_test.ready")
 	}
 	if p.Image != ready.Image {
 		base.close()
@@ -134,7 +143,7 @@ func (h *host) startSession(ctx context.Context, e *job.Engine, p runParams) (jo
 	if p.TimeoutSeconds == 0 {
 		p.TimeoutSeconds = 600
 	}
-	initial := result{Session: &session{Owner: owner(ctx), Expires: time.Now().UTC().Add(time.Duration(p.TimeoutSeconds) * time.Second)}, Image: p.Image, DeveloperIDAssessment: "not_tested", Passed: []string{}}
+	initial := result{Network: p.Network, Permissions: p.mode(), Session: &session{Owner: owner(ctx), Expires: time.Now().UTC().Add(time.Duration(p.TimeoutSeconds) * time.Second)}, Image: p.Image, DeveloperIDAssessment: "not_tested", Passed: []string{}}
 	snap, err := e.StartRecorded(run, initial, func(ctx context.Context, j *job.Job) (any, error) {
 		defer func() { h.admission.Lock(); base.close(); h.active = false; h.admission.Unlock() }()
 		return h.runSession(ctx, j, p, initial, base, manifest)

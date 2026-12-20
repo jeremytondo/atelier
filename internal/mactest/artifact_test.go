@@ -48,7 +48,7 @@ const fakeArtifact = `
    case "$5" in
     CFBundleIdentifier) echo com.example.Demo ;;
     CFBundleShortVersionString) echo 0.3.1 ;;
-    CFBundleVersion) if [ -e ../bad-build ]; then echo '405 '; else echo 405; fi ;;
+    CFBundleVersion) if [ -e ../bad-build ]; then echo '405 '; elif [ -e ../expected-build ]; then cat ../expected-build; else echo 405; fi ;;
     *) exit 2 ;;
    esac ;;
  "exec probe /usr/sbin/spctl --assess --type execute -vv "*)

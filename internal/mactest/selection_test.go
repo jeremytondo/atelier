@@ -48,7 +48,7 @@ func TestSelectLiveMac(t *testing.T) {
 			}
 			revision := rpc.APIRevision
 			if name == "legacy" {
-				revision = 10
+				revision = 11
 			}
 			inv.Hosts = append(inv.Hosts, fleet.Snapshot{ListEntry: m, APIRevision: revision})
 		}
@@ -60,7 +60,7 @@ func TestSelectLiveMac(t *testing.T) {
 			return readiness{}, nil
 		}
 		n := p.Hosts[0]
-		r := readiness{HostID: "id" + n, Slots: 1, Image: f.image}
+		r := readiness{HostID: "id" + n, Permissions: clean, Slots: 1, Image: f.image}
 		switch n {
 		case "down", "legacy":
 			t.Errorf("contacted ineligible peer %s", n)

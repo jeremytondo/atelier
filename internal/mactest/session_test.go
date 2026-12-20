@@ -21,6 +21,13 @@ import (
 )
 
 const fakeActions = `
+ "exec probe /usr/local/libexec/atelier-test-accessibility /Applications/Demo App.app 123 "*)
+  test -e launched
+  test "$6" = "$(cat ../expected-build)"
+  if [ -e ../grant-prompt ]; then exec /bin/sleep 45; fi
+  if [ -e ../no-grant ]; then echo sensitive-error; exit 1; fi
+  if [ -e ../wrong-grant ]; then echo agent-ok; exit 0; fi
+  echo accessibility-ok ;;
  "exec probe /usr/bin/stat -f %z /private/tmp/atelier-"*".png") wc -c < screen ;;
  "exec probe /usr/bin/shasum -a 256 /private/tmp/atelier-"*".png") printf '%s  %s\n' "$(cat sum)" "$6" ;;
  "exec probe /bin/dd if=/private/tmp/atelier-"*".png bs=1048576 skip=0 count=1")

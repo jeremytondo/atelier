@@ -15,10 +15,16 @@ import (
 // The service cannot reap a child after a crash. Run Tart in a minimal
 // copy of this executable that owns its process handle and watches a pipe
 // held only by this service. No PID recovered from disk is ever signaled.
+const guardNetwork = "ATELIER_GUARD_NETWORK"
 const GuardArg = "__atelier_mac_test_guard"
 
-func tartRun(ctx context.Context, bin, dir string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, bin, "run", "--net-fd=3", "--no-audio", "--no-clipboard", "--no-graphics", "probe")
+func tartRun(ctx context.Context, bin, dir string, connected bool) *exec.Cmd {
+	args := []string{"run"}
+	if !connected {
+		args = append(args, "--net-fd=3")
+	}
+	args = append(args, "--no-audio", "--no-clipboard", "--no-graphics", "probe")
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
 	cmd.Env = tartEnv(dir)
 	cmd.WaitDelay = 3 * time.Second
@@ -31,7 +37,8 @@ func tartEnv(dir string) []string {
 }
 
 // Guard is a private process entry point. It accepts no program, VM name
-// or flags. fd 3 is the discard network and fd 4 holds the clone lock.
+// or flags. The lock follows the optional discard socket. An unknown mode
+// or a descriptor mismatch must fail before launching Tart.
 func Guard() int { return guard(verifyTart) }
 
 func guard(verify func(context.Context, string) bool) int {
@@ -43,21 +50,34 @@ func guard(verify func(context.Context, string) bool) int {
 	if err != nil || filepath.Base(dir) != "atelier-validation" || filepath.Base(filepath.Dir(dir)) != ".tart" {
 		return 1
 	}
-	net := os.NewFile(3, "discard")
-	lock := os.NewFile(4, "probe")
-	if net == nil || lock == nil {
+	mode := networkMode(os.Getenv(guardNetwork))
+	var files []*os.File
+	switch mode {
+	case offline:
+		net := os.NewFile(3, "discard")
+		if net == nil {
+			return 1
+		}
+		defer net.Close()
+		files = append(files, net)
+	case standard:
+	default:
 		return 1
 	}
-	defer net.Close()
+	lockFD := 3 + len(files)
+	lock := os.NewFile(uintptr(lockFD), "probe")
+	if lock == nil {
+		return 1
+	}
 	defer lock.Close()
 	pinned, e := lock.Stat()
 	current, err := os.Lstat(filepath.Join(dir, "vms/probe"))
-	if err != nil || e != nil || !current.IsDir() || !os.SameFile(pinned, current) || unix.Flock(4, unix.LOCK_EX|unix.LOCK_NB) != nil {
+	if err != nil || e != nil || !current.IsDir() || !os.SameFile(pinned, current) || unix.Flock(lockFD, unix.LOCK_EX|unix.LOCK_NB) != nil {
 		return 1
 	}
 	bin := tartPath(filepath.Dir(filepath.Dir(dir)))
-	cmd := tartRun(ctx, bin, dir)
-	cmd.ExtraFiles = []*os.File{net, lock}
+	cmd := tartRun(ctx, bin, dir, mode == standard)
+	cmd.ExtraFiles = append(files, lock)
 	return supervise(ctx, cancel, os.Stdin, cmd, verify)
 }
 

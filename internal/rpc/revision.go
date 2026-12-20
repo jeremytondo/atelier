@@ -8,10 +8,10 @@ import (
 )
 
 // APIRevision grows when the API gains something clients may depend on.
-// Keep revision 10 for existing clients and providers. Revision 11 adds
-// the caller and relay checks required for interactive guest mutations.
+// Keep revision 10 for existing clients and providers. Revision 12 protects the new
+// connected default from callers and relays that assume offline guests.
 const (
-	APIRevision    = 11
+	APIRevision    = 12
 	APIMinRevision = 10
 	HostHeader     = "Atelier-Expected-Host"
 	NodeHeader     = "Atelier-Expected-Node"
@@ -38,7 +38,7 @@ func WithClientRevision(ctx context.Context, values []string) context.Context {
 func MinRevision(method string) int {
 	switch method {
 	case "mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop":
-		return 11
+		return 12
 	}
 	return APIMinRevision
 }

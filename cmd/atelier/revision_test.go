@@ -47,12 +47,12 @@ func TestChangeRevision(t *testing.T) {
 	}{
 		{"missing", nil},
 		{"old", []string{"7"}},
-		{"future", []string{"12"}},
+		{"future", []string{"13"}},
 		{"duplicate", []string{"9", "7"}},
 		{"malformed", []string{"9, 7"}},
 		{"previous", []string{"9"}},
 		{"baseline", []string{"10"}},
-		{"current", []string{"11"}},
+		{"current", []string{"12"}},
 	} {
 		compatible := tc.name == "current" || tc.name == "baseline"
 		for _, transport := range []string{"post", "websocket"} {
@@ -234,13 +234,13 @@ func TestGuestChangeRevision(t *testing.T) {
 		}
 	}
 	target := "unix://" + local.Socket
-	for _, revision := range [][]string{nil, {"10"}, {"11"}} {
+	for _, revision := range [][]string{nil, {"10"}, {"11"}, {"12"}} {
 		for _, transport := range []string{"post", "websocket"} {
 			call := func(method, params string) peerReply { return peerPOSTRevision(t, target, method, params, revision...) }
 			if transport == "websocket" {
 				call = wireSession(t, local.Socket, revision)
 			}
-			current := len(revision) == 1 && revision[0] == "11"
+			current := len(revision) == 1 && revision[0] == "12"
 			all := call("host.call", `{"hosts":["ws1"],"method":"help.all"}`)
 			var catalog rpc.Catalog
 			if json.Unmarshal(all.Result, &catalog) != nil {
@@ -314,15 +314,25 @@ func checkAvailable(t *testing.T, target, method string) {
 	}
 }
 
-// Model a deployed revision 10 destination, including its revision checks
-// during help. Reject guest writes at the CLI or relay before sending them.
-func TestRevision10Peer(t *testing.T) {
+// Model deployed revision 10 and offline-only revision 11 destinations
+// during discovery. Reject guest writes at the CLI or relay before sending them.
+func TestOlderGuestPeer(t *testing.T) {
+	for _, revision := range []string{"10", "11"} {
+		t.Run(revision, func(t *testing.T) { checkOlderGuestPeer(t, revision) })
+	}
+}
+
+func checkOlderGuestPeer(t *testing.T, revision string) {
 	t.Setenv("HOME", t.TempDir())
 	peer := startServer(t)
 	serveTools(t, peer)
 	var sent atomic.Int32
 	old := recoveryProxy(t, peer, func(w http.ResponseWriter, r *http.Request, method string, next http.Handler) {
-		if r.Header.Get(rpc.RevisionHeader) != "10" {
+		want := "10"
+		if method == "help.all" {
+			want = revision
+		}
+		if r.Header.Get(rpc.RevisionHeader) != want {
 			t.Errorf("%s sent revision %q", method, r.Header.Get(rpc.RevisionHeader))
 		}
 		switch method {
@@ -332,7 +342,7 @@ func TestRevision10Peer(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"api_revision":10,"api_min_revision":10,"host_id":%q,"instance_id":%q}}`, req.ID, peer.HostID(), peer.InstanceID())
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"api_revision":%s,"api_min_revision":10,"host_id":%q,"instance_id":%q}}`, req.ID, revision, peer.HostID(), peer.InstanceID())
 		case "mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop", "host.call":
 			sent.Add(1)
 			http.Error(w, "unexpected dispatch", 500)

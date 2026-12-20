@@ -7,7 +7,26 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jeremytondo/atelier/internal/rpc"
 )
+
+func guestFailure(check string) error {
+	var advice string
+	switch check {
+	case "app_accessibility":
+		advice = "Check the signed app's Accessibility grant and guest probe on a separate offline candidate. Renew consent there and revalidate the image"
+	case "peekaboo_permissions":
+		advice = "Verify guest agent Accessibility, Screen Recording and Event Synthesizing on an offline candidate. Renew consent there and revalidate"
+	case "initial_capture", "capture", "screen_capture", "screen_capture_1440x900":
+		advice = "Check guest agent Screen Recording and ScreenCaptureKit consent on an offline candidate and revalidate"
+	case "textedit", "foreground_typing", "textedit_identity_before_quit", "quit_textedit":
+		advice = "Check guest agent Accessibility and Event Synthesizing on an offline candidate and revalidate"
+	default:
+		return rpc.Errorf(rpc.CodeUnavailable, "guest validation failed at %s", check)
+	}
+	return rpc.Errorf(rpc.CodeUnavailable, "guest check failed at %s. %s", check, advice)
+}
 
 // Use fixed commands for readiness. Poll observations
 // during boot and focus, never dispatch a second launch or input action.

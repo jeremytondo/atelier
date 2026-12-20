@@ -144,7 +144,7 @@ func TestStatusAndWhoamiForHumans(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("status: exit %d: %s", code, stderr)
 	}
-	for _, want := range []string{"Atelier server  v0.4.0 (reachable)\n", "API revision    11 (minimum 10, compatible)\n", "Capabilities    server, help, host, events, job\n", "unix://" + ts.Socket + " (peer_credentials)", "admitted by peer_credentials"} {
+	for _, want := range []string{"Atelier server  v0.4.0 (reachable)\n", "API revision    12 (minimum 10, compatible)\n", "Capabilities    server, help, host, events, job\n", "unix://" + ts.Socket + " (peer_credentials)", "admitted by peer_credentials"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("status doesn't say %q:\n%s", want, stdout)
 		}
@@ -183,8 +183,8 @@ func TestStatusAndWhoamiForHumans(t *testing.T) {
 			}
 			var st server.Status
 			oneLine(t, string(hostRow(t, jsonOut)["server"])+"\n", &st)
-			if st.APIRevision != 11 || st.APIMinRevision != 10 || st.Commit != tt.info.Commit || st.Dirty != tt.info.Dirty {
-				t.Errorf("status --json = %+v, want api=11/10 commit=%q dirty=%v", st, tt.info.Commit, tt.info.Dirty)
+			if st.APIRevision != 12 || st.APIMinRevision != 10 || st.Commit != tt.info.Commit || st.Dirty != tt.info.Dirty {
+				t.Errorf("status --json = %+v, want api=12/10 commit=%q dirty=%v", st, tt.info.Commit, tt.info.Dirty)
 			}
 		})
 	}
@@ -646,7 +646,7 @@ func TestNotificationOnlyDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, detail, code := run(t, "--endpoint", target, "status")
-	if code != 0 || !strings.Contains(out, "API revision  11") || !strings.Contains(out, "atelier --endpoint "+target+" api list") || strings.Contains(out, "PID") || strings.Contains(out, "Started") {
+	if code != 0 || !strings.Contains(out, "API revision  12") || !strings.Contains(out, "atelier --endpoint "+target+" api list") || strings.Contains(out, "PID") || strings.Contains(out, "Started") {
 		t.Fatal(code, out, detail)
 	}
 	read := compiledReplies(t, run)
