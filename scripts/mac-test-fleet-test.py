@@ -1,12 +1,14 @@
-"""Exercise the shipped Linux proof without credentials, a VM or a network."""
+"""Exercise the shipped Linux proof without credentials, a VM or an external network."""
 import contextlib
 import hashlib
 import importlib.util
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import socket
+import subprocess
 import tempfile
 import threading
 import time
@@ -189,6 +191,24 @@ class Listener:
 
 
 class ExchangeTest(unittest.TestCase):
+    def test_curl_upload(self):
+        # Exercise curl's actual request target and framing on loopback.
+        # With a trailing slash, -T sent would normally PUT /sent.
+        def guest(script, ip, port, stdin, deadline):
+            script = script.replace("--socks5-hostname 127.0.0.1:1055", "--noproxy '*'")
+            if not shutil.which("shasum"):
+                script = script.replace("shasum -a 256", "sha256sum")
+            return subprocess.check_output(
+                ["/bin/bash", "-euc", script, "proof", ip, port], input=stdin,
+                text=True, timeout=5)
+
+        with workspace(), socket.create_server(("127.0.0.1", 0)) as listener, \
+             patch.object(proof.socket, "create_server", return_value=listener), \
+             patch.object(proof, "read_json", side_effect=[{"Node": WHO}, STATUS]), \
+             contextlib.redirect_stdout(io.StringIO()):
+            ip, port = listener.getsockname()
+            proof.exchange(guest, ip, str(port), "guest", "tag:test", "linux", FACTS)
+
     def test_challenge_and_round_trip(self):
         for case in ("ok", "wrong-id", "wrong-tag", "shared", "wrong-facts", "wrong-data", "malformed", "early"):
             with self.subTest(case=case), contextlib.ExitStack() as stack:

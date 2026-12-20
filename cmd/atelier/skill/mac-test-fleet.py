@@ -145,7 +145,7 @@ def exchange(exec_guest, ip, port, node, tag, peer, expected):
             result = exec_guest(r"""
 cat > sent
 /usr/bin/curl -qfsS --http1.0 -H 'Expect:' --max-time 20 --noproxy '' --socks5-hostname 127.0.0.1:1055 \
-    --upload-file sent "http://$1:$2/" > received
+    --upload-file sent --request-target / "http://$1:$2/" > received
 head -n 1 received
 tail -n +2 received > returned
 shasum -a 256 sent returned
