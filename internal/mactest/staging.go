@@ -74,7 +74,7 @@ func (s *staging) download(ctx context.Context, p policy, sandbox []string) bool
 		return false
 	}
 	current, ok := s.policy()
-	if !ok || current != p {
+	if !ok || !current.equal(p) {
 		return false
 	}
 	verifyCtx, cancel := context.WithTimeout(ctx, 6*time.Second)

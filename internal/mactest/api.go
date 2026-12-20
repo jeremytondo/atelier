@@ -26,12 +26,12 @@ const pull = "mac_test.pull"
 const slotBusy = "Mac test slot busy. Check job.list"
 
 type policy struct {
-	Preapproved  approval `json:"preapproved,omitzero"`
-	SessionImage string   `json:"session_image,omitempty"`
-	Peer         string   `json:"peer_node_id,omitempty"`
-	HostID       string   `json:"host_id"`
-	Base         string   `json:"base,omitempty"`
-	Image        string   `json:"image,omitempty"`
+	Approvals    map[string]approval `json:"approvals,omitempty"`
+	SessionImage string              `json:"session_image,omitempty"`
+	Peer         string              `json:"peer_node_id,omitempty"`
+	HostID       string              `json:"host_id"`
+	Base         string              `json:"base,omitempty"`
+	Image        string              `json:"image,omitempty"`
 }
 
 // A missing base used to disable sessions, including when a pending pull
@@ -62,6 +62,7 @@ type pullParams struct {
 }
 
 type result struct {
+	Approval              string         `json:"approval,omitempty" doc:"Exact owner-approved name for a preapproved session."`
 	Network               networkMode    `json:"network,omitempty" doc:"Effective interactive boot network. Standard uses stock Tart networking. Offline discards guest packets."`
 	Permissions           permissionMode `json:"permissions,omitempty" doc:"Selected app permission policy. Require app_accessibility in passed for a verified preapproved launch."`
 	Session               *session       `json:"session,omitempty"`
@@ -332,7 +333,7 @@ func (h *host) policy() (policy, bool) {
 	case p.Image == "":
 		return policy{}, false
 	}
-	if a := p.Preapproved; a != (approval{}) && (!a.valid() || p.SessionImage == "" || a.Image == p.SessionImage) {
+	if !p.validApprovals() {
 		return policy{}, false
 	}
 	return p, true

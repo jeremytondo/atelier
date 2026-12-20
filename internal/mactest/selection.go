@@ -16,18 +16,20 @@ import (
 )
 
 type readiness struct {
-	Permissions permissionMode   `json:"permissions,omitempty" doc:"Mode checked by this preflight. Pin it with image on mac_test.start."`
-	Choices     []permissionMode `json:"choices,omitempty" doc:"Installed permission choices for this caller while idle. Checks stopped bases and manifests. Full member hashes and guest grants are checked on start."`
-	Preapproved approval         `json:"preapproved,omitzero" doc:"Owner-approved signing identity and distinct digest, when configured."`
-	Host        string           `json:"host,omitempty"`
-	HostID      string           `json:"host_id,omitempty"`
-	Image       string           `json:"image,omitempty"`
-	Slots       int              `json:"available_slots"`
-	Busy        bool             `json:"busy"`
-	Reason      string           `json:"reason,omitempty"`
+	Permissions permissionMode      `json:"permissions,omitempty" doc:"Mode checked by this preflight. Pin it with image on mac_test.start."`
+	Approval    string              `json:"approval,omitempty" doc:"Exact preapproved name checked for this caller. Pin it on mac_test.start."`
+	Choices     map[string]approval `json:"choices,omitempty" doc:"Installed digests by short name while idle. Clean has no grants. Each other entry pins team_id and bundle_id. Member hashes and guest grants are checked on start."`
+	TeamID      string              `json:"team_id,omitempty"`
+	BundleID    string              `json:"bundle_id,omitempty"`
+	Host        string              `json:"host,omitempty"`
+	HostID      string              `json:"host_id,omitempty"`
+	Image       string              `json:"image,omitempty"`
+	Slots       int                 `json:"available_slots"`
+	Busy        bool                `json:"busy"`
+	Reason      string              `json:"reason,omitempty"`
 }
 type selection struct {
-	Selected *readiness  `json:"selected,omitempty" doc:"Live preflight only. Pin host_id and image on mac_test.start. Failure to start never selects another host."`
+	Selected *readiness  `json:"selected,omitempty" doc:"Live preflight only. Pin host_id, permissions, approval and image on mac_test.start. Failure to start never selects another host."`
 	Checked  []readiness `json:"checked"`
 }
 type target struct {
@@ -37,19 +39,25 @@ type target struct {
 
 func (h *host) registerSelection(s *server.Server) {
 	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.ready", Summary: "Check this host's session policy, stopped image, resources and single slot without booting.", Safety: rpc.ReadOnly, Examples: []rpc.Example{{Title: "Live readiness", Params: struct{}{}}}}, func(ctx context.Context, p modeParams) (readiness, error) {
-		return h.ready(ctx, p.mode()), nil
+		if err := p.validate(); err != nil {
+			return readiness{}, err
+		}
+		return h.ready(ctx, p), nil
 	})
 	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.select", Summary: "Find a live, eligible Mac for one disposable app test.", Safety: rpc.ReadOnly, LocalOnly: true, Examples: []rpc.Example{{Title: "Prefer local", Params: target{}}}}, func(ctx context.Context, t target) (selection, error) {
-		return h.selectHost(ctx, s.Registry(), t.Host, t.mode()), nil
+		if err := t.validate(); err != nil {
+			return selection{}, err
+		}
+		return h.selectHost(ctx, s.Registry(), t.Host, t.modeParams), nil
 	})
 }
 
-func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string, mode permissionMode) selection {
+func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string, mode modeParams) selection {
 	out := selection{Checked: []readiness{}}
 	add := func(host string, r readiness) bool {
 		r.Host = host
 		out.Checked = append(out.Checked, r)
-		if r.Slots == 1 && r.Permissions == mode && !r.Busy && r.HostID != "" && validImage(r.Image) && r.Reason == "" {
+		if r.Slots == 1 && r.Permissions == mode.mode() && r.Approval == mode.name() && !r.Busy && r.HostID != "" && validImage(r.Image) && r.Reason == "" {
 			out.Selected = &r
 			return true
 		}
@@ -83,13 +91,13 @@ func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string, m
 		case m.APIRevision < rpc.MinRevision(run) || m.APIMinRevision > rpc.APIRevision:
 			r.Reason = "incompatible API revision for guest sessions. Check server.status"
 		default:
-			params, _ := json.Marshal(modeParams{Permissions: mode})
+			params, _ := json.Marshal(mode)
 			args, _ := json.Marshal(fleet.CallParams{Hosts: []string{m.Host}, Method: "mac_test.ready", Params: params})
 			probe, stop := context.WithTimeout(ctx, 8*time.Second)
 			reply, err := reg.Call(probe, "host.call", args)
 			stop()
 			var live readiness
-			if err != nil || json.Unmarshal(reply, &live) != nil || live.HostID != m.HostID || live.Slots == 1 && live.Permissions != mode {
+			if err != nil || json.Unmarshal(reply, &live) != nil || live.HostID != m.HostID || live.Slots == 1 && (live.Permissions != mode.mode() || live.Approval != mode.name()) {
 				r.Reason = "live identity or readiness unavailable. Check host.list, version and access"
 			} else {
 				r = live
@@ -109,7 +117,7 @@ func validImage(image string) bool {
 	return strings.HasPrefix(image, imagePrefix) && digest.MatchString(strings.TrimPrefix(image, imagePrefix))
 }
 
-func (h *host) ready(ctx context.Context, mode permissionMode) readiness {
+func (h *host) ready(ctx context.Context, mode modeParams) readiness {
 	h.admission.Lock()
 	defer h.admission.Unlock()
 	r, base, _ := h.sessionBase(ctx, mode, true)
@@ -121,7 +129,7 @@ func (h *host) ready(ctx context.Context, mode permissionMode) readiness {
 
 // The local owner opts in to a specific installed digest. A peer also
 // needs an exact stable personal node grant. Never trust a request field.
-func (h *host) sessionBase(ctx context.Context, mode permissionMode, discover bool) (readiness, *vmFiles, *imageManifest) {
+func (h *host) sessionBase(ctx context.Context, mode modeParams, discover bool) (readiness, *vmFiles, *imageManifest) {
 	r := readiness{HostID: h.id}
 	refuse := func(reason string) (readiness, *vmFiles, *imageManifest) { r.Reason = reason; return r, nil, nil }
 	if !h.supported {
@@ -132,14 +140,11 @@ func (h *host) sessionBase(ctx context.Context, mode permissionMode, discover bo
 	if !ok || node == "" || node != "@self" && p.Peer != node || p.SessionImage == "" {
 		return refuse("sessions unavailable. Ask the owner to select an approved session_image and grant this node")
 	}
-	r.Permissions, r.Preapproved = mode, p.Preapproved
-	switch mode {
-	case clean:
-		r.Image = p.SessionImage
-	case preapproved:
-		r.Image = p.Preapproved.Image
-	default:
-		return refuse("unknown app permission mode")
+	r.Permissions, r.Approval = mode.mode(), mode.name()
+	r.Image = p.SessionImage
+	if r.Permissions == preapproved {
+		a := p.Approvals[r.Approval]
+		r.Image, r.TeamID, r.BundleID = a.Image, a.TeamID, a.BundleID
 	}
 	if h.active {
 		r.Busy = true
@@ -156,22 +161,23 @@ func (h *host) sessionBase(ctx context.Context, mode permissionMode, discover bo
 		return refuse("prepare mode-0700 ~/atelier-mac-test and its apps and evidence directories")
 	}
 	if discover {
-		for _, choice := range []permissionMode{clean, preapproved} {
-			image := p.SessionImage
-			if choice == preapproved {
-				image = p.Preapproved.Image
+		r.Choices = make(map[string]approval)
+		installed := func(name string, a approval) {
+			if h.manifest(a.Image) == nil {
+				return
 			}
-			if image == "" || h.manifest(image) == nil {
-				continue
-			}
-			if base := lockBase(filepath.Join(root, "vms", destination(image))); base != nil {
+			if base := lockBase(filepath.Join(root, "vms", destination(a.Image))); base != nil {
 				base.close()
-				r.Choices = append(r.Choices, choice)
+				r.Choices[name] = a
 			}
+		}
+		installed("clean", approval{Image: p.SessionImage})
+		for name, a := range p.Approvals {
+			installed(name, a)
 		}
 	}
 	if r.Image == "" {
-		return refuse("preapproved image unavailable. Ask the owner to prepare and select a separate digest")
+		return refuse("approval unavailable. Check the exact name with mac_test.ready or ask the owner to prepare a separate digest")
 	}
 	manifest := h.manifest(r.Image)
 	if manifest == nil {
@@ -181,7 +187,7 @@ func (h *host) sessionBase(ctx context.Context, mode permissionMode, discover bo
 	if failure != nil {
 		return refuse(failure.Message)
 	}
-	if current != p || ctx.Err() != nil {
+	if !current.equal(p) || ctx.Err() != nil {
 		return refuse("policy changed or preflight expired")
 	}
 	base := lockBase(filepath.Join(root, "vms", destination(r.Image)))

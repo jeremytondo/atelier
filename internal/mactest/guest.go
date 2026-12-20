@@ -15,7 +15,7 @@ func guestFailure(check string) error {
 	var advice string
 	switch check {
 	case "app_accessibility":
-		advice = "Check the signed app's Accessibility grant and guest probe on a separate offline candidate. Renew consent there and revalidate the image"
+		advice = "Check the signed app's Accessibility, required Login Items and guest probe on a separate offline candidate. Renew consent there and revalidate the image"
 	case "peekaboo_permissions":
 		advice = "Verify guest agent Accessibility, Screen Recording and Event Synthesizing on an offline candidate. Renew consent there and revalidate"
 	case "initial_capture", "capture", "screen_capture", "screen_capture_1440x900":

@@ -115,7 +115,7 @@ func (h *host) pull(ctx context.Context, j *job.Job, p policy, pin *artifact) (r
 		current, ok := h.policy()
 		verifyCtx, stop := context.WithTimeout(ctx, 6*time.Second)
 		defer stop()
-		return ok && current == p && sameDir(dest) && h.verify(verifyCtx, h.tart) && verifyCtx.Err() == nil && s.ready()
+		return ok && current.equal(p) && sameDir(dest) && h.verify(verifyCtx, h.tart) && verifyCtx.Err() == nil && s.ready()
 	}) {
 		return r, rpc.NewError(rpc.CodeUnavailable, "policy, tool or staging changed before validation")
 	}
@@ -125,7 +125,7 @@ func (h *host) pull(ctx context.Context, j *job.Job, p policy, pin *artifact) (r
 	}
 	if !check("install_base", func() bool {
 		current, ok := h.policy()
-		return r.Clean && r.DeveloperIDAssessment == "accepted" && r.VerifiedArtifact != nil && ok && current == p && s.ready() && ctx.Err() == nil && sameDir(parent) && sameDir(dest) && absent(filepath.Join(dest.Name(), destination(p.Image))) &&
+		return r.Clean && r.DeveloperIDAssessment == "accepted" && r.VerifiedArtifact != nil && ok && current.equal(p) && s.ready() && ctx.Err() == nil && sameDir(parent) && sameDir(dest) && absent(filepath.Join(dest.Name(), destination(p.Image))) &&
 			j.TrySetUncancelable() && s.publishManifest(parent, p) && s.install(dest, destination(p.Image))
 	}) {
 		return r, rpc.NewError(rpc.CodeUnavailable, "could not install the validated base. Check the policy, destination and job status before retrying")
