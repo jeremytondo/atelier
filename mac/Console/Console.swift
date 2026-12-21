@@ -290,6 +290,11 @@ private final class Console {
 
     private func sendKey(_ type: NSEvent.EventType, _ code: UInt16, _ chars: String = "") {
         var flags = held
+        // Pair the logical flags with the left-side device masks from IOLLEvent.h.
+        if held.contains(.control) { flags.insert(.init(rawValue: 0x01)) }
+        if held.contains(.shift) { flags.insert(.init(rawValue: 0x02)) }
+        if held.contains(.command) { flags.insert(.init(rawValue: 0x08)) }
+        if held.contains(.option) { flags.insert(.init(rawValue: 0x20)) }
         if let u = chars.unicodeScalars.first, u.value >= 0xF700 { flags.insert(.function) }
         guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
