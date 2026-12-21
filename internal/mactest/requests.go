@@ -24,6 +24,10 @@ type prepareParams struct {
 	BundleID string    `json:"bundle_id"`
 	Artifact *artifact `json:"artifact,omitempty" doc:"Staged signed build. Omit until available. The owner must independently approve it."`
 }
+type prepareCall struct {
+	prepareParams
+	Expected *string `json:"expected_request_id,omitempty" doc:"Required when attaching, restoring or retrying an existing request. Never retry without this ID if refused."`
+}
 type requestRef struct {
 	HostID string `json:"host_id"`
 	ID     string `json:"request_id"`
@@ -147,9 +151,9 @@ func (h *host) describeRequest(r preparation, cfg policy) pending {
 	case h.installing == r.ID:
 		p.State, p.Next = "validating", "wait for the local validation job and inspect its cleanup result"
 	case r.Clean != cfg.SessionImage:
-		p.State, p.Next = "base_changed", "cancel and request against the new clean base"
+		p.State, p.Next = "base_changed", "confirm the new clean base with the owner before canceling and replacing this request"
 	case r.Artifact == nil:
-		p.State, p.Next = "needs_build", "stage a signed ZIP and repeat mac_test.prepare with artifact"
+		p.State, p.Next = "needs_build", "stage a signed ZIP and repeat mac_test.prepare with expected_request_id and artifact"
 	case r.permitted(cfg):
 		p.State, p.Next = "console_eligible", "verify the private ZIP, installer, signed helper and listener with mac_test.console before notifying the owner"
 		if r.Failure != "" {
@@ -165,7 +169,8 @@ func (h *host) describeRequest(r preparation, cfg policy) pending {
 	return p
 }
 
-func (h *host) prepareRequest(ctx context.Context, q prepareParams) (pending, error) {
+func (h *host) prepareRequest(ctx context.Context, call prepareCall) (pending, error) {
+	q := call.prepareParams
 	h.admission.Lock()
 	defer h.admission.Unlock()
 	cfg, failure := h.sessionPolicy(ctx)
@@ -179,12 +184,22 @@ func (h *host) prepareRequest(ctx context.Context, q prepareParams) (pending, er
 	if failure != nil {
 		return pending{}, failure
 	}
+	previous := cfg.Approvals[q.Image].Image
+	if cfg.Console != nil && previous == "" {
+		if _, configured := cfg.Console.Projects[q.Image]; configured {
+			previous = db.Active[q.Image].Image
+		}
+	}
+	conflict := rpc.NewError(rpc.CodeRefused, "request missing or changed. Inspect mac_test.inventory and confirm expected_request_id and pins. Do not retry unpinned")
 	for i, r := range db.Requests {
 		if r.Image != q.Image {
 			continue
 		}
-		if !r.matches(q) || q.Artifact != nil && r.Artifact != nil && *r.Artifact != *q.Artifact {
-			return pending{}, rpc.NewError(rpc.CodeRefused, "conflicting request. Inspect mac_test.inventory and cancel the prior request before replacing it")
+		if !r.matches(q) || call.Expected != nil && (*call.Expected != r.ID || r.Clean != cfg.SessionImage || r.Previous != previous) {
+			return pending{}, conflict
+		}
+		if q.Artifact != nil && (call.Expected == nil || r.Artifact != nil && *r.Artifact != *q.Artifact) {
+			return pending{}, conflict
 		}
 		if q.Artifact != nil {
 			r.Artifact = q.Artifact
@@ -201,15 +216,13 @@ func (h *host) prepareRequest(ctx context.Context, q prepareParams) (pending, er
 		}
 		return h.describeRequest(r, cfg), nil
 	}
+	if call.Expected != nil {
+		return pending{}, conflict
+	}
 	if len(db.Requests) >= 32 {
 		return pending{}, rpc.NewError(rpc.CodeUnavailable, "cancel unused requests before adding more")
 	}
-	r := preparation{prepareParams: q, ID: rand.Text(), Clean: cfg.SessionImage, Previous: cfg.Approvals[q.Image].Image}
-	if cfg.Console != nil && r.Previous == "" {
-		if _, configured := cfg.Console.Projects[q.Image]; configured {
-			r.Previous = db.Active[q.Image].Image
-		}
-	}
+	r := preparation{prepareParams: q, ID: rand.Text(), Clean: cfg.SessionImage, Previous: previous}
 	if e := h.pinZIP(r); e != nil {
 		return pending{}, e
 	}
@@ -221,7 +234,13 @@ func (h *host) prepareRequest(ctx context.Context, q prepareParams) (pending, er
 }
 
 func (h *host) registerRequests(s *server.Server) {
-	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.prepare", Examples: []rpc.Example{{Title: "Request before building", Params: prepareParams{Requirements: Requirements{"atelier", []string{"accessibility"}}, HostID: "HOST_ID", AppName: "Atelier.app", TeamID: "337D6CNU4E", BundleID: "com.elevenideas.Atelier"}}}, Summary: "Find or create one persistent approval request. Never boots a VM or changes owner policy.", Safety: rpc.Mutating, Capability: "mac_test", RequireRevision: true}, h.prepareRequest)
+	example := prepareParams{Requirements: Requirements{"atelier", []string{"accessibility"}}, HostID: "HOST_ID", AppName: "Atelier.app", TeamID: "337D6CNU4E", BundleID: "com.elevenideas.Atelier"}
+	attach := prepareCall{prepareParams: example, Expected: new("REQUEST_ID")}
+	attach.Artifact = &artifact{Basename: "Atelier.zip", SHA256: strings.Repeat("0", 64), AppName: example.AppName, TeamID: example.TeamID, BundleID: example.BundleID, Version: "1.0", Build: "1"}
+	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.prepare", Examples: []rpc.Example{
+		{Title: "Request before building", Params: example},
+		{Title: "Attach or restore the same signed ZIP", Params: attach},
+	}, Summary: "Find or create one persistent approval request. Never boots a VM or changes owner policy.", Safety: rpc.Mutating, Capability: "mac_test", RequireRevision: true}, h.prepareRequest)
 	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.inventory", RequireRevision: true, Examples: []rpc.Example{{Title: "Inspect pending requests", Params: struct{}{}}}, Summary: "List configured images, local candidates, slot use and pending requests on this Mac.", Safety: rpc.ReadOnly, Capability: "mac_test"}, func(ctx context.Context, _ struct{}) (inventory, error) {
 		h.admission.Lock()
 		defer h.admission.Unlock()

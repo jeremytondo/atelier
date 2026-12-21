@@ -112,7 +112,7 @@ func TestOwnerConsole(t *testing.T) {
 		t.Fatal("missing request copy")
 	}
 	blocked("request ZIP")
-	if got := f.prepareForTest(t, q, "console_eligible"); got.ID != req.ID {
+	if got := f.prepareForTest(t, q, "console_eligible", req.ID); got.ID != req.ID {
 		t.Fatal("restoring the identical build replaced the request")
 	}
 	driver := strings.Replace(fakeTart, fakeActions, strings.Replace(fakeAttendance, "touch done", "true", 1)+fakeActions, 1)

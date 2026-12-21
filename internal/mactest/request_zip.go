@@ -1,6 +1,9 @@
 package mactest
 
 import (
+	"bytes"
+	"crypto/rand"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -8,7 +11,7 @@ import (
 )
 
 const requestDir = "atelier-requests"
-const restoreZIP = "inspect the private request ZIP in ~/.tart/atelier-requests. Restage the identical signed ZIP and repeat mac_test.prepare with the same pins to restore a missing copy"
+const restoreZIP = "inspect the private request ZIP in ~/.tart/atelier-requests. Restage the identical signed ZIP and repeat mac_test.prepare with expected_request_id and identical pins to restore a missing copy"
 
 // A pending request may outlive many uploads of the same basename. Keep
 // its verified copy outside the transfer tree and never replace it.
@@ -44,22 +47,34 @@ func (h *host) pinZIP(r preparation) *rpc.Error {
 	if data == nil {
 		return rpc.NewError(rpc.CodeRefused, "check staged ZIP and SHA-256")
 	}
-	f, err := dir.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0400)
-	if err != nil {
+	if !publishZIP(dir, name, bytes.NewReader(data)) {
 		return bad
 	}
-	defer f.Close()
+	return nil
+}
+
+func publishZIP(dir *os.Root, name string, data io.Reader) bool {
 	d, err := dir.Open(".")
-	if err == nil {
-		defer d.Close()
-		if _, err = f.Write(data); err == nil && f.Sync() == nil && d.Sync() == nil && sameDir(dir) && sameMember(dir, name, f) {
-			return nil
+	if err != nil {
+		return false
+	}
+	defer d.Close()
+	temp := ".request-" + rand.Text()
+	f, err := dir.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0400)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	defer func() {
+		if sameDir(dir) && sameMember(dir, temp, f) {
+			dir.Remove(temp)
 		}
-	}
-	if sameDir(dir) && sameMember(dir, name, f) {
-		dir.Remove(name)
-	}
-	return bad
+	}()
+	_, err = io.Copy(f, data)
+	fd := int(d.Fd())
+	return err == nil && f.Sync() == nil && sameDir(dir) && sameMember(dir, temp, f) &&
+		renameExclusive(fd, temp, fd, name) == nil && d.Sync() == nil &&
+		sameDir(dir) && sameMember(dir, name, f)
 }
 
 func (h *host) requestZIP(r preparation) []byte {

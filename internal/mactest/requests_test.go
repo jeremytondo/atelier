@@ -19,9 +19,13 @@ func approvalFixture(t *testing.T) (*pullTest, prepareParams) {
 	return f, prepareParams{Requirements: Requirements{"demo", []string{"accessibility"}}, HostID: f.id, AppName: p.Artifact.AppName, TeamID: p.Artifact.TeamID, BundleID: p.Artifact.BundleID, Artifact: &p.Artifact}
 }
 
-func (f *pullTest) prepareForTest(t *testing.T, q prepareParams, state string) pending {
+func (f *pullTest) prepareForTest(t *testing.T, q prepareParams, state string, expected ...string) pending {
 	t.Helper()
-	raw, e := testclient.Call(t, f.c, "mac_test.prepare", encode(q))
+	call := prepareCall{prepareParams: q}
+	if len(expected) > 0 {
+		call.Expected = &expected[0]
+	}
+	raw, e := testclient.Call(t, f.c, "mac_test.prepare", encode(call))
 	var p pending
 	if e != nil || json.Unmarshal(raw, &p) != nil || p.State != state || p.ID == "" || p.Clean != f.image {
 		t.Fatalf("prepare %s %v", raw, e)
@@ -43,7 +47,10 @@ func TestRequestAfterBaseChange(t *testing.T) {
 	old := encode(requestRef{f.id, req.ID})
 	cfg := policyFile{policy: policy{HostID: f.id, SessionImage: imagePrefix + strings.Repeat("f", 64)}, Sessions: new(true)}
 	write(t, f.policyFile, encode(cfg))
-	if got := f.prepareForTest(t, q, "base_changed"); got.ID != req.ID || !strings.Contains(got.Next, "cancel") {
+	if _, e := testclient.Call(t, f.c, "mac_test.prepare", encode(prepareCall{q, &req.ID})); e == nil {
+		t.Fatal("continued after base change")
+	}
+	if got := f.inventory(t).Pending[0]; got.ID != req.ID || got.State != "base_changed" || !strings.Contains(got.Next, "cancel") {
 		t.Fatal("silently rebound old request")
 	}
 	if _, e := testclient.Call(t, f.c, attend, old); e == nil || !absent(f.workspace) {
@@ -73,12 +80,12 @@ func TestPersistentRequests(t *testing.T) {
 	} {
 		wrong := q
 		change(&wrong)
-		if _, e := testclient.Call(t, f.c, "mac_test.prepare", encode(wrong)); e == nil {
+		if _, e := testclient.Call(t, f.c, "mac_test.prepare", encode(prepareCall{wrong, &req.ID})); e == nil {
 			t.Fatal("request rebound")
 		}
 	}
 	for range 2 {
-		if got := f.prepareForTest(t, q, "needs_owner"); got.ID != req.ID {
+		if got := f.prepareForTest(t, q, "needs_owner", req.ID); got.ID != req.ID {
 			t.Fatal("duplicate request")
 		}
 	}

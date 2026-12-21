@@ -114,7 +114,7 @@ func (h *host) consoleRequest(ctx context.Context, p requestRef, cfg policy) (pr
 		case r.Clean != cfg.SessionImage:
 			return unavailable("clean base changed. Confirm cancellation and replacement with the owner")
 		case r.Artifact == nil:
-			return unavailable("stage a signed ZIP and repeat mac_test.prepare with artifact")
+			return unavailable("stage a signed ZIP and repeat mac_test.prepare with expected_request_id and artifact")
 		case !r.permitted(cfg):
 			return unavailable("ask the owner to check the project app identity and ordered permission checks")
 		}
