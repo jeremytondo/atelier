@@ -355,6 +355,9 @@ func (h *host) policy() (policy, bool) {
 	case p.Image == "":
 		return policy{}, false
 	}
+	if p.Console != nil && file.Sessions == nil || p.Retire != "" && !localImage(p.Retire) {
+		return policy{}, false
+	}
 	if p.Candidate != nil && (!p.Candidate.valid() || p.SessionImage == "") {
 		return policy{}, false
 	}

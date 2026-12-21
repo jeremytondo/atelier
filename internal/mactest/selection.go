@@ -205,6 +205,10 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, disco
 	if !current.equal(p) || ctx.Err() != nil {
 		return refuse("policy changed or preflight expired")
 	}
+	db, recordErr := h.records()
+	if selected != "clean" && recordErr != nil {
+		return refuse(recordErr.Message)
+	}
 	r.AllowStandardNetwork = p.AllowStandardNetwork
 	if discover {
 		r.Choices = make(map[string]approval)
@@ -219,7 +223,24 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, disco
 		}
 		installed("clean", approval{Image: p.SessionImage})
 		for name, a := range p.Approvals {
-			installed(name, a)
+			if recordErr == nil && db.Stale[a.Image] == "" {
+				installed(name, a)
+			}
+		}
+	}
+	if selected != "clean" {
+		if p.Console != nil {
+			rule, configured := p.Console.Projects[selected]
+			if previous, ok := db.Active[selected]; ok && configured {
+				if changed := rule.changes(previous.Rule); changed != "" {
+					r.State = "refresh"
+					return refuse("owner project rule changed: " + changed)
+				}
+			}
+		}
+		if failure := db.Stale[r.Image]; failure != "" {
+			r.State = "refresh"
+			return refuse("confirmed missing consent at " + failure + ". Renew on a fresh candidate")
 		}
 	}
 	if r.Image == "" {
@@ -236,18 +257,13 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, disco
 		r.State = "refresh"
 		return refuse("local candidate clean base, name, signing identity or permission checks changed")
 	}
-	if selected != "clean" {
-		db, e := h.records()
-		if e != nil {
-			return refuse(e.Message)
-		}
-		if failure := db.Stale[r.Image]; failure != "" {
-			r.State = "refresh"
-			return refuse("last live check failed at " + failure + ". Revalidate the app and renew consent on a fresh candidate")
-		}
-	}
-	base := lockBase(filepath.Join(root, "vms", destination(r.Image)))
+	path := filepath.Join(root, "vms", destination(r.Image))
+	base := lockBase(path)
 	if base == nil {
+		if selected != "clean" && r.Choices["clean"].Image != "" && absent(path) {
+			r.State = "refresh"
+			return refuse("named VM is missing. Restore its verified digest or prepare a fresh candidate")
+		}
 		return refuse("check the selected base is present, stopped and standalone")
 	}
 	if discover {

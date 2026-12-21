@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -35,8 +34,13 @@ func (p *consolePolicy) valid() bool {
 	if p == nil || !digest.MatchString(p.SHA256) || len(p.Nodes) == 0 {
 		return false
 	}
-	for _, id := range p.Nodes {
-		if !localName.MatchString(id) {
+	for i, id := range p.Nodes {
+		if !localName.MatchString(id) || slices.Contains(p.Nodes[:i], id) {
+			return false
+		}
+	}
+	for name, rule := range p.Projects {
+		if !rule.valid(name) {
 			return false
 		}
 	}
@@ -323,6 +327,26 @@ type projectRule struct {
 	Checks    []string `json:"checks"`
 	Installer string   `json:"installer_sha256"`
 }
+
+func (p projectRule) valid(name string) bool {
+	return validApprovalName(name) && appName.MatchString(p.AppName) && teamID.MatchString(p.TeamID) &&
+		len(p.BundleID) <= 200 && bundleID.MatchString(p.BundleID) && validChecks(p.Checks) && digest.MatchString(p.Installer)
+}
+
+func (p projectRule) changes(old projectRule) string {
+	var changes []string
+	if p.AppName != old.AppName || p.TeamID != old.TeamID || p.BundleID != old.BundleID {
+		changes = append(changes, "app signing identity")
+	}
+	if !slices.Equal(p.Checks, old.Checks) {
+		changes = append(changes, "permission checks")
+	}
+	if p.Installer != old.Installer {
+		changes = append(changes, "reviewed installer")
+	}
+	return strings.Join(changes, ", ")
+}
+
 type activation struct {
 	Rule  projectRule `json:"rule"`
 	Image string      `json:"image"`
@@ -348,16 +372,20 @@ func (h *host) resolveActivations(p *policy) bool {
 	if len(p.Console.Projects) == 0 {
 		return true
 	}
-	db, e := h.records()
-	if e != nil {
-		return false
-	}
-	for name, rule := range p.Console.Projects {
+	for name := range p.Console.Projects {
 		if _, manual := p.Approvals[name]; manual {
 			return false
 		}
+	}
+	// Broken request storage disables named sessions at admission. It
+	// must not prevent use of the independently configured clean image.
+	db, e := h.records()
+	if e != nil {
+		return true
+	}
+	for name, rule := range p.Console.Projects {
 		installed, ok := db.Active[name]
-		if !ok || !reflect.DeepEqual(rule, installed.Rule) || !localImage(installed.Image) {
+		if !ok || rule.changes(installed.Rule) != "" {
 			continue
 		}
 		if p.Approvals == nil {

@@ -148,10 +148,10 @@ func (q projectTarget) assess(r *readiness) {
 		block("busy", slotBusy, "retry when the slot is free")
 	case r.State == "offline":
 		block("offline", r.Reason, "refresh host.list and retry")
-	case r.Image == "" && q.Image != "clean" && r.Choices["clean"].Image != "":
-		block("prepare", "no approval for this name", "prepare a signed artifact and request owner approval")
 	case r.State == "refresh":
 		refresh(r.Reason)
+	case r.Image == "" && q.Image != "clean" && r.Choices["clean"].Image != "":
+		block("prepare", "no approval for this name", "prepare a signed artifact and request owner approval")
 	case r.Slots != 1 || r.Reason != "":
 		block("incompatible", r.Reason, "check host access, installation and API revision 13")
 	case q.Image != "clean" && !slices.Equal(q.Permissions, r.Choices[q.Image].Checks):

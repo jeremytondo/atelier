@@ -90,7 +90,17 @@ func (h *host) records() (records, *rpc.Error) {
 		return records{}, bad
 	}
 	for _, r := range db.Requests {
-		if !r.valid() || r.HostID != h.id || r.ID == "" || !validImage(r.Clean) {
+		if !r.valid() || r.HostID != h.id || !localName.MatchString(r.ID) || !registryImage(r.Clean) || r.Previous != "" && !validImage(r.Previous) {
+			return records{}, bad
+		}
+	}
+	for name, a := range db.Active {
+		if !a.Rule.valid(name) || !localImage(a.Image) {
+			return records{}, bad
+		}
+	}
+	for image, check := range db.Stale {
+		if !validImage(image) || !strings.HasPrefix(check, "app_") || !shortName.MatchString(strings.TrimPrefix(check, "app_")) {
 			return records{}, bad
 		}
 	}
