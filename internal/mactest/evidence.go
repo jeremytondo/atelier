@@ -61,7 +61,7 @@ func saveJSON(dir *os.Root, name string, data any) bool {
 
 // Capture only the disposable desktop. Bound guest bytes and pixels, verify
 // chunk transport, then encode pixels alone (no guest PNG metadata).
-func (p *plan) capture(ctx context.Context, w *workspace, s *session) bool {
+func (p *plan) capture(ctx context.Context, w *workspace, s *session, launching *application) bool {
 	file := "/private/tmp/atelier-" + rand.Text() + ".png"
 	if !w.captureScreen(ctx, file) {
 		return false
@@ -89,8 +89,12 @@ func (p *plan) capture(ctx context.Context, w *workspace, s *session) bool {
 		return false
 	}
 	img, err := png.Decode(&data)
+	// An initial frame from a replaced app must never become evidence.
+	if err != nil || launching != nil && !launching.running(ctx, false) || ctx.Err() != nil {
+		return false
+	}
 	name := fmt.Sprintf("guest-%02d.png", len(s.Screenshots)+1)
-	if err != nil || !save(p.evidence, name, func(out io.Writer) error { return png.Encode(out, img) }) {
+	if !save(p.evidence, name, func(out io.Writer) error { return png.Encode(out, img) }) {
 		return false
 	}
 	s.Screenshots = append(s.Screenshots, name)

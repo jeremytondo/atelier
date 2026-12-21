@@ -131,6 +131,7 @@ func TestAppSession(t *testing.T) {
 				t.Fatal("launched without confirming editor exit")
 			}
 			if tc.fail != "" {
+				f.noScreenshots(t, snap, r)
 				return
 			}
 			dir := filepath.Join(f.home, "atelier-mac-test/evidence", id)
