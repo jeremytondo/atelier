@@ -1,6 +1,7 @@
 package mactest
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -328,6 +329,39 @@ func TestAttendedCandidate(t *testing.T) {
 			}
 			if inv := f.inventory(t); len(inv.Local) != 0 || inv.Images["clean"].Image != f.image {
 				t.Fatal(inv)
+			}
+		})
+	}
+}
+
+// These malformed internal plans cannot be expressed by RPC. Run the real
+// clone validation job to ensure neither case falls through to app launch.
+func TestDetachedVerificationRequiresRemovalPath(t *testing.T) {
+	for name, path := range map[string]*string{"nil": nil, "empty": new("")} {
+		t.Run(name, func(t *testing.T) {
+			f, p := appFixture(t)
+			base := lockBase(f.dest)
+			if base == nil {
+				t.Fatal("missing fixture base")
+			}
+			defer base.close()
+			engine := job.NewEngine(t.Context(), nil)
+			if err := engine.Restore(filepath.Join(t.TempDir(), "jobs.json"), f.id, func(err error) { t.Error(err) }); err != nil {
+				t.Fatal(err)
+			}
+			initial := result{Network: offline, Session: &session{}, Image: p.Image}
+			snap, err := engine.StartRecorded(attend, initial, func(ctx context.Context, j *job.Job) (any, error) {
+				return f.validateClone(ctx, j, base, &p.Artifact, p.Artifact.read(f.home), initial, &plan{verifyRemoval: path})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine.Wait()
+			snap, err = engine.Get(snap.JobID, false)
+			var r result
+			calls, readErr := os.ReadFile(filepath.Join(f.root, "calls"))
+			if err != nil || json.Unmarshal(snap.Result, &r) != nil || readErr != nil || snap.State != job.Failed || r.Failed != "preparation_removed" || !r.Clean || !absent(f.workspace) || strings.Contains(string(calls), "/usr/bin/open -n /Applications/Demo App.app") {
+				t.Fatalf("invalid removal path reached launch or failed at %s", r.Failed)
 			}
 		})
 	}

@@ -37,6 +37,7 @@ const fakeActions = `
  "exec probe /usr/local/libexec/atelier-test-microphone /Applications/Demo App.app 123 "*)
   test -e launched
   test "$6" = "$(cat ../expected-build)"
+  if [ -e ../denied-mic ]; then echo microphone-denied; exit 77; fi
   if [ -e ../missing-mic ]; then exit 127; fi
   if [ -e ../wrong-mic ]; then echo accessibility-ok; exit 0; fi
   echo microphone-ok ;;
