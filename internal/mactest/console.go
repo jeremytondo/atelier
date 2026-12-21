@@ -92,34 +92,59 @@ type consoleLink struct {
 var consoleHTML string
 var consoleTemplate = template.Must(template.New("guest").Parse(consoleHTML))
 
-func (h *host) consoleRequest(ctx context.Context, p requestRef, cfg policy) (preparation, bool) {
-	if !h.supported || p.HostID != h.id || !cfg.Console.valid() {
-		return preparation{}, false
+func (h *host) consoleRequest(ctx context.Context, p requestRef, cfg policy) (preparation, *rpc.Error) {
+	unavailable := func(message string) (preparation, *rpc.Error) {
+		return preparation{}, rpc.NewError(rpc.CodeUnavailable, message)
+	}
+	if !h.supported || p.HostID != h.id {
+		return unavailable("check the selected Mac and host_id")
+	}
+	if !cfg.Console.valid() {
+		return unavailable("ask the owner to configure trusted console devices and a signed helper in mac-test.json")
 	}
 	db, e := h.records()
 	if e != nil {
-		return preparation{}, false
+		return preparation{}, e
 	}
 	for _, r := range db.Requests {
-		if r.ID == p.ID && r.permitted(cfg) {
-			a := attendance{staging: &staging{host: h}, cfg: cfg, request: r}
-			return r, a.readInstaller(cfg.Console.Projects[r.Image].Installer) && h.helper(ctx, cfg.Console) != "" && r.Artifact.read(h.home) != nil
+		if r.ID != p.ID {
+			continue
 		}
+		switch {
+		case r.Clean != cfg.SessionImage:
+			return unavailable("clean base changed. Confirm cancellation and replacement with the owner")
+		case r.Artifact == nil:
+			return unavailable("stage a signed ZIP and repeat mac_test.prepare with artifact")
+		case !r.permitted(cfg):
+			return unavailable("ask the owner to check the project app identity and ordered permission checks")
+		}
+		a := attendance{staging: &staging{host: h}, cfg: cfg, request: r}
+		if !a.readInstaller(cfg.Console.Projects[r.Image].Installer) {
+			return unavailable("check the private installer file and its owner-reviewed SHA-256 pin")
+		}
+		if h.helper(ctx, cfg.Console) == "" {
+			return unavailable("check the mode-0700 signed console helper and its SHA-256 pin. See mac-test-setup")
+		}
+		if h.requestZIP(r) == nil {
+			return unavailable(restoreZIP)
+		}
+		return r, nil
 	}
-	return preparation{}, false
+	return unavailable("check the pending request ID with mac_test.inventory")
 }
 
 func (h *host) registerConsole(s *server.Server) {
 	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.console", RequireRevision: true, Summary: "Retrieve a private Open VM Console link after owner input review. No VM starts.", Safety: rpc.ReadOnly, Capability: "mac_test", Examples: []rpc.Example{{Title: "Open VM Console", Params: requestRef{"HOST_ID", "REQUEST_ID"}}}}, func(ctx context.Context, p requestRef) (consoleLink, error) {
-		h.admission.Lock()
-		defer h.admission.Unlock()
 		cfg, e := h.sessionPolicy(ctx)
 		if e != nil {
 			return consoleLink{}, e
 		}
 		address := s.ConsoleAddress()
-		if _, ok := h.consoleRequest(ctx, p, cfg); !ok || address == "" {
-			return consoleLink{}, rpc.NewError(rpc.CodeUnavailable, "check pending request, owner preparation pins, console devices, signed helper, installer and private tailnet listener. See mac-test-setup")
+		if _, err := h.consoleRequest(ctx, p, cfg); err != nil {
+			return consoleLink{}, err
+		}
+		if address == "" {
+			return consoleLink{}, rpc.NewError(rpc.CodeUnavailable, "restore the private Tailscale listener on the selected Mac")
 		}
 		return consoleLink{"http://" + address + server.ConsolePath + p.ID}, nil
 	})
@@ -131,10 +156,8 @@ func (h *host) registerConsole(s *server.Server) {
 			http.NotFound(w, r)
 			return
 		}
-		h.admission.Lock()
-		req, ok := h.consoleRequest(ctx, ref, cfg)
-		h.admission.Unlock()
-		if !ok {
+		req, failure := h.consoleRequest(ctx, ref, cfg)
+		if failure != nil {
 			http.NotFound(w, r)
 			return
 		}

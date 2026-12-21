@@ -86,22 +86,42 @@ func TestOwnerConsole(t *testing.T) {
 		}
 		return l.URL
 	}
-	if link() != "" {
-		t.Fatal("untrusted link")
+	blocked := func(why string) {
+		t.Helper()
+		if _, e := testclient.Call(t, f.c, "mac_test.console", ref); e == nil || !strings.Contains(e.Message, why) {
+			t.Fatalf("expected sanitized console blocker for %s", why)
+		}
 	}
+	blocked("trusted console devices")
 	installer := "approved"
 	hash := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
 	cfg.Candidate = &candidatePolicy{q.Requirements, req.ID, f.image, *q.Artifact, hash(installer)}
 	cfg.Console = &consolePolicy{Nodes: []string{"nPhone", "nLaptop"}, SHA256: hash(fakeHelper), Projects: map[string]projectRule{q.Image: {q.AppName, q.TeamID, q.BundleID, q.Permissions, hash(installer)}}}
 	save()
+	blocked("installer")
 	write(t, filepath.Join(f.home, ".config/atelier/mac-test-demo.sh"), installer)
 	binary := filepath.Join(f.home, ".config/atelier/mac-test-console")
 	write(t, binary, "changed")
 	if os.Chmod(binary, 0700) != nil || link() != "" {
 		t.Fatal("untrusted helper")
 	}
+	blocked("signed console helper")
 	write(t, binary, fakeHelper)
+	pinned := filepath.Join(f.root, requestDir, req.ID+".zip")
+	if os.Remove(pinned) != nil {
+		t.Fatal("missing request copy")
+	}
+	blocked("request ZIP")
+	if got := f.prepareForTest(t, q, "console_eligible"); got.ID != req.ID {
+		t.Fatal("restoring the identical build replaced the request")
+	}
 	driver := strings.Replace(fakeTart, fakeActions, strings.Replace(fakeAttendance, "touch done", "true", 1)+fakeActions, 1)
+	// An unrelated upload replaces the shared basename before the owner
+	// returns. Compare both guest transfers to the original signed input.
+	upload := filepath.Join(f.home, "atelier-mac-test/apps/Demo.zip")
+	write(t, upload, "unrelated update")
+	write(t, filepath.Join(f.root, "expected-zip"), "signed")
+	driver = strings.Replace(driver, "../../atelier-mac-test/apps/Demo.zip", "../expected-zip", 1)
 	write(t, f.tart, fakePull+strings.ReplaceAll(driver, "../vms/golden/$name", "$source/$name"))
 	write(t, filepath.Join(f.root, "expected-build"), q.Artifact.Build+"\n")
 	cfg.Peer = "nPhone"
@@ -256,6 +276,9 @@ func TestOwnerConsole(t *testing.T) {
 	if len(inv.Local) != 1 || inv.Images[q.Image].Image != inv.Local[0] || len(inv.Pending) != 0 || link() != "" {
 		t.Fatalf("completion failed: %+v", inv)
 	}
+	if !absent(pinned) {
+		t.Fatal("completed request retained its ZIP")
+	}
 	previous := inv.Images[q.Image].Image
 	get(url, 404)
 	dial(origin, false)
@@ -268,7 +291,8 @@ func TestOwnerConsole(t *testing.T) {
 	}
 	cfg.Console.Projects = map[string]projectRule{q.Image: {q.AppName, q.TeamID, q.BundleID, q.Permissions, hash(installer)}}
 	save()
-	req = f.prepareForTest(t, q, "awaiting_owner")
+	write(t, upload, "signed")
+	req = f.prepareForTest(t, q, "console_eligible")
 	ref = encode(requestRef{h.id, req.ID})
 	url = link()
 	get(url, 200)
@@ -290,12 +314,17 @@ func TestOwnerConsole(t *testing.T) {
 		t.Fatal("failed rollback after cancellation")
 	}
 
+	if !absent(filepath.Join(f.root, requestDir, req.ID+".zip")) {
+		t.Fatal("canceled request retained its ZIP")
+	}
+
 	// The preserved digest must still boot and pass a different signed build.
 	p := reset()
 	p.Network, p.Permissions, p.Approval, p.Image = offline, preapproved, &q.Image, previous
 	p.Artifact = demo("signed update")
 	p.Artifact.Build = "406"
-	write(t, filepath.Join(f.home, "atelier-mac-test/apps/Demo.zip"), "signed update")
+	write(t, upload, "signed update")
+	write(t, filepath.Join(f.root, "expected-zip"), "signed update")
 	write(t, filepath.Join(f.root, "digest"), p.Artifact.SHA256)
 	write(t, filepath.Join(f.root, "expected-build"), p.Artifact.Build+"\n")
 	id := testclient.StartJob(t, f.c, run, encode(p))
@@ -312,7 +341,7 @@ func TestOwnerConsole(t *testing.T) {
 
 	// A new request can finish the refresh without overwriting the old digest.
 	q.Artifact = &p.Artifact
-	retry := f.prepareForTest(t, q, "awaiting_owner")
+	retry := f.prepareForTest(t, q, "console_eligible")
 	if retry.ID == req.ID || retry.Previous != previous {
 		t.Fatal("retry lost prior activation or revived canceled request")
 	}

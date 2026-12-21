@@ -41,6 +41,7 @@ type pending struct {
 	Next  string `json:"next_step"`
 }
 type inventory struct {
+	Stale     map[string]string   `json:"stale,omitempty" doc:"Digests blocked by explicit permission denials, keyed by image digest."`
 	Recovery  string              `json:"recovery,omitempty"`
 	HostID    string              `json:"host_id"`
 	Images    map[string]approval `json:"images" doc:"Configured digests. Use preflight to check availability."`
@@ -68,7 +69,7 @@ func (p preparation) matches(q prepareParams) bool {
 	return p.Image == q.Image && p.AppName == q.AppName && p.TeamID == q.TeamID && p.BundleID == q.BundleID && slices.Equal(p.Permissions, q.Permissions)
 }
 
-// Called under admission. Publish whole snapshots so interruption cannot
+// Writers hold admission. Publish whole snapshots so interruption cannot
 // truncate the previous request or resurrect a canceled one.
 func (h *host) records() (records, *rpc.Error) {
 	bad := rpc.NewError(rpc.CodeUnavailable, "inspect the owner's private mac-test-requests.json before retrying")
@@ -89,15 +90,25 @@ func (h *host) records() (records, *rpc.Error) {
 	if e != nil || json.Unmarshal(b, &db) != nil || db.HostID != h.id {
 		return records{}, bad
 	}
-	for _, r := range db.Requests {
+	if len(db.Requests) > 32 {
+		return records{}, bad
+	}
+	for i, r := range db.Requests {
+		for _, prior := range db.Requests[:i] {
+			if prior.Image == r.Image || prior.ID == r.ID {
+				return records{}, bad
+			}
+		}
 		if !r.valid() || r.HostID != h.id || !localName.MatchString(r.ID) || !registryImage(r.Clean) || r.Previous != "" && !validImage(r.Previous) {
 			return records{}, bad
 		}
 	}
+	seen := make(map[string]bool)
 	for name, a := range db.Active {
-		if !a.Rule.valid(name) || !localImage(a.Image) {
+		if !a.Rule.valid(name) || !localImage(a.Image) || seen[a.Image] {
 			return records{}, bad
 		}
+		seen[a.Image] = true
 	}
 	for image, check := range db.Stale {
 		if !validImage(image) || !strings.HasPrefix(check, "app_") || !shortName.MatchString(strings.TrimPrefix(check, "app_")) {
@@ -140,7 +151,7 @@ func (h *host) describeRequest(r preparation, cfg policy) pending {
 	case r.Artifact == nil:
 		p.State, p.Next = "needs_build", "stage a signed ZIP and repeat mac_test.prepare with artifact"
 	case r.permitted(cfg):
-		p.State, p.Next = "awaiting_owner", "call mac_test.console privately for the owner link"
+		p.State, p.Next = "console_eligible", "verify the private ZIP, installer, signed helper and listener with mac_test.console before notifying the owner"
 		if r.Failure != "" {
 			p.State, p.Next = "retry", "inspect prior cleanup and last_failure, then reopen the private link for a fresh attempt"
 		}
@@ -175,11 +186,14 @@ func (h *host) prepareRequest(ctx context.Context, q prepareParams) (pending, er
 		if !r.matches(q) || q.Artifact != nil && r.Artifact != nil && *r.Artifact != *q.Artifact {
 			return pending{}, rpc.NewError(rpc.CodeRefused, "conflicting request. Inspect mac_test.inventory and cancel the prior request before replacing it")
 		}
-		if r.Artifact == nil && q.Artifact != nil {
-			if q.Artifact.read(h.home) == nil {
-				return pending{}, rpc.NewError(rpc.CodeRefused, "check staged ZIP and SHA-256")
-			}
+		if q.Artifact != nil {
 			r.Artifact = q.Artifact
+			if e := h.pinZIP(r); e != nil {
+				return pending{}, e
+			}
+			if db.Requests[i].Artifact != nil {
+				return h.describeRequest(r, cfg), nil
+			}
 			db.Requests[i] = r
 			if e := h.saveRecords(db); e != nil {
 				return pending{}, e
@@ -190,10 +204,15 @@ func (h *host) prepareRequest(ctx context.Context, q prepareParams) (pending, er
 	if len(db.Requests) >= 32 {
 		return pending{}, rpc.NewError(rpc.CodeUnavailable, "cancel unused requests before adding more")
 	}
-	if q.Artifact != nil && q.Artifact.read(h.home) == nil {
-		return pending{}, rpc.NewError(rpc.CodeRefused, "check staged ZIP and SHA-256")
-	}
 	r := preparation{prepareParams: q, ID: rand.Text(), Clean: cfg.SessionImage, Previous: cfg.Approvals[q.Image].Image}
+	if cfg.Console != nil && r.Previous == "" {
+		if _, configured := cfg.Console.Projects[q.Image]; configured {
+			r.Previous = db.Active[q.Image].Image
+		}
+	}
+	if e := h.pinZIP(r); e != nil {
+		return pending{}, e
+	}
 	db.Requests = append(db.Requests, r)
 	if e := h.saveRecords(db); e != nil {
 		return pending{}, e
@@ -214,7 +233,7 @@ func (h *host) registerRequests(s *server.Server) {
 		if e != nil {
 			return inventory{}, e
 		}
-		out := inventory{HostID: h.id, Images: map[string]approval{"clean": {Image: cfg.SessionImage}}, Active: h.active, Pending: []pending{}, Local: []string{}}
+		out := inventory{HostID: h.id, Stale: db.Stale, Images: map[string]approval{"clean": {Image: cfg.SessionImage}}, Active: h.active, Pending: []pending{}, Local: []string{}}
 		if h.installing == "" {
 			out.Recovery = h.preparationResidue()
 		}
@@ -267,6 +286,9 @@ func (h *host) registerRequests(s *server.Server) {
 				}
 				if h.installing == p.ID {
 					h.disconnect()
+				}
+				if !h.discardZIP(r) {
+					return requestRef{}, rpc.NewError(rpc.CodeUnavailable, "request canceled. Inspect unexpected ZIP residue in ~/.tart/atelier-requests")
 				}
 				return p, nil
 			}

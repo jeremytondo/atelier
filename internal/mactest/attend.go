@@ -167,16 +167,20 @@ func (a *attendance) current(ctx context.Context) bool {
 func (a *attendance) run(ctx context.Context, j *job.Job, r0 result, base *vmFiles, m *imageManifest) (r result, err error) {
 	r = r0
 	pin := a.request.Artifact
-	data := pin.read(a.home)
+	data := a.requestZIP(a.request)
 	var installer string
 	if a.viewer != nil {
 		installer = a.cfg.Console.Projects[a.request.Image].Installer
 	} else {
 		installer = a.cfg.Candidate.Installer
 	}
-	if data == nil || !a.readInstaller(installer) {
+	if data == nil {
+		r.Failed = "request_zip"
+		return r, rpc.NewError(rpc.CodeRefused, restoreZIP)
+	}
+	if !a.readInstaller(installer) {
 		r.Failed = "check_pinned_inputs"
-		return r, rpc.NewError(rpc.CodeRefused, "check staged ZIP and private reviewed installer against owner pins")
+		return r, rpc.NewError(rpc.CodeRefused, "check the private reviewed installer against owner pins")
 	}
 	j.Progress("verify_clean_base", nil)
 	if !m.verifyStopped(ctx, base) || !a.current(ctx) {
@@ -247,6 +251,11 @@ func (a *attendance) run(ctx context.Context, j *job.Job, r0 result, base *vmFil
 	db.Requests = slices.Delete(db.Requests, i, i+1)
 	if e := a.saveRecords(db); e != nil {
 		return r, e
+	}
+	if !a.discardZIP(a.request) {
+		r.Clean = false
+		r.CleanupError = "image installed. Inspect unexpected ZIP residue in ~/.tart/atelier-requests"
+		return r, rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
 	}
 	return r, nil
 }

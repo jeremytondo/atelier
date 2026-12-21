@@ -12,10 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremytondo/atelier/internal/testutil"
-
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 )
 
@@ -256,6 +255,9 @@ func TestMissingAppGrant(t *testing.T) {
 			}
 			if r.DeniedCheck != "accessibility" || e != nil || json.Unmarshal(raw, &got) != nil || got.Selected != nil || len(got.Checked) != 1 || got.Checked[0].State != "refresh" || !strings.Contains(got.Checked[0].Reason, "app_accessibility") {
 				t.Fatalf("lost stale consent: %s %v", raw, e)
+			}
+			if inv := f.inventory(t); inv.Stale[p.Image] != "app_accessibility" {
+				t.Fatal("denial not visible in inventory")
 			}
 			if _, e := testclient.Call(t, f.c, run, encode(p)); e == nil || !absent(f.workspace) {
 				t.Fatal("direct start bypassed failed live action")

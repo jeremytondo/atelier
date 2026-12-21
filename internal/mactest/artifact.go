@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"os"
 	"regexp"
 	"strconv"
 )
@@ -46,6 +47,10 @@ func (a *artifact) read(home string) []byte {
 		return nil
 	}
 	defer f.Close()
+	return a.verifiedBytes(f)
+}
+
+func (a *artifact) verifiedBytes(f *os.File) []byte {
 	info, err := f.Stat()
 	if err != nil || !regular(info) || info.Size() < 1 || info.Size() > maxZIP {
 		return nil
