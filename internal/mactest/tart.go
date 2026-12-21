@@ -401,18 +401,10 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connect
 		cmd.ExtraFiles = files
 		cmd.WaitDelay = 7 * time.Second
 	}
-	// Tart can bind between guest probes. Observe the socket before
-	// interrupting this process, never by discovering it after Wait.
 	var atStop, vsockAtStop os.FileInfo
 	cmd.Cancel = func() error {
-		info, _ := w.probe.dir.Lstat("control.sock")
-		if w.jump {
-			vsockAtStop, _ = w.probe.dir.Lstat(jumpSocket)
-		}
-		err := cmd.Process.Signal(os.Interrupt)
-		if err == nil && info != nil && info.Mode()&os.ModeSocket != 0 && singleLink(info) {
-			atStop = info
-		}
+		var err error
+		atStop, vsockAtStop, err = w.interruptGuest(cmd.Process)
 		return err
 	}
 	if !w.owned() || cmd.Start() != nil {
@@ -474,4 +466,25 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connect
 		}
 		return exit
 	}
+}
+
+// Tart can bind between guest probes. A first observation before a
+// failed interrupt cannot prove that either socket belongs to this run.
+func (w *workspace) interruptGuest(process *os.Process) (os.FileInfo, os.FileInfo, error) {
+	observe := func(name string) os.FileInfo {
+		info, err := w.probe.dir.Lstat(name)
+		if err != nil || info.Mode()&os.ModeSocket == 0 || !singleLink(info) {
+			return nil
+		}
+		return info
+	}
+	control := observe("control.sock")
+	var vsock os.FileInfo
+	if w.jump {
+		vsock = observe(jumpSocket)
+	}
+	if err := process.Signal(os.Interrupt); err != nil {
+		return nil, nil, err
+	}
+	return control, vsock, nil
 }
