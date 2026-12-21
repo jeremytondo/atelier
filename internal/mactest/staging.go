@@ -291,7 +291,7 @@ func (s *staging) cleanup() bool {
 		s.retained = s.retainDownload()
 		return false
 	}
-	return sameDir(s.dir) && os.Remove(s.stage) == nil && absent(s.stage)
+	return sameDir(s.dir) && os.Remove(s.dir.Name()) == nil && absent(s.dir.Name())
 }
 
 // Publish at installation only. A crash during writing can leave a

@@ -37,7 +37,7 @@ func WithClientRevision(ctx context.Context, values []string) context.Context {
 // unversioned caller because it does not recognize these as mutations.
 func MinRevision(method string) int {
 	switch method {
-	case "mac_test.preflight", "mac_test.inventory", "mac_test.attend", "mac_test.prepare", "mac_test.cancel_preparation", "mac_test.remove_image":
+	case "mac_test.console", "mac_test.preflight", "mac_test.inventory", "mac_test.attend", "mac_test.prepare", "mac_test.cancel_preparation", "mac_test.remove_image":
 		return 13
 	case "mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop":
 		return 12

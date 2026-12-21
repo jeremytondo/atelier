@@ -16,6 +16,7 @@ import (
 )
 
 type plan struct {
+	removed    string
 	attend     *attendance
 	verifyOnly bool
 	evidence   *os.Root

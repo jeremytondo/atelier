@@ -63,7 +63,7 @@ func TestSkillShowMacTest(t *testing.T) {
 		"mac-test-installer":     {"#!/bin/bash", "/usr/bin/jq", "accessibility-ok", "\nPROBE\n", "/usr/local/libexec/atelier-test-accessibility"},
 		"mac-test-accessibility": {"#!/bin/bash", ".mac.running.build", "api call atelier.version", "api call mac.window.list", "accessibility-ok"},
 		"mac-test": {
-			"# Test a signed Mac app", "mac test-requirements", "mac_test.preflight", "mac_test.prepare", "mac_test.inventory", "revision 12", "allow_standard_network", "Tailscale node", "owner access", "preapproved", "clean", "offline", "standard", "app_accessibility", "result.app_checks", "result.approval", "netstat",
+			"# Test a signed Mac app", "mac test-requirements", "mac_test.preflight", "mac_test.prepare", "mac_test.inventory", "mac_test.console", "Open VM Console", "revision 12", "allow_standard_network", "Tailscale node", "owner access", "preapproved", "clean", "offline", "standard", "app_accessibility", "result.app_checks", "result.approval", "netstat",
 			"mac_test.select", "mac_test.ready", "mac_test.start @start.json", "mac_test.exec @command.json", "mac_test.capture @action.json", "mac_test.read", "mac_test.stop @action.json",
 			"next_sequence", "Never replay", "guest-01.png", "Copy Configuration Path", "pbcopy", "second seed", "parent directory", "mac config init", "Accessibility",
 			"atelier cp -r", "received-JOB_ID", "job cancel", "directly on Linux", "running_build",
@@ -72,7 +72,7 @@ func TestSkillShowMacTest(t *testing.T) {
 			"result.clean", "result.verified_artifact", "not_tested", "atelier skill show mac-test-setup",
 		},
 		"mac-test-setup": {
-			"# Prepare a Mac test host", "mac_test.attend", "mac_test.remove_image", "installer_sha256", "mac-test-accessibility", "atelier-test-NAME", "approvals", `"checks":["screen-recording","microphone"]`, "preapproved", "team_id", "bundle_id", "offline", "standard",
+			"# Prepare a Mac test host", "mac_test.attend", "mac_test.remove_image", "owner_node_ids", "helper_sha256", "installer_sha256", "mac-test-accessibility", "atelier-test-NAME", "approvals", `"checks":["screen-recording","microphone"]`, "preapproved", "team_id", "bundle_id", "offline", "standard",
 			"session_image", "allow_standard_network", "Tailscale node", "owner access", "peer_node_id", "manifest", "interrupted job",
 			"~/.config/atelier/mac-test.json", "ScreenCaptureKit", "App Store & Known Developers",
 			"spctl --status --verbose", "read:packages", "atelier skill show mac-test`",

@@ -144,6 +144,11 @@ func (h *host) removeImage(ctx context.Context, p removal) (removal, error) {
 	if !same() || root.Remove(retired) != nil || !sameMember(root, name+".json", f) || root.Remove(name+".json") != nil {
 		return removal{}, uncertain
 	}
+	for name, a := range db.Active {
+		if a.Image == p.Image {
+			delete(db.Active, name)
+		}
+	}
 	delete(db.Stale, p.Image)
 	if e := h.saveRecords(db); e != nil {
 		return removal{}, e

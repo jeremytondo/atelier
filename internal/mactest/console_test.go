@@ -1,0 +1,244 @@
+package mactest
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
+	"github.com/jeremytondo/atelier/internal/server"
+	"github.com/jeremytondo/atelier/internal/testutil/testclient"
+	"github.com/jeremytondo/atelier/internal/testutil/testserver"
+)
+
+// Use a real private WebSocket, process, pipes and guest RPCs. The fake
+// helper never records input and only the expected gesture can signal Done.
+const fakeHelper = `#!/bin/bash
+set -eu
+test -d vms/probe
+test -z "${GH_TOKEN:-}"
+test "$TART_HOME" -ef .
+cd ../fake
+touch booted
+while [[ ! -f confirmed ]]; do
+  if IFS= read -r -t 1 line; then
+    case "$line" in
+      '{"type":"frame"}') printf '\000\000\000\004test' ;;
+      *'"type":"pointer"'*) touch gesture ;;
+      *'"type":"key"'*) test -f gesture; touch done ;;
+      *) exit 1 ;;
+    esac
+  fi
+done
+rm -f received index booted
+exit 0
+`
+
+func TestOwnerConsole(t *testing.T) {
+	f, q := approvalFixture(t)
+	var node atomic.Value
+	node.Store("nPhone")
+	h := &host{consoleIdle: time.Second, home: f.home, supported: true, verify: f.verify, capacity: f.capacity, cloneFile: fakeClone, verifyHelper: func(context.Context, string) bool { return true }}
+	ts := testserver.StartWith(t, testserver.Options{Configure: h.register,
+		Tailscale: func(context.Context) (tailscale.Status, error) {
+			return tailscale.Status{BackendState: "Running", Self: &tailscale.Node{ID: "nMac", DNSName: "mini.example.ts.net.", TailscaleIPs: []string{"127.0.0.1"}, UserID: 1}, User: map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "test"}}}, nil
+		},
+		WhoIs: func(context.Context, netip.Addr) (tailscale.WhoIs, error) {
+			return tailscale.WhoIs{Node: &tailscale.WhoIsNode{StableID: node.Load().(string), User: 1}, UserProfile: &tailscale.UserProfile{ID: 1, LoginName: "test"}}, nil
+		}})
+	f.host = h
+	f.c = testclient.New(t, ts)
+	q.HostID = h.id
+	cfg := policyFile{policy: policy{HostID: h.id, SessionImage: f.image}, Sessions: new(true)}
+	save := func() { write(t, f.policyFile, encode(cfg)) }
+	save()
+	req := f.prepareForTest(t, q, "needs_owner")
+	ref := encode(requestRef{h.id, req.ID})
+	link := func() string {
+		raw, e := testclient.Call(t, f.c, "mac_test.console", ref)
+		var l consoleLink
+		if e != nil || json.Unmarshal(raw, &l) != nil {
+			return ""
+		}
+		return l.URL
+	}
+	if link() != "" {
+		t.Fatal("untrusted link")
+	}
+	installer := "approved"
+	hash := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	cfg.Candidate = &candidatePolicy{q.Requirements, req.ID, f.image, *q.Artifact, hash(installer)}
+	cfg.Console = &consolePolicy{Nodes: []string{"nPhone", "nLaptop"}, SHA256: hash(fakeHelper), Projects: map[string]projectRule{q.Image: {q.AppName, q.TeamID, q.BundleID, q.Permissions, hash(installer)}}}
+	save()
+	write(t, filepath.Join(f.home, ".config/atelier/mac-test-demo.sh"), installer)
+	binary := filepath.Join(f.home, ".config/atelier/mac-test-console")
+	write(t, binary, "changed")
+	if os.Chmod(binary, 0700) != nil || link() != "" {
+		t.Fatal("untrusted helper")
+	}
+	write(t, binary, fakeHelper)
+	driver := strings.Replace(fakeTart, fakeActions, strings.Replace(fakeAttendance, "touch done", "true", 1)+fakeActions, 1)
+	write(t, f.tart, fakePull+strings.ReplaceAll(driver, "../vms/golden/$name", "$source/$name"))
+	write(t, filepath.Join(f.root, "expected-build"), q.Artifact.Build+"\n")
+	url := link()
+	origin := "http://" + ts.Tailnet
+	if !strings.HasPrefix(url, origin+server.ConsolePath) {
+		t.Fatal("missing link")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	get := func(url string, want int) {
+		t.Helper()
+		r, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+		r.Close = true
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal("browser request failed")
+		}
+		defer resp.Body.Close()
+		page, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != want {
+			t.Fatalf("HTTP %d want %d", resp.StatusCode, want)
+		}
+		if want == 200 && (!strings.Contains(string(page), "Open VM Console") || !strings.Contains(string(page), "Demo App.app") || resp.Header.Get("Cache-Control") != "no-store" || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'")) {
+			t.Fatal("console disclosure controls")
+		}
+	}
+	get(url, 200)
+	get(origin+"/ws", 403)
+	if f.inventory(t).Active || !absent(f.workspace) {
+		t.Fatal("GET booted guest")
+	}
+	dial := func(from string, want bool) *websocket.Conn {
+		t.Helper()
+		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(url, "http"), &websocket.DialOptions{HTTPClient: &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}, HTTPHeader: http.Header{"Origin": []string{from}}})
+		if (err == nil) != want {
+			t.Fatalf("unexpected WebSocket admission; wanted %v", want)
+		}
+		if c != nil {
+			t.Cleanup(func() { c.CloseNow() })
+		}
+		return c
+	}
+	dial("https://untrusted.invalid", false)
+	node.Store("nOther")
+	get(url, 404)
+	dial(origin, false)
+	node.Store("nPhone")
+	frame := func(c *websocket.Conn) {
+		t.Helper()
+		kind, b, e := c.Read(ctx)
+		if e != nil || kind != websocket.MessageBinary || string(b) != "test" {
+			t.Fatalf("no frame: %v", e)
+		}
+	}
+	idle := func() {
+		t.Helper()
+		for f.inventory(t).Active {
+			select {
+			case <-ctx.Done():
+				t.Fatal("slot held")
+			case <-time.After(30 * time.Millisecond):
+			}
+		}
+	}
+	c := dial(origin, true)
+	frame(c)
+	for {
+		if _, _, e := c.Read(ctx); e != nil {
+			break
+		}
+	}
+	idle()
+	if link() != url || !absent(h.workspace) {
+		t.Fatal("idle console retained slot or lost request")
+	}
+	reset := func() {
+		if err := os.RemoveAll(filepath.Join(f.root, "fake")); err != nil {
+			t.Fatal(err)
+		}
+		prepareFakeApp(t, f)
+	}
+	reset()
+	c = dial(origin, true)
+	frame(c)
+	second := dial(origin, true)
+	if _, _, e := second.Read(ctx); e == nil {
+		t.Fatal("second console")
+	}
+	node.Store("nOther")
+	for {
+		if _, _, e := c.Read(ctx); e != nil {
+			break
+		}
+	}
+	idle()
+	if !absent(h.workspace) {
+		t.Fatal("revoked guest survived")
+	}
+	node.Store("nLaptop")
+	if link() != url {
+		t.Fatal("lost pending link")
+	}
+	reset()
+	c = dial(origin, true)
+	frame(c)
+	for _, event := range []string{`{"type":"pointer","action":"down","x":0.5,"y":0.5}`, `{"type":"key","action":"down","code":"Enter","key":"Enter"}`} {
+		if err := c.Write(ctx, websocket.MessageText, []byte(event)); err != nil {
+			t.Fatal("input failed")
+		}
+	}
+	for {
+		if _, _, e := c.Read(ctx); e != nil {
+			break
+		}
+	}
+	idle()
+	if inv := f.inventory(t); len(inv.Local) != 1 || inv.Images[q.Image].Image != inv.Local[0] || len(inv.Pending) != 0 || link() != "" {
+		t.Fatalf("completion failed: %+v", inv)
+	}
+	get(url, 404)
+	dial(origin, false)
+	// Revoking the project removes its effective approval even though the
+	// validated local candidate is retained. A canceled link never reopens.
+	cfg.Console.Projects = nil
+	save()
+	if inv := f.inventory(t); inv.Images[q.Image].Image != "" || len(inv.Local) != 1 {
+		t.Fatal("revoked project still granted")
+	}
+	cfg.Console.Projects = map[string]projectRule{q.Image: {q.AppName, q.TeamID, q.BundleID, q.Permissions, hash(installer)}}
+	save()
+	req = f.prepareForTest(t, q, "awaiting_owner")
+	ref = encode(requestRef{h.id, req.ID})
+	url = link()
+	get(url, 200)
+	reset()
+	c = dial(origin, true)
+	frame(c)
+	if _, e := testclient.Call(t, f.c, "mac_test.cancel_preparation", ref); e != nil {
+		t.Fatal(e)
+	}
+	for {
+		if _, _, e := c.Read(ctx); e != nil {
+			break
+		}
+	}
+	idle()
+	get(url, 404)
+	dial(origin, false)
+	if inv := f.inventory(t); len(inv.Pending) != 0 || inv.Images[q.Image].Image == "" || !absent(h.workspace) {
+		t.Fatal("failed rollback after cancellation")
+	}
+}

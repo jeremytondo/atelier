@@ -26,6 +26,7 @@ const pull = "mac_test.pull"
 const slotBusy = "Mac test slot busy. Check job.list"
 
 type policy struct {
+	Console   *consolePolicy   `json:"console,omitempty"`
 	Retire    string           `json:"retire_image,omitempty"`
 	Candidate *candidatePolicy `json:"preparation,omitempty"`
 
@@ -90,6 +91,9 @@ type statusProbe struct {
 }
 
 type host struct {
+	disconnect                       context.CancelFunc
+	consoleIdle                      time.Duration
+	verifyHelper                     func(context.Context, string) bool
 	installing                       string
 	guard                            bool
 	home, id, tart, workspace, stage string
@@ -112,7 +116,7 @@ type host struct {
 func Register(s *server.Server) {
 	home, _ := os.UserHomeDir()
 	h := &host{
-		guard: true, home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home),
+		verifyHelper: verifyConsoleHelper, guard: true, home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home),
 		verify: verifyTart, cloneFile: cloneFile, capacity: pullCapacity, sandbox: pullSandbox,
 		transport: &http.Transport{DisableKeepAlives: true},
 	}
@@ -131,6 +135,7 @@ func (h *host) register(s *server.Server) {
 	h.registerProject(s)
 	h.registerRequests(s)
 	h.registerAttendance(s)
+	h.registerConsole(s)
 	h.registerSessions(s)
 	example := job.ExampleStart(validate)
 	rpc.Register(s.Registry(), rpc.Spec{
@@ -345,7 +350,7 @@ func (h *host) policy() (policy, bool) {
 	if p.Candidate != nil && (!p.Candidate.valid() || p.SessionImage == "") {
 		return policy{}, false
 	}
-	if (p.AllowStandardNetwork && p.SessionImage == "") || !p.validApprovals() {
+	if (p.AllowStandardNetwork && p.SessionImage == "") || !h.resolveActivations(&p) || !p.validApprovals() {
 		return policy{}, false
 	}
 	return p, true

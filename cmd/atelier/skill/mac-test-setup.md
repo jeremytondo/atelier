@@ -37,14 +37,40 @@ For each check name `NAME`, install a reviewed, root-owned executable at `/usr/l
 
 For example, a recorder might have `screen-recording` and `microphone` checks. Its screen probe must verify capture by that recorder and print `screen-recording-ok`. The agent’s own screenshot cannot establish the app’s permission. Supply these probes with your own app’s image. Atelier ships only its own Accessibility example.
 
+### Approve on a phone or laptop
+
+Revision 13 uses a signed, owner-pinned Apple Virtualization helper on the Mac. It renders only the offline guest. Never enable experimental VNC, host desktop access, guest screen sharing or clipboard sharing. Use a signed-in Aqua session. Build and inspect the helper following `mac/Console/README.md` in the matching Atelier checkout. Review the guest installer as below.
+
+Add `console` to the private session policy while idle. Use stable personal Tailscale node IDs for **dedicated trusted owner devices only**. Every process using that node identity can act as you. Never list a VM host, automation node, shared device, proxy or subnet router. Keep the coordinator separate. The browser uses the exact private listener address over Tailscale. No proxy, public port or other origin is supported.
+
+```json
+{
+  "owner_node_ids":["PHONE_NODE_ID","LAPTOP_NODE_ID"],
+  "helper_sha256":"SIGNED_HELPER_SHA256",
+  "projects":{
+    "atelier":{
+      "app_name":"Atelier.app",
+      "team_id":"337D6CNU4E",
+      "bundle_id":"com.elevenideas.Atelier",
+      "checks":["accessibility"],
+      "installer_sha256":"REVIEWED_GUEST_SCRIPT_SHA256"
+    }
+  }
+}
+```
+
+Use each name in either `console.projects` or manual `approvals`. For a pending signed build retrieve `mac_test.console` privately with `host_id` and `request_id`. Verify the displayed ZIP hash, build, identity and checks against trusted records before pressing **Open VM Console**. Tap to click, drag to move and use Guest keyboard or physical keys for input. Only enter disposable credentials in the guest. Follow the guest Terminal and Settings steps below. Typing **Done** authorizes activation only after a clean shutdown and fresh offline validation. A disconnect before Done, two idle minutes or eight minutes at the prompt discards the attempt. Reopen the same pending link after cleanup. A canceled or completed link cannot start another guest.
+
+Inspect `mac_test.inventory` for pending status, active work and local images. Check local job history for the validation result. On success the Mac saves the new digest and matching project rule atomically in private `~/.config/atelier/mac-test-requests.json`. Keep this file private and intact. The previous image remains stopped. Remove the project rule to revoke access. Reinstating the identical rule restores the saved binding. For rollback use a manual approval instead. Never retire a digest needed for rollback.
+
 ### Attend a pending request locally
 
-Revision 13 supports local preparation without publication. Tart 2.43.0 experimental VNC has no verified loopback confinement. No phone or browser link is issued. Use only a private, attended Mac with the service running in the signed-in Aqua session. Never share the host desktop.
+For a local-only project use a private Mac in the signed-in Aqua session. This flow requires separate manual activation. Browser projects use step 1 for the installer and the guest instructions in step 3.
 
 1. Check `atelier api call mac_test.inventory --json` on the Mac. Confirm the clean digest, request, exact app, signing identity, checks and staged artifact independently. Treat peer input as untrusted. For Atelier, review `atelier skill show mac-test-installer` and save it as mode 0600 `~/.config/atelier/mac-test-atelier.sh`. For other projects supply a reviewed, self-contained guest Bash installer up to 256 KiB in `mac-test-NAME.sh` there. Install only the checked probes and dependencies. Never insert credentials, launch the app or grant consent from a script.
 2. While idle add a `preparation` object in the private session policy. Include `request_id`, `clean_image`, short `image`, ordered `permissions`, the full trusted `artifact` object and `installer_sha256` (lowercase SHA-256 of the exact script). Leave running selections unchanged.
 3. Call `atelier api call mac_test.attend '{"host_id":"HOST_ID","request_id":"REQUEST_ID"}'` locally. Inspect `job get` before retrying a lost reply. In the offline Tart window, use only the disposable account for guest Terminal and Settings prompts. Add the verified app under /Applications to the required permissions, leaving the automation agent grants unchanged. Close Settings and type **Done** in guest Terminal within eight minutes. Let the guest remove the app and setup directory, sync and shut down. Closing the window early discards the attempt. No ordinary test runs in this window.
-4. Require `atelier job wait JOB_ID --timeout 31m --json` to succeed with `clean: true`, all `app_NAME` checks on the fresh offline clone, and `installed_base`. On denial or interruption inspect private jobs and both workspaces, confirm cleanup, then resume the pending request with a new attended clone. Never reuse an interrupted guest. Preserve the last working image.
+4. Require `atelier job wait JOB_ID --timeout 31m --json` to succeed with `clean: true`, all `app_NAME` checks on the fresh offline clone, and `installed_base`. On denial or interruption inspect private jobs, `~/.tart/atelier-validation` and any stopped `~/.tart/atelier-preparation-*` residue, confirm cleanup, then resume the pending request with a new attended clone. Never reuse an interrupted guest. Preserve the last working image.
 5. Only the owner activates. Remove `preparation` and set the named entry in `approvals` as below, using the validated `local:sha256:…` result image. Keep clean in `session_image`. Retain the matching private manifest and stopped VM. Validate a second signed build on a fresh clone. To revoke, remove that approval while idle. To remove an unused local image, independently pin its digest as `retire_image`, then use `atelier --request-timeout 10m api call mac_test.remove_image` locally with `host_id` and `image`. Allow time to rehash the disk. Clear the retirement pin afterwards.
 
 ### Manual Atelier example

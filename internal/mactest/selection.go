@@ -227,6 +227,9 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, disco
 	}
 	manifest := h.manifest(r.Image)
 	if manifest == nil {
+		if selected != "clean" && r.Choices["clean"].Image != "" {
+			r.State = "refresh"
+		}
 		return refuse("missing or invalid offline manifest. Check mode 0600, the selected digest and local pull")
 	}
 	if localImage(r.Image) && !manifest.Local.matches(p, selected) {

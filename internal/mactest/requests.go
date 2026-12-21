@@ -49,9 +49,10 @@ type inventory struct {
 	Pending   []pending           `json:"pending"`
 }
 type records struct {
-	HostID   string            `json:"host_id"`
-	Requests []preparation     `json:"requests"`
-	Stale    map[string]string `json:"stale,omitempty"`
+	Active   map[string]activation `json:"activations,omitempty"`
+	HostID   string                `json:"host_id"`
+	Requests []preparation         `json:"requests"`
+	Stale    map[string]string     `json:"stale,omitempty"`
 }
 
 const recordFile = "mac-test-requests.json"
@@ -127,10 +128,15 @@ func (h *host) describeRequest(r preparation, cfg policy) pending {
 		p.State, p.Next = "base_changed", "cancel and request against the new clean base"
 	case r.Artifact == nil:
 		p.State, p.Next = "needs_build", "stage a signed ZIP and repeat mac_test.prepare with artifact"
+	case r.permitted(cfg):
+		p.State, p.Next = "awaiting_owner", "call mac_test.console privately for the owner link"
+		if r.Failure != "" {
+			p.State, p.Next = "retry", "inspect prior cleanup and last_failure, then reopen the private link for a fresh attempt"
+		}
 	case r.Failure != "" && r.trusted(cfg.Candidate):
 		p.State, p.Next = "retry", "inspect local job history and cleanup. Correct the reported failure and retry mac_test.attend on a fresh clone"
 	case cfg.Candidate == nil || !r.trusted(cfg.Candidate):
-		p.State, p.Next = "needs_owner", "remote console unavailable. Owner must pin reviewed inputs in mac-test.json and attend an offline Tart window locally"
+		p.State, p.Next = "needs_owner", "owner must pin reviewed preparation inputs in mac-test.json before console access"
 	default:
 		p.State, p.Next = "awaiting_owner", "owner can run mac_test.attend locally. Inspect job.list after interruption before retrying"
 	}
@@ -238,12 +244,15 @@ func (h *host) registerRequests(s *server.Server) {
 		}
 		for i, r := range db.Requests {
 			if p.HostID == h.id && p.ID == r.ID {
-				if h.installing == p.ID {
+				if h.installing == p.ID && h.disconnect == nil {
 					return requestRef{}, rpc.NewError(rpc.CodeUnavailable, "owner must cancel the installation job and confirm cleanup first")
 				}
 				db.Requests = slices.Delete(db.Requests, i, i+1)
 				if e := h.saveRecords(db); e != nil {
 					return requestRef{}, e
+				}
+				if h.installing == p.ID {
+					h.disconnect()
 				}
 				return p, nil
 			}

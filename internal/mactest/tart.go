@@ -178,6 +178,12 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 	if plan != nil {
 		w.supervised = h.guard
 		w.attended = plan.attend != nil
+		if w.attended {
+			w.viewer = plan.attend.viewer
+			if w.viewer != nil {
+				w.supervised = true
+			}
+		}
 		if !w.record(j, &r) {
 			r.Failed = "checkpoint"
 			return r, rpc.NewError(rpc.CodeUnavailable, "could not record clone ownership")
@@ -233,6 +239,9 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 				return r, guestFailure(r.Failed)
 			}
 			return r, nil
+		}
+		if plan.verifyOnly && !check("preparation_removed", func() bool { return w.missing(guest, plan.removed) }) {
+			return r, guestFailure(r.Failed)
 		}
 		if !plan.launch(guest, w, &r, check) {
 			return r, guestFailure(r.Failed)
@@ -301,7 +310,35 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connect
 		}
 	}
 	var parent *os.File
-	if w.supervised {
+	if w.viewer != nil {
+		if connected || !w.attended || !w.supervised || !w.owned() {
+			closeSink()
+			return nil
+		}
+		helper := w.helper(ctx, w.viewer.policy.Console)
+		if helper == "" {
+			closeSink()
+			return nil
+		}
+		lock := lockProbe(w.probe.dir)
+		if lock == nil {
+			closeSink()
+			return nil
+		}
+		defer lock.Close()
+		files := append(cmd.ExtraFiles, lock)
+		cmd = exec.CommandContext(ctx, helper)
+		cmd.Dir = w.dir.Name()
+		cmd.Env = append(tartEnv(cmd.Dir), "CFFIXED_USER_HOME=/var/empty")
+		cmd.ExtraFiles = files
+		cmd.WaitDelay = 5 * time.Second
+		writer := w.viewer.attach(cmd)
+		if writer == nil {
+			closeSink()
+			return nil
+		}
+		defer writer.Close()
+	} else if w.supervised {
 		bin, e := os.Executable()
 		if e != nil {
 			closeSink()
