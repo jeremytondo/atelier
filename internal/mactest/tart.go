@@ -193,7 +193,7 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 	defer stop()
 	var wait func() *int
 	if !check("launch_tart", func() bool {
-		wait = w.boot(guest, stop)
+		wait = w.boot(guest, stop, plan != nil && r.Network == standard)
 		return wait != nil
 	}) {
 		return r, rpc.NewError(rpc.CodeUnavailable, "could not launch isolated Tart")
@@ -216,11 +216,11 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 		}()
 	}
 	if !w.validateGuest(guest, check) || pin != nil && !w.assess(guest, pin, data, check, &r) {
-		return r, rpc.Errorf(rpc.CodeUnavailable, "guest validation failed at %s", r.Failed)
+		return r, guestFailure(r.Failed)
 	}
 	if plan != nil {
 		if !plan.launch(guest, w, &r, check) {
-			return r, rpc.Errorf(rpc.CodeUnavailable, "guest launch failed at %s", r.Failed)
+			return r, guestFailure(r.Failed)
 		}
 		err = plan.interact(guest, w, &r, j)
 		r.Session.Expired = err != nil && ctx.Err() == context.DeadlineExceeded
@@ -235,9 +235,7 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 	return r, nil
 }
 
-// boot owns the only run handle. An early exit cancels guest probes.
-// Wait reaps this exact process before cleanup, even on job cancellation.
-func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() *int {
+func discardNetwork() (*os.File, *os.File) {
 	syscall.ForkLock.RLock()
 	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err == nil {
@@ -246,43 +244,67 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 	}
 	syscall.ForkLock.RUnlock()
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	guest := os.NewFile(uintptr(pair[0]), "guest")
-	defer guest.Close()
+
 	// Make the discard endpoint pollable so Close interrupts a blocked read.
 	if unix.SetNonblock(pair[1], true) != nil {
+		guest.Close()
 		unix.Close(pair[1])
-		return nil
+		return nil, nil
 	}
 	sink := os.NewFile(uintptr(pair[1]), "discard")
-	cmd := tartRun(ctx, w.tart, w.dir.Name())
-	cmd.ExtraFiles = []*os.File{guest}
+	return guest, sink
+}
+
+// boot owns the only run handle. An early exit cancels guest probes.
+// Wait reaps this exact process before cleanup, even on job cancellation.
+func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connected bool) func() *int {
+	cmd := tartRun(ctx, w.tart, w.dir.Name(), connected)
+	mode := standard
+	var sink *os.File
+	if !connected {
+		mode = offline
+		guest, discard := discardNetwork()
+		if guest == nil {
+			return nil
+		}
+		defer guest.Close()
+		sink = discard
+		cmd.ExtraFiles = []*os.File{guest}
+	}
+	closeSink := func() {
+		if sink != nil {
+			sink.Close()
+		}
+	}
 	var parent *os.File
 	if w.supervised {
 		bin, e := os.Executable()
 		if e != nil {
-			sink.Close()
+			closeSink()
 			return nil
 		}
 		lock := lockProbe(w.probe.dir)
 		if lock == nil {
-			sink.Close()
+			closeSink()
 			return nil
 		}
 		defer lock.Close()
 		reader, writer, pipeErr := os.Pipe()
 		if pipeErr != nil {
-			sink.Close()
+			closeSink()
 			return nil
 		}
 		defer reader.Close()
 		parent = writer
+		files := append(cmd.ExtraFiles, lock)
 		cmd = exec.CommandContext(ctx, bin, GuardArg)
 		cmd.Dir = w.dir.Name()
-		cmd.Env = tartEnv(cmd.Dir)
+		cmd.Env = append(tartEnv(cmd.Dir), guardNetwork+"="+string(mode))
 		cmd.Stdin = reader
-		cmd.ExtraFiles = []*os.File{guest, lock}
+		cmd.ExtraFiles = files
 		cmd.WaitDelay = 7 * time.Second
 	}
 	// Tart can bind between guest probes. Observe the socket before
@@ -300,7 +322,7 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 		if parent != nil {
 			parent.Close()
 		}
-		sink.Close()
+		closeSink()
 		return nil
 	}
 	w.runCtx = ctx
@@ -308,6 +330,9 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
+		if sink == nil {
+			return
+		}
 		if _, err := io.Copy(io.Discard, sink); err != nil {
 			cancel()
 		}
@@ -324,7 +349,7 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc) func() 
 			exit = new(cmd.ProcessState.ExitCode())
 		}
 		cancel()
-		sink.Close()
+		closeSink()
 		<-drained
 	}()
 	return func() *int {

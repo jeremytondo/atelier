@@ -73,7 +73,7 @@ func TestInteractiveGuest(t *testing.T) {
 	r := waitReady(t, f.c, ref, 1)
 	if r.Session.PID != 123 || r.Session.Start != "100" ||
 		r.VerifiedArtifact == nil || *r.VerifiedArtifact != p.Artifact || r.DeveloperIDAssessment != "accepted" ||
-		r.Image != p.Image || time.Until(r.Session.Expires) <= 0 || r.Clean || len(r.Session.Screenshots) != 1 {
+		r.Network != standard || r.Permissions != clean || r.Image != p.Image || time.Until(r.Session.Expires) <= 0 || r.Clean || len(r.Session.Screenshots) != 1 {
 		t.Fatal(encode(r))
 	}
 	if _, err := png.Decode(bytes.NewReader(evidenceFile(t, f.c, ref, "guest-01.png"))); err != nil {
@@ -84,7 +84,7 @@ func TestInteractiveGuest(t *testing.T) {
 		run: p, "mac_test.exec": execParams{actionParams: a, Argv: []string{"true"}},
 		"mac_test.capture": a, "mac_test.stop": a,
 	} {
-		for _, revision := range [][]string{nil, {"9"}, {"10"}} {
+		for _, revision := range [][]string{nil, {"9"}, {"10"}, {"11"}} {
 			ctx := rpc.WithClientRevision(t.Context(), revision)
 			if _, err := f.reg.Call(ctx, name, json.RawMessage(encode(params))); err == nil || rpc.AsError(err).Data.Code != rpc.CodeNotSupported {
 				t.Fatalf("%s without a compatible revision: %v", name, err)
@@ -452,4 +452,24 @@ func TestCanceledCapture(t *testing.T) {
 	if snap.State != job.Canceled || r.Failed != "" || r.Session.Last.Outcome != "unknown" || len(r.Session.Screenshots) != 1 || !r.Clean {
 		t.Fatal(string(snap.Result))
 	}
+}
+
+func TestDiscardGuestOutput(t *testing.T) {
+	f, p := appFixture(t)
+	id := testclient.StartJob(t, f.c, run, encode(p))
+	ref := sessionRef{f.id, id}
+	waitReady(t, f.c, ref, 1)
+	q := execParams{actionParams: actionParams{ref, 1}, Argv: []string{"/bin/sh", "-c", "test -s /dev/stdin || exit 9; cat | tee /dev/stderr; exit 7"}, Stdin: "sensitive-test-input", DiscardOutput: true}
+	reply := action(t, f.c, "exec", q)
+	want := receipt{Sequence: 1, Outcome: "exited", ExitCode: new(7), File: "command-001.json", OutputDiscarded: true}
+	if encode(reply) != encode(want) || string(evidenceFile(t, f.c, ref, reply.File)) != encode(want)+"\n" {
+		t.Fatal("unexpected private receipt")
+	}
+	waitReady(t, f.c, ref, 2)
+	action(t, f.c, "stop", actionParams{ref, 2})
+	done, r := f.waitSession(t, id)
+	if done.State != job.Succeeded || !r.Clean || strings.Contains(encode(done), q.Stdin) || strings.Contains(checkNoReplay(t, f.root), q.Stdin) {
+		t.Fatal("private input escaped")
+	}
+	f.checkExport(t, done)
 }

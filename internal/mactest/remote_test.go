@@ -16,6 +16,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/client"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
 	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
@@ -62,6 +63,16 @@ func TestSessionPeerBinding(t *testing.T) {
 		t.Fatal("remote admission without explicit grant")
 	}
 	grant.Peer = "nApproved"
+	write(t, f.policyFile, encode(grant))
+
+	for _, network := range []networkMode{"", standard} {
+		q := p
+		q.Network = network
+		if _, e := testclient.Call(t, c, run, encode(q)); e == nil || e.Data.Code != rpc.CodeRefused || !strings.Contains(e.Message, "allow_standard_network") {
+			t.Fatalf("peer grant alone permitted standard networking: %v", e)
+		}
+	}
+	grant.AllowStandardNetwork = true
 	write(t, f.policyFile, encode(grant))
 
 	// An authorized legacy fleet follower still subscribes to job.event.

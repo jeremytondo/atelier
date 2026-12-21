@@ -95,9 +95,9 @@ case "$*" in
    done
    pause set
    ;;
- "run --net-fd=3 --no-audio --no-clipboard --no-graphics probe")
+ "run --net-fd=3 --no-audio --no-clipboard --no-graphics probe"|"run --no-audio --no-clipboard --no-graphics probe")
    test ! -f ../fail-run
-   printf 'discard me' >&3
+   if [ "$2" = --net-fd=3 ]; then printf 'discard me' >&3; fi
    touch booted
    if [ -e ../exit-run ] || [ -e ../pause-shutdown ]; then
      trap 'pause shutdown; exit 0' INT

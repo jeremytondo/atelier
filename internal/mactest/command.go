@@ -16,12 +16,14 @@ import (
 
 type execParams struct {
 	actionParams
-	Argv        []string `json:"argv" doc:"Program and literal arguments, up to 1024 strings and 128 KiB. Use /bin/sh -s with stdin for a script. No NUL bytes in arguments."`
-	Stdin       string   `json:"stdin,omitempty" doc:"Exact UTF-8 input, up to 256 KiB. No newline is added."`
-	StdinBase64 []byte   `json:"stdin_base64,omitempty" doc:"Alternative binary input in standard base64, up to 256 KiB decoded."`
+	DiscardOutput bool     `json:"discard_output,omitempty" doc:"Run with umask 077, discard both streams inside the guest and omit them from replies and evidence. Does not prevent a command writing files or displaying input."`
+	Argv          []string `json:"argv" doc:"Program and literal arguments, up to 1024 strings and 128 KiB. Use /bin/sh -s with stdin for a script. No NUL bytes in arguments."`
+	Stdin         string   `json:"stdin,omitempty" doc:"Exact UTF-8 input, up to 256 KiB. No newline is added."`
+	StdinBase64   []byte   `json:"stdin_base64,omitempty" doc:"Alternative binary input in standard base64, up to 256 KiB decoded."`
 }
 
 type receipt struct {
+	OutputDiscarded bool   `json:"output_discarded,omitempty"`
 	Sequence        int    `json:"sequence"`
 	Outcome         string `json:"outcome" doc:"exited includes the guest exit code, even on failure. transport_error means no dispatch. unknown means input may have run. captured and stopping acknowledge capture and stop."`
 	ExitCode        *int   `json:"exit_code,omitempty"`
@@ -78,6 +80,12 @@ done
 # A seek or fstat on fd 0 must never see the argv prefix.
 cat <&3 > "$d/stdin"
 exec 3<&-
+if [ "$3" = true ]; then
+ code=0
+ ( exec -- "${args[@]}" ) < "$d/stdin" >/dev/null 2>&1 || code=$?
+ printf '%d 0 0\n' "$code"
+ exit 0
+fi
 mkfifo "$d/out" "$d/err"
 drain() { head -c 262145 > "$1"; cat >/dev/null; }
 drain "$d/stdout" < "$d/out" & out=$!
@@ -90,10 +98,10 @@ printf '%d %d %d\n' "$code" "$(wc -c < "$d/stdout")" "$(wc -c < "$d/stderr")"
 cat "$d/stdout" "$d/stderr"
 `
 
-func (w *workspace) dispatch(ctx context.Context, payload []byte, argc int) receipt {
+func (w *workspace) dispatch(ctx context.Context, payload []byte, argc int, discard bool) receipt {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	cmd := w.command(ctx, "exec", "-i", "probe", "/bin/bash", "-c", guestExec, "atelier", fmt.Sprintf("%x", sha256.Sum256(payload)), strconv.Itoa(argc))
+	cmd := w.command(ctx, "exec", "-i", "probe", "/bin/bash", "-c", guestExec, "atelier", fmt.Sprintf("%x", sha256.Sum256(payload)), strconv.Itoa(argc), strconv.FormatBool(discard))
 	var out output
 	cmd.Stdin = bytes.NewReader(payload)
 	cmd.Stdout = &out
@@ -104,7 +112,12 @@ func (w *workspace) dispatch(ctx context.Context, payload []byte, argc int) rece
 	if !w.owned() || ctx.Err() != nil || err != nil {
 		return receipt{Outcome: "unknown"}
 	}
-	return parseReceipt(out.buf.Bytes())
+	reply := parseReceipt(out.buf.Bytes())
+	// Even an unexpected frame from the guest must not reach a receipt.
+	if discard {
+		return receipt{Outcome: reply.Outcome, ExitCode: reply.ExitCode, OutputDiscarded: true}
+	}
+	return reply
 }
 
 func parseReceipt(data []byte) receipt {

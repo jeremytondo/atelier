@@ -540,7 +540,7 @@ func TestCancelBetweenGuestProbes(t *testing.T) {
 			case "after-exit":
 				write(t, filepath.Join(h.home, ".tart/fail-run"), "")
 			}
-			wait := w.boot(ctx, stop)
+			wait := w.boot(ctx, stop, false)
 			if wait != nil {
 				finish := sync.OnceFunc(func() { stop(); wait() })
 				defer finish()

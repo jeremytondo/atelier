@@ -21,6 +21,23 @@ import (
 )
 
 const fakeActions = `
+ "exec probe /usr/local/libexec/atelier-test-accessibility /Applications/Demo App.app 123 "*)
+  test -e launched
+  test "$6" = "$(cat ../expected-build)"
+  if [ -e ../grant-prompt ]; then exec /bin/sleep 45; fi
+  if [ -e ../no-grant ]; then echo sensitive-error; exit 1; fi
+  if [ -e ../wrong-grant ]; then echo agent-ok; exit 0; fi
+  echo accessibility-ok ;;
+ "exec probe /usr/local/libexec/atelier-test-screen-recording /Applications/Demo App.app 123 "*)
+  test -e launched
+  test "$6" = "$(cat ../expected-build)"
+  echo screen-recording-ok ;;
+ "exec probe /usr/local/libexec/atelier-test-microphone /Applications/Demo App.app 123 "*)
+  test -e launched
+  test "$6" = "$(cat ../expected-build)"
+  if [ -e ../missing-mic ]; then exit 127; fi
+  if [ -e ../wrong-mic ]; then echo accessibility-ok; exit 0; fi
+  echo microphone-ok ;;
  "exec probe /usr/bin/stat -f %z /private/tmp/atelier-"*".png") wc -c < screen ;;
  "exec probe /usr/bin/shasum -a 256 /private/tmp/atelier-"*".png") printf '%s  %s\n' "$(cat sum)" "$6" ;;
  "exec probe /bin/dd if=/private/tmp/atelier-"*".png bs=1048576 skip=0 count=1")
@@ -39,7 +56,7 @@ const fakeActions = `
   touch initial-capture
   echo '{"success":true}' ;;
  "exec -i probe /bin/bash -c "*)
-   test "$#" = 9 && test "$7" = atelier
+   test "$#" = 10 && test "$7" = atelier
    test -e launched
    printf x >> dispatched
    pause command
@@ -48,7 +65,7 @@ const fakeActions = `
    if [ -e ../short-input ]; then cat >/dev/null; exec </dev/null; fi
    export TMPDIR="$PWD"
    exec /bin/bash -c 'if ! command -v shasum >/dev/null; then shasum() { sha256sum; }; fi
-'"$6" "$7" "$8" "$9" ;;
+'"$6" "$7" "$8" "$9" "${10}" ;;
 `
 
 func appFixture(t *testing.T) (*pullTest, runParams) {

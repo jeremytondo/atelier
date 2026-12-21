@@ -26,11 +26,13 @@ const pull = "mac_test.pull"
 const slotBusy = "Mac test slot busy. Check job.list"
 
 type policy struct {
-	SessionImage string `json:"session_image,omitempty"`
-	Peer         string `json:"peer_node_id,omitempty"`
-	HostID       string `json:"host_id"`
-	Base         string `json:"base,omitempty"`
-	Image        string `json:"image,omitempty"`
+	AllowStandardNetwork bool                `json:"allow_standard_network,omitempty"`
+	Approvals            map[string]approval `json:"approvals,omitempty"`
+	SessionImage         string              `json:"session_image,omitempty"`
+	Peer                 string              `json:"peer_node_id,omitempty"`
+	HostID               string              `json:"host_id"`
+	Base                 string              `json:"base,omitempty"`
+	Image                string              `json:"image,omitempty"`
 }
 
 // A missing base used to disable sessions, including when a pending pull
@@ -61,16 +63,20 @@ type pullParams struct {
 }
 
 type result struct {
-	Session               *session  `json:"session,omitempty"`
-	Image                 string    `json:"image,omitempty" doc:"Approved immutable pull target from the host policy."`
-	InstalledBase         string    `json:"installed_base,omitempty" doc:"New stopped standalone base. Selection remains manual."`
-	VerifiedArtifact      *artifact `json:"verified_artifact,omitempty" doc:"Present after both ZIP hashes, Developer ID signature and bundle identity match, including if Gatekeeper rejects execution."`
-	DeveloperIDAssessment string    `json:"developer_id_assessment" doc:"Guest spctl verdict for the verified build. One of not_tested, accepted, rejected or error. Never grants publication approval."`
-	Passed                []string  `json:"passed" doc:"Checks completed in order, including on partial failure."`
-	Failed                string    `json:"failed,omitempty" doc:"First incomplete check."`
-	TartExit              *int      `json:"tart_exit,omitempty" doc:"Exit code of Tart or its session guard before teardown. A signal to the direct child reports -1. A guard reports 255 if Tart was signaled."`
-	CleanupError          string    `json:"cleanup_error,omitempty" doc:"Local inspection steps when cleanup could not be verified, even after cancellation."`
-	Clean                 bool      `json:"clean" doc:"The owned run process is gone and the private Tart workspace was removed."`
+	AppChecks             []string       `json:"app_checks,omitempty" doc:"Owner-required checks for this image. Require app_NAME in passed for every listed name before interacting. Absent for clean."`
+	Approval              string         `json:"approval,omitempty" doc:"Exact owner-approved name for a preapproved session."`
+	Network               networkMode    `json:"network,omitempty" doc:"Effective interactive boot network. Standard uses stock Tart networking. Offline discards guest packets."`
+	Permissions           permissionMode `json:"permissions,omitempty" doc:"Selected app permission policy."`
+	Session               *session       `json:"session,omitempty"`
+	Image                 string         `json:"image,omitempty" doc:"Approved immutable digest selected for this session or pull."`
+	InstalledBase         string         `json:"installed_base,omitempty" doc:"New stopped standalone base. Selection remains manual."`
+	VerifiedArtifact      *artifact      `json:"verified_artifact,omitempty" doc:"Present after both ZIP hashes, Developer ID signature and bundle identity match, including if Gatekeeper rejects execution."`
+	DeveloperIDAssessment string         `json:"developer_id_assessment" doc:"Guest spctl verdict for the verified build. One of not_tested, accepted, rejected or error. Never grants publication approval."`
+	Passed                []string       `json:"passed" doc:"Checks completed in order, including on partial failure."`
+	Failed                string         `json:"failed,omitempty" doc:"First incomplete check."`
+	TartExit              *int           `json:"tart_exit,omitempty" doc:"Exit code of Tart or its session guard before teardown. A signal to the direct child reports -1. A guard reports 255 if Tart was signaled."`
+	CleanupError          string         `json:"cleanup_error,omitempty" doc:"Local inspection steps when cleanup could not be verified, even after cancellation."`
+	Clean                 bool           `json:"clean" doc:"The owned run process is gone and the private Tart workspace was removed."`
 }
 
 func (r result) HistoryResult() any { return r }
@@ -327,6 +333,9 @@ func (h *host) policy() (policy, bool) {
 			return policy{}, false
 		}
 	case p.Image == "":
+		return policy{}, false
+	}
+	if (p.AllowStandardNetwork && p.SessionImage == "") || !p.validApprovals() {
 		return policy{}, false
 	}
 	return p, true

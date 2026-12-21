@@ -64,7 +64,7 @@ func (a *artifact) read(home string) []byte {
 	return data
 }
 
-// Everything below runs in the offline guest. Destroying the owned clone
+// Everything below runs inside the disposable guest. Destroying the owned clone
 // discards both the ZIP and the extracted tree, even on a failed check.
 func (w *workspace) assess(ctx context.Context, a *artifact, data []byte, check func(string, func() bool) bool, r *result) bool {
 	dir := "/private/tmp/atelier-" + rand.Text()

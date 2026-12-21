@@ -90,6 +90,8 @@ jobs:
       - name: Check Core release channels with mise
         if: steps.scope.outputs.scope == 'full' && runner.os == 'Linux'
         run: mise run core:release-test
-      - name: Lint install.sh
+      - name: Lint installer and guest probe
         if: steps.scope.outputs.scope == 'full' && runner.os == 'Linux'
-        run: shellcheck --shell=sh install.sh
+        run: |
+          shellcheck --shell=sh install.sh
+          shellcheck cmd/atelier/skill/mac-test-accessibility.sh

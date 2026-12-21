@@ -23,7 +23,30 @@ ghcr.io/cirruslabs/macos-golden-gate-vanilla@sha256:b78a521145ebef24e9916c0b3999
 3. Attend the guest console using a disposable account with automatic Aqua login. Before launching any tools, confirm SIP and Gatekeeper are enabled. In guest Privacy & Security → Allow applications from, choose **App Store & Known Developers** with guest-only admin authentication. Check `spctl --status --verbose` for both assessments and Developer ID. Stop on any rejection. Never override Gatekeeper, remove quarantine or edit consent databases.
 4. Install the signed guest agent as an Aqua user LaunchAgent with **only** `--run-rpc`. Omit the root daemon, automatic resizing and clipboard integration. Verify the actual binary, account and Aqua execution. Install the CLI at `/opt/homebrew/bin/peekaboo` with its compatibility library. A signature alone does not establish notarization or execution approval.
 5. Through the agent, run Peekaboo in-process with `--no-remote`. Grant Accessibility, Event Synthesizing and Screen Recording to **tart-guest-agent** inside the guest only. Grant nothing to the app under test. Exercise ScreenCaptureKit with `--capture-engine sck` and respond to the private window picker inside the guest. Renew consent on a maintenance candidate if needed. Do not send Apple Events or approve Automation prompts. The guest uses JavaScript through `osascript` only to read CoreGraphics window metadata for menu checks.
-6. Disable and verify remote login, screen sharing and file sharing. Hide widgets. Remove setup artifacts, captures, guest agent logs, histories, caches and snapshots. Inspect for retained copies or secrets. Never include personal accounts, fleet membership or registry credentials. Rebuild if sanitization is uncertain. Shut down cleanly, detach the media and retain a stopped standalone base without saved state or overlays. Require a fresh offline clone to pass the pinned build’s actual Gatekeeper execution assessment.
+6. Disable and verify remote login, screen sharing and file sharing. Hide widgets. Remove setup artifacts, captures, guest agent logs, histories, caches and snapshots. Inspect for retained copies or secrets. Never include personal accounts, fleet membership or registry credentials. Rebuild if sanitization is uncertain. Run `sync` and shut down from inside the guest. Wait for Tart to exit before detaching the media. A quick `tart stop` can lose recent changes. Inspect the next clone for leftover state and retain a stopped standalone base without saved state or overlays. Require a fresh offline clone to pass the pinned build’s actual Gatekeeper execution assessment.
+
+## Choose a guest image
+
+Use the shared clean image for any signed app that needs no saved grants, and for first-launch and denial tests. Only prepare a named image for a specific signed app and set of grants. Two configurations of the same app can use different names and digests. Do not combine unrelated apps’ permissions in one image.
+
+The owner’s `checks` list selects app-specific verification programs already installed in the image. It cannot grant macOS permissions. On an unmanaged guest, approve required permissions once during offline preparation where macOS requires it. Ordinary test runs need no console. Keep the automation agent’s permissions separate.
+
+## Prepare a named image
+
+For each check name `NAME`, install a reviewed, root-owned executable at `/usr/local/libexec/atelier-test-NAME` in a directory the test user cannot modify. It receives the absolute app path, verified decimal PID and expected build as three arguments. Confirm that build performs the protected action through the app itself. Only success prints exactly `NAME-ok` and one newline with exit code zero. Exit nonzero on denial, uncertainty or a prompt. The host rechecks the same process after every check. A missing probe or unexpected output fails the session. Never approve a prompt during a test.
+
+For example, a recorder might have `screen-recording` and `microphone` checks. Its screen probe must verify capture by that recorder and print `screen-recording-ok`. The agent’s own screenshot cannot establish the app’s permission. Supply these probes with your own app’s image. Atelier ships only its own Accessibility example.
+
+### Atelier example
+
+Keep the validated **clean** image stopped and unchanged. Never select a consented image as `session_image`. Create a separate standalone maintenance clone from clean with a fresh MAC. Use the same offline packet sink, disposable Aqua account and read-only preparation media for every boot. No personal accounts, scripted password entry, system security overrides or consent database edits.
+
+1. Export `atelier skill show mac-test-accessibility > atelier-test-accessibility` from the matching Core build. Inspect the script. In the candidate install it root-owned and executable as `/usr/local/libexec/atelier-test-accessibility`. Create a root-owned symlink at `/usr/local/share/atelier-test/jq` to the verified system `/usr/bin/jq`. Run system jq in place. A copied binary can be killed at launch. Pin and verify all tools before attaching media. Verify they execute offline under Gatekeeper.
+2. Use a trusted stapled Atelier ZIP. Verify SHA-256, Developer ID team, bundle ID, version, build and execution assessment as in artifact validation. Install it at `/Applications/Atelier.app`. **Before launching it**, use **+** in guest Privacy & Security → Accessibility to add `/Applications/Atelier.app`. Keep the agent grants separate. In the disposable Aqua account set `defaults write com.apple.dock mru-spaces -bool false` and verify the value. Leave first launch for a fresh offline clone.
+3. Remove the preparation bundle, ZIP and all preparation artifacts. Preserve owner consent. Finish sanitation, `sync` and shut down inside the guest as above. Check a fresh offline clone before installing a build. Require an empty app destination, no app or server running and no prior test files, config or fleet identities. Never boot the reusable base for tests.
+4. With sessions disabled, set `base` to the stopped candidate’s local VM name as shown below. Run `mac_test.validate` offline with the pinned artifact. Once sessions are enabled, validation follows the clean `session_image`. Before publication, test another headless offline clone with a second verified signed build at the same path. Run the installed probe as the Aqua user with the app path, verified decimal PID and expected build. Require exactly `accessibility-ok` and exit zero. The probe uses the bundled CLI's `api call atelier.version --json` and `api call mac.window.list --json` to check the running build and protected window access. Exercise focus, leader and Desktop switching too. If server startup is blocked, check guest Login Items on an attended offline maintenance clone and renew the candidate. An agent-only grant must fail. Never approve a prompt in a test clone. Before enabling peer access repeat this test through an offline `mac_test.start` against the installed digest.
+
+Keep a record of each image's name, permission mode and identity with its digest. On stale consent or a signing identity change, build a fresh candidate from clean, repeat the guest approval and both build checks, then replace only that entry in `approvals` while idle. A routine signed release with the same identity uses the existing digest and new artifact pins.
 
 ## Opt in and validate
 
@@ -86,13 +109,51 @@ To cancel before final installation, use `atelier job cancel JOB_ID` locally. Af
 
 ## Allow sessions
 
-Local validation and pull policies grant no session access. Enabling sessions allows the initiating caller to execute arbitrary programs as the disposable guest user. Command output and screenshots persist in private evidence on this Mac. Guest writes can grow the clone up to its virtual disk size on the host volume. After the approved digest passes, remove `image` and `base` while idle. Set `sessions` to `true` and `session_image` to the complete approved digest reference. This selects the installed VM for sessions and local validation. Each Mac supports one stable personal coordinator at a time. Set `peer_node_id` only for that node. This also authorizes its nonrecursive ZIP uploads through the approved route, even before `session_image` is set. Verify its stable Tailscale node ID against `atelier api call host.list` and the owner’s records. A hostname, login, tagged manager or notify grant is insufficient. Omit the peer field for local sessions only.
+Local validation and pull policies grant no session access. Enabling sessions allows the initiating caller to execute arbitrary programs as the disposable guest user. Command output and screenshots persist in private evidence on this Mac. Guest writes can grow the clone up to its virtual disk size on the host volume. After the clean image passes validation, remove `image` and `base` while idle. Set `sessions` to `true` and `session_image` to the full digest reference of that clean image. Put images with app grants only in `approvals`. This selects the installed VM for sessions and local validation. Each Mac supports one stable personal coordinator at a time. Set `peer_node_id` only for that node. This also authorizes its nonrecursive ZIP uploads through the approved route, even before `session_image` is set. Verify its stable Tailscale node ID against `atelier api call host.list` and the owner’s records. A hostname, login, tagged manager or notify grant is insufficient. Omit the peer field for local sessions only.
 
 ```json
-{"host_id":"LIVE_HOST_ID","sessions":true,"session_image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:DIGEST_HEX","peer_node_id":"APPROVED_STABLE_NODE_ID"}
+{"host_id":"LIVE_HOST_ID","sessions":true,"session_image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:CLEAN_DIGEST_HEX","peer_node_id":"APPROVED_STABLE_NODE_ID"}
 ```
 
-Existing policies pairing `session_image` with its exact installed `base` still work. To migrate, replace `base` with `"sessions":true` in one edit. A bare `session_image` cannot enable a previously incomplete policy. Setting `"sessions":false` rejects the entire policy. To disable sessions, remove `sessions` and `session_image` and set `base` for standalone validation. Remove `peer_node_id` too to revoke uploads.
+### Decide whether to allow standard networking
+
+**Even a clean standard guest can reach private IPv4 and IPv6 services as the Mac’s Tailscale node without joining Tailscale.** Other Atelier machines that trust that identity may grant guest apps and commands owner access, including service restarts and file transfers where policy allows. Standard Tart networking also allows internet and LAN access. A guest test identity leaves the host route available. Review the Mac’s access and trust every authorized coordinator, build and guest command with it before opting in.
+
+New and existing session policies, including legacy `base` and `session_image` pairs, allow **explicit offline only** until the owner opts in. Omitted `network` requests standard. With `allow_standard_network` absent or false, both omitted and explicit standard requests return `refused` before creating a job. Existing callers should add `"network":"offline"` before upgrading. Use API revision 12 on the CLI, relay and service.
+
+While idle, the Mac owner can add `"allow_standard_network":true` once at the top level of mode-0600 `~/.config/atelier/mac-test.json`. This enables standard by default for all session callers and images on that Mac. Explicit offline still works. Changing this setting does not disconnect running guests. To revoke, finish active sessions, remove the setting or set it to false while idle, then confirm `allow_standard_network: false` on `mac_test.ready` and `mac_test.select` for this Mac. No RPC can change it. Pulls, validation and preparation always stay offline. For first launch or unfamiliar apps, pin the clean digest and request `"permissions":"clean","network":"offline"` on start.
+
+### Configure named approvals
+
+Pull each distinct digest in turn. Keep clean in `session_image`. Add each approved digest, exact signing identity and one to eight distinct check names in execution order under a unique short name in `approvals`. Check names use the same character and length rules as approval names. A missing or empty list invalidates the policy. Use one to 32 lowercase ASCII letters, digits or hyphens starting with a letter. Names `clean`, `preapproved`, `default`, `standard` and `offline` are reserved. Duplicate names or reused digests invalidate the policy. Keep it within 4096 bytes. Remove unused examples. Omit `peer_node_id` during offline acceptance.
+
+```json
+{
+  "host_id":"LIVE_HOST_ID",
+  "sessions":true,
+  "allow_standard_network":false,
+  "session_image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:CLEAN_DIGEST_HEX",
+  "approvals":{
+    "atelier":{
+      "image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:ATELIER_DIGEST_HEX",
+      "team_id":"337D6CNU4E",
+      "bundle_id":"com.elevenideas.Atelier",
+      "checks":["accessibility"]
+    },
+    "recorder":{
+      "image":"ghcr.io/jeremytondo/atelier-macos-27@sha256:RECORDER_DIGEST_HEX",
+      "team_id":"12345ABCDE",
+      "bundle_id":"com.example.Recorder",
+      "checks":["screen-recording","microphone"]
+    }
+  },
+  "peer_node_id":"APPROVED_STABLE_NODE_ID"
+}
+```
+
+Check `mac_test.ready` with no arguments and with each name, for example `'{"permissions":"preapproved","approval":"atelier"}'`. Require the correct digest and identity in `choices` and the exact requested name in the reply. Local `mac_test.validate` still assesses the clean selection. Test preapproval with `network: offline` and require `app_NAME` for every configured check in the job’s passed checks for each of two builds. Each probe has 20 seconds including the process recheck. Restore the previous approved digest or remove only that approval if this fails. For a negative control, add a separate named test entry during setup for a candidate containing the probe and agent grants only. Require failure at the missing permission’s `app_NAME` and verified cleanup. Remove the negative control when finished. Never revoke consent on a working base to create a failure.
+
+Existing policies pairing `session_image` with its exact installed `base` still work. To migrate, replace `base` with `"sessions":true` in one edit. A bare `session_image` cannot enable a previously incomplete policy. Setting `"sessions":false` rejects the entire policy. To disable sessions, remove `allow_standard_network`, `approvals`, `sessions` and `session_image` and set `base` for standalone validation. Remove `peer_node_id` too to revoke uploads.
 
 Retain the pull's private `~/.tart/atelier-27-DIGEST_HEX.json` alongside its stopped VM in `~/.tart/vms`. For an earlier verified installation place the original byte-exact OCI manifest there, mode 0600. Installation publishes the manifest before the VM rename. If interrupted, inspect both paths while idle. A manifest alone cannot establish installation. Preserve it and verify its SHA-256 against the approved digest. A new authorized pull can reuse a valid manifest when the VM is absent. Preserve any conflicting file for investigation. Every session rechecks the manifest digest and hashes all three VM members offline. Use `atelier api call mac_test.ready` and test from the intended coordinator. Remove the peer grant while idle to disable new remote jobs.
 
@@ -100,7 +161,7 @@ Session contents, cancellation and whole-directory evidence retrieval belong to 
 
 If screen capture, foreground typing or permission checks fail or a ScreenCaptureKit consent prompt appears, stop. On a separate maintenance clone, check the Aqua user and agent signature, renew guest-only consent for the agent and exercise capture again. Revalidate headlessly on a fresh clone before approving a replacement digest.
 
-The service supervises the isolated boot with a private pipe and inherited lock. On restart it can remove a recorded, stopped session clone only when its directory, files and any remaining socket still match. An interrupted job remains unknown. A crash before the clone checkpoint can leave cleanup unconfirmed even when the workspace is absent. A crash before the first observation of `control.sock` can leave a socket of uncertain ownership. Preserve the workspace and check process and file identities before any manual cleanup. Elapsed time cannot establish ownership. Never signal a recovered PID or rerun an uncertain action. Keep retained evidence private.
+The service supervises each session boot with a private pipe and inherited lock. On restart it can remove a recorded, stopped session clone only when its directory, files and any remaining socket still match. An interrupted job remains unknown. A crash before the clone checkpoint can leave cleanup unconfirmed even when the workspace is absent. A crash before the first observation of `control.sock` can leave a socket of uncertain ownership. Preserve the workspace and check process and file identities before any manual cleanup. Elapsed time cannot establish ownership. Never signal a recovered PID or rerun an uncertain action. Keep retained evidence private.
 
 ## Before downgrading the server
 

@@ -276,6 +276,8 @@ func TestPullAdmission(t *testing.T) {
 		refuse(strings.TrimSuffix(f.request, "}")+`,"`+field+`":"caller"}`, rpc.CodeBadRequest)
 	}
 	original, _ := os.ReadFile(f.policyFile)
+	write(t, f.policyFile, encode(policy{HostID: f.id, Image: f.image, AllowStandardNetwork: true}))
+	refuse(f.request, rpc.CodeRefused)
 	for _, value := range []string{"", "ghcr.io/" + repository + ":latest", strings.ToUpper(f.image), f.image + "/suffix", strings.Replace(f.image, "jeremytondo", "unknown", 1), "https://" + f.image} {
 		write(t, f.policyFile, strings.Replace(string(original), f.image, value, 1))
 		// Empty image is the old local-only policy.
@@ -283,6 +285,13 @@ func TestPullAdmission(t *testing.T) {
 	}
 	// Refuse a pull targeting the selected digest even if its VM is absent.
 	write(t, f.policyFile, encode(policyFile{policy: policy{HostID: f.id, SessionImage: f.image, Image: f.image}, Sessions: new(true)}))
+	refuse(f.request, rpc.CodeRefused)
+	named := policy{HostID: f.id, SessionImage: imagePrefix + strings.Repeat("a", 64), Image: f.image,
+		Approvals: map[string]approval{"demo": {f.image, "12345ABCDE", "org.example.Demo", []string{"accessibility"}}}}
+	write(t, f.policyFile, encode(policyFile{policy: named, Sessions: new(true)}))
+	if _, ok := f.policy(); !ok {
+		t.Fatal("invalid named policy")
+	}
 	refuse(f.request, rpc.CodeRefused)
 	write(t, f.policyFile, string(original))
 	f.capacity = func(string) bool { return false }
@@ -601,6 +610,7 @@ func TestPullManifestInstall(t *testing.T) {
 				}
 				write(t, f.policyFile, encode(policyFile{policy: policy{HostID: f.id, SessionImage: f.image}, Sessions: new(true)}))
 				p := prepareFakeApp(t, f)
+				p.Network = offline
 				id := testclient.StartJob(t, f.c, run, encode(p))
 				f.stopReady(t, id)
 				snap, r = f.waitSession(t, id)

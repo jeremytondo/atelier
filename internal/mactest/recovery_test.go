@@ -237,3 +237,57 @@ func TestGuardedSession(t *testing.T) {
 		t.Fatal(string(snap.Result))
 	}
 }
+
+func TestGuardRejectsInvalidNetwork(t *testing.T) {
+	f, _ := appFixture(t)
+	probe := filepath.Join(f.workspace, "vms", "probe")
+	if err := os.MkdirAll(probe, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.Open(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	net, sink := discardNetwork()
+	if net == nil {
+		t.Fatal("discard socket")
+	}
+	defer net.Close()
+	defer sink.Close()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, mode string
+		files      []*os.File
+	}{
+		{"missing", "", []*os.File{lock}},
+		{"unknown", "other", []*os.File{lock}},
+		{"missing-offline", "", []*os.File{net, lock}},
+		{"unknown-offline", "other", []*os.File{net, lock}},
+		{"shifted-standard", "standard", []*os.File{net, lock}},
+		{"shifted-offline", "offline", []*os.File{lock}},
+		{"not-socket", "offline", []*os.File{lock, lock}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			defer w.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, bin, GuardArg)
+			cmd.Dir, cmd.Env, cmd.Stdin, cmd.ExtraFiles = f.workspace, tartEnv(f.workspace), r, tc.files
+			if tc.mode != "" {
+				cmd.Env = append(cmd.Env, guardNetwork+"="+tc.mode)
+			}
+			if err := cmd.Run(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || !absent(filepath.Join(f.root, "calls")) {
+				t.Fatalf("guard admitted invalid launch or failed unexpectedly: %v", err)
+			}
+		})
+	}
+}

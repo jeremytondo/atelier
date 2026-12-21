@@ -29,7 +29,7 @@ func sessionFixture(t *testing.T) *pullTest {
 	}
 	b, _ := os.ReadFile(filepath.Join(f.root, "payload/manifest.json"))
 	write(t, filepath.Join(f.root, filepath.Base(f.dest)+".json"), string(b))
-	write(t, f.policyFile, encode(policyFile{policy: policy{HostID: f.id, SessionImage: f.image}, Sessions: new(true)}))
+	write(t, f.policyFile, encode(policyFile{policy: policy{HostID: f.id, SessionImage: f.image, AllowStandardNetwork: true}, Sessions: new(true)}))
 	if err := os.Mkdir(filepath.Join(f.home, "atelier-mac-test/evidence"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -41,14 +41,14 @@ func TestSelectLiveMac(t *testing.T) {
 	// Only the relay is simulated. Exercise the actual local RPC and preflight.
 	rpc.Register(f.reg, rpc.Spec{Name: "host.list", Safety: rpc.ReadOnly, Summary: "Fixture inventory."}, func(context.Context, struct{}) (fleet.Inventory, error) {
 		var inv fleet.Inventory
-		for _, name := range []string{"down", "replaced", "busy", "legacy", "idle"} {
+		for _, name := range []string{"down", "replaced", "busy", "legacy", "idle", "inconsistent", "missing", "invalid", "unsigned", "unchecked", "rebound", "different", "approved"} {
 			m := fleet.ListEntry{Host: name, NodeID: "n" + name, HostID: "id" + name, Status: fleet.Online}
 			if name == "down" {
 				m.Status = fleet.Offline
 			}
 			revision := rpc.APIRevision
 			if name == "legacy" {
-				revision = 10
+				revision = 11
 			}
 			inv.Hosts = append(inv.Hosts, fleet.Snapshot{ListEntry: m, APIRevision: revision})
 		}
@@ -60,8 +60,30 @@ func TestSelectLiveMac(t *testing.T) {
 			return readiness{}, nil
 		}
 		n := p.Hosts[0]
-		r := readiness{HostID: "id" + n, Slots: 1, Image: f.image}
+		r := readiness{HostID: "id" + n, Permissions: clean, Slots: 1, Image: f.image}
+		r.Choices = map[string]approval{"clean": {Image: f.image}}
 		switch n {
+		case "inconsistent":
+			r.Choices["clean"] = approval{Image: imagePrefix + strings.Repeat("a", 64)}
+		case "missing", "invalid", "unsigned", "unchecked", "rebound", "different", "approved":
+			pins := approval{f.image, "12345ABCDE", "org.example.Test", []string{"microphone"}}
+			r.Permissions, r.Approval = preapproved, "demo"
+			r.TeamID, r.BundleID = pins.TeamID, pins.BundleID
+			switch n {
+			case "missing":
+				r.BundleID = ""
+			case "invalid":
+				r.TeamID, pins.TeamID = "bad", "bad"
+			case "unchecked":
+				pins.Checks = nil
+			case "rebound":
+				pins.TeamID = "ABCDEFGHIJ"
+			case "different":
+				pins.Image = imagePrefix + strings.Repeat("a", 64)
+			}
+			if n != "unsigned" {
+				r.Choices = map[string]approval{"demo": pins}
+			}
 		case "down", "legacy":
 			t.Errorf("contacted ineligible peer %s", n)
 		case "replaced":
@@ -80,13 +102,23 @@ func TestSelectLiveMac(t *testing.T) {
 		if err != nil || json.Unmarshal(raw, &got) != nil || len(got.Checked) == 0 || want == "" && got.Selected != nil || want != "" && (got.Selected == nil || got.Selected.Host != want) {
 			t.Fatalf("%s: %s %v", name, raw, err)
 		}
+		if name == "idle" && (got.Selected.AllowStandardNetwork || !strings.Contains(string(raw), `"allow_standard_network":false`)) {
+			t.Fatalf("lost offline-only peer policy: %s", raw)
+		}
 		if name == "legacy" && !strings.Contains(got.Checked[0].Reason, "incompatible API revision") {
 			t.Fatalf("missing upgrade guidance: %s", raw)
 		}
 	}
+	for _, host := range []string{"missing", "invalid", "unsigned", "unchecked", "rebound", "different", "approved"} {
+		raw, err := testclient.Call(t, f.c, "mac_test.select", encode(target{Host: host, modeParams: modeParams{Permissions: preapproved, Approval: new("demo")}}))
+		var got selection
+		if err != nil || json.Unmarshal(raw, &got) != nil || (got.Selected != nil) != (host == "approved") {
+			t.Fatalf("approval pins %s: %s %v", host, raw, err)
+		}
+	}
 	check("", "@self")
 	check("idle", "idle")
-	for _, name := range []string{"busy", "down", "replaced", "legacy", "unknown"} {
+	for _, name := range []string{"busy", "down", "replaced", "legacy", "inconsistent", "unknown"} {
 		check(name, "")
 	}
 	write(t, f.policyFile, encode(policy{HostID: f.id, Base: "golden", Image: f.image}))
@@ -169,9 +201,12 @@ func TestSessionPolicy(t *testing.T) {
 		canValidate, canRun bool
 	}{
 		{`"sessions":true,"session_image":"` + f.image + `"`, true, true},
+		{`"sessions":true,"session_image":"` + f.image + `","allow_standard_network":"true"`, false, false},
+		{`"sessions":true,"session_image":"` + f.image + `","allow_standard_network":false,"allow_standard_network":true`, false, false},
 		{`"base":"` + base + `","session_image":"` + f.image + `"`, true, true},
 		{`"base":"` + base + `"`, true, false},
 		{`"base":"golden","sessions":false`, false, false},
+		{`"base":"golden","allow_standard_network":true`, false, false},
 		{`"base":"` + base + `","sessions":true,"session_image":"` + f.image + `"`, false, false},
 		{`"image":"` + f.image + `"`, false, false},
 		{`"session_image":"` + f.image + `"`, false, false},
@@ -246,5 +281,47 @@ func TestSessionRefreshAndRollback(t *testing.T) {
 	snap = testclient.Wait(t, f.c, testclient.StartJob(t, f.c, validate, f.request))
 	if snap.State != job.Succeeded {
 		t.Fatal(string(snap.Result))
+	}
+}
+
+func TestReadySelectedBaseChanges(t *testing.T) {
+	f := sessionFixture(t)
+	// The selected image disappears while Tart is being verified.
+	f.verify = func(context.Context, string) bool {
+		if err := os.Rename(f.dest, f.dest+".moved"); err != nil {
+			t.Error(err)
+		}
+		return true
+	}
+	raw, err := testclient.Call(t, f.c, "mac_test.ready", "{}")
+	var r readiness
+	if err != nil || json.Unmarshal(raw, &r) != nil || r.Slots != 0 || r.Choices["clean"].Image != "" {
+		t.Fatalf("unavailable image still selectable: %s %v", raw, err)
+	}
+}
+
+func TestReadyHostFailureHidesAllChoices(t *testing.T) {
+	f, clean := appFixture(t)
+	approved := approveApp(t, f, clean)
+	f.verify = func(context.Context, string) bool { return false }
+	for _, mode := range []modeParams{clean.modeParams, approved.modeParams, {Permissions: preapproved, Approval: new("absent")}} {
+		raw, err := testclient.Call(t, f.c, "mac_test.ready", encode(mode))
+		var r readiness
+		if err != nil || json.Unmarshal(raw, &r) != nil || r.Slots != 0 || len(r.Choices) != 0 || r.AllowStandardNetwork || !strings.Contains(r.Reason, "Tart") {
+			t.Fatalf("partial choices after host failure: %s %v", raw, err)
+		}
+	}
+}
+
+func TestReadyNetworkRevoked(t *testing.T) {
+	f := sessionFixture(t)
+	revoked := policyFile{policy: policy{HostID: f.id, SessionImage: f.image}, Sessions: new(true)}
+	f.capacity = func(string) bool {
+		return os.WriteFile(f.policyFile, []byte(encode(revoked)), 0600) == nil
+	}
+	raw, err := testclient.Call(t, f.c, "mac_test.ready", "{}")
+	var r readiness
+	if err != nil || json.Unmarshal(raw, &r) != nil || r.Slots != 0 || len(r.Choices) != 0 || r.AllowStandardNetwork || !strings.Contains(r.Reason, "policy changed") {
+		t.Fatalf("stale network approval: %s %v", raw, err)
 	}
 }
