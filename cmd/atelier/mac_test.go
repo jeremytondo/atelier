@@ -304,6 +304,8 @@ func TestMacTestRequirements(t *testing.T) {
 		{"[mac_test]\nimage='../../app'", "", "image"},
 		{"[mac_test]\nimage='clean'\nhost='secret'", "", "host"},
 		{"[mac_test]\nimage = '", "", "line 2"},
+		{"[mac_test]\n\"secret\\u001b\"=true", "", "unknown"},
+		{"[mac_test]\nsecret" + strings.Repeat("x", 4096) + "=true", "", "unknown"},
 	} {
 		if tc.input != "" {
 			if err := os.WriteFile(filepath.Join(root, "atelier.toml"), []byte(tc.input), 0600); err != nil {

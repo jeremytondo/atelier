@@ -95,6 +95,9 @@ func Resolve(root string) (*Requirements, error) {
 				q.Permissions = append(q.Permissions, name)
 			}
 		default:
+			if !localName.MatchString(k) || len(k) > 40 {
+				k = "unknown"
+			}
 			return nil, invalid(k, "remove this field. Only image and permissions are supported")
 		}
 	}
