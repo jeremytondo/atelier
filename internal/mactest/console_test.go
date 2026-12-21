@@ -260,9 +260,15 @@ func TestOwnerConsole(t *testing.T) {
 	node.Store("nPhone")
 	frame := func(c *websocket.Conn) {
 		t.Helper()
-		kind, b, e := c.Read(ctx)
-		if e != nil || kind != websocket.MessageBinary || string(b) != "test" {
-			t.Fatalf("no frame: %v", e)
+		for {
+			kind, b, e := c.Read(ctx)
+			if e == nil && kind == websocket.MessageText {
+				continue
+			}
+			if e != nil || kind != websocket.MessageBinary || string(b) != "test" {
+				t.Fatalf("no frame: %v", e)
+			}
+			return
 		}
 	}
 	idle := func() {
@@ -275,7 +281,39 @@ func TestOwnerConsole(t *testing.T) {
 			}
 		}
 	}
+	reset := func() runParams {
+		if err := os.RemoveAll(filepath.Join(f.root, "fake")); err != nil {
+			t.Fatal(err)
+		}
+		return prepareFakeApp(t, f)
+	}
+	// A real boot can exceed a phone's idle connection timeout. Keep the
+	// socket active without starting the owner's input timer or sending a frame.
+	holdBoot := filepath.Join(f.root, "pause-aqua")
+	write(t, holdBoot, "")
+	progress := func(c *websocket.Conn) {
+		t.Helper()
+		starting, stop := context.WithTimeout(ctx, 6*time.Second)
+		defer stop()
+		kind, b, err := c.Read(starting)
+		if err != nil || kind != websocket.MessageText || string(b) != "Starting the offline Mac…" {
+			t.Fatalf("missing startup progress while waiting for Aqua: %v", err)
+		}
+	}
 	c := dial(origin, true)
+	progress(c)
+	c.CloseNow()
+	idle()
+	if inv := f.inventory(t); len(inv.Pending) != 1 || inv.Pending[0].Failure != "console_disconnected_during_startup" || inv.Recovery != "" || link() != url {
+		t.Fatal("interrupted boot should be distinguishable and retryable")
+	}
+	reset()
+	c = dial(origin, true)
+	progress(c)
+	progress(c)
+	if err := os.Remove(holdBoot); err != nil {
+		t.Fatal(err)
+	}
 	frame(c)
 	for {
 		if _, _, e := c.Read(ctx); e != nil {
@@ -286,12 +324,6 @@ func TestOwnerConsole(t *testing.T) {
 	homes, err := filepath.Glob(filepath.Join(f.root, "atelier-console-*"))
 	if err != nil || len(homes) != 0 || link() != url || !absent(h.workspace) {
 		t.Fatal("idle console retained slot or lost request")
-	}
-	reset := func() runParams {
-		if err := os.RemoveAll(filepath.Join(f.root, "fake")); err != nil {
-			t.Fatal(err)
-		}
-		return prepareFakeApp(t, f)
 	}
 	reset()
 	c = dial(origin, true)
