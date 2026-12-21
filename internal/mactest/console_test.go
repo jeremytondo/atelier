@@ -138,12 +138,13 @@ func TestOwnerConsole(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	get := func(url string, want int) {
+	browser := &http.Client{Transport: &http.Transport{}}
+	defer browser.CloseIdleConnections()
+	get := func(url string, want int) bool {
 		t.Helper()
 		r, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
 		r.Header.Set("Sec-Fetch-Site", "cross-site")
-		r.Close = true
-		resp, err := http.DefaultClient.Do(r)
+		resp, err := browser.Do(r)
 		if err != nil {
 			t.Fatal("browser request failed")
 		}
@@ -155,6 +156,19 @@ func TestOwnerConsole(t *testing.T) {
 		if want == 200 && (!strings.Contains(string(page), "Open VM Console") || !strings.Contains(string(page), "Demo App.app") || resp.Header.Get("Cache-Control") != "no-store" || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'")) {
 			t.Fatal("console disclosure controls")
 		}
+		return resp.Close
+	}
+	// A failed lookup must not poison browser retries. Even two allowed
+	// devices must authenticate on separate connections.
+	node.Store("")
+	if !get(url, 404) {
+		t.Fatal("connection kept open after missing identity")
+	}
+	node.Store("nLaptop")
+	get(url, 200)
+	node.Store("nPhone")
+	if !get(url, 404) {
+		t.Fatal("connection kept open after changed identity")
 	}
 	get(url, 200)
 	cfg.Peer = "nPhone"
