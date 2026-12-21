@@ -295,6 +295,7 @@ func (h *host) registerRequests(s *server.Server) {
 		if h.installing == "" {
 			out.Recovery = h.preparationResidue()
 		}
+		out.Recovery = strings.TrimSpace(out.Recovery + " " + h.requestResidue(db))
 		for name, a := range cfg.Approvals {
 			out.Images[name] = a
 		}

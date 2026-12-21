@@ -6,12 +6,60 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
+	"golang.org/x/sys/unix"
 )
 
 const requestDir = "atelier-requests"
 const restoreZIP = "inspect the private request ZIP in ~/.tart/atelier-requests. Restage the identical signed ZIP and repeat mac_test.prepare with expected_request_id and identical pins to restore a missing copy"
+
+// Called under admission so a staged write cannot look abandoned.
+// Inspect names and metadata only. Residue is advice for the local owner,
+// never part of an unrelated job's cleanup result.
+func (h *host) requestResidue(db records) string {
+	const advice = "Inspect ~/.tart/atelier-requests locally for unexpected ZIPs, interrupted writes or unsafe permissions. Preserve unknown files"
+	dir, err := openHomeDir(h.home, ".tart", requestDir)
+	if os.IsNotExist(err) {
+		return ""
+	}
+	if err != nil {
+		return advice
+	}
+	defer dir.Close()
+	if st, err := dir.Stat(); err != nil || st.Mode().Perm() != 0700 {
+		return advice
+	}
+	pinned := make(map[string]bool)
+	for _, r := range db.Requests {
+		if r.Artifact != nil {
+			pinned[r.ID+".zip"] = true
+		}
+	}
+	for {
+		names, err := dir.Readdirnames(64)
+		if err == io.EOF {
+			return ""
+		}
+		if err != nil {
+			return advice
+		}
+		for _, name := range names {
+			if strings.HasPrefix(name, ".request-") {
+				return advice
+			}
+			if !strings.HasSuffix(name, ".zip") {
+				continue
+			}
+			var st unix.Stat_t
+			if !pinned[name] || unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil ||
+				st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0777 != 0400 || int(st.Uid) != os.Geteuid() || st.Nlink != 1 {
+				return advice
+			}
+		}
+	}
+}
 
 // A pending request may outlive many uploads of the same basename. Keep
 // its verified copy outside the transfer tree and never replace it.
