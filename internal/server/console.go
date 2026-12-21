@@ -29,12 +29,20 @@ func (s *Server) ConsoleAddress() string {
 // ConsoleAuthorized reauthenticates both ends of this same connection.
 // Never substitute a fresher identity after a node or owner changes.
 func (s *Server) ConsoleAuthorized(ctx context.Context) bool {
+	return s.ConsoleAccess(ctx) == http.StatusOK
+}
+
+// ConsoleAccess distinguishes an unavailable lookup from a changed
+// identity. Neither permits input, but only the former can be retried.
+func (s *Server) ConsoleAccess(ctx context.Context) int {
 	who, ok := ctx.Value(connWhoKey{}).(*connWho)
 	if !ok || PersonalNode(ctx) == "" || who.local.String() != s.ConsoleAddress() {
-		return false
+		return http.StatusForbidden
 	}
-	_, e := s.recheckTailnet(ctx, false)
-	return e == nil
+	if status, e := s.recheckTailnet(ctx, false); e != nil {
+		return status
+	}
+	return http.StatusOK
 }
 
 func (s *Server) withConsole(l Listener, api http.Handler) http.Handler {
@@ -77,7 +85,7 @@ func (s *Server) withConsole(l Listener, api http.Handler) http.Handler {
 // ConsoleViewer binds a raw viewer to the same personal device, receiver
 // and owner as the control request. Its TCP port is independent of HTTP.
 // Recheck both bindings after admission, even after the browser closes.
-func (s *Server) ConsoleViewer(ctx context.Context, c net.Conn) func(context.Context) bool {
+func (s *Server) ConsoleViewer(ctx context.Context, c net.Conn) func(context.Context) int {
 	who, ok := ctx.Value(connWhoKey{}).(*connWho)
 	if !ok || PersonalNode(ctx) == "" || who.local.String() != s.ConsoleAddress() {
 		return nil
@@ -87,11 +95,20 @@ func (s *Server) ConsoleViewer(ctx context.Context, c net.Conn) func(context.Con
 	if err != nil || e != nil || control.Addr() != local.Addr() {
 		return nil
 	}
-	check := func(ctx context.Context) bool {
+	check := func(ctx context.Context) int {
 		v := s.identify(ctx, c.LocalAddr(), c.RemoteAddr(), false)
-		return v.err == nil && v.caller.Admission == TailscaleOwner && v.binding == who.verdict.binding && who.local.String() == s.ConsoleAddress()
+		if who.local.String() != s.ConsoleAddress() {
+			return http.StatusForbidden
+		}
+		if v.status == http.StatusServiceUnavailable {
+			return v.status
+		}
+		if v.err != nil || v.caller.Admission != TailscaleOwner || v.binding != who.verdict.binding {
+			return http.StatusForbidden
+		}
+		return http.StatusOK
 	}
-	if !check(ctx) {
+	if check(ctx) != http.StatusOK {
 		return nil
 	}
 	return check

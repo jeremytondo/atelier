@@ -12,7 +12,7 @@ import (
 )
 
 type jumpStatus struct {
-	State       string     `json:"state" doc:"pending, preparing, ready, busy or validating. A busy viewer is never queued. Use the owner page for handoff."`
+	State       string     `json:"state" doc:"pending, preparing, ready, busy, rechecking, closing or validating. A busy viewer is never queued. Use the owner page for handoff."`
 	Attempt     string     `json:"attempt,omitempty" doc:"Private attempt ID for deduplicating ready notices."`
 	Verified    *artifact  `json:"verified_artifact,omitempty"`
 	Permissions []string   `json:"permissions,omitempty"`
@@ -34,7 +34,11 @@ func (h *host) jumpStatus(req preparation) jumpStatus {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	out := jumpStatus{State: "preparing", Attempt: j.attempt}
-	if j.listener != nil && !j.closed && time.Now().Before(j.expires) {
+	if j.closed || j.finishing || !j.expires.IsZero() && !time.Now().Before(j.expires) {
+		out.State = "closing"
+	} else if j.paused {
+		out.State = "rechecking"
+	} else if j.listener != nil {
 		ap, err := netip.ParseAddrPort(j.listener.Addr().String())
 		if err == nil {
 			out.State = "ready"

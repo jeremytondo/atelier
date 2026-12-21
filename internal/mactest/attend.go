@@ -456,7 +456,7 @@ func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, c
 			return false
 		}
 		if a.viewer != nil {
-			if !a.viewer.reauthorize() || !a.detach() {
+			if jump && !a.viewer.jump.verify(true) || !jump && !a.viewer.reauthorize() || !a.detach() {
 				return false
 			}
 		}

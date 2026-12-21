@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -94,7 +95,9 @@ type jumpSession struct {
 	expires           time.Time
 	checking          map[*jumpConnection]bool
 	current           *jumpConnection
-	authorizationLost bool
+	recheck           sync.Mutex
+	paused, finishing bool
+	reason            string
 	closed            bool
 	timer             *time.Timer
 	request           preparation
@@ -103,7 +106,7 @@ type jumpSession struct {
 type jumpConnection struct {
 	cancel        context.CancelFunc
 	client, guest net.Conn
-	authorized    func(context.Context) bool
+	access        func(context.Context) int
 }
 
 func (c *jumpConnection) close() {
@@ -125,8 +128,8 @@ func newJumpSession(s *server.Server, h *host, ctx context.Context, cfg policy, 
 func (j *jumpSession) failure(step string) string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.authorizationLost {
-		return "jump_authorization_lost"
+	if j.reason != "" {
+		return j.reason
 	}
 	if !j.expires.IsZero() && !time.Now().Before(j.expires) {
 		return "jump_expired"
@@ -137,6 +140,10 @@ func (j *jumpSession) failure(step string) string {
 func (j *jumpSession) stop() {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	j.stopLocked()
+}
+
+func (j *jumpSession) stopLocked() {
 	if j.closed {
 		return
 	}
@@ -164,24 +171,66 @@ func (j *jumpSession) dropViewers() {
 	}
 }
 
-func (j *jumpSession) authorized() bool {
+func (j *jumpSession) authorized() bool { return j.verify(false) }
+
+// Serialize periodic checks with Done. A lookup outage disconnects all
+// streams immediately. Retry the same bindings with access suspended,
+// including when the owner has already asked to seal the guest.
+func (j *jumpSession) verify(done bool) bool {
+	j.recheck.Lock()
+	defer j.recheck.Unlock()
 	j.mu.Lock()
-	if j.closed {
-		j.mu.Unlock()
+	defer j.mu.Unlock()
+	if j.closed || j.finishing {
 		return false
 	}
 	owner, c := j.controller, j.current
-	j.mu.Unlock()
-	cfg, ok := j.host.policy()
-	policyOK := ok && cfg.equal(j.cfg)
-	ownerOK := policyOK && j.s.ConsoleAuthorized(owner)
-	viewerOK := c == nil || ownerOK && c.authorized(j.ctx)
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if !j.closed && (!policyOK || !ownerOK && owner == j.controller || !viewerOK && c == j.current) {
-		j.authorizationLost = true
+	if done {
+		j.finishing = true
+		j.listener.Close()
+		j.dropViewers()
 	}
-	return !j.closed && !j.authorizationLost
+	ctx, cancel := context.WithTimeout(owner, 8*time.Second)
+	defer cancel()
+	defer context.AfterFunc(j.ctx, cancel)()
+	for {
+		j.mu.Unlock()
+		cfg, ok := j.host.policy()
+		status := http.StatusForbidden
+		if ok && cfg.equal(j.cfg) {
+			status = j.s.ConsoleAccess(ctx)
+			if status == http.StatusOK && c != nil {
+				status = c.access(ctx)
+			}
+		}
+		j.mu.Lock()
+		if j.closed {
+			return false
+		}
+		if owner != j.controller {
+			return true // freshly authorized handoff
+		}
+		if status == http.StatusOK && ctx.Err() == nil {
+			j.paused = false
+			return true
+		}
+		if status != http.StatusServiceUnavailable || ctx.Err() != nil {
+			j.reason = "jump_authorization_unavailable"
+			if status == http.StatusForbidden {
+				j.reason = "jump_authorization_lost"
+			}
+			j.stopLocked()
+			return false
+		}
+		j.paused = true
+		j.dropViewers()
+		j.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
+		j.mu.Lock()
+	}
 }
 
 func (j *jumpSession) watch() {
@@ -193,7 +242,6 @@ func (j *jumpSession) watch() {
 			return
 		case <-tick.C:
 			if !j.authorized() {
-				j.stop()
 				return
 			}
 		}
@@ -203,7 +251,7 @@ func (j *jumpSession) watch() {
 func (j *jumpSession) handoff(ctx context.Context, attempt string) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.closed || j.authorizationLost || j.listener == nil || attempt != j.attempt || !time.Now().Before(j.expires) {
+	if j.closed || j.paused || j.finishing || j.listener == nil || attempt != j.attempt || !time.Now().Before(j.expires) {
 		return false
 	}
 	j.controller = context.WithoutCancel(ctx)
@@ -256,14 +304,18 @@ func (w *workspace) openJump(ctx context.Context, j *jumpSession) bool {
 }
 
 func (j *jumpSession) serve(ln net.Listener, path string, pin os.FileInfo) {
-	defer j.stop()
 	for {
 		client, err := ln.Accept()
 		if err != nil {
+			j.mu.Lock()
+			if !j.finishing {
+				j.stopLocked()
+			}
+			j.mu.Unlock()
 			return
 		}
 		j.mu.Lock()
-		if j.closed || j.authorizationLost || j.current != nil || len(j.checking) >= maxJumpChecks || !time.Now().Before(j.expires) {
+		if j.closed || j.paused || j.finishing || j.current != nil || len(j.checking) >= maxJumpChecks || !time.Now().Before(j.expires) {
 			j.mu.Unlock()
 			client.Close()
 			continue
@@ -292,19 +344,19 @@ func (j *jumpSession) forward(owner context.Context, c *jumpConnection, path str
 	}
 	cfg, ok := j.host.policy()
 	j.mu.Lock()
-	if !j.checking[c] || j.closed || j.authorizationLost || j.current != nil || !time.Now().Before(j.expires) {
+	if !j.checking[c] || j.closed || j.paused || j.finishing || j.current != nil || !time.Now().Before(j.expires) {
 		j.mu.Unlock()
 		return
 	}
 	if !ok || !cfg.equal(j.cfg) {
-		j.authorizationLost = true
+		j.reason = "jump_authorization_lost"
+		j.stopLocked()
 		j.mu.Unlock()
-		j.stop()
 		return
 	}
 	delete(j.checking, c)
 	j.dropViewers()
-	c.authorized = auth
+	c.access = auth
 	j.current = c
 	j.mu.Unlock()
 	matches := func() bool {

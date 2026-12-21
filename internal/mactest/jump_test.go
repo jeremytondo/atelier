@@ -87,6 +87,9 @@ func TestJump(t *testing.T) {
 			id := node.Load().(string)
 			if ip.String() == "127.0.0.2" {
 				id = rawNode.Load().(string)
+				if id == "outage" {
+					return tailscale.WhoIs{}, context.DeadlineExceeded
+				}
 				if id == "checking" {
 					checking <- struct{}{}
 					<-ctx.Done()
@@ -314,6 +317,17 @@ func TestJump(t *testing.T) {
 	}
 	rawNode.Store("nLaptop")
 	laptop = viewer()
+	rawNode.Store("outage")
+	testutil.WaitFor(t, 6*time.Second, func() bool { return info().Jump.State == "rechecking" })
+	refused(laptop)
+	refused(dial())
+	request("handoff", origin, status.Attempt, 409)
+	rawNode.Store("nLaptop")
+	testutil.WaitFor(t, 4*time.Second, func() bool { return info().Jump.State == "ready" })
+	if after := info().Jump; after.Attempt != status.Attempt || !after.Expires.Equal(*status.Expires) {
+		t.Fatal("outage changed attempt or expiry")
+	}
+	laptop = viewer()
 	write(t, filepath.Join(f.root, "fake/done"), "")
 	refused(laptop)
 	if c, e := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", status.Host, status.Port), time.Second); e == nil {
@@ -344,6 +358,20 @@ func TestJump(t *testing.T) {
 	}
 	status = start()
 	c := viewer()
+	rawNode.Store("outage")
+	write(t, filepath.Join(f.root, "fake/done"), "")
+	testutil.WaitFor(t, 6*time.Second, func() bool {
+		state := info().Jump.State
+		return state == "closing" || state == "rechecking"
+	})
+	refused(c)
+	idle()
+	if inv := f.inventory(t); inv.Pending[0].Failure != "jump_authorization_unavailable" || !absent(filepath.Join(f.root, "fake/confirmed")) {
+		t.Fatal("persistent identity outage did not block sealing")
+	}
+	rawNode.Store("nLaptop")
+	status = start()
+	c = viewer()
 	rawNode.Store("nBuilder")
 	c.SetReadDeadline(time.Now().Add(7 * time.Second))
 	var b [1]byte

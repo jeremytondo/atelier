@@ -22,6 +22,10 @@ code{user-select:all}small{display:block}
 <button data-action="start">Start preparation</button>
 {{else if eq .State "preparing"}}
 <p>Preparing the offline Mac. You can close this page.</p>
+{{else if eq .State "rechecking"}}
+<p>Access paused while the Mac verifies your device again. Reconnect when ready. The expiry stays the same.</p>
+{{else if eq .State "closing"}}
+<p>Access closed. Waiting for the Mac to finish cleanup or validation.</p>
 {{else if eq .State "validating"}}
 <p>Access closed. Check validation and cleanup on the Mac.</p>
 {{else}}
@@ -44,5 +48,5 @@ if(button) button.onclick=async()=>{
  }catch{}
  document.querySelector("[role=status]").textContent="Action unconfirmed. Refresh and check the slot and request before retrying.";
 };
-{{if eq .Status.State "preparing"}}setTimeout(()=>location.reload(),5000);{{end}}
+{{if eq .Status.State "preparing" "rechecking" "closing"}}setTimeout(()=>location.reload(),5000);{{end}}
 </script></html>
