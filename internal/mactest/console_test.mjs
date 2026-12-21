@@ -52,7 +52,9 @@ pointer('down');
 pointer('down',80,2);
 pointer('cancel');
 pointer('cancel',80,2);
-screen.wheel({ctrlKey:true});
+let zoomBlocked = false;
+screen.wheel({ctrlKey:true, preventDefault() { zoomBlocked = true; }});
+assert.equal(zoomBlocked, false);
 expect();
 
 // A late second finger cancels the drag even outside the image or if lifted first.
@@ -77,10 +79,12 @@ for (const interrupt of [
 }
 
 // Each drag streams its first move, even inside the last drag’s throttle window.
-for (let i = 0; i < 2; i++) {
+for (const end of ['up', 'cancel']) {
   pointer('down',25,1,'mouse');
   pointer('move',75,1,'mouse');
   expect(['down',0.25], ['move',0.75]);
-  pointer('up',75,1,'mouse');
+  pointer('move',80,1,'mouse');
+  expect();
+  pointer(end,75,1,'mouse');
   expect(['up',0.75]);
 }

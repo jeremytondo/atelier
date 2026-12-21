@@ -15,7 +15,7 @@ helper="$config/mac-test-console"
 codesign --verify --strict "$helper"
 codesign --display --entitlements - --xml "$helper" |
     plutil -convert json -o - - |
-    jq -e '.["com.apple.security.virtualization"] == true' >/dev/null
+    jq -e '. == {"com.apple.security.virtualization": true}' >/dev/null
 sum=$(shasum -a 256 "$helper")
 [[ $pin == "\"helper_sha256\":\"${sum%% *}\"" ]]
 [[ ! -e $config/mac-test.json ]]
