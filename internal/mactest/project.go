@@ -108,6 +108,7 @@ func Resolve(root string) (*Requirements, error) {
 }
 
 type projectTarget struct {
+	ArtifactSHA256 string `json:"artifact_sha256,omitempty" doc:"Supply the trusted ZIP digest when available to check for a prior denial on this build."`
 	Requirements
 	Host     string `json:"host,omitempty" doc:"Optional exact fleet name or @self."`
 	TeamID   string `json:"team_id,omitempty" doc:"Optional trusted app metadata. Supply both identifiers or neither."`
@@ -117,6 +118,9 @@ type projectTarget struct {
 func (q projectTarget) validate() *rpc.Error {
 	if e := q.Requirements.validate(); e != nil {
 		return e
+	}
+	if q.ArtifactSHA256 != "" && !digest.MatchString(q.ArtifactSHA256) {
+		return rpc.NewError(rpc.CodeBadRequest, "use lowercase hexadecimal SHA-256 for artifact_sha256")
 	}
 	if (q.TeamID != "" || q.BundleID != "") && (!teamID.MatchString(q.TeamID) || len(q.BundleID) > 200 || !bundleID.MatchString(q.BundleID)) {
 		return rpc.NewError(rpc.CodeBadRequest, "supply both trusted team_id and bundle_id, or omit both")
@@ -140,6 +144,8 @@ func (h *host) registerProject(s *server.Server) {
 		})
 }
 
+const denialRecovery = "check for an app regression and test a different signed build with fresh live checks. Ask the owner to renew only on confirmed consent loss"
+
 func (q projectTarget) assess(r *readiness) {
 	block := func(state, reason, next string) { r.State = state; r.Reason = reason; r.Next = next; r.Slots = 0 }
 	refresh := func(reason string) { block("refresh", reason, "request a fresh approval from the Mac owner") }
@@ -158,6 +164,8 @@ func (q projectTarget) assess(r *readiness) {
 		refresh("approved permission checks differ")
 	case q.Image != "clean" && q.TeamID != "" && (q.TeamID != r.TeamID || q.BundleID != r.BundleID):
 		refresh("approved signing identity differs")
+	case r.Denials[q.ArtifactSHA256] != "":
+		block("refresh", "prior denial for this ZIP at "+r.Denials[q.ArtifactSHA256], denialRecovery)
 	default:
 		r.State = "ready"
 		r.Next = "verify the signed artifact and live checks on mac_test.start"
@@ -165,6 +173,9 @@ func (q projectTarget) assess(r *readiness) {
 			r.Next = "compare trusted app metadata with team_id and bundle_id, then " + r.Next
 		} else if q.Image != "clean" {
 			r.IdentityMatched = true
+		}
+		if len(r.Denials) > 0 {
+			r.Next = "prior denial on this image. Check denials by artifact_sha256 before starting, then " + r.Next
 		}
 	}
 }

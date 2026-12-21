@@ -16,6 +16,7 @@ import (
 )
 
 type readiness struct {
+	Denials              map[string]string   `json:"denials,omitempty" doc:"Checks denied on this image by verified artifact SHA-256. Different builds still require fresh checks."`
 	Revision             int                 `json:"api_revision,omitempty"`
 	State                string              `json:"state,omitempty" doc:"Project preflight: ready, prepare, refresh, busy, offline or incompatible."`
 	Next                 string              `json:"next_step,omitempty"`
@@ -223,7 +224,7 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, disco
 		}
 		installed("clean", approval{Image: p.SessionImage})
 		for name, a := range p.Approvals {
-			if recordErr == nil && db.Stale[a.Image] == "" {
+			if recordErr == nil {
 				installed(name, a)
 			}
 		}
@@ -238,10 +239,7 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, disco
 				}
 			}
 		}
-		if failure := db.Stale[r.Image]; failure != "" {
-			r.State = "refresh"
-			return refuse("confirmed missing consent at " + failure + ". Renew on a fresh candidate")
-		}
+		r.Denials = db.Denials[r.Image]
 	}
 	if r.Image == "" {
 		return refuse("approval unavailable. Check the exact name with mac_test.ready or ask the owner to prepare a separate digest")

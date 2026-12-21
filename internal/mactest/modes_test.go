@@ -244,7 +244,7 @@ func TestMissingAppGrant(t *testing.T) {
 			if snap.State != job.Failed || r.Failed != "app_accessibility" || !r.Clean || r.Session.Ready || !absent(f.workspace) || !slices.Contains(r.Passed, "peekaboo_permissions") || snap.Error == nil || !strings.Contains(snap.Error.Message, "accessibility") || !strings.Contains(snap.Error.Message, "offline") || strings.Contains(encode(snap), "sensitive-") {
 				t.Fatalf("%s %v", snap.Result, snap.Error)
 			}
-			raw, e := testclient.Call(t, f.c, "mac_test.preflight", `{"host":"@self","image":"demo","permissions":["accessibility"]}`)
+			raw, e := testclient.Call(t, f.c, "mac_test.preflight", encode(projectTarget{Host: "@self", Requirements: Requirements{"demo", []string{"accessibility"}}, ArtifactSHA256: p.Artifact.SHA256}))
 			var got selection
 			f.noScreenshots(t, snap, r)
 			if flag != "denied-grant" {
@@ -254,9 +254,9 @@ func TestMissingAppGrant(t *testing.T) {
 				return
 			}
 			if r.DeniedCheck != "accessibility" || e != nil || json.Unmarshal(raw, &got) != nil || got.Selected != nil || len(got.Checked) != 1 || got.Checked[0].State != "refresh" || !strings.Contains(got.Checked[0].Reason, "app_accessibility") {
-				t.Fatalf("lost stale consent: %s %v", raw, e)
+				t.Fatalf("lost build denial: %s %v", raw, e)
 			}
-			if inv := f.inventory(t); inv.Stale[p.Image] != "app_accessibility" {
+			if inv := f.inventory(t); inv.Denials[p.Image][p.Artifact.SHA256] != "app_accessibility" {
 				t.Fatal("denial not visible in inventory")
 			}
 			if _, e := testclient.Call(t, f.c, run, encode(p)); e == nil || !absent(f.workspace) {

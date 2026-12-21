@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -153,6 +154,10 @@ func (h *host) startSession(ctx context.Context, e *job.Engine, p runParams) (jo
 		base.close()
 		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "selected image changed. Inspect mac_test.ready")
 	}
+	if check := ready.Denials[p.Artifact.SHA256]; check != "" {
+		base.close()
+		return job.Snapshot{}, rpc.Errorf(rpc.CodeRefused, "prior denial for this ZIP at %s. %s", check, denialRecovery)
+	}
 	if p.TimeoutSeconds == 0 {
 		p.TimeoutSeconds = 600
 	}
@@ -160,18 +165,10 @@ func (h *host) startSession(ctx context.Context, e *job.Engine, p runParams) (jo
 	snap, err := e.StartRecorded(run, initial, func(ctx context.Context, j *job.Job) (any, error) {
 		defer func() { h.admission.Lock(); base.close(); h.active = false; h.admission.Unlock() }()
 		r, err := h.runSession(ctx, j, p, initial, base, manifest)
-		if p.mode() == preapproved && r.DeniedCheck != "" && r.Failed == "app_"+r.DeniedCheck && ctx.Err() == nil && !r.Session.Expired {
-			h.admission.Lock()
-			db, e := h.records()
-			if e == nil {
-				if db.Stale == nil {
-					db.Stale = make(map[string]string)
-				}
-				db.Stale[p.Image] = r.Failed
-				e = h.saveRecords(db)
-			}
-			h.admission.Unlock()
-			if e != nil {
+		denied := r.DeniedCheck != "" && r.Failed == "app_"+r.DeniedCheck
+		recovered := len(ready.Denials) > 0 && err == nil && r.Clean && r.Failed == ""
+		if p.mode() == preapproved && (denied || recovered) && r.VerifiedArtifact != nil && !r.Session.Expired {
+			if e := h.recordChecks(ctx, r); e != nil {
 				return r, e
 			}
 		}
@@ -183,6 +180,39 @@ func (h *host) startSession(ctx context.Context, e *job.Engine, p runParams) (jo
 		h.active = true
 	}
 	return snap, err
+}
+
+// A denial identifies one verified ZIP on one digest. A different build
+// can clear only the checks it actually passed on that same image.
+func (h *host) recordChecks(ctx context.Context, r result) *rpc.Error {
+	h.admission.Lock()
+	defer h.admission.Unlock()
+	if ctx.Err() != nil {
+		return nil
+	}
+	db, e := h.records()
+	if e != nil {
+		return e
+	}
+	if r.DeniedCheck != "" {
+		if db.Denials == nil {
+			db.Denials = make(map[string]map[string]string)
+		}
+		if db.Denials[r.Image] == nil {
+			db.Denials[r.Image] = make(map[string]string)
+		}
+		db.Denials[r.Image][r.VerifiedArtifact.SHA256] = r.Failed
+	} else {
+		for hash, check := range db.Denials[r.Image] {
+			if slices.Contains(r.Passed, check) {
+				delete(db.Denials[r.Image], hash)
+			}
+		}
+		if len(db.Denials[r.Image]) == 0 {
+			delete(db.Denials, r.Image)
+		}
+	}
+	return h.saveRecords(db)
 }
 
 func (h *host) runSession(ctx context.Context, j *job.Job, p runParams, initial result, base *vmFiles, m *imageManifest) (r result, err error) {

@@ -203,7 +203,7 @@ func TestAttendedCandidate(t *testing.T) {
 			check("ready")
 			// Activate only through the owner's file. Reuse the installed image with
 			// two different pinned builds and a new guest on each call.
-			for _, build := range []string{"405", "406"} {
+			for _, build := range []string{"404", "405", "406"} {
 				if err := os.RemoveAll(filepath.Join(f.root, "fake")); err != nil {
 					t.Fatal(err)
 				}
@@ -217,13 +217,36 @@ func TestAttendedCandidate(t *testing.T) {
 				write(t, filepath.Join(f.home, "atelier-mac-test/apps/Demo.zip"), build)
 				write(t, filepath.Join(f.root, "digest"), p.Artifact.SHA256)
 				write(t, filepath.Join(f.root, "expected-build"), build+"\n")
+				flag := filepath.Join(f.root, "denied-grant")
+				if build == "404" {
+					write(t, flag, "")
+				}
 				id := testclient.StartJob(t, f.c, run, encode(p))
+				if build == "404" {
+					snap := testclient.Wait(t, f.c, id)
+					var failed result
+					if snap.State != job.Failed || json.Unmarshal(snap.Result, &failed) != nil || !failed.Clean || failed.DeniedCheck != "accessibility" || f.inventory(t).Denials[r.Image][p.Artifact.SHA256] != "app_accessibility" {
+						t.Fatal("missing local denial", string(snap.Result))
+					}
+					f.noScreenshots(t, snap, failed)
+					if err := os.Remove(flag); err != nil {
+						t.Fatal(err)
+					}
+					if _, e := testclient.Call(t, f.c, run, encode(p)); e == nil {
+						t.Fatal("retried locally denied ZIP")
+					}
+					check("ready")
+					continue
+				}
 				f.stopReady(t, id)
 				snap := testclient.Wait(t, f.c, id)
 				var tested result
 				if snap.State != job.Succeeded || json.Unmarshal(snap.Result, &tested) != nil || !tested.Clean || tested.VerifiedArtifact == nil || tested.VerifiedArtifact.Build != build || !slices.Contains(tested.Passed, "app_accessibility") || !absent(f.workspace) {
 					t.Fatalf("reuse %s %v", snap.Result, snap.Error)
 				}
+			}
+			if len(f.inventory(t).Denials) != 0 {
+				t.Fatal("verified local build did not clear denial")
 			}
 			cfg.SessionImage = imagePrefix + strings.Repeat("f", 64)
 			set()

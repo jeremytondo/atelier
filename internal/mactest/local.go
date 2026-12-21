@@ -149,7 +149,7 @@ func (h *host) removeImage(ctx context.Context, p removal) (removal, error) {
 			delete(db.Active, name)
 		}
 	}
-	delete(db.Stale, p.Image)
+	delete(db.Denials, p.Image)
 	if e := h.saveRecords(db); e != nil {
 		return removal{}, e
 	}

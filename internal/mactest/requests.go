@@ -45,20 +45,20 @@ type pending struct {
 	Next  string `json:"next_step"`
 }
 type inventory struct {
-	Stale     map[string]string   `json:"stale,omitempty" doc:"Digests blocked by explicit permission denials, keyed by image digest."`
-	Recovery  string              `json:"recovery,omitempty"`
-	HostID    string              `json:"host_id"`
-	Images    map[string]approval `json:"images" doc:"Configured digests. Use preflight to check availability."`
-	Local     []string            `json:"local_images" doc:"Installed local candidate digests including unselected versions."`
-	Active    bool                `json:"busy"`
-	Operation string              `json:"operation,omitempty"`
-	Pending   []pending           `json:"pending"`
+	Denials   map[string]map[string]string `json:"denials,omitempty" doc:"Blocked checks by image digest and verified artifact SHA-256. A different signed build must pass all live checks."`
+	Recovery  string                       `json:"recovery,omitempty"`
+	HostID    string                       `json:"host_id"`
+	Images    map[string]approval          `json:"images" doc:"Configured digests. Use preflight to check availability."`
+	Local     []string                     `json:"local_images" doc:"Installed local candidate digests including unselected versions."`
+	Active    bool                         `json:"busy"`
+	Operation string                       `json:"operation,omitempty"`
+	Pending   []pending                    `json:"pending"`
 }
 type records struct {
-	Active   map[string]activation `json:"activations,omitempty"`
-	HostID   string                `json:"host_id"`
-	Requests []preparation         `json:"requests"`
-	Stale    map[string]string     `json:"stale,omitempty"`
+	Active   map[string]activation        `json:"activations,omitempty"`
+	HostID   string                       `json:"host_id"`
+	Requests []preparation                `json:"requests"`
+	Denials  map[string]map[string]string `json:"denials,omitempty"`
 }
 
 const recordFile = "mac-test-requests.json"
@@ -114,9 +114,14 @@ func (h *host) records() (records, *rpc.Error) {
 		}
 		seen[a.Image] = true
 	}
-	for image, check := range db.Stale {
-		if !validImage(image) || !strings.HasPrefix(check, "app_") || !shortName.MatchString(strings.TrimPrefix(check, "app_")) {
+	for image, denied := range db.Denials {
+		if !validImage(image) || len(denied) == 0 {
 			return records{}, bad
+		}
+		for hash, check := range denied {
+			if !digest.MatchString(hash) || !strings.HasPrefix(check, "app_") || !shortName.MatchString(strings.TrimPrefix(check, "app_")) {
+				return records{}, bad
+			}
 		}
 	}
 	return db, nil
@@ -252,7 +257,7 @@ func (h *host) registerRequests(s *server.Server) {
 		if e != nil {
 			return inventory{}, e
 		}
-		out := inventory{HostID: h.id, Stale: db.Stale, Images: map[string]approval{"clean": {Image: cfg.SessionImage}}, Active: h.active, Pending: []pending{}, Local: []string{}}
+		out := inventory{HostID: h.id, Denials: db.Denials, Images: map[string]approval{"clean": {Image: cfg.SessionImage}}, Active: h.active, Pending: []pending{}, Local: []string{}}
 		if h.installing == "" {
 			out.Recovery = h.preparationResidue()
 		}
