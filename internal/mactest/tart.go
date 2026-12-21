@@ -156,8 +156,16 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 	defer func() {
 		j.Progress("cleanup", nil)
 		r.Clean = w.cleanup()
+		if home := w.consoleHome; home != nil {
+			// Only the signed helper's private runtime directories can be
+			// discarded. Never follow a replacement home or other entries.
+			if !sameDir(home) || home.RemoveAll("Library") != nil || home.RemoveAll("tmp") != nil || !sameDir(home) || os.Remove(home.Name()) != nil {
+				r.Clean = false
+			}
+			home.Close()
+		}
 		if !r.Clean {
-			r.CleanupError = "could not verify cleanup. Inspect ~/.tart/atelier-validation for moved or replaced entries. Do not remove unrelated files"
+			r.CleanupError = "could not verify cleanup. Inspect ~/.tart/atelier-validation and any ~/.tart/atelier-console-* for moved or replaced entries. Do not remove unrelated files"
 			err = rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
 		}
 	}()
@@ -329,7 +337,19 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connect
 		files := append(cmd.ExtraFiles, lock)
 		cmd = exec.CommandContext(ctx, helper)
 		cmd.Dir = w.dir.Name()
-		cmd.Env = append(tartEnv(cmd.Dir), "CFFIXED_USER_HOME=/var/empty")
+		// Keep AppKit preferences and framework caches out of the
+		// strictly checked workspace and the logged-in owner's home.
+		home, err := os.MkdirTemp(filepath.Dir(cmd.Dir), "atelier-console-")
+		if err != nil {
+			closeSink()
+			return nil
+		}
+		w.consoleHome, err = os.OpenRoot(home)
+		if err != nil || !sameDir(w.consoleHome) || w.consoleHome.Mkdir("tmp", 0700) != nil {
+			closeSink()
+			return nil
+		}
+		cmd.Env = []string{systemPath, "HOME=" + home, "CFFIXED_USER_HOME=" + home, "TMPDIR=" + filepath.Join(home, "tmp"), "TART_HOME=" + cmd.Dir}
 		cmd.ExtraFiles = files
 		cmd.WaitDelay = 5 * time.Second
 		writer := w.viewer.attach(cmd)

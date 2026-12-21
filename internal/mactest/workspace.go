@@ -90,6 +90,7 @@ func (v *vmFiles) bound() bool {
 // Once lost, ownership cannot be restored by putting an old name back.
 type workspace struct {
 	viewer       *viewer
+	consoleHome  *os.Root
 	recovering   bool
 	recordSocket func() bool
 	supervised   bool

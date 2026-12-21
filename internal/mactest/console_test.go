@@ -29,6 +29,10 @@ set -eu
 test -d vms/probe
 test -z "${GH_TOKEN:-}"
 test "$TART_HOME" -ef .
+test ! "$HOME" -ef .
+test "$HOME" -ef "$CFFIXED_USER_HOME"
+mkdir -p "$HOME/Library/Caches"
+touch "$TMPDIR/test" "$HOME/Library/Caches/test"
 cd ../fake
 touch booted
 while [[ ! -f confirmed ]]; do
@@ -174,7 +178,8 @@ func TestOwnerConsole(t *testing.T) {
 		}
 	}
 	idle()
-	if link() != url || !absent(h.workspace) {
+	homes, err := filepath.Glob(filepath.Join(f.root, "atelier-console-*"))
+	if err != nil || len(homes) != 0 || link() != url || !absent(h.workspace) {
 		t.Fatal("idle console retained slot or lost request")
 	}
 	reset := func() {
