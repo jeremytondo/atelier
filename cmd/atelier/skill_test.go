@@ -72,7 +72,8 @@ func TestSkillShowMacTest(t *testing.T) {
 			"result.clean", "result.verified_artifact", "not_tested", "atelier skill show mac-test-setup",
 		},
 		"mac-test-setup": {
-			"# Prepare a Mac test host", "mac_test.attend", "mac_test.remove_image", "owner_node_ids", "helper_sha256", "installer_sha256", "mac-test-accessibility", "atelier-test-NAME", "approvals", `"checks":["screen-recording","microphone"]`, "preapproved", "team_id", "bundle_id", "offline", "standard",
+			"# Prepare a Mac test host", "./mac/Console/install.sh", "tailscale status --json", "Open VM Console",
+			"mac_test.attend", "mac_test.remove_image", "owner_node_ids", "helper_sha256", "installer_sha256", "mac-test-accessibility", "atelier-test-NAME", "approvals", `"checks":["screen-recording","microphone"]`, "preapproved", "team_id", "bundle_id", "offline", "standard",
 			"session_image", "allow_standard_network", "Tailscale node", "owner access", "peer_node_id", "manifest", "interrupted job",
 			"~/.config/atelier/mac-test.json", "ScreenCaptureKit", "App Store & Known Developers",
 			"spctl --status --verbose", "read:packages", "atelier skill show mac-test`",

@@ -37,11 +37,21 @@ For each check name `NAME`, install a reviewed, root-owned executable at `/usr/l
 
 For example, a recorder might have `screen-recording` and `microphone` checks. Its screen probe must verify capture by that recorder and print `screen-recording-ok`. The agent’s own screenshot cannot establish the app’s permission. Supply these probes with your own app’s image. Atelier ships only its own Accessibility example.
 
-### Approve on a phone or laptop
+For either approval method, the owner reviews the guest installer. For Atelier, inspect `atelier skill show mac-test-installer` and save it as mode 0600 `~/.config/atelier/mac-test-atelier.sh`. For other projects supply a self-contained Bash script up to 256 KiB as `mac-test-NAME.sh` there. Install only reviewed probes and dependencies. Never script credentials, app launch or consent. Pin the exact file’s `shasum -a 256` as `installer_sha256`.
 
-Revision 13 uses a signed, owner-pinned Apple Virtualization helper on the Mac. It renders only the offline guest. Never enable experimental VNC, host desktop access, guest screen sharing or clipboard sharing. Use a signed-in Aqua session. Build and inspect the helper following `mac/Console/README.md` in the matching Atelier checkout. Review the guest installer as below.
+### Set up remote approval once
 
-Add `console` to the private session policy while idle. Use stable personal Tailscale node IDs for **dedicated trusted owner devices only**. Every process using that node identity can act as you. Never list a VM host, automation node, shared device, proxy or subnet router. Listing the coordinator’s `peer_node_id` here invalidates the policy. The browser uses the exact private listener address over Tailscale. No proxy, public port or other origin is supported.
+On the idle Mac with a signed-in Aqua session, use Xcode 26 and a reviewed checkout matching Core (revision 13). Inspect the Swift helper and entitlement in `mac/Console`. From the repository root run `./mac/Console/install.sh`. It builds, ad hoc signs, verifies and installs the helper at `~/.config/atelier/mac-test-console` (0700). Copy the printed `helper_sha256` field into `console` after each authorized build. The command leaves policy unchanged.
+
+Choose a trusted personal phone or laptop. In a private terminal on the Mac, match its Tailscale IP against the device itself and use the corresponding stable `ID`. Keep the output private.
+
+```sh
+tailscale status --json | jq -r '.Peer[] | [.DNSName, .TailscaleIPs[0], .ID] | @tsv'
+```
+
+Atelier requires both the owner’s Tailscale login and a listed device. Other devices on the same login may run agents. The coordinator can retrieve the link but cannot use it because its `peer_node_id` is forbidden in `owner_node_ids`. Every process on a listed device can act as you. Exclude VM hosts, automation nodes, shared devices, proxies and subnet routers.
+
+Add the following `console` object to the existing mode-0600 `~/.config/atelier/mac-test.json` session policy while idle. Replace the example IDs and both hashes. Use each image name in either `console.projects` or manual `approvals`.
 
 ```json
 {
@@ -59,7 +69,13 @@ Add `console` to the private session policy while idle. Use stable personal Tail
 }
 ```
 
-Use each name in either `console.projects` or manual `approvals`. For a pending signed build retrieve `mac_test.console` privately with `host_id` and `request_id`. Verify the displayed ZIP hash, build, identity and checks against trusted records before pressing **Open VM Console**. Tap to click, drag to move and use Guest keyboard or physical keys for input. Only enter disposable credentials in the guest. Follow the guest Terminal and Settings steps below. Typing **Done** authorizes activation only after a clean shutdown and fresh offline validation. A disconnect before Done, two idle minutes or eight minutes at the prompt discards the attempt. Reopen the same pending link after cleanup. A canceled or completed link cannot start another guest.
+### Approve on a phone or laptop
+
+1. On a listed device connected to Tailscale, open the private link directly. No Mac desktop login is needed. To retrieve it privately, call `mac_test.console` with `host_id` and `request_id`. Use the exact listener address without a proxy or public port. Keep links, credentials and consent screens out of evidence.
+2. Verify the ZIP hash, build, identity and checks against trusted records before pressing **Open VM Console**. The native view shows only the offline guest. It avoids a second listener whose reachability with experimental Tart VNC remains unverified. Leave VNC, guest screen sharing and clipboard sharing off. The owner can use their usual Mac desktop access for recovery. Never give automation control of the desktop.
+3. Tap to click, drag to move and use physical keys or **Guest keyboard** with the US input source (one printable ASCII character at a time). Use only the disposable guest account. In guest Settings grant the verified app the requested permissions, leaving the agent’s grants alone. Close Settings, type **Done** in guest Terminal and press Return. This disconnects the console and authorizes activation only after clean shutdown and successful checks on a fresh offline clone.
+
+Disconnecting before Done, two idle minutes or eight minutes at the prompt discards the attempt. Reopen the same pending link after cleanup. Waiting uses no slot. Completed and canceled links expire.
 
 Inspect `mac_test.inventory` for pending status, active work and local images. Check local job history for the validation result. On success the Mac saves the new digest and matching project rule atomically in private `~/.config/atelier/mac-test-requests.json`. Keep this file private and intact. The previous image remains stopped. Remove the project rule to revoke access. Reinstating the identical rule restores the saved binding. For rollback remove the matching `console.projects` rule before restoring the prior digest under `approvals`. Overlapping names invalidate policy. Never retire a digest needed for rollback.
 
@@ -69,9 +85,9 @@ Only the local owner may isolate a damaged copy. First confirm the host is idle,
 
 ### Attend a pending request locally
 
-For a local-only project use a private Mac in the signed-in Aqua session. This flow requires separate manual activation. Browser projects use step 1 for the installer and the guest instructions in step 3.
+For a local-only project use a private Mac in the signed-in Aqua session. This flow requires separate manual activation.
 
-1. Check `atelier api call mac_test.inventory --json` on the Mac. Confirm the clean digest, request, exact app, signing identity, checks and staged artifact independently. Treat peer input as untrusted. For Atelier, review `atelier skill show mac-test-installer` and save it as mode 0600 `~/.config/atelier/mac-test-atelier.sh`. For other projects supply a reviewed, self-contained guest Bash installer up to 256 KiB in `mac-test-NAME.sh` there. Install only the checked probes and dependencies. Never insert credentials, launch the app or grant consent from a script.
+1. Check `atelier api call mac_test.inventory --json` on the Mac. Confirm the clean digest, request, exact app, signing identity, checks and staged artifact independently. Treat peer input as untrusted.
 2. While idle add a `preparation` object in the private session policy. Include `request_id`, `clean_image`, short `image`, ordered `permissions`, the full trusted `artifact` object and `installer_sha256` (lowercase SHA-256 of the exact script). Leave running selections unchanged.
 3. Call `atelier api call mac_test.attend '{"host_id":"HOST_ID","request_id":"REQUEST_ID"}'` locally. Inspect `job get` before retrying a lost reply. In the offline Tart window, use only the disposable account for guest Terminal and Settings prompts. Add the verified app under /Applications to the required permissions, leaving the automation agent grants unchanged. Close Settings and type **Done** in guest Terminal within eight minutes. Let the guest remove the app and setup directory, sync and shut down. Closing the window early discards the attempt. No ordinary test runs in this window.
 4. Require `atelier job wait JOB_ID --timeout 31m --json` to succeed with `clean: true`, all `app_NAME` checks on the fresh offline clone, and `installed_base`. On denial or interruption inspect private jobs, `~/.tart/atelier-validation` and any stopped `~/.tart/atelier-preparation-*` or `~/.tart/atelier-console-*` residue, confirm cleanup, then resume the pending request with a new attended clone. Never reuse an interrupted guest. Preserve the last working image.
