@@ -215,7 +215,7 @@ func (a *attendance) run(ctx context.Context, j *job.Job, r0 result, base *vmFil
 	r.Session.Clone, r.Session.Socket = "", ""
 	r.VerifiedArtifact = nil
 	r.DeveloperIDAssessment = "not_tested"
-	r, err = a.validateClone(ctx, j, a.candidate, pin, data, r, &plan{verifyOnly: true, removed: a.removed})
+	r, err = a.validateClone(ctx, j, a.candidate, pin, data, r, &plan{verifyRemoval: &a.removed})
 	if err != nil {
 		return r, err
 	}

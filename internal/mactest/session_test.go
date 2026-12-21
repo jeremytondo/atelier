@@ -46,6 +46,7 @@ const fakeActions = `
   test ! -e ../bad-capture
   cat screen ;;
  "exec probe /usr/bin/stat -f %z "*)
+  if [ -e ../retained ] && [ "${6%/*}" = /private/tmp ]; then echo 4096; exit 0; fi
   echo "stat: $6: stat: No such file or directory" >&2
   exit 1 ;;
  "exec probe /bin/mv -n "*" /Applications/Demo App.app") test "$5" = "$(cat guest-dir)/unpacked/Demo App.app" ;;

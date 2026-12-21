@@ -138,7 +138,7 @@ const fakeAttendance = `
 `
 
 func TestAttendedCandidate(t *testing.T) {
-	for _, failure := range []string{"interrupted", "no-grant", ""} {
+	for _, failure := range []string{"interrupted", "retained", "no-grant", ""} {
 		t.Run("shutdown-"+failure, func(t *testing.T) {
 			f, q := approvalFixture(t)
 			req := f.prepareForTest(t, q, "needs_owner")
@@ -179,16 +179,25 @@ func TestAttendedCandidate(t *testing.T) {
 				if failure == "no-grant" {
 					want = "app_accessibility"
 				}
+				if failure == "retained" {
+					want = "preparation_removed"
+					if strings.Contains(string(calls), "/usr/bin/open -n /Applications/Demo App.app") {
+						t.Fatal("launched before checking removal")
+					}
+				}
 				if snap.State != job.Failed || r.Failed != want || len(inv.Local) != 0 || len(inv.Pending) != 1 || inv.Images["clean"].Image != f.image {
 					t.Fatalf("%s: %s %v", failure, snap.Result, snap.Error)
 				}
 				return
 			}
-			if snap.State != job.Succeeded || !localImage(r.Image) || !slices.Contains(r.Passed, "app_accessibility") || len(inv.Local) != 1 || len(inv.Pending) != 0 || len(inv.Images) != 1 || !strings.Contains(string(calls), "--no-graphics probe") {
+			if snap.State != job.Succeeded || !localImage(r.Image) || !slices.Contains(r.Passed, "preparation_removed") || !slices.Contains(r.Passed, "app_accessibility") || len(inv.Local) != 1 || len(inv.Pending) != 0 || len(inv.Images) != 1 || !strings.Contains(string(calls), "--no-graphics probe") {
 				t.Fatalf("candidate: %s %v", snap.Result, snap.Error)
 			}
 			if _, e := testclient.Call(t, f.c, attend, ref); e == nil {
 				t.Fatal("completed request reused")
+			}
+			if _, e := testclient.Call(t, f.c, "mac_test.prepare", encode(prepareCall{q, &req.ID})); e == nil || len(f.inventory(t).Pending) != 0 {
+				t.Fatal("continued completed request")
 			}
 			cfg.Candidate = nil
 			cfg.Approvals = map[string]approval{"demo": {r.Image, q.TeamID, q.BundleID, q.Permissions}}
@@ -200,7 +209,16 @@ func TestAttendedCandidate(t *testing.T) {
 					t.Fatalf("%s %v", raw, e)
 				}
 			}
+			discover := func(want string) {
+				t.Helper()
+				raw, e := testclient.Call(t, f.c, "mac_test.ready", "{}")
+				var got readiness
+				if e != nil || json.Unmarshal(raw, &got) != nil || got.Choices[q.Image].Image != want {
+					t.Fatalf("discovery %s %v", raw, e)
+				}
+			}
 			check("ready")
+			discover(r.Image)
 			// Activate only through the owner's file. Reuse the installed image with
 			// two different pinned builds and a new guest on each call.
 			for _, build := range []string{"404", "405", "406"} {
@@ -251,6 +269,7 @@ func TestAttendedCandidate(t *testing.T) {
 			cfg.SessionImage = imagePrefix + strings.Repeat("f", 64)
 			set()
 			check("refresh")
+			discover("")
 			cfg.SessionImage = f.image
 			remove := encode(removal{f.id, r.Image})
 			cfg.Retire = r.Image

@@ -214,7 +214,11 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, disco
 	if discover {
 		r.Choices = make(map[string]approval)
 		installed := func(name string, a approval) {
-			if name == selected || h.manifest(a.Image) == nil {
+			if name == selected {
+				return
+			}
+			m := h.manifest(a.Image)
+			if m == nil || localImage(a.Image) && !m.Local.matches(p, name) {
 				return
 			}
 			if base := lockBase(filepath.Join(root, "vms", destination(a.Image))); base != nil {

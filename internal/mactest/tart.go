@@ -250,13 +250,18 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 			}
 			return r, nil
 		}
-		if plan.verifyOnly && !check("preparation_removed", func() bool { return w.missing(guest, plan.removed) }) {
+		// A detached verification has no evidence destination. Fail closed
+		// on an incomplete plan before launching the app.
+		if (plan.evidence == nil || plan.verifyRemoval != nil) && !check("preparation_removed", func() bool {
+			path := plan.verifyRemoval
+			return plan.evidence == nil && path != nil && *path != "" && w.missing(guest, *path)
+		}) {
 			return r, guestFailure(r.Failed)
 		}
 		if !plan.launch(guest, w, &r, check) {
 			return r, guestFailure(r.Failed)
 		}
-		if plan.verifyOnly {
+		if plan.verifyRemoval != nil {
 			return r, nil
 		}
 		err = plan.interact(guest, w, &r, j)
