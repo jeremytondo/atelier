@@ -25,9 +25,11 @@ import (
 const fakeJump = `
  "run --net-fd=3 --no-audio --no-clipboard --no-graphics --no-usb-accessories --vsock-socket 15900 probe")
    printf 'discard' >&3
+   test "$(cat "$TART_HOME/vms/probe/disk.img")" = seed
    touch booted
    trap 'exit 1' INT
    while [ ! -e shutdown ]; do sleep 0.02; done
+   cp ../payload/disk.img "$TART_HOME/vms/probe/disk.img"
    rm -f received index booted
    exit 0 ;;
  "exec -i probe /bin/dd of="*"/bridge") cat > staged ;;
@@ -111,7 +113,7 @@ func TestJump(t *testing.T) {
 	req := f.prepareForTest(t, q, "console_eligible")
 	ref := encode(requestRef{h.id, req.ID})
 	driver := strings.Replace(fakeTart, fakeActions, fakeJump+strings.Replace(fakeAttendance, "touch done", "true", 1)+fakeActions, 1)
-	write(t, f.tart, fakePull+strings.ReplaceAll(driver, "../vms/golden/$name", "$source/$name"))
+	write(t, f.tart, fakePull+"if [ ! -f ../fake/shutdown ]; then source=../atelier-jump-seed; fi\n"+strings.ReplaceAll(driver, "../vms/golden/$name", "$source/$name"))
 	write(t, filepath.Join(f.root, "expected-build"), q.Artifact.Build+"\n")
 	write(t, filepath.Join(f.home, ".config/atelier/mac-test-demo.sh"), "installer")
 	seed := &jumpPolicy{Clean: f.image, Bridge: hash("bridge")}
@@ -119,6 +121,9 @@ func TestJump(t *testing.T) {
 		b, e := os.ReadFile(filepath.Join(f.dest, vmNames[i]))
 		if e != nil {
 			t.Fatal(e)
+		}
+		if vmNames[i] == "disk.img" {
+			b = []byte("seed")
 		}
 		write(t, filepath.Join(h.seedPath(), vmNames[i]), string(b))
 		*field = hash(string(b))
@@ -216,6 +221,7 @@ func TestJump(t *testing.T) {
 	cfg.Console.SHA256 = ""
 	save()
 	const greeting = "RFB 003.889\n"
+	badHeader := true
 	start := func() jumpStatus {
 		t.Helper()
 		if err := os.RemoveAll(filepath.Join(f.root, "fake")); err != nil {
@@ -233,15 +239,36 @@ func TestJump(t *testing.T) {
 		}
 		ln.SetUnlinkOnClose(false)
 		t.Cleanup(func() { ln.Close() })
+		retry := make(chan struct{})
+		bad := badHeader
 		go func() {
 			for {
 				c, e := ln.Accept()
 				if e != nil {
 					return
 				}
+				if bad {
+					io.WriteString(c, "RFB invalid\n")
+					c.Close()
+					bad = false
+					continue
+				}
+				select {
+				case <-retry:
+				default:
+					close(retry)
+				}
 				go func() { defer c.Close(); io.WriteString(c, greeting); io.Copy(c, c) }()
 			}
 		}()
+		if badHeader {
+			select {
+			case <-retry:
+			case <-time.After(6 * time.Second):
+				t.Fatal("invalid RFB reply did not trigger another readiness probe")
+			}
+			badHeader = false
+		}
 		var status jumpStatus
 		testutil.WaitFor(t, 10*time.Second, func() bool { status = *info().Jump; return status.State == "ready" })
 		if status.Verified == nil || *status.Verified != *q.Artifact || status.Attempt == "" || status.Expires == nil || time.Until(*status.Expires) > jumpWindow || len(status.Permissions) != 1 || status.Permissions[0] != "accessibility" {
@@ -399,17 +426,15 @@ func TestJump(t *testing.T) {
 	}
 	node.Store("nPhone")
 	rawNode.Store("nPhone")
+	h.jumpLimit = time.Second
 	status = start()
 	c = viewer()
-	h.admission.Lock()
-	j := h.jump
-	j.mu.Lock()
-	j.expires = time.Now()
-	j.timer.Reset(time.Millisecond)
-	j.mu.Unlock()
-	h.admission.Unlock()
 	refused(c)
+	if time.Now().Before(*status.Expires) {
+		t.Fatal("viewer disconnected before published expiry")
+	}
 	idle()
+	h.jumpLimit = 0
 	if inv := f.inventory(t); len(inv.Pending) != 1 || inv.Pending[0].Failure != "jump_expired" || inv.Pending[0].ID != req.ID {
 		t.Fatal("expiry lost request or recovery guidance")
 	}
@@ -423,5 +448,14 @@ func TestJump(t *testing.T) {
 	request("", "", "", 404)
 	if inv := f.inventory(t); len(inv.Pending) != 0 || inv.Images[q.Image].Image != previous {
 		t.Fatal("cancellation lost previous approval")
+	}
+}
+
+func TestJumpFailureBeforeExpiry(t *testing.T) {
+	j := &jumpSession{cancel: func() {}, expires: time.Now().Add(-time.Second)}
+	j.stop()
+	j.expire()
+	if j.failure("interrupted") != "interrupted" {
+		t.Fatal("timer overwrote an earlier failure")
 	}
 }

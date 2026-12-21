@@ -52,7 +52,7 @@ func (h *host) jumpStatus(req preparation) jumpStatus {
 				out.State = "busy"
 			}
 			out.Host, out.Port = ap.Addr().String(), int(ap.Port())
-			out.Expires, out.Verified, out.Permissions = &j.expires, j.request.Artifact, j.request.Permissions
+			out.Expires, out.Verified, out.Permissions = new(j.expires), j.request.Artifact, j.request.Permissions
 		}
 	}
 	return out

@@ -131,10 +131,16 @@ func (j *jumpSession) failure(step string) string {
 	if j.reason != "" {
 		return j.reason
 	}
-	if !j.expires.IsZero() && !time.Now().Before(j.expires) {
-		return "jump_expired"
-	}
 	return step
+}
+
+func (j *jumpSession) expire() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !j.closed {
+		j.reason = "jump_expired"
+		j.stopLocked()
+	}
 }
 
 func (j *jumpSession) stop() {
@@ -294,11 +300,15 @@ func (w *workspace) openJump(ctx context.Context, j *jumpSession) bool {
 		return false
 	}
 	j.listener = ln
-	j.expires = time.Now().UTC().Add(jumpWindow)
+	limit := jumpWindow
+	if w.jumpLimit > 0 && w.jumpLimit < limit {
+		limit = w.jumpLimit
+	}
+	j.expires = time.Now().UTC().Add(limit)
 	if end, ok := ctx.Deadline(); ok && end.Before(j.expires) {
 		j.expires = end
 	}
-	j.timer = time.AfterFunc(time.Until(j.expires), j.stop)
+	j.timer = time.AfterFunc(time.Until(j.expires), j.expire)
 	go j.serve(ln, path, w.vsock)
 	return true
 }

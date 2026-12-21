@@ -92,6 +92,7 @@ type statusProbe struct {
 }
 
 type host struct {
+	jumpLimit                        time.Duration
 	jump                             *jumpSession
 	listenJump                       jumpListener
 	disconnect                       context.CancelFunc
