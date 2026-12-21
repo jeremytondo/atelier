@@ -31,11 +31,12 @@ button,input{font:inherit;border-radius:.55rem;border:1px solid #565d6e;backgrou
 'use strict';
 const el = id => document.getElementById(id);
 const display = el('screen'), keyboard = el('keyboard'), statusLine = el('status');
-let socket, frame, lastMove = 0;
+let socket, frame, touch, lastMove = 0;
 function send(event) {
   if (!display.hidden && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event));
 }
 function disconnect() {
+  touch = null;
   socket?.close();
   display.hidden = el('keys').hidden = true;
   display.removeAttribute('src');
@@ -52,7 +53,7 @@ el('open').onclick = () => {
     frame = URL.createObjectURL(new Blob([event.data], {type:'image/jpeg'}));
     display.src = frame;
     display.hidden = el('keys').hidden = false;
-    statusLine.textContent = 'Connected · Tap the guest to click. Use Guest keyboard to type.';
+    statusLine.textContent = 'Connected · Tap to click. One-finger drags take effect on release. Pinch to zoom. Use Guest keyboard to type.';
   };
   socket.onclose = () => {
     disconnect();
@@ -66,10 +67,42 @@ function position(e) {
   const unit = x => Math.min(1, Math.max(0, x));
   return {x:unit((e.clientX-rect.left)/rect.width),y:unit((e.clientY-rect.top)/rect.height)};
 }
+// A second finger can start anywhere on the page, even after a drag begins.
+// Keep touch local until release so browser zoom never clicks the guest.
+window.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'touch' && !e.isPrimary) touch = null;
+}, true);
+display.addEventListener('lostpointercapture', e => {
+  if (touch?.id === e.pointerId) touch = null;
+});
+function handleTouch(action, e) {
+  if (action === 'down') {
+    touch = {id:e.pointerId, x:e.clientX, y:e.clientY, start:position(e), moved:false};
+    return;
+  }
+  if (!touch || touch.id !== e.pointerId) return;
+  const drag = Math.hypot(e.clientX - touch.x, e.clientY - touch.y) >= 8;
+  if (action === 'move') {
+    if (drag) touch.moved = true;
+    return;
+  }
+  const {start, moved} = touch;
+  touch = null;
+  // A swipe back to the starting point is not a tap.
+  if (action !== 'up' || (moved && !drag)) return;
+  const end = drag ? position(e) : start;
+  send({type:'pointer',action:'down',...start});
+  if (drag) send({type:'pointer',action:'move',...end});
+  send({type:'pointer',action:'up',...end});
+}
 for (const action of ['down','move','up','cancel']) {
   display.addEventListener('pointer'+action, e => {
     if (!e.isPrimary) return;
-    if (action === 'down') display.setPointerCapture(e.pointerId);
+    if (action === 'down') {
+      lastMove = -Infinity;
+      display.setPointerCapture(e.pointerId);
+    }
+    if (e.pointerType === 'touch') return handleTouch(action, e);
     if (action === 'move') {
       if (!e.buttons || e.timeStamp - lastMove < 35) return;
       lastMove = e.timeStamp;
@@ -78,6 +111,7 @@ for (const action of ['down','move','up','cancel']) {
   });
 }
 display.addEventListener('wheel', e => {
+  if (e.ctrlKey) return; // Let the browser handle trackpad zoom.
   e.preventDefault();
   send({type:'scroll',dy:Math.min(1000,Math.max(-1000,e.deltaY)),...position(e)});
 },{passive:false});
