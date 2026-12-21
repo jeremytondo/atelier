@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 )
 
@@ -41,13 +42,56 @@ func (f *pullTest) inventory(t *testing.T) inventory {
 	}
 	return i
 }
+func TestPriorApprovalChange(t *testing.T) {
+	f, q := approvalFixture(t)
+	waiting := q
+	waiting.Artifact = nil
+	pending := f.prepareForTest(t, waiting, "needs_build")
+	p := approveApp(t, f, runParams{Artifact: *q.Artifact})
+	if p.Image == pending.Previous || f.inventory(t).Images["demo"].Image != p.Image {
+		t.Fatal("previous didn't change")
+	}
+	if _, e := testclient.Call(t, f.c, "mac_test.prepare", encode(prepareCall{q, &pending.ID})); e == nil || e.Data.Code != rpc.CodeRefused || !strings.Contains(e.Message, "previous approval changed") || strings.Contains(e.Message, pending.ID) {
+		t.Fatal("obsolete continuation accepted")
+	}
+	inv := f.inventory(t)
+	if len(inv.Pending) != 1 || inv.Pending[0].Artifact != nil || !absent(filepath.Join(f.root, requestDir, pending.ID+".zip")) {
+		t.Fatal("modified existing request")
+	}
+	if inv.Pending[0].State != "approval_changed" || !strings.Contains(inv.Pending[0].Next, "owner") {
+		t.Fatal("inventory still recommends attaching after approved image changed")
+	}
+	ref := encode(requestRef{f.id, pending.ID})
+	if _, e := testclient.Call(t, f.c, "mac_test.cancel_preparation", ref); e != nil {
+		t.Fatal(e)
+	}
+
+	// A signed refresh bound to the old approval must also refuse both
+	// local attendance and private console access after the owner removes it.
+	refresh := f.prepareForTest(t, q, "needs_owner")
+	if refresh.Previous != p.Image {
+		t.Fatal("missing previous approval")
+	}
+	hash := strings.Repeat("a", 64)
+	cfg := policy{HostID: f.id, SessionImage: f.image,
+		Candidate: &candidatePolicy{q.Requirements, refresh.ID, f.image, *q.Artifact, hash},
+		Console:   &consolePolicy{Nodes: []string{"nOwner"}, SHA256: hash, Projects: map[string]projectRule{q.Image: {q.AppName, q.TeamID, q.BundleID, q.Permissions, hash}}}}
+	write(t, f.policyFile, encode(policyFile{policy: cfg, Sessions: new(true)}))
+	ref = encode(requestRef{f.id, refresh.ID})
+	for _, method := range []string{attend, "mac_test.console"} {
+		if _, e := testclient.Call(t, f.c, method, ref); e == nil || !strings.Contains(e.Message, "previous approval changed") || strings.Contains(e.Message, refresh.ID) || !absent(f.workspace) {
+			t.Fatalf("stale request accepted or wrong guidance for %s", method)
+		}
+	}
+}
+
 func TestRequestAfterBaseChange(t *testing.T) {
 	f, q := approvalFixture(t)
 	req := f.prepareForTest(t, q, "needs_owner")
 	old := encode(requestRef{f.id, req.ID})
 	cfg := policyFile{policy: policy{HostID: f.id, SessionImage: imagePrefix + strings.Repeat("f", 64)}, Sessions: new(true)}
 	write(t, f.policyFile, encode(cfg))
-	if _, e := testclient.Call(t, f.c, "mac_test.prepare", encode(prepareCall{q, &req.ID})); e == nil {
+	if _, e := testclient.Call(t, f.c, "mac_test.prepare", encode(prepareCall{q, &req.ID})); e == nil || !strings.Contains(e.Message, "clean base changed") || strings.Contains(e.Message, req.ID) {
 		t.Fatal("continued after base change")
 	}
 	if got := f.inventory(t).Pending[0]; got.ID != req.ID || got.State != "base_changed" || !strings.Contains(got.Next, "cancel") {

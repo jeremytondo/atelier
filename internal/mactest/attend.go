@@ -79,14 +79,20 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 		return job.Snapshot{}, failure
 	}
 	i := slices.IndexFunc(db.Requests, func(r preparation) bool { return r.ID == p.ID })
-	if p.HostID != h.id || i < 0 || db.Requests[i].Clean != cfg.SessionImage || v == nil && !db.Requests[i].trusted(cfg.Candidate) || v != nil && !db.Requests[i].permitted(cfg) {
+	if p.HostID != h.id || i < 0 {
+		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "check the host and pending request in mac_test.inventory")
+	}
+	r := db.Requests[i]
+	if _, reason := r.changedBinding(cfg, db); reason != "" {
+		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, reason)
+	}
+	if v == nil && !r.trusted(cfg.Candidate) || v != nil && !r.permitted(cfg) {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "check the request, owner-approved preparation inputs and clean base")
 	}
 	ready, base, m := h.sessionBase(ctx, modeParams{}, cfg, false)
 	if base == nil {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, ready.Reason)
 	}
-	r := db.Requests[i]
 	initial := result{Network: offline, Session: &session{Owner: owner(ctx), Expires: time.Now().UTC().Add(30 * time.Minute)}, Approval: r.Image, AppChecks: r.Permissions, DeveloperIDAssessment: "not_tested", Clean: true, Passed: []string{}}
 	a := attendance{staging: &staging{host: h}, cfg: cfg, request: r, viewer: v}
 	snap, err := e.StartRecorded(attend, initial, func(ctx context.Context, j *job.Job) (any, error) {
@@ -236,9 +242,10 @@ func (a *attendance) run(ctx context.Context, j *job.Job, r0 result, base *vmFil
 		return r, failure
 	}
 	i := slices.IndexFunc(db.Requests, func(q preparation) bool {
-		return q.ID == a.request.ID && q.Artifact != nil && *q.Artifact == *a.request.Artifact && q.matches(a.request.prepareParams) && q.Clean == a.request.Clean
+		return q.ID == a.request.ID && q.Artifact != nil && *q.Artifact == *a.request.Artifact && q.matches(a.request.prepareParams) && q.Clean == a.request.Clean && q.Previous == a.request.Previous
 	})
-	if i < 0 || !a.current(ctx) || !a.ready() || !sameDir(parent) || !sameDir(dest) || !ownedDir(dest.Name()) || !j.TrySetUncancelable() || !a.publishManifest(parent, policy{Image: r.Image}) || !a.install(dest, destination(r.Image)) {
+	_, changed := a.request.changedBinding(a.cfg, db)
+	if i < 0 || changed != "" || !a.current(ctx) || !a.ready() || !sameDir(parent) || !sameDir(dest) || !ownedDir(dest.Name()) || !j.TrySetUncancelable() || !a.publishManifest(parent, policy{Image: r.Image}) || !a.install(dest, destination(r.Image)) {
 		return r, rpc.NewError(rpc.CodeUnavailable, "installation unconfirmed. Check policy and inspect candidate destination before retrying")
 	}
 	r.InstalledBase = destination(r.Image)

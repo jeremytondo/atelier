@@ -383,6 +383,20 @@ func TestOwnerConsole(t *testing.T) {
 	write(t, upload, "signed")
 	req = f.prepareForTest(t, q, "console_eligible")
 	ref = encode(requestRef{h.id, req.ID})
+	// A revised owner rule hides the old digest from selection while
+	// retaining the previous binding for a refresh of the same project.
+	original := cfg.Console.Projects[q.Image]
+	changed := original
+	changed.Installer = hash("revised")
+	cfg.Console.Projects[q.Image] = changed
+	save()
+	if inv := f.inventory(t); inv.Images[q.Image].Image != "" || len(inv.Pending) != 1 || inv.Pending[0].State != "console_eligible" || inv.Pending[0].Previous != previous {
+		t.Fatal("lost saved prior approval after rule change")
+	}
+	f.prepareForTest(t, q, "console_eligible", req.ID)
+	blocked("installer")
+	cfg.Console.Projects[q.Image] = original
+	save()
 	url = link()
 	get(url, 200)
 	reset()

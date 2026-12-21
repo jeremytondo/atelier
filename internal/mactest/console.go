@@ -110,9 +110,10 @@ func (h *host) consoleRequest(ctx context.Context, p requestRef, cfg policy) (pr
 		if r.ID != p.ID {
 			continue
 		}
+		if _, reason := r.changedBinding(cfg, db); reason != "" {
+			return unavailable(reason)
+		}
 		switch {
-		case r.Clean != cfg.SessionImage:
-			return unavailable("clean base changed. Confirm cancellation and replacement with the owner")
 		case r.Artifact == nil:
 			return unavailable("stage a signed ZIP and repeat mac_test.prepare with expected_request_id and artifact")
 		case !r.permitted(cfg):

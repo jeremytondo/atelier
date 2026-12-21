@@ -150,13 +150,39 @@ func (h *host) saveRecords(db records) *rpc.Error {
 	return nil
 }
 
-func (h *host) describeRequest(r preparation, cfg policy) pending {
+func (db records) previousImage(cfg policy, name string) string {
+	if image := cfg.Approvals[name].Image; image != "" {
+		return image
+	}
+	// A changed project rule hides the old approval but retains its digest.
+	if cfg.Console != nil {
+		if _, configured := cfg.Console.Projects[name]; configured {
+			return db.Active[name].Image
+		}
+	}
+	return ""
+}
+
+func (r preparation) changedBinding(cfg policy, db records) (string, string) {
+	if r.Clean != cfg.SessionImage {
+		return "base_changed", "clean base changed. Confirm the new selection with the owner before canceling and replacing this request"
+	}
+	if r.Previous != db.previousImage(cfg, r.Image) {
+		return "approval_changed", "previous approval changed. Confirm the intended selection with the owner before restoring it or replacing the request"
+	}
+	return "", ""
+}
+
+func (h *host) describeRequest(r preparation, cfg policy, db records) pending {
 	p := pending{preparation: r}
-	switch {
-	case h.installing == r.ID:
+	if h.installing == r.ID {
 		p.State, p.Next = "validating", "wait for the local validation job and inspect its cleanup result"
-	case r.Clean != cfg.SessionImage:
-		p.State, p.Next = "base_changed", "confirm the new clean base with the owner before canceling and replacing this request"
+		return p
+	}
+	if p.State, p.Next = r.changedBinding(cfg, db); p.State != "" {
+		return p
+	}
+	switch {
 	case r.Artifact == nil:
 		p.State, p.Next = "needs_build", "stage a signed ZIP and repeat mac_test.prepare with expected_request_id and artifact"
 	case r.permitted(cfg):
@@ -189,22 +215,30 @@ func (h *host) prepareRequest(ctx context.Context, call prepareCall) (pending, e
 	if failure != nil {
 		return pending{}, failure
 	}
-	previous := cfg.Approvals[q.Image].Image
-	if cfg.Console != nil && previous == "" {
-		if _, configured := cfg.Console.Projects[q.Image]; configured {
-			previous = db.Active[q.Image].Image
-		}
+	refuse := func(reason string) (pending, error) {
+		return pending{}, rpc.NewError(rpc.CodeRefused, reason+". Inspect mac_test.inventory. Do not retry unpinned")
 	}
-	conflict := rpc.NewError(rpc.CodeRefused, "request missing or changed. Inspect mac_test.inventory and confirm expected_request_id and pins. Do not retry unpinned")
+	if call.Expected != nil && *call.Expected == "" {
+		return refuse("supply the original expected_request_id")
+	}
 	for i, r := range db.Requests {
 		if r.Image != q.Image {
 			continue
 		}
-		if !r.matches(q) || call.Expected != nil && (*call.Expected != r.ID || r.Clean != cfg.SessionImage || r.Previous != previous) {
-			return pending{}, conflict
+		if call.Expected == nil && q.Artifact != nil {
+			return refuse("existing request requires expected_request_id to attach or restore a ZIP")
 		}
-		if q.Artifact != nil && (call.Expected == nil || r.Artifact != nil && *r.Artifact != *q.Artifact) {
-			return pending{}, conflict
+		if call.Expected != nil && *call.Expected != r.ID {
+			return refuse("different request for this name. Check for cancellation or replacement")
+		}
+		if !r.matches(q) {
+			return refuse("app identity or ordered checks differ. Verify the original metadata")
+		}
+		if _, reason := r.changedBinding(cfg, db); reason != "" {
+			return refuse(reason)
+		}
+		if q.Artifact != nil && r.Artifact != nil && *r.Artifact != *q.Artifact {
+			return refuse("artifact differs. Restore only the original signed ZIP and pins")
 		}
 		if q.Artifact != nil {
 			r.Artifact = q.Artifact
@@ -212,22 +246,22 @@ func (h *host) prepareRequest(ctx context.Context, call prepareCall) (pending, e
 				return pending{}, e
 			}
 			if db.Requests[i].Artifact != nil {
-				return h.describeRequest(r, cfg), nil
+				return h.describeRequest(r, cfg, db), nil
 			}
 			db.Requests[i] = r
 			if e := h.saveRecords(db); e != nil {
 				return pending{}, e
 			}
 		}
-		return h.describeRequest(r, cfg), nil
+		return h.describeRequest(r, cfg, db), nil
 	}
 	if call.Expected != nil {
-		return pending{}, conflict
+		return refuse("request no longer pending for this name. Check activation or cancellation")
 	}
 	if len(db.Requests) >= 32 {
 		return pending{}, rpc.NewError(rpc.CodeUnavailable, "cancel unused requests before adding more")
 	}
-	r := preparation{prepareParams: q, ID: rand.Text(), Clean: cfg.SessionImage, Previous: previous}
+	r := preparation{prepareParams: q, ID: rand.Text(), Clean: cfg.SessionImage, Previous: db.previousImage(cfg, q.Image)}
 	if e := h.pinZIP(r); e != nil {
 		return pending{}, e
 	}
@@ -235,7 +269,7 @@ func (h *host) prepareRequest(ctx context.Context, call prepareCall) (pending, e
 	if e := h.saveRecords(db); e != nil {
 		return pending{}, e
 	}
-	return h.describeRequest(r, cfg), nil
+	return h.describeRequest(r, cfg, db), nil
 }
 
 func (h *host) registerRequests(s *server.Server) {
@@ -273,7 +307,7 @@ func (h *host) registerRequests(s *server.Server) {
 			}
 		}
 		for _, r := range db.Requests {
-			out.Pending = append(out.Pending, h.describeRequest(r, cfg))
+			out.Pending = append(out.Pending, h.describeRequest(r, cfg, db))
 		}
 		root := filepath.Dir(h.workspace)
 		if ownedDir(root) && ownedDir(filepath.Join(root, "vms")) {
