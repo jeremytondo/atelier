@@ -23,7 +23,7 @@ import (
 // Model a process crash by restoring the exact running record into a new
 // private server. No PID is trusted and no prior job is launched again.
 func TestSessionRestart(t *testing.T) {
-	for _, mode := range []string{"owned", "zip", "legacy", "atelier-console-", "atelier-preparation-", "unrecorded", "replacement", "socket", "foreign"} {
+	for _, mode := range []string{"owned", "zip", "legacy", "atelier-console-", "atelier-preparation-", "unrecorded", "replacement", "socket", "vsock", "unrecorded-vsock", "foreign"} {
 		t.Run(mode, func(t *testing.T) {
 			f := sessionFixture(t)
 			ts := testserver.Start(t)
@@ -78,6 +78,20 @@ func TestSessionRestart(t *testing.T) {
 			if mode == "foreign" {
 				write(t, filepath.Join(path, "foreign"), "preserve")
 			}
+			if mode == "vsock" || mode == "unrecorded-vsock" {
+				socket := filepath.Join(path, jumpSocket)
+				bindControlSocket(t, socket)
+				// Linux fixtures use ctime in place of APFS birth time. Capture
+				// the directory binding after adding the socket in both cases.
+				s.Clone = w.binding(snap.JobID)
+				if mode == "vsock" {
+					info, err := os.Lstat(socket)
+					if err != nil {
+						t.Fatal(err)
+					}
+					s.VSock = fingerprint(snap.JobID, info)
+				}
+			}
 			if mode == "socket" {
 				bindControlSocket(t, filepath.Join(path, "control.sock"))
 			}
@@ -101,7 +115,7 @@ func TestSessionRestart(t *testing.T) {
 			raw, e := testclient.Call(t, testclient.New(t, ts), "job.get", encode(job.GetParams{JobID: snap.JobID}))
 			var got job.Snapshot
 			var r result
-			clean := mode == "owned" || mode == "legacy" || mode == "zip"
+			clean := mode == "owned" || mode == "vsock" || mode == "legacy" || mode == "zip"
 			if e != nil || json.Unmarshal(raw, &got) != nil || got.State != job.Unknown || json.Unmarshal(got.Result, &r) != nil || r.Clean != clean || r.Session.Ready || r.Session.Last.Outcome != "unknown" || absent(f.workspace) != (clean || residue) || (r.CleanupError == "") != clean || !absent(filepath.Join(f.root, "calls")) {
 				t.Fatalf("restart %s %v", raw, e)
 			}

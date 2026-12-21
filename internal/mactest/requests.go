@@ -176,6 +176,10 @@ func (r preparation) changedBinding(cfg policy, db records) (string, string) {
 func (h *host) describeRequest(r preparation, cfg policy, db records) pending {
 	p := pending{preparation: r}
 	if h.installing == r.ID {
+		if h.jump != nil && h.disconnect != nil {
+			p.State, p.Next = "attending", "check mac_test.console privately for verified Jump readiness and expiry"
+			return p
+		}
 		p.State, p.Next = "validating", "wait for the local validation job and inspect its cleanup result"
 		return p
 	}
@@ -186,7 +190,7 @@ func (h *host) describeRequest(r preparation, cfg policy, db records) pending {
 	case r.Artifact == nil:
 		p.State, p.Next = "needs_build", "stage a signed ZIP and repeat mac_test.prepare with expected_request_id and artifact"
 	case r.permitted(cfg):
-		p.State, p.Next = "console_eligible", "verify the private ZIP, installer, signed helper and listener with mac_test.console before notifying the owner"
+		p.State, p.Next = "console_eligible", "verify the private ZIP, installer, access setup and listener with mac_test.console before notifying the owner"
 		if r.Failure != "" {
 			p.State, p.Next = "retry", "inspect prior cleanup and last_failure, then reopen the private link for a fresh attempt"
 		}

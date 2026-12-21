@@ -30,6 +30,7 @@ type runParams struct {
 }
 
 type session struct {
+	VSock       string        `json:"vsock_binding,omitempty"`
 	Clone       string        `json:"clone_binding,omitempty"`
 	Socket      string        `json:"socket_binding,omitempty"`
 	Owner       string        `json:"owner" doc:"Opaque initiating principal binding."`

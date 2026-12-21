@@ -53,8 +53,19 @@ func (w *workspace) binding(id string) string {
 func (w *workspace) record(j *job.Job, r *result) bool {
 	r.Session.Clone = w.binding(j.ID())
 	w.recordSocket = func() bool {
-		r.Session.Socket = fingerprint(j.ID(), w.socket)
-		return r.Session.Socket != "" && j.Checkpoint(*r) == nil
+		if w.socket != nil {
+			r.Session.Socket = fingerprint(j.ID(), w.socket)
+			if r.Session.Socket == "" {
+				return false
+			}
+		}
+		if w.vsock != nil {
+			r.Session.VSock = fingerprint(j.ID(), w.vsock)
+			if r.Session.VSock == "" {
+				return false
+			}
+		}
+		return j.Checkpoint(*r) == nil
 	}
 	return r.Session.Clone != "" && j.Checkpoint(*r) == nil
 }
@@ -154,6 +165,16 @@ func (h *host) reclaim(ctx context.Context, id string, s *session) bool {
 			return false
 		}
 		w.socket = socket
+		expected++
+	} else if !os.IsNotExist(err) {
+		return false
+	}
+	if socket, err := probe.dir.Lstat(jumpSocket); err == nil {
+		if s.VSock == "" || fingerprint(id, socket) != s.VSock {
+			return false
+		}
+		w.jump = true
+		w.vsock = socket
 		expected++
 	} else if !os.IsNotExist(err) {
 		return false

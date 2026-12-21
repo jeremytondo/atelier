@@ -191,6 +191,7 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 		if w.attended {
 			w.viewer = plan.attend.viewer
 			if w.viewer != nil {
+				w.jump = w.viewer.jump != nil
 				w.supervised = true
 			}
 		}
@@ -240,6 +241,7 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 			}
 		}()
 	}
+	w.verifySharingOff = plan != nil && plan.verifySharingOff
 	if !w.validateGuest(guest, check) || pin != nil && !w.assess(guest, pin, data, check, &r) {
 		return r, guestFailure(r.Failed)
 	}
@@ -303,14 +305,21 @@ func discardNetwork() (*os.File, *os.File) {
 // boot owns the only run handle. An early exit cancels guest probes.
 // Wait reaps this exact process before cleanup, even on job cancellation.
 func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connected bool) func() *int {
-	cmd := tartRun(ctx, w.tart, w.dir.Name(), connected, w.attended)
-	mode := standard
+	if w.jump && (connected || !w.attended || !w.supervised || w.viewer == nil) {
+		return nil
+	}
+	mode := offline
+	switch {
+	case connected:
+		mode = standard
+	case w.jump:
+		mode = jumpMode
+	case w.attended:
+		mode = attendedMode
+	}
+	cmd := tartRun(ctx, w.tart, w.dir.Name(), mode)
 	var sink *os.File
 	if !connected {
-		mode = offline
-		if w.attended {
-			mode = attendedMode
-		}
 		guest, discard := discardNetwork()
 		if guest == nil {
 			return nil
@@ -325,7 +334,7 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connect
 		}
 	}
 	var parent *os.File
-	if w.viewer != nil {
+	if w.viewer != nil && !w.jump {
 		if connected || !w.attended || !w.supervised || !w.owned() {
 			closeSink()
 			return nil
@@ -394,9 +403,12 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connect
 	}
 	// Tart can bind between guest probes. Observe the socket before
 	// interrupting this process, never by discovering it after Wait.
-	var atStop os.FileInfo
+	var atStop, vsockAtStop os.FileInfo
 	cmd.Cancel = func() error {
 		info, _ := w.probe.dir.Lstat("control.sock")
+		if w.jump {
+			vsockAtStop, _ = w.probe.dir.Lstat(jumpSocket)
+		}
 		err := cmd.Process.Signal(os.Interrupt)
 		if err == nil && info != nil && info.Mode()&os.ModeSocket != 0 && singleLink(info) {
 			atStop = info
@@ -446,6 +458,13 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connect
 				w.lost = true
 			} else {
 				lock.Close()
+			}
+		}
+		if vsockAtStop != nil {
+			if w.vsock == nil {
+				w.vsock = vsockAtStop
+			} else if !os.SameFile(w.vsock, vsockAtStop) {
+				w.lost = true
 			}
 		}
 		if w.socket == nil {

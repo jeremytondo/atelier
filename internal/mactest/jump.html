@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mac approval</title>
+<style nonce="{{.Nonce}}">
+:root{color-scheme:light dark;font:17px/1.45 system-ui}
+body{margin:3rem auto;max-width:32rem;padding:0 1.3rem;overflow-wrap:anywhere}
+h1{font-size:1.45rem}button{padding:.75rem 1rem;font:inherit;cursor:pointer}
+code{user-select:all}small{display:block}
+</style>
+<main>
+{{with .Request.Artifact}}
+<h1>{{.AppName}} · {{.Version}} ({{.Build}})</h1>
+<p>{{.BundleID}} · {{.TeamID}}</p>
+<small>ZIP SHA-256</small><code>{{.SHA256}}</code>
+{{end}}
+<p>Requested permissions{{range .Request.Permissions}} · <b>{{.}}</b>{{end}}</p>
+{{with .Status}}
+{{if eq .State "pending"}}
+{{if $.Request.Failure}}<p>Previous attempt ended at {{$.Request.Failure}}. Check cleanup before retrying.</p>{{end}}
+<p>Verify this build against trusted records. You can leave during startup and return here for the Jump Desktop destination.</p>
+<button data-action="start">Start preparation</button>
+{{else if eq .State "preparing"}}
+<p>Preparing the offline Mac. You can close this page.</p>
+{{else if eq .State "validating"}}
+<p>Access closed. Check validation and cleanup on the Mac.</p>
+{{else}}
+<h2>{{if eq .State "busy"}}Viewer busy{{else}}Verified and ready{{end}}</h2>
+<p>Jump Desktop · VNC<br>Host <code>{{.Host}}</code><br>Port <code>{{.Port}}</code><br>Expires <time datetime="{{.Expires.Format "2006-01-02T15:04:05Z07:00"}}">{{.Expires.Format "15:04:05 UTC"}}</time></p>
+<p>Reconnect from the current device, or take over here to disconnect any viewer and reserve the same guest for this device. Use only the guest account. Type Done in guest Terminal to finish.</p>
+<button data-action="handoff" data-attempt="{{.Attempt}}">Take over on this device</button>
+{{end}}
+{{end}}
+<p role="status"></p>
+</main>
+<script nonce="{{.Nonce}}">
+const button=document.querySelector("button"), expiry=document.querySelector("time");
+if(expiry) expiry.textContent=new Date(expiry.dateTime).toLocaleTimeString();
+if(button) button.onclick=async()=>{
+ button.disabled=true;
+ try{
+  const result=await fetch(location.pathname,{method:"POST",headers:{"Atelier-Action":button.dataset.action,"Atelier-Attempt":button.dataset.attempt||""}});
+  if(result.ok){location.reload();return}
+ }catch{}
+ document.querySelector("[role=status]").textContent="Action unconfirmed. Refresh and check the slot and request before retrying.";
+};
+{{if eq .Status.State "preparing"}}setTimeout(()=>location.reload(),5000);{{end}}
+</script></html>

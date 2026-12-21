@@ -27,11 +27,12 @@ import (
 type consolePolicy struct {
 	Projects map[string]projectRule `json:"projects,omitempty"`
 	Nodes    []string               `json:"owner_node_ids"`
-	SHA256   string                 `json:"helper_sha256"`
+	SHA256   string                 `json:"helper_sha256,omitempty"`
+	Jump     *jumpPolicy            `json:"jump,omitempty"`
 }
 
 func (p *consolePolicy) valid() bool {
-	if p == nil || !digest.MatchString(p.SHA256) || len(p.Nodes) == 0 {
+	if p == nil || len(p.Nodes) == 0 || p.Jump == nil && !digest.MatchString(p.SHA256) || p.Jump != nil && (!p.Jump.valid() || p.SHA256 != "" && !digest.MatchString(p.SHA256)) {
 		return false
 	}
 	for i, id := range p.Nodes {
@@ -85,7 +86,8 @@ func verifyConsoleHelper(ctx context.Context, path string) bool {
 }
 
 type consoleLink struct {
-	URL string `json:"url" doc:"Private Open VM Console link. Only owner devices pinned by the Mac can use it. Never include in reports."`
+	URL  string      `json:"url" doc:"Private owner controls. Never include in reports."`
+	Jump *jumpStatus `json:"jump,omitempty" doc:"Private Jump Desktop handoff. Relay ready once per attempt only to the owner."`
 }
 
 //go:embed console.html
@@ -100,7 +102,7 @@ func (h *host) consoleRequest(ctx context.Context, p requestRef, cfg policy) (pr
 		return unavailable("check the selected Mac and host_id")
 	}
 	if !cfg.Console.valid() {
-		return unavailable("ask the owner to configure trusted console devices and a signed helper in mac-test.json")
+		return unavailable("ask the owner to configure trusted console devices and a Jump seed or signed helper in mac-test.json")
 	}
 	db, e := h.records()
 	if e != nil {
@@ -119,11 +121,31 @@ func (h *host) consoleRequest(ctx context.Context, p requestRef, cfg policy) (pr
 		case !r.permitted(cfg):
 			return unavailable("ask the owner to check the project app identity and ordered permission checks")
 		}
+		// A started Jump job owns its verified inputs. Status polling and
+		// handoff must not keep reading the full ZIP during preparation.
+		if cfg.Console.Jump != nil {
+			h.admission.Lock()
+			j := h.jump
+			h.admission.Unlock()
+			if j != nil && j.request.ID == r.ID {
+				if !cfg.equal(j.cfg) || !r.matches(j.request.prepareParams) || *r.Artifact != *j.request.Artifact {
+					return unavailable("approval inputs changed. Check cleanup and the original request")
+				}
+				return r, nil
+			}
+		}
 		a := attendance{staging: &staging{host: h}, cfg: cfg, request: r}
 		if !a.readInstaller(cfg.Console.Projects[r.Image].Installer) {
 			return unavailable("check the private installer file and its owner-reviewed SHA-256 pin")
 		}
-		if h.helper(ctx, cfg.Console) == "" {
+		if seed := cfg.Console.Jump; seed != nil {
+			if h.bridge(seed) == nil {
+				return unavailable("check the private Jump bridge and its SHA-256 pin. See mac-test-setup")
+			}
+			if seed.Clean != cfg.SessionImage || !h.seedAvailable() {
+				return unavailable("prepare the private Jump seed matching this clean image. See mac-test-setup")
+			}
+		} else if h.helper(ctx, cfg.Console) == "" {
 			return unavailable("check the mode-0700 signed console helper and its SHA-256 pin. See mac-test-setup")
 		}
 		if h.requestZIP(r) == nil {
@@ -135,19 +157,25 @@ func (h *host) consoleRequest(ctx context.Context, p requestRef, cfg policy) (pr
 }
 
 func (h *host) registerConsole(s *server.Server) {
-	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.console", RequireRevision: true, Summary: "Retrieve a private Open VM Console link after owner input review. No VM starts.", Safety: rpc.ReadOnly, Capability: "mac_test", Examples: []rpc.Example{{Title: "Open VM Console", Params: requestRef{"HOST_ID", "REQUEST_ID"}}}}, func(ctx context.Context, p requestRef) (consoleLink, error) {
+	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.console", RequireRevision: true, Summary: "Retrieve private owner controls and Jump readiness. No VM starts.", Safety: rpc.ReadOnly, Capability: "mac_test", Examples: []rpc.Example{{Title: "Retrieve approval instructions", Params: requestRef{"HOST_ID", "REQUEST_ID"}}}}, func(ctx context.Context, p requestRef) (consoleLink, error) {
 		cfg, e := h.sessionPolicy(ctx)
 		if e != nil {
 			return consoleLink{}, e
 		}
 		address := s.ConsoleAddress()
-		if _, err := h.consoleRequest(ctx, p, cfg); err != nil {
+		req, err := h.consoleRequest(ctx, p, cfg)
+		if err != nil {
 			return consoleLink{}, err
 		}
 		if address == "" {
 			return consoleLink{}, rpc.NewError(rpc.CodeUnavailable, "restore the private Tailscale listener on the selected Mac")
 		}
-		return consoleLink{"http://" + address + server.ConsolePath + p.ID}, nil
+		link := consoleLink{URL: "http://" + address + server.ConsolePath + p.ID}
+		if cfg.Console.Jump != nil {
+			status := h.jumpStatus(req)
+			link.Jump = &status
+		}
+		return link, nil
 	})
 	s.SetConsole(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
@@ -159,6 +187,14 @@ func (h *host) registerConsole(s *server.Server) {
 		}
 		req, failure := h.consoleRequest(ctx, ref, cfg)
 		if failure != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if cfg.Console.Jump != nil {
+			h.jumpControl(s, w, r, ref, req, cfg)
+			return
+		}
+		if r.Method != "GET" {
 			http.NotFound(w, r)
 			return
 		}
@@ -237,6 +273,7 @@ func (v *viewer) sendStartup(step string) bool {
 // The browser never obtains an exec channel. Only small, typed input
 // records reach the helper. Captures and input never go through a job.
 type viewer struct {
+	jump        *jumpSession
 	reauthorize func() bool
 	idle        time.Duration
 	last        atomic.Int64

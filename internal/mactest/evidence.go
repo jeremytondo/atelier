@@ -15,9 +15,10 @@ import (
 )
 
 type plan struct {
-	verifyRemoval *string
-	attend        *attendance
-	evidence      *os.Root
+	verifySharingOff bool
+	verifyRemoval    *string
+	attend           *attendance
+	evidence         *os.Root
 }
 
 func (h *host) newEvidence(id string) *os.Root {

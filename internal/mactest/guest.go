@@ -59,6 +59,9 @@ func (w *workspace) validateGuest(ctx context.Context, check func(string, func()
 	}) {
 		return false
 	}
+	if w.verifySharingOff && !check("screen_sharing_disabled", func() bool { return w.sharingOff(ctx) }) {
+		return false
+	}
 	if w.attended {
 		return true
 	}

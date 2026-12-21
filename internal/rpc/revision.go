@@ -11,7 +11,7 @@ import (
 // Keep revision 10 for existing clients and providers. Revision 12 protects the new
 // connected default from callers and relays that assume offline guests.
 const (
-	APIRevision    = 13
+	APIRevision    = 14
 	APIMinRevision = 10
 	HostHeader     = "Atelier-Expected-Host"
 	NodeHeader     = "Atelier-Expected-Node"

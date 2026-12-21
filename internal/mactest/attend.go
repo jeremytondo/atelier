@@ -86,6 +86,9 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 	if _, reason := r.changedBinding(cfg, db); reason != "" {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, reason)
 	}
+	if v != nil && v.jump != nil && (r.Artifact == nil || *r.Artifact != *v.jump.request.Artifact || !r.matches(v.jump.request.prepareParams)) {
+		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "owner request changed")
+	}
 	if v == nil && !r.trusted(cfg.Candidate) || v != nil && !r.permitted(cfg) {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "check the request, owner-approved preparation inputs and clean base")
 	}
@@ -103,6 +106,7 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 			h.active = false
 			h.installing = ""
 			h.disconnect = nil
+			h.jump = nil
 		}()
 		ctx, cancel := context.WithDeadline(ctx, initial.Session.Expires)
 		defer cancel()
@@ -110,6 +114,10 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 			defer v.end()
 			v.done = context.AfterFunc(v.ctx, cancel)
 			defer v.done()
+			if v.jump != nil {
+				defer context.AfterFunc(ctx, v.jump.stop)()
+				go v.jump.watch()
+			}
 		}
 		out, err := a.run(ctx, j, initial, base, m)
 		if err != nil {
@@ -122,7 +130,9 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 				for i, r := range db.Requests {
 					if r.ID == p.ID {
 						db.Requests[i].Failure = out.Failed
-						if disconnected {
+						if v != nil && v.jump != nil && h.disconnect != nil && v.jump.expired() {
+							db.Requests[i].Failure = "jump_expired"
+						} else if disconnected && v.jump == nil {
 							db.Requests[i].Failure = "console_disconnected_during_startup"
 						} else if out.Failed == "" {
 							db.Requests[i].Failure = "interrupted_or_unconfirmed"
@@ -146,6 +156,7 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 		h.installing = p.ID
 		if v != nil {
 			h.disconnect = v.end
+			h.jump = v.jump
 		}
 	}
 	return snap, err
@@ -205,6 +216,27 @@ func (a *attendance) run(ctx context.Context, j *job.Job, r0 result, base *vmFil
 			err = rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
 		}
 	}()
+	jump := a.viewer != nil && a.viewer.jump != nil
+	if jump {
+		j.Progress("verify_jump_seed", nil)
+		p := a.cfg.Console.Jump
+		if p.Clean != a.request.Clean || !a.seedAvailable() {
+			r.Failed = "verify_jump_seed"
+			return r, rpc.NewError(rpc.CodeRefused, "check private Jump seed and clean binding")
+		}
+		seed := lockBase(a.seedPath())
+		if seed == nil {
+			r.Failed = "verify_jump_seed"
+			return r, rpc.NewError(rpc.CodeRefused, "check stopped Jump seed")
+		}
+		defer seed.close()
+		hashes, ok := memberHashes(ctx, seed)
+		if !ok || hashes != ([3]string{p.Config, p.NVRAM, p.Disk}) || !a.current(ctx) {
+			r.Failed = "verify_jump_seed"
+			return r, rpc.NewError(rpc.CodeRefused, "verify Jump seed hashes and clean binding")
+		}
+		base = seed
+	}
 	r, err = a.validateClone(ctx, j, base, pin, data, r, &plan{attend: a})
 	if err != nil {
 		return r, err
@@ -223,10 +255,10 @@ func (a *attendance) run(ctx context.Context, j *job.Job, r0 result, base *vmFil
 	}
 	sum := sha256.Sum256(a.manifest)
 	r.Image = localPrefix + hex.EncodeToString(sum[:])
-	r.Session.Clone, r.Session.Socket = "", ""
+	r.Session.Clone, r.Session.Socket, r.Session.VSock = "", "", ""
 	r.VerifiedArtifact = nil
 	r.DeveloperIDAssessment = "not_tested"
-	r, err = a.validateClone(ctx, j, a.candidate, pin, data, r, &plan{verifyRemoval: &a.removed})
+	r, err = a.validateClone(ctx, j, a.candidate, pin, data, r, &plan{verifyRemoval: &a.removed, verifySharingOff: jump})
 	if err != nil {
 		return r, err
 	}
@@ -354,6 +386,10 @@ func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, c
 	a.removed = dir
 	dest := "/Applications/" + pin.AppName
 	script := strings.Replace(ownerScript, "APP_NAME", pin.AppName, 1)
+	jump := a.viewer != nil && a.viewer.jump != nil
+	if jump {
+		script = strings.Replace(script, `/bin/rm -rf "$dir"`, sealJump+`/bin/rm -rf "$dir"`, 1)
+	}
 	if !slices.Contains(a.request.Permissions, "accessibility") {
 		script = strings.Replace(script, "?Privacy_Accessibility", "?Privacy", 1)
 	}
@@ -371,6 +407,15 @@ func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, c
 		if !a.current(ctx) || !w.missing(ctx, dest) || !stage("install.sh", a.installer) || !stage("Approve.command", []byte(script)) {
 			return false
 		}
+		if jump {
+			bridge := a.bridge(a.cfg.Console.Jump)
+			if bridge == nil || !stage("bridge", bridge) {
+				return false
+			}
+			if _, ok := w.guest(ctx, "/bin/chmod", "700", dir+"/bridge"); !ok {
+				return false
+			}
+		}
 		if _, ok := w.guest(ctx, "/bin/mv", "-n", w.app, dest); !ok || !w.missing(ctx, w.app) {
 			return false
 		}
@@ -382,6 +427,15 @@ func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, c
 	}) {
 		return false
 	}
+	if jump {
+		if !check("jump_screen_sharing", func() bool {
+			_, ok := w.guest(ctx, "/bin/launchctl", "submit", "-l", "org.atelier.jump", "--", dir+"/bridge")
+			return ok && w.openJump(ctx, a.viewer.jump)
+		}) {
+			return false
+		}
+		defer a.viewer.jump.stop()
+	}
 	if a.viewer != nil {
 		if !a.viewer.reauthorize() {
 			return false
@@ -389,7 +443,7 @@ func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, c
 		a.viewer.last.Store(time.Now().UnixNano())
 		a.viewer.ready.Store(true)
 	}
-	return check("waiting_for_owner_in_guest", func() bool {
+	if !check("waiting_for_owner_in_guest", func() bool {
 		if !poll(ctx, 8*time.Minute, func(ctx context.Context) bool {
 			if !a.current(ctx) {
 				w.cancel()
@@ -406,6 +460,21 @@ func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, c
 			}
 		}
 		_, ok := w.guest(ctx, "/usr/bin/touch", dir+"/confirmed")
+		return ok
+	}) {
+		return false
+	}
+	if !jump {
+		return true
+	}
+	return check("disable_screen_sharing", func() bool {
+		if !poll(ctx, 30*time.Second, func(ctx context.Context) bool {
+			_, ok := w.guest(ctx, "/bin/test", "-f", dir+"/sealed")
+			return ok
+		}) || !w.sharingOff(ctx) {
+			return false
+		}
+		_, ok := w.guest(ctx, "/usr/bin/touch", dir+"/shutdown")
 		return ok
 	})
 }

@@ -1,0 +1,372 @@
+package mactest
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
+	"github.com/jeremytondo/atelier/internal/testutil"
+	"github.com/jeremytondo/atelier/internal/testutil/testclient"
+	"github.com/jeremytondo/atelier/internal/testutil/testserver"
+)
+
+const fakeJump = `
+ "run --net-fd=3 --no-audio --no-clipboard --no-graphics --no-usb-accessories --vsock-socket 15900 probe")
+   printf 'discard' >&3
+   touch booted
+   trap 'exit 1' INT
+   while [ ! -e shutdown ]; do sleep 0.02; done
+   rm -f received index booted
+   exit 0 ;;
+ "exec -i probe /bin/dd of="*"/bridge") cat > staged ;;
+ "exec probe /usr/bin/shasum -a 256 "*"/bridge")
+   test "$(cat staged)" = bridge
+   if command -v shasum >/dev/null; then s=$(shasum -a 256 staged); else s=$(sha256sum staged); fi
+   echo "${s%% *}  $6" ;;
+ "exec probe /bin/chmod 700 "*"/bridge") ;;
+ "exec probe /bin/launchctl submit -l org.atelier.jump -- "*"/bridge") touch submitted ;;
+ "exec probe /bin/test -f "*"/sealed") test -e confirmed ;;
+ "exec probe /bin/launchctl print-disabled system") echo '"com.apple.screensharing" => disabled' ;;
+ "exec probe /usr/sbin/netstat -an -p tcp")
+   echo 'Proto Recv-Q Send-Q Local Address Foreign Address (state)'
+   if [ -e shutdown ] && [ -e ../sharing ]; then echo 'tcp6 0 0 *.5900 *.* LISTEN'; fi ;;
+ "exec probe /usr/bin/touch "*"/shutdown") touch shutdown ;;
+`
+
+// Give the simulated TCP viewer a distinct identity from the phone's
+// control request while keeping every connection on loopback.
+type testJumpListener struct{ net.Listener }
+type testJumpConn struct{ net.Conn }
+
+func (testJumpConn) RemoteAddr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2), Port: 1234}
+}
+func (l testJumpListener) Accept() (net.Conn, error) {
+	c, e := l.Listener.Accept()
+	if e != nil {
+		return nil, e
+	}
+	return testJumpConn{c}, nil
+}
+
+// Exercise the real controller, guard, request storage, TCP admission,
+// opaque stream and seal/validation path. Only Tart, WhoIs and the
+// Darwin interface-bound listen syscall are replaced.
+func TestJump(t *testing.T) {
+	t.Setenv("TMPDIR", "/tmp") // Darwin sockaddr_un is limited to 104 bytes.
+	f, q := approvalFixture(t)
+	var node, rawNode atomic.Value
+	rawNode.Store("nPhone")
+	checking, release := make(chan struct{}), make(chan struct{})
+	node.Store("nPhone")
+	h := &host{home: f.home, supported: true, verify: f.verify, capacity: f.capacity, cloneFile: fakeClone, guard: true,
+		listenJump: func(ctx context.Context, ap netip.AddrPort) (net.Listener, error) {
+			if !ap.Addr().IsLoopback() || ap.Port() != 15900 {
+				t.Error("wrong address")
+			}
+			ln, e := net.Listen("tcp4", "127.0.0.1:0")
+			return testJumpListener{ln}, e
+		}}
+	ts := testserver.StartWith(t, testserver.Options{Configure: h.register,
+		Tailscale: func(context.Context) (tailscale.Status, error) {
+			return tailscale.Status{BackendState: "Running", Self: &tailscale.Node{ID: "nMac", DNSName: "mini.example.ts.net.", TailscaleIPs: []string{"127.0.0.1"}, UserID: 1}, User: map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "test"}}}, nil
+		},
+		WhoIs: func(ctx context.Context, ip netip.Addr) (tailscale.WhoIs, error) {
+			id := node.Load().(string)
+			if ip.String() == "127.0.0.2" {
+				id = rawNode.Load().(string)
+				if id == "checking" {
+					close(checking)
+					select {
+					case <-ctx.Done():
+						return tailscale.WhoIs{}, ctx.Err()
+					case <-release:
+					}
+					id = "nPhone"
+				}
+			}
+			return tailscale.WhoIs{Node: &tailscale.WhoIsNode{StableID: id, User: 1}, UserProfile: &tailscale.UserProfile{ID: 1, LoginName: "test"}}, nil
+		}})
+	f.host = h
+	f.c = testclient.New(t, ts)
+	q.HostID = h.id
+	hash := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	cfg := policyFile{policy: policy{HostID: h.id, Peer: "nBuilder", SessionImage: f.image, Console: &consolePolicy{
+		Nodes: []string{"nPhone", "nLaptop"}, SHA256: hash("legacy"),
+		Projects: map[string]projectRule{q.Image: {q.AppName, q.TeamID, q.BundleID, q.Permissions, hash("installer")}},
+	}}, Sessions: new(true)}
+	save := func() { write(t, f.policyFile, encode(cfg)) }
+	save()
+	req := f.prepareForTest(t, q, "console_eligible")
+	ref := encode(requestRef{h.id, req.ID})
+	driver := strings.Replace(fakeTart, fakeActions, fakeJump+strings.Replace(fakeAttendance, "touch done", "true", 1)+fakeActions, 1)
+	write(t, f.tart, fakePull+strings.ReplaceAll(driver, "../vms/golden/$name", "$source/$name"))
+	write(t, filepath.Join(f.root, "expected-build"), q.Artifact.Build+"\n")
+	write(t, filepath.Join(f.home, ".config/atelier/mac-test-demo.sh"), "installer")
+	seed := &jumpPolicy{Clean: f.image, Bridge: hash("bridge")}
+	for i, field := range []*string{&seed.Config, &seed.NVRAM, &seed.Disk} {
+		b, e := os.ReadFile(filepath.Join(f.dest, vmNames[i]))
+		if e != nil {
+			t.Fatal(e)
+		}
+		write(t, filepath.Join(h.seedPath(), vmNames[i]), string(b))
+		*field = hash(string(b))
+	}
+	cfg.Console.Jump = seed
+	save()
+	if _, e := testclient.Call(t, f.c, "mac_test.console", ref); e == nil || !strings.Contains(e.Message, "bridge") {
+		t.Fatal("missing bridge admitted", e)
+	}
+	binary := filepath.Join(f.home, ".config/atelier/mac-test-jump")
+	write(t, binary, "bridge")
+	if os.Chmod(binary, 0700) != nil {
+		t.Fatal("bridge fixture")
+	}
+	info := func() consoleLink {
+		t.Helper()
+		raw, e := testclient.Call(t, f.c, "mac_test.console", ref)
+		var result consoleLink
+		if e != nil || json.Unmarshal(raw, &result) != nil || result.Jump == nil {
+			t.Fatal("lookup failed", e)
+		}
+		return result
+	}
+	link := info()
+	origin := "http://" + ts.Tailnet
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 10 * time.Second}
+	request := func(action, from, attempt string, want int) string {
+		t.Helper()
+		method := "GET"
+		if action != "" {
+			method = "POST"
+		}
+		r, _ := http.NewRequestWithContext(t.Context(), method, link.URL, nil)
+		if from != "" {
+			r.Header.Set("Origin", from)
+		}
+		r.Header.Set("Atelier-Action", action)
+		r.Header.Set("Atelier-Attempt", attempt)
+		resp, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != want {
+			t.Fatalf("controller returned %d want %d", resp.StatusCode, want)
+		}
+		return string(body)
+	}
+	if link.Jump.State != "pending" || !strings.Contains(request("", "", "", 200), "Start preparation") {
+		t.Fatal("missing controls")
+	}
+	request("start", "", "", 404)
+	request("start", "http://other.invalid", "", 404)
+	for _, id := range []string{"nBuilder", "nOther"} {
+		node.Store(id)
+		request("start", origin, "", 404)
+	}
+	node.Store("nPhone")
+	if f.inventory(t).Active || !absent(f.workspace) {
+		t.Fatal("slot used before start")
+	}
+	idle := func() {
+		t.Helper()
+		testutil.WaitFor(t, 25*time.Second, func() bool { return !f.inventory(t).Active })
+		if !absent(f.workspace) {
+			t.Fatal("workspace residue")
+		}
+	}
+	// A pin mismatch fails before any clone. Reuse the migrated request.
+	disk := seed.Disk
+	seed.Disk = hash("wrong")
+	save()
+	request("start", origin, "", 204)
+	idle()
+	if f.inventory(t).Pending[0].Failure != "verify_jump_seed" || !absent(filepath.Join(f.root, "calls")) {
+		t.Fatal("seed mismatch")
+	}
+	seed.Disk = disk
+	cfg.Console.SHA256 = ""
+	save()
+	const greeting = "RFB 003.889\n"
+	start := func() jumpStatus {
+		t.Helper()
+		if err := os.RemoveAll(filepath.Join(f.root, "fake")); err != nil {
+			t.Fatal(err)
+		}
+		prepareFakeApp(t, f)
+		request("start", origin, "", 204)
+		if info().Jump.State != "preparing" {
+			t.Fatal("not preparing")
+		}
+		testutil.WaitFor(t, 10*time.Second, func() bool { return !absent(filepath.Join(f.root, "fake/submitted")) })
+		ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(f.workspace, "vms/probe", jumpSocket), Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.SetUnlinkOnClose(false)
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			for {
+				c, e := ln.Accept()
+				if e != nil {
+					return
+				}
+				go func() { defer c.Close(); io.WriteString(c, greeting); io.Copy(c, c) }()
+			}
+		}()
+		var status jumpStatus
+		testutil.WaitFor(t, 10*time.Second, func() bool { status = *info().Jump; return status.State == "ready" })
+		if status.Verified == nil || *status.Verified != *q.Artifact || status.Attempt == "" || status.Expires == nil || time.Until(*status.Expires) > jumpWindow || len(status.Permissions) != 1 || status.Permissions[0] != "accessibility" {
+			t.Fatal("incomplete notice")
+		}
+		return status
+	}
+	status := start()
+	dial := func() net.Conn {
+		t.Helper()
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", status.Host, status.Port), time.Second)
+		if err != nil {
+			t.Fatal("listener unavailable")
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	refused := func(c net.Conn) {
+		t.Helper()
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var b [1]byte
+		if n, err := c.Read(b[:]); n != 0 || err == nil || os.IsTimeout(err) {
+			t.Fatal("viewer admitted or queued")
+		}
+	}
+	viewer := func() net.Conn {
+		t.Helper()
+		c := dial()
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		buf := make([]byte, len(greeting)+1)
+		io.WriteString(c, "x")
+		if _, err := io.ReadFull(c, buf); err != nil || string(buf) != greeting+"x" {
+			t.Fatal("no guest stream", err)
+		}
+		c.SetDeadline(time.Time{})
+		return c
+	}
+	for _, id := range []string{"nBuilder", "nOther", "nLaptop"} {
+		rawNode.Store(id)
+		refused(dial())
+	}
+	rawNode.Store("nPhone")
+	phone := viewer()
+	refused(dial())
+	if info().Jump.State != "busy" || !strings.Contains(request("", "", "", 200), "Viewer busy") {
+		t.Fatal("busy hidden")
+	}
+	phone.Close()
+	testutil.WaitFor(t, 2*time.Second, func() bool { return info().Jump.State == "ready" })
+	phone = viewer()
+	node.Store("nLaptop")
+	request("handoff", origin, "stale", 409)
+	request("handoff", origin, status.Attempt, 204)
+	refused(phone)
+	refused(dial()) // old device cannot reclaim the empty slot
+	rawNode.Store("nLaptop")
+	laptop := viewer()
+	if info().Jump.Attempt != status.Attempt {
+		t.Fatal("rebooted on handoff")
+	}
+	laptop.Close()
+	testutil.WaitFor(t, 2*time.Second, func() bool { return info().Jump.State == "ready" })
+	node.Store("nPhone")
+	request("handoff", origin, status.Attempt, 204)
+	rawNode.Store("checking")
+	pending := dial()
+	select {
+	case <-checking:
+	case <-time.After(2 * time.Second):
+		t.Fatal("WhoIs not reached")
+	}
+	node.Store("nLaptop")
+	request("handoff", origin, status.Attempt, 204)
+	refused(pending)
+	close(release)
+	rawNode.Store("nLaptop")
+	laptop = viewer()
+	write(t, filepath.Join(f.root, "fake/done"), "")
+	refused(laptop)
+	if c, e := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", status.Host, status.Port), time.Second); e == nil {
+		c.Close()
+		t.Fatal("listener survived Done")
+	}
+	idle()
+	inv := f.inventory(t)
+	previous := inv.Images[q.Image].Image
+	if len(inv.Pending) != 0 || !localImage(previous) {
+		t.Fatalf("activation failed: %+v", inv.Pending)
+	}
+	request("", "", "", 404)
+	calls, _ := os.ReadFile(filepath.Join(f.root, "calls"))
+	if strings.Count(string(calls), "--vsock-socket") != 1 || strings.Contains(string(calls), "--vnc") || strings.Count(string(calls), "print-disabled system") != 2 || !strings.Contains(string(calls), "atelier-test-accessibility") {
+		t.Fatal("unsafe boot or incomplete checks")
+	}
+	req = f.prepareForTest(t, q, "console_eligible")
+	ref = encode(requestRef{h.id, req.ID})
+	link = info()
+	write(t, filepath.Join(f.root, "sharing"), "")
+	status = start()
+	write(t, filepath.Join(f.root, "fake/done"), "")
+	idle()
+	inv = f.inventory(t)
+	if len(inv.Pending) != 1 || inv.Pending[0].Failure != "screen_sharing_disabled" || inv.Images[q.Image].Image != previous || !absent(filepath.Join(f.root, "fake/launched")) {
+		t.Fatalf("unsafe refresh: %+v", inv.Pending)
+	}
+	status = start()
+	c := viewer()
+	rawNode.Store("nBuilder")
+	c.SetReadDeadline(time.Now().Add(7 * time.Second))
+	var b [1]byte
+	if n, e := c.Read(b[:]); n != 0 || e == nil || os.IsTimeout(e) {
+		t.Fatal("revoked connection survived")
+	}
+	idle()
+	node.Store("nPhone")
+	rawNode.Store("nPhone")
+	status = start()
+	c = viewer()
+	h.admission.Lock()
+	j := h.jump
+	j.mu.Lock()
+	j.expires = time.Now()
+	j.timer.Reset(time.Millisecond)
+	j.mu.Unlock()
+	h.admission.Unlock()
+	refused(c)
+	idle()
+	if inv := f.inventory(t); len(inv.Pending) != 1 || inv.Pending[0].Failure != "jump_expired" || inv.Pending[0].ID != req.ID {
+		t.Fatal("expiry lost request or recovery guidance")
+	}
+	status = start()
+	c = viewer()
+	if _, e := testclient.Call(t, f.c, "mac_test.cancel_preparation", ref); e != nil {
+		t.Fatal(e)
+	}
+	refused(c)
+	idle()
+	request("", "", "", 404)
+	if inv := f.inventory(t); len(inv.Pending) != 0 || inv.Images[q.Image].Image != previous {
+		t.Fatal("cancellation lost previous approval")
+	}
+}
