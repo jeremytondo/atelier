@@ -130,12 +130,13 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 				for i, r := range db.Requests {
 					if r.ID == p.ID {
 						db.Requests[i].Failure = out.Failed
-						if v != nil && v.jump != nil && h.disconnect != nil && v.jump.expired() {
-							db.Requests[i].Failure = "jump_expired"
-						} else if disconnected && v.jump == nil {
+						if disconnected && v.jump == nil {
 							db.Requests[i].Failure = "console_disconnected_during_startup"
 						} else if out.Failed == "" {
 							db.Requests[i].Failure = "interrupted_or_unconfirmed"
+						}
+						if v != nil && v.jump != nil && h.disconnect != nil {
+							db.Requests[i].Failure = v.jump.failure(db.Requests[i].Failure)
 						}
 						e = h.saveRecords(db)
 						break

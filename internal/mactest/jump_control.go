@@ -38,7 +38,7 @@ func (h *host) jumpStatus(req preparation) jumpStatus {
 		ap, err := netip.ParseAddrPort(j.listener.Addr().String())
 		if err == nil {
 			out.State = "ready"
-			if j.current != nil && j.current.authorized != nil {
+			if j.current != nil {
 				out.State = "busy"
 			}
 			out.Host, out.Port = ap.Addr().String(), int(ap.Port())

@@ -22,6 +22,9 @@ const jumpMode networkMode = "jump-offline"
 const jumpSocket = "vsock-15900.sock"
 const jumpWindow = 8 * time.Minute
 
+// Leave identity capacity for HTTP controls and live reauthorization.
+const maxJumpChecks = 4
+
 // The owner prepares this separate, stopped derivative once per clean
 // digest. It has no registry name, selectable manifest or ordinary mode.
 type jumpPolicy struct {
@@ -79,28 +82,32 @@ func (h *host) seedAvailable() bool {
 type jumpListener func(context.Context, netip.AddrPort) (net.Listener, error)
 
 type jumpSession struct {
-	s          *server.Server
-	host       *host
-	attempt    string
-	ctx        context.Context
-	cancel     context.CancelFunc
-	cfg        policy
-	mu         sync.Mutex
-	controller context.Context
-	listener   net.Listener
-	expires    time.Time
-	current    *jumpConnection
-	closed     bool
-	timer      *time.Timer
-	request    preparation
+	s                 *server.Server
+	host              *host
+	attempt           string
+	ctx               context.Context
+	cancel            context.CancelFunc
+	cfg               policy
+	mu                sync.Mutex
+	controller        context.Context
+	listener          net.Listener
+	expires           time.Time
+	checking          map[*jumpConnection]bool
+	current           *jumpConnection
+	authorizationLost bool
+	closed            bool
+	timer             *time.Timer
+	request           preparation
 }
 
 type jumpConnection struct {
+	cancel        context.CancelFunc
 	client, guest net.Conn
 	authorized    func(context.Context) bool
 }
 
 func (c *jumpConnection) close() {
+	c.cancel()
 	c.client.Close()
 	if c.guest != nil {
 		c.guest.Close()
@@ -112,13 +119,19 @@ func newJumpSession(s *server.Server, h *host, ctx context.Context, cfg policy, 
 	// shutdown, revocation and a hard deadline own the new lifetime.
 	owner := context.WithoutCancel(ctx)
 	life, cancel := context.WithCancel(owner)
-	return &jumpSession{s: s, host: h, attempt: rand.Text(), ctx: life, cancel: cancel, controller: owner, cfg: cfg, request: req}
+	return &jumpSession{s: s, host: h, attempt: rand.Text(), ctx: life, cancel: cancel, checking: make(map[*jumpConnection]bool), controller: owner, cfg: cfg, request: req}
 }
 
-func (j *jumpSession) expired() bool {
+func (j *jumpSession) failure(step string) string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return !j.expires.IsZero() && !time.Now().Before(j.expires)
+	if j.authorizationLost {
+		return "jump_authorization_lost"
+	}
+	if !j.expires.IsZero() && !time.Now().Before(j.expires) {
+		return "jump_expired"
+	}
+	return step
 }
 
 func (j *jumpSession) stop() {
@@ -135,28 +148,40 @@ func (j *jumpSession) stop() {
 	if j.listener != nil {
 		j.listener.Close()
 	}
+	j.dropViewers()
+}
+
+// Called with mu held. Invalidate slow verifications even if they return
+// success after the winner leaves or the controller changes.
+func (j *jumpSession) dropViewers() {
+	for c := range j.checking {
+		delete(j.checking, c)
+		c.close()
+	}
 	if j.current != nil {
 		j.current.close()
+		j.current = nil
 	}
 }
 
 func (j *jumpSession) authorized() bool {
 	j.mu.Lock()
-	owner, c := j.controller, j.current
-	var auth func(context.Context) bool
-	if c != nil {
-		auth = c.authorized
-	}
-	j.mu.Unlock()
-	cfg, ok := j.host.policy()
-	if !ok || !cfg.equal(j.cfg) || j.ctx.Err() != nil {
+	if j.closed {
+		j.mu.Unlock()
 		return false
 	}
-	ownerOK := j.s.ConsoleAuthorized(owner)
-	viewerOK := auth == nil || auth(j.ctx)
+	owner, c := j.controller, j.current
+	j.mu.Unlock()
+	cfg, ok := j.host.policy()
+	policyOK := ok && cfg.equal(j.cfg)
+	ownerOK := policyOK && j.s.ConsoleAuthorized(owner)
+	viewerOK := c == nil || ownerOK && c.authorized(j.ctx)
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return !j.closed && (ownerOK || owner != j.controller) && (viewerOK || c != j.current)
+	if !j.closed && (!policyOK || !ownerOK && owner == j.controller || !viewerOK && c == j.current) {
+		j.authorizationLost = true
+	}
+	return !j.closed && !j.authorizationLost
 }
 
 func (j *jumpSession) watch() {
@@ -178,14 +203,11 @@ func (j *jumpSession) watch() {
 func (j *jumpSession) handoff(ctx context.Context, attempt string) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.closed || j.listener == nil || attempt != j.attempt || !time.Now().Before(j.expires) {
+	if j.closed || j.authorizationLost || j.listener == nil || attempt != j.attempt || !time.Now().Before(j.expires) {
 		return false
 	}
 	j.controller = context.WithoutCancel(ctx)
-	if j.current != nil {
-		j.current.close()
-		j.current = nil
-	}
+	j.dropViewers()
 	return true
 }
 
@@ -241,16 +263,14 @@ func (j *jumpSession) serve(ln net.Listener, path string, pin os.FileInfo) {
 			return
 		}
 		j.mu.Lock()
-		if j.closed || j.current != nil || !time.Now().Before(j.expires) {
+		if j.closed || j.authorizationLost || j.current != nil || len(j.checking) >= maxJumpChecks || !time.Now().Before(j.expires) {
 			j.mu.Unlock()
 			client.Close()
 			continue
 		}
-		// Reserve before WhoIs, so even an in-flight admission is closed by
-		// handoff or cancellation. The accept loop never waits on a viewer.
-		c := &jumpConnection{client: client}
-		j.current = c
-		owner := j.controller
+		owner, cancel := context.WithCancel(j.controller)
+		c := &jumpConnection{client: client, cancel: cancel}
+		j.checking[c] = true
 		j.mu.Unlock()
 		go j.forward(owner, c, path, pin)
 	}
@@ -260,22 +280,32 @@ func (j *jumpSession) forward(owner context.Context, c *jumpConnection, path str
 	defer func() {
 		j.mu.Lock()
 		defer j.mu.Unlock()
+		delete(j.checking, c)
 		c.close()
 		if j.current == c {
 			j.current = nil
 		}
 	}()
 	auth := j.s.ConsoleViewer(owner, c.client)
-	if cfg, ok := j.host.policy(); !ok || !cfg.equal(j.cfg) {
-		j.stop()
+	if auth == nil {
 		return
 	}
+	cfg, ok := j.host.policy()
 	j.mu.Lock()
-	if auth == nil || j.closed || j.current != c {
+	if !j.checking[c] || j.closed || j.authorizationLost || j.current != nil || !time.Now().Before(j.expires) {
 		j.mu.Unlock()
 		return
 	}
+	if !ok || !cfg.equal(j.cfg) {
+		j.authorizationLost = true
+		j.mu.Unlock()
+		j.stop()
+		return
+	}
+	delete(j.checking, c)
+	j.dropViewers()
 	c.authorized = auth
+	j.current = c
 	j.mu.Unlock()
 	matches := func() bool {
 		info, err := os.Lstat(path)
@@ -285,7 +315,7 @@ func (j *jumpSession) forward(owner context.Context, c *jumpConnection, path str
 		j.stop()
 		return
 	}
-	guest, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(j.ctx, "unix", path)
+	guest, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(owner, "unix", path)
 	if err != nil {
 		return
 	}

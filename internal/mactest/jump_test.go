@@ -69,7 +69,7 @@ func TestJump(t *testing.T) {
 	f, q := approvalFixture(t)
 	var node, rawNode atomic.Value
 	rawNode.Store("nPhone")
-	checking, release := make(chan struct{}), make(chan struct{})
+	checking := make(chan struct{}, 2)
 	node.Store("nPhone")
 	h := &host{home: f.home, supported: true, verify: f.verify, capacity: f.capacity, cloneFile: fakeClone, guard: true,
 		listenJump: func(ctx context.Context, ap netip.AddrPort) (net.Listener, error) {
@@ -88,13 +88,9 @@ func TestJump(t *testing.T) {
 			if ip.String() == "127.0.0.2" {
 				id = rawNode.Load().(string)
 				if id == "checking" {
-					close(checking)
-					select {
-					case <-ctx.Done():
-						return tailscale.WhoIs{}, ctx.Err()
-					case <-release:
-					}
-					id = "nPhone"
+					checking <- struct{}{}
+					<-ctx.Done()
+					return tailscale.WhoIs{}, ctx.Err()
 				}
 			}
 			return tailscale.WhoIs{Node: &tailscale.WhoIsNode{StableID: id, User: 1}, UserProfile: &tailscale.UserProfile{ID: 1, LoginName: "test"}}, nil
@@ -269,8 +265,22 @@ func TestJump(t *testing.T) {
 		rawNode.Store(id)
 		refused(dial())
 	}
+	slowCheck := func() net.Conn {
+		t.Helper()
+		rawNode.Store("checking")
+		pending := dial()
+		select {
+		case <-checking:
+		case <-time.After(2 * time.Second):
+			t.Fatal("WhoIs not reached")
+		}
+		return pending
+	}
+	// A slow unverified peer may not take the only viewer position.
+	pending := slowCheck()
 	rawNode.Store("nPhone")
 	phone := viewer()
+	refused(pending)
 	refused(dial())
 	if info().Jump.State != "busy" || !strings.Contains(request("", "", "", 200), "Viewer busy") {
 		t.Fatal("busy hidden")
@@ -292,17 +302,16 @@ func TestJump(t *testing.T) {
 	testutil.WaitFor(t, 2*time.Second, func() bool { return info().Jump.State == "ready" })
 	node.Store("nPhone")
 	request("handoff", origin, status.Attempt, 204)
-	rawNode.Store("checking")
-	pending := dial()
-	select {
-	case <-checking:
-	case <-time.After(2 * time.Second):
-		t.Fatal("WhoIs not reached")
+	checks := make([]net.Conn, maxJumpChecks)
+	for i := range checks {
+		checks[i] = slowCheck()
 	}
+	refused(dial())
 	node.Store("nLaptop")
 	request("handoff", origin, status.Attempt, 204)
-	refused(pending)
-	close(release)
+	for _, pending := range checks {
+		refused(pending)
+	}
 	rawNode.Store("nLaptop")
 	laptop = viewer()
 	write(t, filepath.Join(f.root, "fake/done"), "")
@@ -342,6 +351,9 @@ func TestJump(t *testing.T) {
 		t.Fatal("revoked connection survived")
 	}
 	idle()
+	if inv := f.inventory(t); inv.Pending[0].Failure != "jump_authorization_lost" {
+		t.Fatal("missing authorization failure")
+	}
 	node.Store("nPhone")
 	rawNode.Store("nPhone")
 	status = start()
