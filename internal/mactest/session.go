@@ -160,7 +160,7 @@ func (h *host) startSession(ctx context.Context, e *job.Engine, p runParams) (jo
 	snap, err := e.StartRecorded(run, initial, func(ctx context.Context, j *job.Job) (any, error) {
 		defer func() { h.admission.Lock(); base.close(); h.active = false; h.admission.Unlock() }()
 		r, err := h.runSession(ctx, j, p, initial, base, manifest)
-		if p.mode() == preapproved && strings.HasPrefix(r.Failed, "app_") {
+		if p.mode() == preapproved && r.DeniedCheck != "" && r.Failed == "app_"+r.DeniedCheck && ctx.Err() == nil && !r.Session.Expired {
 			h.admission.Lock()
 			db, e := h.records()
 			if e == nil {
@@ -214,14 +214,7 @@ func (h *host) runSession(ctx context.Context, j *job.Job, p runParams, initial 
 		return r, rpc.NewError(rpc.CodeRefused, "check the staged ZIP and SHA-256")
 	}
 	if !check("offline_image", func() bool {
-		for i, f := range base.files {
-			info, e := f.Stat()
-			if e != nil {
-				return false
-			}
-			base.frozen[i] = info
-		}
-		return base.bound() && m.matches(ctx, base) && base.bound()
+		return m.verifyStopped(ctx, base)
 	}) {
 		return r, rpc.NewError(rpc.CodeRefused, "offline base does not match the pinned manifest or the check was interrupted")
 	}

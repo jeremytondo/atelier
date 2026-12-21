@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jeremytondo/atelier/internal/testutil"
 
 	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -193,8 +196,45 @@ func TestRejectSessionMode(t *testing.T) {
 	reject(p)
 }
 
+func (f *pullTest) noScreenshots(t *testing.T, snap job.Snapshot, r result) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(f.home, "atelier-mac-test/evidence", snap.JobID, "*.png"))
+	if err != nil || len(files) != 0 || len(r.Session.Screenshots) != 0 {
+		t.Fatal("failed permission check retained a screenshot")
+	}
+}
+
+func TestCanceledAppCheck(t *testing.T) {
+	f, p := appFixture(t)
+	p = approveApp(t, f, p)
+	f.image = p.Image
+	write(t, filepath.Join(f.root, "payload/disk.img"), "testpart")
+	pause := filepath.Join(f.root, "pause-grant")
+	write(t, pause, "")
+	id := testclient.StartJob(t, f.c, run, encode(p))
+	testutil.WaitFor(t, 10*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
+	if _, err := testclient.Call(t, f.c, "job.cancel", encode(job.CancelParams{JobID: id})); err != nil {
+		t.Fatal(err)
+	}
+	snap, r := f.waitSession(t, id)
+	f.noScreenshots(t, snap, r)
+	if snap.State != job.Canceled || r.DeniedCheck != "" || !r.Clean || r.Failed != "app_accessibility" {
+		t.Fatal(string(snap.Result))
+	}
+	if os.Remove(pause) != nil || os.RemoveAll(filepath.Join(f.root, "fake")) != nil {
+		t.Fatal("reset fake guest")
+	}
+	prepareFakeApp(t, f)
+	id = testclient.StartJob(t, f.c, run, encode(p))
+	f.stopReady(t, id)
+	snap, r = f.waitSession(t, id)
+	if snap.State != job.Succeeded || !r.Clean || !slices.Contains(r.Passed, "app_accessibility") {
+		t.Fatal("cancellation poisoned the approved image")
+	}
+}
+
 func TestMissingAppGrant(t *testing.T) {
-	for _, flag := range []string{"no-grant", "wrong-grant", "grant-prompt"} {
+	for _, flag := range []string{"denied-grant", "denied-replaced", "no-grant", "wrong-grant", "grant-prompt"} {
 		t.Run(flag, func(t *testing.T) {
 			f, p := appFixture(t)
 			p = approveApp(t, f, p)
@@ -207,7 +247,14 @@ func TestMissingAppGrant(t *testing.T) {
 			}
 			raw, e := testclient.Call(t, f.c, "mac_test.preflight", `{"host":"@self","image":"demo","permissions":["accessibility"]}`)
 			var got selection
-			if e != nil || json.Unmarshal(raw, &got) != nil || got.Selected != nil || len(got.Checked) != 1 || got.Checked[0].State != "refresh" || !strings.Contains(got.Checked[0].Reason, "app_accessibility") {
+			f.noScreenshots(t, snap, r)
+			if flag != "denied-grant" {
+				if e != nil || json.Unmarshal(raw, &got) != nil || got.Selected == nil || got.Selected.Image != p.Image || r.DeniedCheck != "" {
+					t.Fatalf("ambiguous failure invalidated image: %s %v", raw, e)
+				}
+				return
+			}
+			if r.DeniedCheck != "accessibility" || e != nil || json.Unmarshal(raw, &got) != nil || got.Selected != nil || len(got.Checked) != 1 || got.Checked[0].State != "refresh" || !strings.Contains(got.Checked[0].Reason, "app_accessibility") {
 				t.Fatalf("lost stale consent: %s %v", raw, e)
 			}
 			if _, e := testclient.Call(t, f.c, run, encode(p)); e == nil || !absent(f.workspace) {
@@ -230,6 +277,7 @@ func TestSecondAppCheckFailure(t *testing.T) {
 			}
 			snap, r := f.waitSession(t, testclient.StartJob(t, f.c, run, encode(p)))
 			log, _ := os.ReadFile(filepath.Join(f.root, "calls"))
+			f.noScreenshots(t, snap, r)
 			if snap.State != job.Failed || !r.Clean || r.Session.Ready || !absent(f.workspace) || !slices.Contains(r.Passed, "app_screen-recording") || r.Failed != "app_microphone" || strings.Contains(string(log), "atelier-test-accessibility") || snap.Error == nil || !strings.Contains(snap.Error.Message, "microphone") || !strings.Contains(snap.Error.Message, "offline") {
 				t.Fatalf("%s %v", snap.Result, snap.Error)
 			}

@@ -170,6 +170,12 @@ func (p *plan) launch(ctx context.Context, w *workspace, r *result, check func(s
 			ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
 			out, code := w.execute(ctx, nil, "exec", "probe", "/usr/local/libexec/atelier-test-"+name, dest, strconv.Itoa(a.PID), pin.Build)
+			// Only an explicit denial by the reviewed guest probe can
+			// invalidate an image. Recheck process identity for both outcomes.
+			if code == 77 && out == name+"-denied\n" && a.running(ctx, false) && ctx.Err() == nil {
+				r.DeniedCheck = name
+				return false
+			}
 			return code == 0 && out == name+"-ok\n" && a.running(ctx, false)
 		}) {
 			return false

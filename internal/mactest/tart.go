@@ -231,7 +231,7 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 	}()
 	if plan != nil && plan.evidence != nil {
 		defer func() {
-			if !plan.export(guest, w, &r, j.ID()) && err == nil {
+			if !plan.export(w, &r, j.ID()) && err == nil {
 				r.Failed = "export_evidence"
 				r.Session.Expired = ctx.Err() == context.DeadlineExceeded
 				err = rpc.NewError(rpc.CodeUnavailable, "could not capture or save guest evidence")

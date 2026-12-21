@@ -317,7 +317,7 @@ func TestMacTestAccessibilityProbe(t *testing.T) {
 		t.Skip("executing the probe requires jq")
 	}
 	// Replace guest-only paths and plist lookup, keeping the filters intact.
-	probe = strings.NewReplacer(`cli="$app/Contents/Helpers/atelier"`, `replay() { cat "$app/$5"; }
+	probe = strings.NewReplacer(`cli="$app/Contents/Helpers/atelier"`, `replay() { if grep -q refused "$app/$5"; then cat "$app/$5" >&2; return 5; fi; cat "$app/$5"; }
 cli=replay`, "/usr/local/share/atelier-test/jq", `"$JQ"`, "/usr/bin/plutil", "echo_version", "sleep 1", "exit 1").Replace(probe)
 	for _, tc := range []struct {
 		name, version, windows string
@@ -326,6 +326,7 @@ cli=replay`, "/usr/local/share/atelier-test/jq", `"$JQ"`, "/usr/bin/plutil", "ec
 		{"success", version, validWindows, true},
 		{"wrong running build", `{"mac":{"state":"running","running":{"build":"405","version":"1.2.3"},"installed":{"build":"466"}}}`, validWindows, false},
 		{"wrong installed build", `{"mac":{"state":"running","running":{"build":"466","version":"1.2.3"},"installed":{"build":"405"}}}`, validWindows, false},
+		{"denied", version, `{"error":{"data":{"code":"refused"},"message":"Atelier needs the Accessibility permission. Open Atelier in the menu bar to grant it."}}`, false},
 		{"refused", version, `{"error":{"data":{"code":"refused"}}}`, false},
 		{"malformed", version, `{"on_desktop":true,"windows":null}`, false},
 	} {
@@ -339,7 +340,11 @@ cli=replay`, "/usr/local/share/atelier-test/jq", `"$JQ"`, "/usr/bin/plutil", "ec
 			cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", "echo_version() { echo 1.2.3; }\n"+probe, "probe", home, "123", build.Build)
 			cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "JQ=" + jq}
 			out, err := cmd.CombinedOutput()
-			if tc.wantOK {
+			if tc.name == "denied" {
+				if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 77 || string(out) != "accessibility-denied\n" {
+					t.Fatalf("missing denial signal: %v %s", err, out)
+				}
+			} else if tc.wantOK {
 				if err != nil || string(out) != "accessibility-ok\n" {
 					t.Fatalf("probe: %v %s", err, out)
 				}

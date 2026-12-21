@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"time"
 )
 
 type plan struct {
@@ -98,14 +97,9 @@ func (p *plan) capture(ctx context.Context, w *workspace, s *session) bool {
 	return true
 }
 
-func (p *plan) export(ctx context.Context, w *workspace, r *result, id string) bool {
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-	// Best effort on startup failure. After handoff, only the caller
-	// decides when to capture the guest desktop.
-	if r.Session.Next == 0 && ctx.Err() == nil {
-		p.capture(ctx, w, r.Session)
-	}
+// Startup failures may leave a consent prompt visible. Export only the
+// check names. Captures belong to a verified launch or an explicit action.
+func (p *plan) export(w *workspace, r *result, id string) bool {
 	log := struct {
 		JobID  string   `json:"job_id"`
 		HostID string   `json:"host_id"`

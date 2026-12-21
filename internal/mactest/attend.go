@@ -178,14 +178,7 @@ func (a *attendance) run(ctx context.Context, j *job.Job, r0 result, base *vmFil
 		return r, rpc.NewError(rpc.CodeRefused, "check staged ZIP and private reviewed installer against owner pins")
 	}
 	j.Progress("verify_clean_base", nil)
-	for i, f := range base.files {
-		info, e := f.Stat()
-		if e != nil {
-			return r, e
-		}
-		base.frozen[i] = info
-	}
-	if !base.bound() || !m.matches(ctx, base) || !base.bound() || !a.current(ctx) {
+	if !m.verifyStopped(ctx, base) || !a.current(ctx) {
 		r.Failed = "verify_clean_base"
 		return r, rpc.NewError(rpc.CodeRefused, "check the clean manifest and owner policy")
 	}

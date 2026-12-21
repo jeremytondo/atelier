@@ -67,6 +67,7 @@ type pullParams struct {
 }
 
 type result struct {
+	DeniedCheck           string         `json:"denied_check,omitempty" doc:"Owner probe explicitly confirmed missing trust for this check against the verified running process."`
 	AppChecks             []string       `json:"app_checks,omitempty" doc:"Owner-required checks for this image. Require app_NAME in passed for every listed name before interacting. Absent for clean."`
 	Approval              string         `json:"approval,omitempty" doc:"Exact owner-approved name for a preapproved session."`
 	Network               networkMode    `json:"network,omitempty" doc:"Effective interactive boot network. Standard uses stock Tart networking. Offline discards guest packets."`

@@ -48,6 +48,17 @@ func readManifest(f *os.File, image string) *imageManifest {
 	return &manifest
 }
 
+func (m *imageManifest) verifyStopped(ctx context.Context, base *vmFiles) bool {
+	for i, f := range base.files {
+		info, err := f.Stat()
+		if err != nil {
+			return false
+		}
+		base.frozen[i] = info
+	}
+	return base.bound() && m.matches(ctx, base) && base.bound()
+}
+
 func (m *imageManifest) matches(ctx context.Context, vm *vmFiles) bool {
 	if m.Local != nil {
 		hashes, ok := memberHashes(ctx, vm)

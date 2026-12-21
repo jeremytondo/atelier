@@ -22,7 +22,7 @@ func guestFailure(check string) error {
 		advice = "Check guest agent Accessibility and Event Synthesizing on an offline candidate and revalidate"
 	default:
 		if name, ok := strings.CutPrefix(check, "app_"); ok {
-			return rpc.Errorf(rpc.CodeUnavailable, "guest check failed at %s. Verify the app's %s permission and atelier-test-%s probe on a separate offline candidate. Renew consent there and revalidate the image", check, name, name)
+			return rpc.Errorf(rpc.CodeUnavailable, "guest check failed at %s. Inspect denied_check, app startup, identity, unexpected prompts, %s permission and atelier-test-%s on a separate offline candidate. Renew confirmed missing consent there", check, name, name)
 		}
 		return rpc.Errorf(rpc.CodeUnavailable, "guest validation failed at %s", check)
 	}
