@@ -377,7 +377,16 @@ func TestJump(t *testing.T) {
 	laptop = viewer()
 	hold := filepath.Join(f.root, "pause-confirmed")
 	write(t, hold, "")
+	rawNode.Store("outage")
 	write(t, filepath.Join(f.root, "fake/done"), "")
+	testutil.WaitFor(t, 6*time.Second, func() bool {
+		state := info().Jump.State
+		return state == "closing" || state == "rechecking"
+	})
+	if !absent(filepath.Join(f.root, "paused")) {
+		t.Fatal("confirmed during outage")
+	}
+	rawNode.Store("nLaptop")
 	testutil.WaitFor(t, 6*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
 	if info().Jump.State != "validating" || !absent(filepath.Join(f.root, "fake/confirmed")) {
 		t.Fatal("wrong state before confirmation")

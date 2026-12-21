@@ -135,20 +135,18 @@ func (j *jumpSession) failure(step string) string {
 	return step
 }
 
-func (j *jumpSession) expire() {
+func (j *jumpSession) expire() { j.stopWithReason("jump_expired") }
+
+func (j *jumpSession) stopWithReason(reason string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if !j.closed {
-		j.reason = "jump_expired"
+		j.reason = reason
 		j.stopLocked()
 	}
 }
 
-func (j *jumpSession) stop() {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	j.stopLocked()
-}
+func (j *jumpSession) stop() { j.stopWithReason("") }
 
 func (j *jumpSession) stopLocked() {
 	if j.closed {

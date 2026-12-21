@@ -181,7 +181,13 @@ func (a *attendance) readInstaller(pin string) bool {
 
 func (a *attendance) current(ctx context.Context) bool {
 	cfg, ok := a.policy()
-	return ok && cfg.equal(a.cfg) && ctx.Err() == nil
+	if !ok || !cfg.equal(a.cfg) {
+		if a.viewer != nil && a.viewer.jump != nil {
+			a.viewer.jump.stopWithReason("jump_authorization_lost")
+		}
+		return false
+	}
+	return ctx.Err() == nil
 }
 
 func (a *attendance) run(ctx context.Context, j *job.Job, r0 result, base *vmFiles, m *imageManifest) (r result, err error) {
