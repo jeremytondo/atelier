@@ -192,7 +192,7 @@ func (h *host) prepareRequest(ctx context.Context, q prepareParams) (pending, er
 
 func (h *host) registerRequests(s *server.Server) {
 	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.prepare", Examples: []rpc.Example{{Title: "Request before building", Params: prepareParams{Requirements: Requirements{"atelier", []string{"accessibility"}}, HostID: "HOST_ID", AppName: "Atelier.app", TeamID: "337D6CNU4E", BundleID: "com.elevenideas.Atelier"}}}, Summary: "Find or create one persistent approval request. Never boots a VM or changes owner policy.", Safety: rpc.Mutating, Capability: "mac_test", RequireRevision: true}, h.prepareRequest)
-	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.inventory", Examples: []rpc.Example{{Title: "Inspect pending requests", Params: struct{}{}}}, Summary: "List configured images, local candidates, slot use and pending requests on this Mac.", Safety: rpc.ReadOnly, Capability: "mac_test"}, func(ctx context.Context, _ struct{}) (inventory, error) {
+	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.inventory", RequireRevision: true, Examples: []rpc.Example{{Title: "Inspect pending requests", Params: struct{}{}}}, Summary: "List configured images, local candidates, slot use and pending requests on this Mac.", Safety: rpc.ReadOnly, Capability: "mac_test"}, func(ctx context.Context, _ struct{}) (inventory, error) {
 		h.admission.Lock()
 		defer h.admission.Unlock()
 		cfg, e := h.sessionPolicy(ctx)

@@ -221,11 +221,15 @@ func TestChangeRevisionOldServer(t *testing.T) {
 func TestGuestChangeRevision(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	local, peer := fleetServer(t)
-	methods := []string{"mac_test.prepare", "mac_test.cancel_preparation", "mac_test.remove_image", "mac_test.attend", "mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop"}
+	methods := []string{"mac_test.console", "mac_test.inventory", "mac_test.preflight", "mac_test.prepare", "mac_test.cancel_preparation", "mac_test.remove_image", "mac_test.attend", "mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop"}
 	var dispatched atomic.Int32
 	for _, ts := range []*testserver.Server{local, peer} {
 		for _, name := range methods {
-			rpc.Register(ts.Registry(), rpc.Spec{Name: name, Safety: rpc.Mutating, RequireRevision: true, Summary: "Record dispatch."}, func(context.Context, struct{}) (job.Snapshot, error) {
+			safety := rpc.Mutating
+			if !rpc.ChangesState(name) && !job.StartsChange(name) {
+				safety = rpc.ReadOnly
+			}
+			rpc.Register(ts.Registry(), rpc.Spec{Name: name, Safety: safety, RequireRevision: true, Summary: "Record dispatch."}, func(context.Context, struct{}) (job.Snapshot, error) {
 				dispatched.Add(1)
 				snap := job.ExampleStart(name)
 				snap.HostID = ts.HostID()

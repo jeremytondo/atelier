@@ -1224,7 +1224,9 @@ func (f *manager) snapshots() ([]Snapshot, bool) {
 // isn't online.
 func (f *manager) call(ctx context.Context, host, method string, params json.RawMessage) (json.RawMessage, error) {
 	change := job.StartsChange(method)
-	verify := change || rpc.ChangesState(method)
+	// Never lend this relay's revision to an older caller, including
+	// reads introduced with a higher minimum (such as a console link).
+	verify := change || rpc.ChangesState(method) || rpc.MinRevision(method) > rpc.APIMinRevision
 	if verify {
 		if err := rpc.CheckRevision(ctx, method); err != nil {
 			return nil, err

@@ -122,7 +122,7 @@ func (q projectTarget) validate() *rpc.Error {
 }
 
 func (h *host) registerProject(s *server.Server) {
-	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.preflight", Summary: "Check a resolved project request against live host policy without reserving a slot.", Safety: rpc.ReadOnly, LocalOnly: true,
+	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.preflight", RequireRevision: true, Summary: "Check a resolved project request against live host policy without reserving a slot.", Safety: rpc.ReadOnly, LocalOnly: true,
 		Description: "Inspect checked for state, reason and next_step. Only selected is eligible. Pin its session fields on start. Member hashes, signed artifact and live grants still require a fresh clone.",
 		Examples:    []rpc.Example{{Title: "Check a named image", Params: projectTarget{Requirements: Requirements{"atelier", []string{"accessibility"}}}}}},
 		func(ctx context.Context, q projectTarget) (selection, error) {

@@ -386,10 +386,9 @@ func (r *Registry) check(ctx context.Context, m *Method) (string, *Error) {
 	case m.WebSocketOnly && !conn.WebSocket:
 		return "websocket_required", Errorf(CodeNotSupported, "%s only works over GET /ws", m.Name)
 	}
-	// Honor an older caller during discovery and dispatch, including new
-	// read-only methods with an explicit minimum.
+	// Even optional declarations must overlap before an action is dispatched.
 	revision, _ := ctx.Value(revisionKey{}).(int)
-	if m.RequireRevision || revision != 0 && (ChangesState(m.Name) || MinRevision(m.Name) > APIMinRevision) {
+	if m.RequireRevision || revision != 0 && ChangesState(m.Name) {
 		if err := CheckRevision(ctx, m.Name); err != nil {
 			return "incompatible_revision", err
 		}

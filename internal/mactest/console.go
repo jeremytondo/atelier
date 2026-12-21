@@ -106,7 +106,7 @@ func (h *host) consoleRequest(ctx context.Context, p requestRef, cfg policy) (pr
 }
 
 func (h *host) registerConsole(s *server.Server) {
-	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.console", Summary: "Retrieve a private Open VM Console link after owner input review. No VM starts.", Safety: rpc.ReadOnly, Capability: "mac_test", Examples: []rpc.Example{{Title: "Open VM Console", Params: requestRef{"HOST_ID", "REQUEST_ID"}}}}, func(ctx context.Context, p requestRef) (consoleLink, error) {
+	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.console", RequireRevision: true, Summary: "Retrieve a private Open VM Console link after owner input review. No VM starts.", Safety: rpc.ReadOnly, Capability: "mac_test", Examples: []rpc.Example{{Title: "Open VM Console", Params: requestRef{"HOST_ID", "REQUEST_ID"}}}}, func(ctx context.Context, p requestRef) (consoleLink, error) {
 		h.admission.Lock()
 		defer h.admission.Unlock()
 		cfg, e := h.sessionPolicy(ctx)
