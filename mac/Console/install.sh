@@ -2,14 +2,16 @@
 # Owner setup only. Keep the previous helper until the replacement is ready.
 set -euo pipefail
 umask 077
-cd "$(dirname "$0")"
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+unset CDPATH
+cd -- "$(dirname "$0")"
 
 refuse() {
     echo "Unsafe console install path: $1" >&2
     exit 1
 }
 
-[[ ${HOME:-} == /* && $HOME != / ]] || refuse HOME
+[[ ${HOME:-} == /* && $HOME != */ ]] || refuse HOME
 config="$HOME/.config/atelier"
 for dir in "$HOME" "$HOME/.config" "$config"; do
     [[ ! -L $dir ]] || refuse "$dir"
@@ -27,6 +29,8 @@ fi
 
 work=$(mktemp -d "$config/.console.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 helper="$work/mac-test-console"
 xcrun swiftc -swift-version 5 -parse-as-library -O Console.swift -o "$helper"
 chmod 700 "$helper"

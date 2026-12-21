@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
-cd "$(dirname "$0")"
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+unset CDPATH
+cd -- "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/test home"
@@ -11,20 +13,18 @@ config="$HOME/.config/atelier"
 helper="$config/mac-test-console"
 [[ $(stat -f %Lp "$helper") == 700 ]]
 codesign --verify --strict "$helper"
+codesign --display --entitlements - --xml "$helper" |
+    plutil -convert json -o - - |
+    jq -e '.["com.apple.security.virtualization"] == true' >/dev/null
 sum=$(shasum -a 256 "$helper")
 [[ $pin == "\"helper_sha256\":\"${sum%% *}\"" ]]
 [[ ! -e $config/mac-test.json ]]
 
-# Fail after signing and verification, before the final rename.
+# Missing entitlements must stop signing before the final rename.
 printf 'previous helper\n' > "$helper"
-cat > "$work/shasum" <<'EOF'
-#!/bin/bash
-touch "$HOME/hash-attempted"
-exit 1
-EOF
-chmod +x "$work/shasum"
-if PATH="$work:$PATH" ./install.sh > "$work/output"; then exit 1; fi
-[[ -f $HOME/hash-attempted && ! -s $work/output && $(cat "$helper") == 'previous helper' ]]
+cp install.sh Console.swift "$work/"
+if "$work/install.sh" > "$work/output"; then exit 1; fi
+[[ ! -s $work/output && $(cat "$helper") == 'previous helper' ]]
 [[ -z $(find "$config" -name '.console.*') ]]
 
 mv "$helper" "$config/mac-test.json"

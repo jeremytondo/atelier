@@ -41,7 +41,7 @@ For either approval method, the owner reviews the guest installer. For Atelier, 
 
 ### Set up remote approval once
 
-On the idle Mac with a signed-in Aqua session, use Xcode 26 and a reviewed checkout matching Core (revision 13). Inspect the Swift helper and entitlement in `mac/Console`. From the repository root run `./mac/Console/install.sh`. It builds, ad hoc signs, verifies and installs the helper at `~/.config/atelier/mac-test-console` (0700). Copy the printed `helper_sha256` field into `console` after each authorized build. The command leaves policy unchanged.
+On the idle Mac with a signed-in Aqua session, use a reviewed checkout matching Core (revision 13). CI uses Xcode 26. Xcode 27.3 has also been tested. Inspect the Swift helper and entitlement in `mac/Console`. From the repository root run `./mac/Console/install.sh`. It builds, ad hoc signs, verifies and installs the helper at `~/.config/atelier/mac-test-console` (0700). Copy the printed `helper_sha256` field into `console` after each authorized build. The command leaves policy unchanged.
 
 Choose a trusted personal phone or laptop. In a private terminal on the Mac, match its Tailscale IP against the device itself and use the corresponding stable `ID`. Keep the output private.
 
@@ -51,7 +51,7 @@ tailscale status --json | jq -r '.Peer[] | [.DNSName, .TailscaleIPs[0], .ID] | @
 
 Atelier requires both the owner’s Tailscale login and a listed device. Other devices on the same login may run agents. The coordinator can retrieve the link but cannot use it because its `peer_node_id` is forbidden in `owner_node_ids`. Every process on a listed device can act as you. Exclude VM hosts, automation nodes, shared devices, proxies and subnet routers.
 
-Add the following `console` object to the existing mode-0600 `~/.config/atelier/mac-test.json` session policy while idle. Replace the example IDs and both hashes. Use each image name in either `console.projects` or manual `approvals`.
+Add the following `console` object to the existing mode-0600 `~/.config/atelier/mac-test.json` session policy while idle. For a legacy policy with `base` and `session_image`, replace `base` with `"sessions":true` in the same edit and keep `session_image` unchanged. Replace the example IDs and both hashes. Use each image name in either `console.projects` or manual `approvals`.
 
 ```json
 {
@@ -71,9 +71,9 @@ Add the following `console` object to the existing mode-0600 `~/.config/atelier/
 
 ### Approve on a phone or laptop
 
-1. On a listed device connected to Tailscale, open the private link directly. No Mac desktop login is needed. To retrieve it privately, call `mac_test.console` with `host_id` and `request_id`. Use the exact listener address without a proxy or public port. Keep links, credentials and consent screens out of evidence.
-2. Verify the ZIP hash, build, identity and checks against trusted records before pressing **Open VM Console**. The native view shows only the offline guest. Leave VNC off. On the Mini, Tart’s experimental VNC port answered on both LAN addresses outside Atelier’s owner checks. Keep guest screen sharing and clipboard sharing off. The owner can use their usual Mac desktop access for recovery. Never give automation control of the desktop.
-3. Tap to click, drag to move and use physical keys or **Guest keyboard** with the US input source (one printable ASCII character at a time). Use only the disposable guest account. In guest Settings grant the verified app the requested permissions, leaving the agent’s grants alone. Close Settings, type **Done** in guest Terminal and press Return. This disconnects the console and authorizes activation only after clean shutdown and successful checks on a fresh offline clone.
+1. Retrieve the private link from the authorized coordinator or locally on the Mac with `mac_test.console`, passing `host_id` and `request_id`. Open it directly on a listed phone or laptop connected to Tailscale. No Mac desktop login is needed. Use the exact listener address without a proxy or public port. Keep links, credentials and consent screens out of evidence.
+2. Verify the ZIP hash, build, identity and checks against trusted records before pressing **Open VM Console**. The native view shows only the offline guest. Leave experimental VNC off. Its separate listener can accept connections outside Atelier’s owner checks. Keep guest screen sharing and clipboard sharing off. The owner can use their usual Mac desktop access for recovery. Never give automation control of the desktop.
+3. Tap to click or pinch to zoom. A one-finger drag moves the item to the endpoint when you lift your finger. Use physical keys or **Guest keyboard** with the US input source (one printable ASCII character at a time). Use only the disposable guest account. In guest Settings grant the verified app the requested permissions, leaving the agent’s grants alone. Close Settings, type **Done** in guest Terminal and press Return. This disconnects the console and authorizes activation only after clean shutdown and successful checks on a fresh offline clone.
 
 Disconnecting before Done, two idle minutes or eight minutes at the prompt discards the attempt. Reopen the same pending link after cleanup. Waiting uses no slot. Completed and canceled links expire.
 
