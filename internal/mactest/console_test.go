@@ -1,6 +1,7 @@
 package mactest
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -57,6 +58,52 @@ fi
 rm -f received index booted
 exit 0
 `
+
+func TestCanceledViewer(t *testing.T) {
+	// Both buffered channels can win the select even after cancellation.
+	for range 64 {
+		ctx, cancel := context.WithCancel(t.Context())
+		v := &viewer{ctx: ctx, events: make(chan []byte, 1)}
+		v.ready.Store(true)
+		ticks := make(chan time.Time, 1)
+		ticks <- time.Now()
+		v.events <- []byte("queued")
+		cancel()
+		var in bytes.Buffer
+		v.stream(&in, strings.NewReader(""), ticks)
+		if in.Len() != 0 {
+			t.Fatal("forwarded input or requested a frame after cancellation")
+		}
+	}
+
+	// Cancel after a frame is requested. The reply must still be drained
+	// without attempting a WebSocket write.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	v := &viewer{ctx: ctx}
+	v.ready.Store(true)
+	ticks := make(chan time.Time, 1)
+	ticks <- time.Now()
+	in, writer := io.Pipe()
+	defer in.Close()
+	frames := strings.NewReader("\x00\x00\x00\x04test")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		v.stream(writer, frames, ticks)
+	}()
+	if _, err := io.ReadFull(in, make([]byte, len("{\"type\":\"frame\"}\n")-1)); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if _, err := io.ReadFull(in, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if frames.Len() != 0 {
+		t.Fatal("did not drain outstanding frame")
+	}
+}
 
 func TestOwnerConsole(t *testing.T) {
 	f, q := approvalFixture(t)
@@ -252,6 +299,15 @@ func TestOwnerConsole(t *testing.T) {
 	if link() != url {
 		t.Fatal("lost pending link")
 	}
+	preflight := func(state string) string {
+		t.Helper()
+		raw, e := testclient.Call(t, f.c, "mac_test.preflight", encode(projectTarget{Requirements: q.Requirements, Host: "@self", TeamID: q.TeamID, BundleID: q.BundleID, ArtifactSHA256: q.Artifact.SHA256}))
+		var got selection
+		if e != nil || json.Unmarshal(raw, &got) != nil || len(got.Checked) != 1 || got.Checked[0].State != state || (got.Selected != nil) != (state == "ready") {
+			t.Fatalf("preflight %s %v", raw, e)
+		}
+		return got.Checked[0].Image
+	}
 	complete := func(testDetach bool) {
 		t.Helper()
 		hold := filepath.Join(f.root, "hold-confirmed")
@@ -279,6 +335,7 @@ func TestOwnerConsole(t *testing.T) {
 			if inv := f.inventory(t); !inv.Active || len(inv.Pending) != 1 || inv.Pending[0].State != "validating" || inv.Recovery != "" {
 				t.Fatal("lost active validation after Done", inv)
 			}
+			preflight("busy")
 			if err := os.Remove(hold); err != nil {
 				t.Fatal(err)
 			}
@@ -294,6 +351,9 @@ func TestOwnerConsole(t *testing.T) {
 		t.Fatal("completed request retained its ZIP")
 	}
 	previous := inv.Images[q.Image].Image
+	if preflight("ready") != previous {
+		t.Fatal("missed activation after detached verification")
+	}
 	get(url, 404)
 	dial(origin, false)
 	// Revoking the project removes its effective approval even though the

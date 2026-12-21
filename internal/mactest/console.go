@@ -297,47 +297,57 @@ func (v *viewer) attach(cmd *exec.Cmd) *os.File {
 		defer v.end()
 		defer out.Close()
 
-		// Do not close stdin on Done. The guest still needs to shut down.
-		// Finish reading an outstanding frame without forwarding it on
-		// disconnect. Closing the pipe mid-frame could interrupt shutdown.
 		tick := time.NewTicker(200 * time.Millisecond)
 		defer tick.Stop()
-		for {
-			select {
-			case <-v.ctx.Done():
-				return
-			case data := <-v.events:
-				if _, err := in.Write(data); err != nil {
-					return
-				}
-			case <-tick.C:
-				if !v.ready.Load() {
-					continue
-				}
-				if _, err := io.WriteString(in, "{\"type\":\"frame\"}\n"); err != nil {
-					return
-				}
-				var n uint32
-				if binary.Read(out, binary.BigEndian, &n) != nil || n > 4<<20 {
-					return
-				}
-				if n == 0 {
-					continue
-				}
-				frame := make([]byte, n)
-				if _, err := io.ReadFull(out, frame); err != nil {
-					return
-				}
-				ctx, cancel := context.WithTimeout(v.ctx, 5*time.Second)
-				err := v.conn.Write(ctx, websocket.MessageBinary, frame)
-				cancel()
-				if err != nil {
-					return
-				}
-			}
-		}
+		v.stream(in, out, tick.C)
 	}()
 	return writer
+}
+
+func (v *viewer) stream(in io.Writer, out io.Reader, ticks <-chan time.Time) {
+	// Do not close stdin on Done. The guest still needs to shut down.
+	// Finish reading an outstanding frame without forwarding it on
+	// disconnect. Closing the pipe mid-frame could interrupt shutdown.
+	for {
+		select {
+		case <-v.ctx.Done():
+			return
+		case data := <-v.events:
+			if v.ctx.Err() != nil {
+				return
+			}
+			if _, err := in.Write(data); err != nil {
+				return
+			}
+		case <-ticks:
+			if !v.ready.Load() {
+				continue
+			}
+			if v.ctx.Err() != nil {
+				return
+			}
+			if _, err := io.WriteString(in, "{\"type\":\"frame\"}\n"); err != nil {
+				return
+			}
+			var n uint32
+			if binary.Read(out, binary.BigEndian, &n) != nil || n > 4<<20 {
+				return
+			}
+			if n == 0 {
+				continue
+			}
+			frame := make([]byte, n)
+			if _, err := io.ReadFull(out, frame); err != nil || v.ctx.Err() != nil {
+				return
+			}
+			ctx, cancel := context.WithTimeout(v.ctx, 5*time.Second)
+			err := v.conn.Write(ctx, websocket.MessageBinary, frame)
+			cancel()
+			if err != nil {
+				return
+			}
+		}
+	}
 }
 
 // A project rule is a standing owner choice of app identity, reviewed
