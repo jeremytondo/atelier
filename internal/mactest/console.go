@@ -189,7 +189,8 @@ func (h *host) registerConsole(s *server.Server) {
 			idle = 2 * time.Minute
 		}
 		v := &viewer{reauthorize: func() bool { return ctx.Err() == nil && s.ConsoleAuthorized(ctx) }, idle: idle, ctx: ctx, end: cancel, conn: conn, policy: cfg, events: make(chan []byte, 32)}
-		if _, err := h.startAttendance(ctx, s.Jobs(), ref, v); err != nil {
+		session, err := h.startAttendance(ctx, s.Jobs(), ref, v)
+		if err != nil {
 			conn.Close(websocket.StatusTryAgainLater, "Check slot and approval status")
 			return
 		}
@@ -205,9 +206,32 @@ func (h *host) registerConsole(s *server.Server) {
 				if !ok || !cfg.equal(current) || !s.ConsoleAuthorized(ctx) || v.ready.Load() && time.Since(time.Unix(0, v.last.Load())) >= v.idle {
 					return
 				}
+				// Base verification and guest boot can leave a mobile socket
+				// silent for over 30 seconds. Only send fixed, public labels.
+				if !v.ready.Load() {
+					snapshot, err := s.Jobs().Get(session.JobID, false)
+					if err != nil || snapshot.Progress != nil && !v.sendStartup(snapshot.Progress.Message) {
+						return
+					}
+				}
 			}
 		}
 	}))
+}
+
+func (v *viewer) sendStartup(step string) bool {
+	status := "Preparing the offline Mac…"
+	switch step {
+	case "verify_clean_base":
+		status = "Verifying the clean image…"
+	case "launch_tart", "guest_agent_aqua":
+		status = "Starting the offline Mac…"
+	case "stage_reviewed_inputs":
+		status = "Preparing the approval prompt…"
+	}
+	ctx, cancel := context.WithTimeout(v.ctx, 3*time.Second)
+	defer cancel()
+	return v.conn.Write(ctx, websocket.MessageText, []byte(status)) == nil
 }
 
 // The browser never obtains an exec channel. Only small, typed input

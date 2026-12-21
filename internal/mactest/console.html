@@ -45,10 +45,18 @@ function disconnect() {
 }
 el('open').onclick = () => {
   el('open').hidden = true;
-  statusLine.textContent = 'Checking inputs and starting the guest…';
+  statusLine.textContent = 'Connecting to the offline Mac… Keep this page open.';
+  const started = Date.now();
+  let receivedFrame = false;
   socket = new WebSocket('ws://' + location.host + location.pathname);
   socket.onmessage = event => {
-    if (socket.readyState !== WebSocket.OPEN || !(event.data instanceof Blob)) return;
+    if (socket.readyState !== WebSocket.OPEN) return;
+    if (typeof event.data === 'string' && !receivedFrame) {
+      statusLine.textContent = event.data + ' ' + Math.floor((Date.now()-started)/1000) + 's · Keep this page open.';
+      return;
+    }
+    if (!(event.data instanceof Blob)) return;
+    receivedFrame = true;
     if (frame) URL.revokeObjectURL(frame);
     frame = URL.createObjectURL(new Blob([event.data], {type:'image/jpeg'}));
     display.src = frame;
@@ -57,6 +65,12 @@ el('open').onclick = () => {
   };
   socket.onclose = () => {
     disconnect();
+    if (!receivedFrame) {
+      statusLine.textContent = 'Disconnected before the guest was ready. Keep this page open and try again after cleanup.';
+      el('open').textContent = 'Retry VM Console';
+      el('open').hidden = false;
+      return;
+    }
     statusLine.textContent = 'Disconnected. Check preparation status. If still pending, reopen the link after cleanup.';
   };
 };

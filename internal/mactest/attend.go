@@ -113,13 +113,18 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 		}
 		out, err := a.run(ctx, j, initial, base, m)
 		if err != nil {
+			// Keep the interrupted step in the job result, but distinguish
+			// losing the viewer from exhausting the guest readiness timeout.
+			disconnected := v != nil && !v.ready.Load() && v.ctx.Err() != nil && ctx.Err() == context.Canceled && out.Clean
 			h.admission.Lock()
 			db, e := h.records()
 			if e == nil {
 				for i, r := range db.Requests {
 					if r.ID == p.ID {
 						db.Requests[i].Failure = out.Failed
-						if out.Failed == "" {
+						if disconnected {
+							db.Requests[i].Failure = "console_disconnected_during_startup"
+						} else if out.Failed == "" {
 							db.Requests[i].Failure = "interrupted_or_unconfirmed"
 						}
 						e = h.saveRecords(db)

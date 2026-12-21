@@ -18,6 +18,7 @@ class WebSocket {
   close() { this.readyState = 3; }
 }
 const window = element('window'), screen = element('screen');
+screen.hidden = element('keys').hidden = true;
 const document = {getElementById:element, querySelectorAll:() => []};
 runInNewContext(html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1],
   {document, window, WebSocket, location:{}, URL, Blob});
@@ -36,7 +37,24 @@ function expect(...actions) {
     ({type:'pointer', action, x, y:0.5})));
 }
 
+// Startup can span many status updates. Never enable guest input until a
+// frame arrives, or automatically reopen a session on connection loss.
+element('open').onclick();
+socket.onmessage({data:'Starting the offline Mac…'});
+assert.match(element('status').textContent, /Starting the offline Mac/);
+assert.ok(screen.hidden && element('keys').hidden);
+window.keydown({key:'a', code:'KeyA'});
+expect();
+const first = socket;
+socket.onclose();
+assert.equal(socket, first);
+assert.equal(element('open').hidden, false);
+assert.match(element('status').textContent, /before the guest was ready/);
 connect();
+assert.notEqual(socket, first);
+assert.ok(element('open').hidden);
+socket.onmessage({data:'Starting the offline Mac…'});
+assert.match(element('status').textContent, /Connected/);
 pointer('down');
 expect();
 pointer('up');
