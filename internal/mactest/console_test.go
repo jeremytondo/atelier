@@ -153,7 +153,22 @@ func TestOwnerConsole(t *testing.T) {
 		t.Fatal("untrusted helper")
 	}
 	blocked("signed console helper")
+	// Installing the helper alone changes neither inventory nor preflight.
+	// The same private lookup must now succeed without starting a guest.
+	snapshot := func() string {
+		t.Helper()
+		raw, e := testclient.Call(t, f.c, "mac_test.preflight", encode(projectTarget{Requirements: q.Requirements, Host: "@self"}))
+		inv := f.inventory(t)
+		if e != nil || inv.Active || len(inv.Pending) != 1 || inv.Pending[0].ID != req.ID || inv.Pending[0].State != "console_eligible" {
+			t.Fatal("unexpected setup state")
+		}
+		return encode(inv) + string(raw)
+	}
+	before := snapshot()
 	write(t, binary, fakeHelper)
+	if link() == "" || snapshot() != before || !absent(f.workspace) || !absent(filepath.Join(f.root, "calls")) {
+		t.Fatal("private lookup did not recover independently of project readiness")
+	}
 	pinned := filepath.Join(f.root, requestDir, req.ID+".zip")
 	if os.Remove(pinned) != nil {
 		t.Fatal("missing request copy")
