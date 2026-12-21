@@ -19,6 +19,7 @@ import (
 
 const attend = "mac_test.attend"
 const attendedMode networkMode = "attended-offline"
+const attendedLimit = 15 * time.Minute
 
 // The owner independently pins every executable input for this one request.
 // No RPC may write that policy or supply an installer.
@@ -299,8 +300,10 @@ echo 'Review the offline guest. Enter disposable guest credentials only here.'
 /bin/bash ./install.sh
 /usr/bin/open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility' || true
 echo 'Approve the app in Privacy & Security. Do not launch it. Close Settings.'
-read -r -p 'Type Done to remove preparation files, shut down and validate: ' answer
-[[ "$answer" = Done ]]
+while true; do
+    read -r -p 'Type Done to remove preparation files, shut down and validate: ' answer
+    [[ "$answer" = Done ]] && break
+done
 /usr/bin/sudo -v
 /bin/mv "$app" "$dir/unpacked/"
 cd /
@@ -310,6 +313,20 @@ while [[ ! -e "$dir/confirmed" ]]; do /bin/sleep 1; done
 /bin/sync
 /usr/bin/sudo -n /sbin/shutdown -h now
 `
+
+// Serialize Done with cancel_preparation. From here only the local owner
+// can cancel the detached validation job and confirm its cleanup.
+func (a *attendance) detach() bool {
+	a.admission.Lock()
+	defer a.admission.Unlock()
+	v := a.viewer
+	if a.installing != a.request.ID || a.disconnect == nil || v.ctx.Err() != nil || !v.done() {
+		return false
+	}
+	a.disconnect = nil
+	v.end()
+	return true
+}
 
 func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, check func(string, func() bool) bool) bool {
 	dir := filepath.Dir(filepath.Dir(w.app))
@@ -363,10 +380,9 @@ func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, c
 			return false
 		}
 		if a.viewer != nil {
-			if !a.viewer.reauthorize() || !a.viewer.done() {
+			if !a.viewer.reauthorize() || !a.detach() {
 				return false
 			}
-			a.viewer.end()
 		}
 		_, ok := w.guest(ctx, "/usr/bin/touch", dir+"/confirmed")
 		return ok

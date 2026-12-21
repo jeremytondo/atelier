@@ -23,7 +23,7 @@ import (
 // Model a process crash by restoring the exact running record into a new
 // private server. No PID is trusted and no prior job is launched again.
 func TestSessionRestart(t *testing.T) {
-	for _, mode := range []string{"owned", "legacy", "unrecorded", "replacement", "socket", "foreign"} {
+	for _, mode := range []string{"owned", "legacy", "atelier-console-", "atelier-preparation-", "unrecorded", "replacement", "socket", "foreign"} {
 		t.Run(mode, func(t *testing.T) {
 			f := sessionFixture(t)
 			ts := testserver.Start(t)
@@ -31,6 +31,11 @@ func TestSessionRestart(t *testing.T) {
 			snap := job.ExampleStart(run)
 			if mode == "legacy" {
 				snap = job.ExampleStart(legacyRun)
+			}
+			residue := strings.HasPrefix(mode, "atelier-")
+			if residue {
+				snap = job.ExampleStart(attend)
+				write(t, filepath.Join(f.root, mode+"leftover", "private"), "preserve")
 			}
 			snap.HostID = ts.HostID()
 			snap.StartedAt = time.Now().UTC()
@@ -93,7 +98,7 @@ func TestSessionRestart(t *testing.T) {
 			var got job.Snapshot
 			var r result
 			clean := mode == "owned" || mode == "legacy"
-			if e != nil || json.Unmarshal(raw, &got) != nil || got.State != job.Unknown || json.Unmarshal(got.Result, &r) != nil || r.Clean != clean || r.Session.Ready || r.Session.Last.Outcome != "unknown" || absent(f.workspace) != clean || (r.CleanupError == "") != clean || !absent(filepath.Join(f.root, "calls")) {
+			if e != nil || json.Unmarshal(raw, &got) != nil || got.State != job.Unknown || json.Unmarshal(got.Result, &r) != nil || r.Clean != clean || r.Session.Ready || r.Session.Last.Outcome != "unknown" || absent(f.workspace) != (clean || residue) || (r.CleanupError == "") != clean || !absent(filepath.Join(f.root, "calls")) {
 				t.Fatalf("restart %s %v", raw, e)
 			}
 			if mode == "legacy" && string(evidenceFile(t, testclient.New(t, ts), sessionRef{snap.HostID, snap.JobID}, "guest-01.png")) != "legacy pixels" {
@@ -104,7 +109,11 @@ func TestSessionRestart(t *testing.T) {
 			if e != nil || json.Unmarshal(raw, &status) != nil || (status.Recovery == "") != clean || strings.Contains(string(raw), snap.JobID) || strings.Contains(string(raw), s.Owner) {
 				t.Fatalf("recovery advice %s %v", raw, e)
 			}
-			if !clean {
+			if residue {
+				if !strings.Contains(r.CleanupError, mode) || !strings.Contains(status.Recovery, mode) || absent(filepath.Join(f.root, mode+"leftover", "private")) {
+					t.Fatal("did not preserve and report residue")
+				}
+			} else if !clean {
 				for _, name := range vmNames {
 					if absent(filepath.Join(path, name)) {
 						t.Fatal("removed uncertain member", name)

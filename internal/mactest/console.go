@@ -145,6 +145,7 @@ func (h *host) registerConsole(s *server.Server) {
 			return
 		}
 		if r.Header.Get("Origin") != "http://"+r.Host || !s.ConsoleAuthorized(ctx) {
+			w.Header().Set("Connection", "close")
 			http.NotFound(w, r)
 			return
 		}

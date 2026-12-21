@@ -149,7 +149,7 @@ func (h *host) register(s *server.Server) {
 		st, err := h.status(ctx)
 		if err == nil && !st.Busy {
 			for _, snap := range s.Jobs().List("") {
-				if !sessionKind(snap.Kind) || !snap.Done() {
+				if (!sessionKind(snap.Kind) && snap.Kind != attend) || !snap.Done() {
 					continue
 				}
 				var summary struct{ Clean bool }
@@ -158,6 +158,13 @@ func (h *host) register(s *server.Server) {
 				}
 				break
 			}
+		}
+		if err == nil && !st.Busy {
+			h.admission.Lock()
+			if h.installing == "" {
+				st.Recovery = strings.TrimSpace(st.Recovery + " " + h.preparationResidue())
+			}
+			h.admission.Unlock()
 		}
 		return st, err
 	})

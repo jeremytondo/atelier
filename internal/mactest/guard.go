@@ -48,13 +48,17 @@ func Guard() int { return guard(verifyTart) }
 func guard(verify func(context.Context, string) bool) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	mode := networkMode(os.Getenv(guardNetwork))
+	limit := 10 * time.Minute
+	if mode == attendedMode {
+		limit = attendedLimit
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	dir, err := os.Getwd()
 	if err != nil || filepath.Base(dir) != "atelier-validation" || filepath.Base(filepath.Dir(dir)) != ".tart" {
 		return 1
 	}
-	mode := networkMode(os.Getenv(guardNetwork))
 	var files []*os.File
 	switch mode {
 	case offline, attendedMode:

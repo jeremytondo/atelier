@@ -64,6 +64,7 @@ func (s *Server) withConsole(l Listener, api http.Handler) http.Handler {
 		v := who.verdict
 		ctx := withCall(r.Context(), Call{Listener: l, Caller: v.caller})
 		if v.err != nil || v.caller.Admission != TailscaleOwner || PersonalNode(ctx) == "" || !first && !s.ConsoleAuthorized(ctx) {
+			w.Header().Set("Connection", "close")
 			http.NotFound(w, r)
 			return
 		}

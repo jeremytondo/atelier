@@ -47,6 +47,7 @@ while [[ ! -f confirmed ]]; do
     esac
   fi
 done
+while [[ -e ../hold-confirmed ]]; do sleep 0.02; done
 # Simulate a changed disk on successful refresh. Update fake Tart's
 # expected clone contents separately from the immutable clean VM.
 if [[ -e ../refresh ]]; then
@@ -217,8 +218,12 @@ func TestOwnerConsole(t *testing.T) {
 	if link() != url {
 		t.Fatal("lost pending link")
 	}
-	complete := func() {
+	complete := func(testDetach bool) {
 		t.Helper()
+		hold := filepath.Join(f.root, "hold-confirmed")
+		if testDetach {
+			write(t, hold, "")
+		}
 		reset()
 		c := dial(origin, true)
 		frame(c)
@@ -232,9 +237,21 @@ func TestOwnerConsole(t *testing.T) {
 				break
 			}
 		}
+		if testDetach {
+			// The socket has closed on Done but the VM cannot shut down yet.
+			if _, e := testclient.Call(t, f.c, "mac_test.cancel_preparation", ref); e == nil || !strings.Contains(e.Message, "owner") {
+				t.Fatal("canceled detached installation", e)
+			}
+			if inv := f.inventory(t); !inv.Active || len(inv.Pending) != 1 || inv.Pending[0].State != "validating" || inv.Recovery != "" {
+				t.Fatal("lost active validation after Done", inv)
+			}
+			if err := os.Remove(hold); err != nil {
+				t.Fatal(err)
+			}
+		}
 		idle()
 	}
-	complete()
+	complete(true)
 	inv := f.inventory(t)
 	if len(inv.Local) != 1 || inv.Images[q.Image].Image != inv.Local[0] || len(inv.Pending) != 0 || link() != "" {
 		t.Fatalf("completion failed: %+v", inv)
@@ -303,7 +320,7 @@ func TestOwnerConsole(t *testing.T) {
 	url = link()
 	get(url, 200)
 	write(t, filepath.Join(f.root, "refresh"), "refreshed disk")
-	complete()
+	complete(false)
 	inv = f.inventory(t)
 	active := inv.Images[q.Image].Image
 	if active == previous || len(inv.Local) != 2 || !slices.Contains(inv.Local, active) || !slices.Contains(inv.Local, previous) ||

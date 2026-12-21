@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -74,7 +75,29 @@ func (h *host) recover(ctx context.Context, snap job.Snapshot) job.HistoricalRes
 		r.Clean = true
 		r.CleanupError = ""
 	}
+	if snap.Kind == attend {
+		if advice := h.preparationResidue(); advice != "" {
+			r.Clean = false
+			r.CleanupError = strings.TrimSpace(r.CleanupError + " " + advice)
+		}
+	}
 	return r
+}
+
+// Called during restart or while no preparation is active. A crash can
+// leave an unrecorded helper home or a stopped snapshot outside the clone.
+func (h *host) preparationResidue() string {
+	const advice = "Inspect ~/.tart/atelier-console-* and ~/.tart/atelier-preparation-* locally. Confirm the helper stopped and preserve unknown files"
+	entries, err := os.ReadDir(filepath.Dir(h.workspace))
+	if err != nil && !os.IsNotExist(err) {
+		return advice
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "atelier-console-") || strings.HasPrefix(entry.Name(), "atelier-preparation-") {
+			return advice
+		}
+	}
+	return ""
 }
 
 // Wait briefly for the pipe supervisor, then require both its inherited

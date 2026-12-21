@@ -135,7 +135,9 @@ func (r result) reservationFailure(path string) (result, error) {
 
 func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin *artifact, data []byte, initial result, plan *plan) (r result, err error) {
 	limit := 4 * time.Minute
-	if plan != nil {
+	if plan != nil && plan.attend != nil {
+		limit = attendedLimit
+	} else if plan != nil {
 		limit = 10 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)

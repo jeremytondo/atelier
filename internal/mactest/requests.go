@@ -41,6 +41,7 @@ type pending struct {
 	Next  string `json:"next_step"`
 }
 type inventory struct {
+	Recovery  string              `json:"recovery,omitempty"`
 	HostID    string              `json:"host_id"`
 	Images    map[string]approval `json:"images" doc:"Configured digests. Use preflight to check availability."`
 	Local     []string            `json:"local_images" doc:"Installed local candidate digests including unselected versions."`
@@ -204,6 +205,9 @@ func (h *host) registerRequests(s *server.Server) {
 			return inventory{}, e
 		}
 		out := inventory{HostID: h.id, Images: map[string]approval{"clean": {Image: cfg.SessionImage}}, Active: h.active, Pending: []pending{}, Local: []string{}}
+		if h.installing == "" {
+			out.Recovery = h.preparationResidue()
+		}
 		for name, a := range cfg.Approvals {
 			out.Images[name] = a
 		}
