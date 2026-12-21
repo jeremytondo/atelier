@@ -1,0 +1,220 @@
+package mactest
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/testutil/testclient"
+)
+
+func approvalFixture(t *testing.T) (*pullTest, prepareParams) {
+	f, p := appFixture(t)
+	return f, prepareParams{Requirements: Requirements{"demo", []string{"accessibility"}}, HostID: f.id, AppName: p.Artifact.AppName, TeamID: p.Artifact.TeamID, BundleID: p.Artifact.BundleID, Artifact: &p.Artifact}
+}
+
+func (f *pullTest) prepareForTest(t *testing.T, q prepareParams, state string) pending {
+	t.Helper()
+	raw, e := testclient.Call(t, f.c, "mac_test.prepare", encode(q))
+	var p pending
+	if e != nil || json.Unmarshal(raw, &p) != nil || p.State != state || p.ID == "" || p.Clean != f.image {
+		t.Fatalf("prepare %s %v", raw, e)
+	}
+	return p
+}
+func (f *pullTest) inventory(t *testing.T) inventory {
+	t.Helper()
+	raw, e := testclient.Call(t, f.c, "mac_test.inventory", "{}")
+	var i inventory
+	if e != nil || json.Unmarshal(raw, &i) != nil || i.HostID != f.id {
+		t.Fatalf("inventory %s %v", raw, e)
+	}
+	return i
+}
+func TestPersistentRequests(t *testing.T) {
+	f, q := approvalFixture(t)
+	waiting := q
+	waiting.Artifact = nil
+	req := f.prepareForTest(t, waiting, "needs_build")
+	ref := encode(requestRef{f.id, req.ID})
+	for _, change := range []func(*prepareParams){
+		func(p *prepareParams) { p.HostID = "other" },
+		func(p *prepareParams) { p.Image = "clean"; p.Permissions = nil },
+		func(p *prepareParams) { p.Permissions = []string{"other"} },
+		func(p *prepareParams) { p.AppName = "Other.app" },
+		func(p *prepareParams) { p.Artifact = new(demo("other")) },
+	} {
+		wrong := q
+		change(&wrong)
+		if _, e := testclient.Call(t, f.c, "mac_test.prepare", encode(wrong)); e == nil {
+			t.Fatal("request rebound")
+		}
+	}
+	for range 2 {
+		if got := f.prepareForTest(t, q, "needs_owner"); got.ID != req.ID {
+			t.Fatal("duplicate request")
+		}
+	}
+	// A new host object must find the same durable request with no job.
+	cold := &host{id: f.id, home: f.home}
+	if db, e := cold.records(); e != nil || len(db.Requests) != 1 || db.Requests[0].ID != req.ID {
+		t.Fatal("lost after restart")
+	}
+	if _, e := testclient.Call(t, f.c, attend, ref); e == nil {
+		t.Fatal("request authorized its own inputs")
+	}
+	if inv := f.inventory(t); len(inv.Pending) != 1 || inv.Active || !absent(f.workspace) || !absent(filepath.Join(f.root, "calls")) {
+		t.Fatal("waiting held the slot")
+	}
+	raw, e := testclient.Call(t, f.c, "mac_test.preflight", `{"host":"@self","image":"clean"}`)
+	var got selection
+	if e != nil || json.Unmarshal(raw, &got) != nil || got.Selected == nil {
+		t.Fatal("clean blocked")
+	}
+	if snap := testclient.Wait(t, f.c, testclient.StartJob(t, f.c, validate, encode(params{HostID: f.id}))); snap.State != job.Succeeded {
+		t.Fatal("clean validation blocked", snap)
+	}
+	if _, e := testclient.Call(t, f.c, "mac_test.cancel_preparation", ref); e != nil {
+		t.Fatal(e)
+	}
+	if inv := f.inventory(t); len(inv.Pending) != 0 {
+		t.Fatal(inv)
+	}
+	if _, e := testclient.Call(t, f.c, attend, ref); e == nil {
+		t.Fatal("accepted canceled request")
+	}
+}
+
+const fakeAttendance = `
+ "run --net-fd=3 --no-audio --no-clipboard probe")
+   printf 'discard' >&3
+   touch booted
+   while [ ! -e confirmed ]; do sleep 0.02; done
+   rm -f received index booted
+   if [ -e ../interrupted ]; then exit 9; fi
+   exit 0 ;;
+ "exec -i probe /bin/dd of="*"/install.sh"|"exec -i probe /bin/dd of="*"/Approve.command") cat > staged ;;
+ "exec probe /usr/bin/shasum -a 256 "*"/install.sh"|"exec probe /usr/bin/shasum -a 256 "*"/Approve.command")
+   if command -v shasum >/dev/null; then s=$(shasum -a 256 staged); else s=$(sha256sum staged); fi
+   echo "${s%% *}  $6" ;;
+ "exec probe /bin/chmod 700 "*"/Approve.command") ;;
+ "exec probe /usr/bin/open "*"/Approve.command") test ! -e launched; touch done ;;
+ "exec probe /bin/test -f "*"/done") test -f done ;;
+ "exec probe /usr/bin/touch "*"/confirmed") touch confirmed ;;
+`
+
+func TestAttendedCandidate(t *testing.T) {
+	for _, failure := range []string{"interrupted", "no-grant", ""} {
+		t.Run("shutdown-"+failure, func(t *testing.T) {
+			f, q := approvalFixture(t)
+			req := f.prepareForTest(t, q, "needs_owner")
+			ref := encode(requestRef{f.id, req.ID})
+			cfg, ok := f.policy()
+			if !ok {
+				t.Fatal("fixture")
+			}
+			cfg.Base = ""
+			installer := "reviewed guest script"
+			cfg.Candidate = &candidatePolicy{q.Requirements, req.ID, req.Clean, *req.Artifact, fmt.Sprintf("%x", sha256.Sum256([]byte(installer)))}
+			set := func() { write(t, f.policyFile, encode(policyFile{policy: cfg, Sessions: new(true)})) }
+			set()
+			path := filepath.Join(f.home, ".config/atelier/mac-test-demo.sh")
+			write(t, path, "changed installer")
+			if snap := testclient.Wait(t, f.c, testclient.StartJob(t, f.c, attend, ref)); snap.State != job.Failed || !absent(f.workspace) || !absent(filepath.Join(f.root, "calls")) {
+				t.Fatal("unreviewed inputs ran")
+			}
+			write(t, path, installer)
+			driver := strings.Replace(fakeTart, fakeActions, fakeAttendance+fakeActions, 1)
+			write(t, f.tart, fakePull+strings.ReplaceAll(driver, "../vms/golden/$name", "$source/$name"))
+			write(t, filepath.Join(f.root, "expected-build"), q.Artifact.Build+"\n")
+			if failure != "" {
+				write(t, filepath.Join(f.root, failure), "")
+			}
+			snap := testclient.Wait(t, f.c, testclient.StartJob(t, f.c, attend, ref))
+			var r result
+			if json.Unmarshal(snap.Result, &r) != nil || !r.Clean || !absent(f.workspace) || !absent(f.stage) || snap.LogLines != 0 || strings.Contains(encode(snap), "sensitive-") {
+				t.Fatalf("cleanup/leak: %s %v", snap.Result, snap.Error)
+			}
+			inv := f.inventory(t)
+			calls, _ := os.ReadFile(filepath.Join(f.root, "calls"))
+			if strings.Contains(string(calls), "--vnc") || !strings.Contains(string(calls), "run --net-fd=3 --no-audio --no-clipboard probe") || strings.Contains(string(calls), "initial-capture") {
+				t.Fatal("unsafe launch")
+			}
+			if failure != "" {
+				want := "shutdown_or_snapshot"
+				if failure == "no-grant" {
+					want = "app_accessibility"
+				}
+				if snap.State != job.Failed || r.Failed != want || len(inv.Local) != 0 || len(inv.Pending) != 1 || inv.Images["clean"].Image != f.image {
+					t.Fatalf("%s: %s %v", failure, snap.Result, snap.Error)
+				}
+				return
+			}
+			if snap.State != job.Succeeded || !localImage(r.Image) || !slices.Contains(r.Passed, "app_accessibility") || len(inv.Local) != 1 || len(inv.Pending) != 0 || len(inv.Images) != 1 || !strings.Contains(string(calls), "--no-graphics probe") {
+				t.Fatalf("candidate: %s %v", snap.Result, snap.Error)
+			}
+			if _, e := testclient.Call(t, f.c, attend, ref); e == nil {
+				t.Fatal("completed request reused")
+			}
+			cfg.Candidate = nil
+			cfg.Approvals = map[string]approval{"demo": {r.Image, q.TeamID, q.BundleID, q.Permissions}}
+			set()
+			check := func(state string) {
+				raw, e := testclient.Call(t, f.c, "mac_test.preflight", encode(projectTarget{Requirements: q.Requirements, Host: "@self"}))
+				var got selection
+				if e != nil || json.Unmarshal(raw, &got) != nil || len(got.Checked) != 1 || got.Checked[0].State != state {
+					t.Fatalf("%s %v", raw, e)
+				}
+			}
+			check("ready")
+			// Activate only through the owner's file. Reuse the installed image with
+			// two different pinned builds and a new guest on each call.
+			for _, build := range []string{"405", "406"} {
+				if err := os.RemoveAll(filepath.Join(f.root, "fake")); err != nil {
+					t.Fatal(err)
+				}
+				p := prepareFakeApp(t, f)
+				p.Network = offline
+				p.Permissions = preapproved
+				p.Approval = new(q.Image)
+				p.Image = r.Image
+				p.Artifact = demo(build)
+				p.Artifact.Build = build
+				write(t, filepath.Join(f.home, "atelier-mac-test/apps/Demo.zip"), build)
+				write(t, filepath.Join(f.root, "digest"), p.Artifact.SHA256)
+				write(t, filepath.Join(f.root, "expected-build"), build+"\n")
+				id := testclient.StartJob(t, f.c, run, encode(p))
+				f.stopReady(t, id)
+				snap := testclient.Wait(t, f.c, id)
+				var tested result
+				if snap.State != job.Succeeded || json.Unmarshal(snap.Result, &tested) != nil || !tested.Clean || tested.VerifiedArtifact == nil || tested.VerifiedArtifact.Build != build || !slices.Contains(tested.Passed, "app_accessibility") || !absent(f.workspace) {
+					t.Fatalf("reuse %s %v", snap.Result, snap.Error)
+				}
+			}
+			cfg.SessionImage = imagePrefix + strings.Repeat("f", 64)
+			set()
+			check("refresh")
+			cfg.SessionImage = f.image
+			remove := encode(removal{f.id, r.Image})
+			cfg.Retire = r.Image
+			set()
+			if _, e := testclient.Call(t, f.c, "mac_test.remove_image", remove); e == nil {
+				t.Fatal("removed selected image")
+			}
+			cfg.Approvals = nil
+			set()
+			if _, e := testclient.Call(t, f.c, "mac_test.remove_image", remove); e != nil {
+				t.Fatal(e)
+			}
+			if inv := f.inventory(t); len(inv.Local) != 0 || inv.Images["clean"].Image != f.image {
+				t.Fatal(inv)
+			}
+		})
+	}
+}

@@ -16,6 +16,7 @@ import (
 )
 
 type readiness struct {
+	Revision             int                 `json:"api_revision,omitempty"`
 	State                string              `json:"state,omitempty" doc:"Project preflight: ready, prepare, refresh, busy, offline or incompatible."`
 	Next                 string              `json:"next_step,omitempty"`
 	IdentityMatched      bool                `json:"identity_matched,omitempty" doc:"Supplied metadata matches policy. The ZIP is still unverified."`
@@ -108,6 +109,8 @@ func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string, m
 			if err != nil || json.Unmarshal(reply, &live) != nil || live.HostID != m.HostID || live.Slots == 1 && !live.matches(mode) {
 				r.State = "offline"
 				r.Reason = "live identity or readiness unavailable. Check host.list, version and access"
+			} else if q != nil && live.Revision < rpc.MinRevision("mac_test.preflight") {
+				r.Reason = "incompatible live API revision. Refresh host.list and upgrade the Mac"
 			} else {
 				r = live
 			}
@@ -134,7 +137,11 @@ func (r readiness) matches(mode modeParams) bool {
 	return a.valid() && a.Image == r.Image && a.TeamID == r.TeamID && a.BundleID == r.BundleID
 }
 
-func validImage(image string) bool {
+func validImage(image string) bool { return registryImage(image) || localImage(image) }
+func localImage(image string) bool {
+	return strings.HasPrefix(image, localPrefix) && digest.MatchString(strings.TrimPrefix(image, localPrefix))
+}
+func registryImage(image string) bool {
 	return strings.HasPrefix(image, imagePrefix) && digest.MatchString(strings.TrimPrefix(image, imagePrefix))
 }
 
@@ -143,7 +150,7 @@ func (h *host) ready(ctx context.Context, mode modeParams) readiness {
 	defer h.admission.Unlock()
 	p, err := h.sessionPolicy(ctx)
 	if err != nil {
-		return readiness{HostID: h.id, Reason: err.Message}
+		return readiness{Revision: rpc.APIRevision, HostID: h.id, Reason: err.Message}
 	}
 	r, base, _ := h.sessionBase(ctx, mode, p, true)
 	if base != nil {
@@ -167,7 +174,7 @@ func (h *host) sessionPolicy(ctx context.Context) (policy, *rpc.Error) {
 }
 
 func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, discover bool) (readiness, *vmFiles, *imageManifest) {
-	r := readiness{HostID: h.id}
+	r := readiness{Revision: rpc.APIRevision, HostID: h.id}
 	refuse := func(reason string) (readiness, *vmFiles, *imageManifest) { r.Reason = reason; return r, nil, nil }
 	r.Permissions, r.Approval = mode.mode(), mode.name()
 	choice := approval{Image: p.SessionImage}
@@ -221,6 +228,20 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, disco
 	manifest := h.manifest(r.Image)
 	if manifest == nil {
 		return refuse("missing or invalid offline manifest. Check mode 0600, the selected digest and local pull")
+	}
+	if localImage(r.Image) && !manifest.Local.matches(p, selected) {
+		r.State = "refresh"
+		return refuse("local candidate clean base, name, signing identity or permission checks changed")
+	}
+	if discover && selected != "clean" {
+		db, e := h.records()
+		if e != nil {
+			return refuse(e.Message)
+		}
+		if failure := db.Stale[r.Image]; failure != "" {
+			r.State = "refresh"
+			return refuse("last live check failed at " + failure + ". Revalidate the app and renew consent on a fresh candidate")
+		}
 	}
 	base := lockBase(filepath.Join(root, "vms", destination(r.Image)))
 	if base == nil {

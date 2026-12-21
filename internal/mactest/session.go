@@ -86,6 +86,9 @@ func (h *host) registerSessions(s *server.Server) {
 // actual data receiver must be the job's initiating personal node.
 func (h *host) allowCopy(ctx context.Context, e *job.Engine, rel, peer string, receive, recursive bool) bool {
 	parts := strings.Split(rel, "/")
+	if strings.EqualFold(parts[0], ".tart") {
+		return false
+	}
 	if !strings.EqualFold(parts[0], "atelier-mac-test") {
 		return true
 	}
@@ -156,7 +159,23 @@ func (h *host) startSession(ctx context.Context, e *job.Engine, p runParams) (jo
 	initial := result{AppChecks: cfg.Approvals[p.name()].Checks, Approval: p.name(), Network: p.Network, Permissions: p.mode(), Session: &session{Owner: owner(ctx), Expires: time.Now().UTC().Add(time.Duration(p.TimeoutSeconds) * time.Second)}, Image: p.Image, DeveloperIDAssessment: "not_tested", Passed: []string{}}
 	snap, err := e.StartRecorded(run, initial, func(ctx context.Context, j *job.Job) (any, error) {
 		defer func() { h.admission.Lock(); base.close(); h.active = false; h.admission.Unlock() }()
-		return h.runSession(ctx, j, p, initial, base, manifest)
+		r, err := h.runSession(ctx, j, p, initial, base, manifest)
+		if p.mode() == preapproved && strings.HasPrefix(r.Failed, "app_") {
+			h.admission.Lock()
+			db, e := h.records()
+			if e == nil {
+				if db.Stale == nil {
+					db.Stale = make(map[string]string)
+				}
+				db.Stale[p.Image] = r.Failed
+				e = h.saveRecords(db)
+			}
+			h.admission.Unlock()
+			if e != nil {
+				return r, e
+			}
+		}
+		return r, err
 	})
 	if err != nil {
 		base.close()

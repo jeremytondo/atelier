@@ -175,5 +175,8 @@ func (p *plan) launch(ctx context.Context, w *workspace, r *result, check func(s
 			return false
 		}
 	}
+	if p.verifyOnly {
+		return true
+	}
 	return check("initial_capture", func() bool { return p.capture(ctx, w, r.Session) && a.running(ctx, false) })
 }

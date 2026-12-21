@@ -26,6 +26,9 @@ const pull = "mac_test.pull"
 const slotBusy = "Mac test slot busy. Check job.list"
 
 type policy struct {
+	Retire    string           `json:"retire_image,omitempty"`
+	Candidate *candidatePolicy `json:"preparation,omitempty"`
+
 	AllowStandardNetwork bool                `json:"allow_standard_network,omitempty"`
 	Approvals            map[string]approval `json:"approvals,omitempty"`
 	SessionImage         string              `json:"session_image,omitempty"`
@@ -87,6 +90,7 @@ type statusProbe struct {
 }
 
 type host struct {
+	installing                       string
 	guard                            bool
 	home, id, tart, workspace, stage string
 	capacity                         func(string) bool
@@ -125,6 +129,8 @@ func (h *host) register(s *server.Server) {
 	s.AddCapability("mac_test", func(context.Context) bool { return h.supported })
 	h.registerSelection(s)
 	h.registerProject(s)
+	h.registerRequests(s)
+	h.registerAttendance(s)
 	h.registerSessions(s)
 	example := job.ExampleStart(validate)
 	rpc.Register(s.Registry(), rpc.Spec{
@@ -315,18 +321,18 @@ func (h *host) policy() (policy, bool) {
 		return policy{}, false
 	}
 	p = file.policy
-	if p.HostID != h.id || p.Peer != "" && !localName.MatchString(p.Peer) || p.Image != "" && !validImage(p.Image) {
+	if p.HostID != h.id || p.Peer != "" && !localName.MatchString(p.Peer) || p.Image != "" && !registryImage(p.Image) {
 		return policy{}, false
 	}
 	switch {
 	case file.Sessions != nil:
-		if !*file.Sessions || p.Base != "" || !validImage(p.SessionImage) {
+		if !*file.Sessions || p.Base != "" || !registryImage(p.SessionImage) {
 			return policy{}, false
 		}
 		p.Base = destination(p.SessionImage)
 	case p.SessionImage != "":
 		// Preserve only the exact pairing accepted by earlier servers.
-		if !validImage(p.SessionImage) || p.Base != destination(p.SessionImage) {
+		if !registryImage(p.SessionImage) || p.Base != destination(p.SessionImage) {
 			return policy{}, false
 		}
 	case p.Base != "":
@@ -334,6 +340,9 @@ func (h *host) policy() (policy, bool) {
 			return policy{}, false
 		}
 	case p.Image == "":
+		return policy{}, false
+	}
+	if p.Candidate != nil && (!p.Candidate.valid() || p.SessionImage == "") {
 		return policy{}, false
 	}
 	if (p.AllowStandardNetwork && p.SessionImage == "") || !p.validApprovals() {

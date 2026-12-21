@@ -37,7 +37,7 @@ func WithClientRevision(ctx context.Context, values []string) context.Context {
 // unversioned caller because it does not recognize these as mutations.
 func MinRevision(method string) int {
 	switch method {
-	case "mac_test.preflight":
+	case "mac_test.preflight", "mac_test.inventory", "mac_test.attend", "mac_test.prepare", "mac_test.cancel_preparation", "mac_test.remove_image":
 		return 13
 	case "mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop":
 		return 12
@@ -89,7 +89,7 @@ var RevisionNote = fmt.Sprintf("Check server.status first. Send %s: %d on POST /
 // A generic call or relay must also check compatibility before these writes.
 func ChangesState(method string) bool {
 	switch method {
-	case "mac_test.exec", "mac_test.capture", "mac_test.stop", "job.cancel", "rex.focus", "mac.notify", "mac.app.open", "mac.window.focus", "mac.window.cycle", "mac.window.move", "mac.window.arrange", "mac.space.focus", "mac.space.next", "mac.space.previous", "mac.space.move", "mac.space.shift", "mac.desktop.create", "mac.desktop.delete", "mac.quick_app.toggle", "mac.config.init", "mac.config.reload":
+	case "mac_test.prepare", "mac_test.cancel_preparation", "mac_test.remove_image", "mac_test.exec", "mac_test.capture", "mac_test.stop", "job.cancel", "rex.focus", "mac.notify", "mac.app.open", "mac.window.focus", "mac.window.cycle", "mac.window.move", "mac.window.arrange", "mac.space.focus", "mac.space.next", "mac.space.previous", "mac.space.move", "mac.space.shift", "mac.desktop.create", "mac.desktop.delete", "mac.quick_app.toggle", "mac.config.init", "mac.config.reload":
 		return true
 	}
 	return false

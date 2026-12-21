@@ -60,7 +60,7 @@ func TestSelectLiveMac(t *testing.T) {
 			return readiness{}, nil
 		}
 		n := p.Hosts[0]
-		r := readiness{HostID: "id" + n, Permissions: clean, Slots: 1, Image: f.image}
+		r := readiness{Revision: rpc.APIRevision, HostID: "id" + n, Permissions: clean, Slots: 1, Image: f.image}
 		r.Choices = map[string]approval{"clean": {Image: f.image}}
 		switch n {
 		case "inconsistent":
@@ -118,6 +118,13 @@ func TestSelectLiveMac(t *testing.T) {
 	}
 	check("", "@self")
 	check("idle", "idle")
+	for host, state := range map[string]string{"idle": "ready", "down": "offline", "legacy": "incompatible", "busy": "busy", "replaced": "offline"} {
+		raw, e := testclient.Call(t, f.c, "mac_test.preflight", encode(projectTarget{Host: host, Requirements: Requirements{Image: "clean"}}))
+		var got selection
+		if e != nil || json.Unmarshal(raw, &got) != nil || len(got.Checked) != 1 || got.Checked[0].State != state || (got.Selected != nil) != (state == "ready") {
+			t.Fatalf("peer %s: %s %v", host, raw, e)
+		}
+	}
 	for _, name := range []string{"busy", "down", "replaced", "legacy", "inconsistent", "unknown"} {
 		check(name, "")
 	}

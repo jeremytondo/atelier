@@ -221,7 +221,7 @@ func TestChangeRevisionOldServer(t *testing.T) {
 func TestGuestChangeRevision(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	local, peer := fleetServer(t)
-	methods := []string{"mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop"}
+	methods := []string{"mac_test.prepare", "mac_test.cancel_preparation", "mac_test.remove_image", "mac_test.attend", "mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop"}
 	var dispatched atomic.Int32
 	for _, ts := range []*testserver.Server{local, peer} {
 		for _, name := range methods {
@@ -234,13 +234,13 @@ func TestGuestChangeRevision(t *testing.T) {
 		}
 	}
 	target := "unix://" + local.Socket
-	for _, revision := range [][]string{nil, {"10"}, {"11"}, {"12"}} {
+	for _, revision := range [][]string{nil, {"10"}, {"11"}, {"12"}, {"13"}} {
 		for _, transport := range []string{"post", "websocket"} {
 			call := func(method, params string) peerReply { return peerPOSTRevision(t, target, method, params, revision...) }
 			if transport == "websocket" {
 				call = wireSession(t, local.Socket, revision)
 			}
-			current := len(revision) == 1 && revision[0] == "12"
+			current := len(revision) == 1 && (revision[0] == "12" || revision[0] == "13")
 			all := call("host.call", `{"hosts":["ws1"],"method":"help.all"}`)
 			var catalog rpc.Catalog
 			if json.Unmarshal(all.Result, &catalog) != nil {
@@ -252,6 +252,7 @@ func TestGuestChangeRevision(t *testing.T) {
 				t.Fatalf("wrong guest availability in relay catalog for %v", revision)
 			}
 			for _, name := range methods {
+				current := current && (revision[0] == "13" || rpc.MinRevision(name) <= 12)
 				for _, dst := range []string{"", "@self", "ws1"} {
 					method, params := name, "{}"
 					if dst != "" {

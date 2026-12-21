@@ -910,7 +910,7 @@ func eventChange(ev rpc.Event, hs *host.Status) func(s *Snapshot) bool {
 		var meta struct {
 			Kind string `json:"job_kind"`
 		}
-		if json.Unmarshal(ev.Data, &meta) == nil && (meta.Kind == "mac_test.run" || meta.Kind == "mac_test.start") {
+		if json.Unmarshal(ev.Data, &meta) == nil && (meta.Kind == "mac_test.attend" || meta.Kind == "mac_test.run" || meta.Kind == "mac_test.start") {
 			return func(*Snapshot) bool { return false }
 		}
 	}
@@ -1330,7 +1330,7 @@ func UnknownAcceptance(host, method, hostID string, err error) *rpc.Error {
 	var hint string
 	if method == "mac_test.run" || method == "mac_test.start" {
 		hint = fmt.Sprintf(`On the same relay, use host.call with "hosts":[%q] to inspect job.list. Do not replay or switch Macs.`, host)
-	} else if method == "mac_test.validate" || method == "mac_test.pull" {
+	} else if method == "mac_test.validate" || method == "mac_test.pull" || method == "mac_test.attend" {
 		// A local caller can relay to itself. Only the local socket can
 		// check validation readiness after an uncertain start.
 		hint = "Check job.list and mac_test.status on that Mac's local socket."

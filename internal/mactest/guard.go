@@ -18,12 +18,16 @@ import (
 const guardNetwork = "ATELIER_GUARD_NETWORK"
 const GuardArg = "__atelier_mac_test_guard"
 
-func tartRun(ctx context.Context, bin, dir string, connected bool) *exec.Cmd {
+func tartRun(ctx context.Context, bin, dir string, connected, attended bool) *exec.Cmd {
 	args := []string{"run"}
 	if !connected {
 		args = append(args, "--net-fd=3")
 	}
-	args = append(args, "--no-audio", "--no-clipboard", "--no-graphics", "probe")
+	args = append(args, "--no-audio", "--no-clipboard")
+	if !attended || connected {
+		args = append(args, "--no-graphics")
+	}
+	args = append(args, "probe")
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
 	cmd.Env = tartEnv(dir)
@@ -53,7 +57,7 @@ func guard(verify func(context.Context, string) bool) int {
 	mode := networkMode(os.Getenv(guardNetwork))
 	var files []*os.File
 	switch mode {
-	case offline:
+	case offline, attendedMode:
 		kind, err := unix.GetsockoptInt(3, unix.SOL_SOCKET, unix.SO_TYPE)
 		if err != nil || kind != unix.SOCK_DGRAM {
 			return 1
@@ -84,7 +88,7 @@ func guard(verify func(context.Context, string) bool) int {
 		return 1
 	}
 	bin := tartPath(filepath.Dir(filepath.Dir(dir)))
-	cmd := tartRun(ctx, bin, dir, mode == standard)
+	cmd := tartRun(ctx, bin, dir, mode == standard, mode == attendedMode)
 	cmd.ExtraFiles = append(files, lock)
 	return supervise(ctx, cancel, os.Stdin, cmd, verify)
 }

@@ -177,6 +177,7 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 
 	if plan != nil {
 		w.supervised = h.guard
+		w.attended = plan.attend != nil
 		if !w.record(j, &r) {
 			r.Failed = "checkpoint"
 			return r, rpc.NewError(rpc.CodeUnavailable, "could not record clone ownership")
@@ -199,6 +200,14 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 		return r, rpc.NewError(rpc.CodeUnavailable, "could not launch isolated Tart")
 	}
 	defer func() {
+		if w.attended && err == nil {
+			r.TartExit = wait()
+			if ctx.Err() != nil || r.TartExit == nil || *r.TartExit != 0 || !w.owned() || !plan.attend.retain(ctx, w.probe) {
+				r.Failed = "shutdown_or_snapshot"
+				err = rpc.NewError(rpc.CodeUnavailable, "clean guest shutdown or snapshot unconfirmed. Inspect cleanup before retrying")
+			}
+			return
+		}
 		stop()
 		r.TartExit = wait()
 		if r.TartExit != nil && (err == nil || err == context.Canceled) {
@@ -206,7 +215,7 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 			err = rpc.NewError(rpc.CodeUnavailable, "Tart exited before validation completed")
 		}
 	}()
-	if plan != nil {
+	if plan != nil && plan.evidence != nil {
 		defer func() {
 			if !plan.export(guest, w, &r, j.ID()) && err == nil {
 				r.Failed = "export_evidence"
@@ -219,8 +228,17 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 		return r, guestFailure(r.Failed)
 	}
 	if plan != nil {
+		if w.attended {
+			if !plan.attend.present(guest, w, pin, check) {
+				return r, guestFailure(r.Failed)
+			}
+			return r, nil
+		}
 		if !plan.launch(guest, w, &r, check) {
 			return r, guestFailure(r.Failed)
+		}
+		if plan.verifyOnly {
+			return r, nil
 		}
 		err = plan.interact(guest, w, &r, j)
 		r.Session.Expired = err != nil && ctx.Err() == context.DeadlineExceeded
@@ -261,11 +279,14 @@ func discardNetwork() (*os.File, *os.File) {
 // boot owns the only run handle. An early exit cancels guest probes.
 // Wait reaps this exact process before cleanup, even on job cancellation.
 func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connected bool) func() *int {
-	cmd := tartRun(ctx, w.tart, w.dir.Name(), connected)
+	cmd := tartRun(ctx, w.tart, w.dir.Name(), connected, w.attended)
 	mode := standard
 	var sink *os.File
 	if !connected {
 		mode = offline
+		if w.attended {
+			mode = attendedMode
+		}
 		guest, discard := discardNetwork()
 		if guest == nil {
 			return nil

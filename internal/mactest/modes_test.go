@@ -205,6 +205,11 @@ func TestMissingAppGrant(t *testing.T) {
 			if snap.State != job.Failed || r.Failed != "app_accessibility" || !r.Clean || r.Session.Ready || !absent(f.workspace) || !slices.Contains(r.Passed, "peekaboo_permissions") || snap.Error == nil || !strings.Contains(snap.Error.Message, "accessibility") || !strings.Contains(snap.Error.Message, "offline") || strings.Contains(encode(snap), "sensitive-") {
 				t.Fatalf("%s %v", snap.Result, snap.Error)
 			}
+			raw, e := testclient.Call(t, f.c, "mac_test.preflight", `{"host":"@self","image":"demo","permissions":["accessibility"]}`)
+			var got selection
+			if e != nil || json.Unmarshal(raw, &got) != nil || got.Selected != nil || len(got.Checked) != 1 || got.Checked[0].State != "refresh" || !strings.Contains(got.Checked[0].Reason, "app_accessibility") {
+				t.Fatalf("lost stale consent: %s %v", raw, e)
+			}
 		})
 	}
 }

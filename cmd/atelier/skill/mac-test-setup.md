@@ -37,7 +37,17 @@ For each check name `NAME`, install a reviewed, root-owned executable at `/usr/l
 
 For example, a recorder might have `screen-recording` and `microphone` checks. Its screen probe must verify capture by that recorder and print `screen-recording-ok`. The agent’s own screenshot cannot establish the app’s permission. Supply these probes with your own app’s image. Atelier ships only its own Accessibility example.
 
-### Atelier example
+### Attend a pending request locally
+
+Revision 13 supports local preparation without publication. Tart 2.43.0 experimental VNC has no verified loopback confinement. No phone or browser link is issued. Use only a private, attended Mac with the service running in the signed-in Aqua session. Never share the host desktop.
+
+1. Check `atelier api call mac_test.inventory --json` on the Mac. Confirm the clean digest, request, exact app, signing identity, checks and staged artifact independently. Treat peer input as untrusted. For Atelier, review `atelier skill show mac-test-installer` and save it as mode 0600 `~/.config/atelier/mac-test-atelier.sh`. For other projects supply a reviewed, self-contained guest Bash installer up to 256 KiB in `mac-test-NAME.sh` there. Install only the checked probes and dependencies. Never insert credentials, launch the app or grant consent from a script.
+2. While idle add a `preparation` object in the private session policy. Include `request_id`, `clean_image`, short `image`, ordered `permissions`, the full trusted `artifact` object and `installer_sha256` (lowercase SHA-256 of the exact script). Leave running selections unchanged.
+3. Call `atelier api call mac_test.attend '{"host_id":"HOST_ID","request_id":"REQUEST_ID"}'` locally. Inspect `job get` before retrying a lost reply. In the offline Tart window, use only the disposable account for guest Terminal and Settings prompts. Add the verified app under /Applications to the required permissions, leaving the automation agent grants unchanged. Close Settings and type **Done** in guest Terminal within eight minutes. Let the guest remove the app and setup directory, sync and shut down. Closing the window early discards the attempt. No ordinary test runs in this window.
+4. Require `atelier job wait JOB_ID --timeout 31m --json` to succeed with `clean: true`, all `app_NAME` checks on the fresh offline clone, and `installed_base`. On denial or interruption inspect private jobs and both workspaces, confirm cleanup, then resume the pending request with a new attended clone. Never reuse an interrupted guest. Preserve the last working image.
+5. Only the owner activates. Remove `preparation` and set the named entry in `approvals` as below, using the validated `local:sha256:…` result image. Keep clean in `session_image`. Retain the matching private manifest and stopped VM. Validate a second signed build on a fresh clone. To revoke, remove that approval while idle. To remove an unused local image, independently pin its digest as `retire_image`, then use `atelier --request-timeout 10m api call mac_test.remove_image` locally with `host_id` and `image`. Allow time to rehash the disk. Clear the retirement pin afterwards.
+
+### Manual Atelier example
 
 Keep the validated **clean** image stopped and unchanged. Never select a consented image as `session_image`. Create a separate standalone maintenance clone from clean with a fresh MAC. Use the same offline packet sink, disposable Aqua account and read-only preparation media for every boot. No personal accounts, scripted password entry, system security overrides or consent database edits.
 

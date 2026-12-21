@@ -92,6 +92,7 @@ type workspace struct {
 	recovering   bool
 	recordSocket func() bool
 	supervised   bool
+	attended     bool
 	app          string
 	*host
 	dir, vms    *os.Root

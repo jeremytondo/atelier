@@ -18,6 +18,7 @@ const annotation = "org.cirruslabs.tart."
 
 type imageManifest struct {
 	raw           []byte
+	Local         *localManifest `json:"local,omitempty"`
 	SchemaVersion int
 	MediaType     string
 	Layers        []struct {
@@ -31,8 +32,15 @@ func readManifest(f *os.File, image string) *imageManifest {
 	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
 	sum := sha256.Sum256(data)
 	var manifest imageManifest
+	if localImage(image) {
+		if err != nil || len(data) > 1<<20 || localPrefix+hex.EncodeToString(sum[:]) != image || json.Unmarshal(data, &manifest) != nil || manifest.Local == nil {
+			return nil
+		}
+		manifest.raw = data
+		return &manifest
+	}
 	if err != nil || len(data) > 1<<20 || imagePrefix+hex.EncodeToString(sum[:]) != image ||
-		json.Unmarshal(data, &manifest) != nil || manifest.SchemaVersion != 2 ||
+		json.Unmarshal(data, &manifest) != nil || manifest.Local != nil || manifest.SchemaVersion != 2 ||
 		manifest.MediaType != "application/vnd.oci.image.manifest.v1+json" || len(manifest.Layers) < 3 {
 		return nil
 	}
@@ -41,6 +49,10 @@ func readManifest(f *os.File, image string) *imageManifest {
 }
 
 func (m *imageManifest) matches(ctx context.Context, vm *vmFiles) bool {
+	if m.Local != nil {
+		hashes, ok := memberHashes(ctx, vm)
+		return ok && hashes == m.Local.Members
+	}
 	buf := make([]byte, 1<<20)
 	var diskOffset int64
 	for i, layer := range m.Layers {

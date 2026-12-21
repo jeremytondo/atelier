@@ -42,6 +42,12 @@ Prepare private `start.json` with the real values. Stop on conflicts or identity
 }
 ```
 
+## Request a missing or stale approval
+
+Use the pinned target from preflight. Run `atelier --host HOST api call mac_test.inventory --json` to find pending requests, configured images and slot use. On `prepare` or `refresh`, use `atelier --host HOST api describe mac_test.prepare`. Supply the resolved name and checks, `host_id` and trusted `app_name`, `team_id` and `bundle_id`. Submit once before building, then repeat with the same fields and the staged `artifact` above. Keep the same `request_id` across handoffs. Waiting uses no slot. On conflict or a lost reply inspect inventory. To withdraw an unused request, call `mac_test.cancel_preparation` with `host_id` and `request_id`.
+
+Alert the owner privately with the app, checks and next step. **Remote console access is unavailable.** The owner must attend on the Mac as described in `atelier skill show mac-test-setup`. Never authorize inputs or activation for them. Keep independent work moving. After owner activation repeat preflight against the same host and recheck the digest, app and permissions. Only a fresh run verifies the actual protected actions.
+
 ## Start once and reconnect
 
 ```sh

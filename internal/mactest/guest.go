@@ -59,6 +59,9 @@ func (w *workspace) validateGuest(ctx context.Context, check func(string, func()
 	}) {
 		return false
 	}
+	if w.attended {
+		return true
+	}
 	if !check("peekaboo_permissions", func() bool {
 		var p struct {
 			Source      string

@@ -16,7 +16,9 @@ import (
 )
 
 type plan struct {
-	evidence *os.Root
+	attend     *attendance
+	verifyOnly bool
+	evidence   *os.Root
 }
 
 func (h *host) newEvidence(id string) *os.Root {

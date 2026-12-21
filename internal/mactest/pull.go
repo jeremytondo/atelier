@@ -14,6 +14,9 @@ import (
 const residue = "atelier-pull-residue"
 
 func destination(image string) string {
+	if localImage(image) {
+		return localVM + strings.TrimPrefix(image, localPrefix)
+	}
 	return "atelier-27-" + strings.TrimPrefix(image, imagePrefix)
 }
 
