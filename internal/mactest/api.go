@@ -124,6 +124,7 @@ func (h *host) register(s *server.Server) {
 	// opt-in and live tool, base and slot checks without running a VM.
 	s.AddCapability("mac_test", func(context.Context) bool { return h.supported })
 	h.registerSelection(s)
+	h.registerProject(s)
 	h.registerSessions(s)
 	example := job.ExampleStart(validate)
 	rpc.Register(s.Registry(), rpc.Spec{

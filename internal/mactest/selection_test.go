@@ -325,3 +325,43 @@ func TestReadyNetworkRevoked(t *testing.T) {
 		t.Fatalf("stale network approval: %s %v", raw, err)
 	}
 }
+
+func TestProjectPreflight(t *testing.T) {
+	f, p := appFixture(t)
+	p = approveApp(t, f, p)
+	original, err := os.ReadFile(f.policyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := projectTarget{Host: "@self", Requirements: Requirements{Image: "clean"}}
+	check := func(state string) {
+		t.Helper()
+		raw, e := testclient.Call(t, f.c, "mac_test.preflight", encode(q))
+		var got selection
+		if e != nil || json.Unmarshal(raw, &got) != nil || len(got.Checked) != 1 || got.Checked[0].State != state || got.Checked[0].Next == "" || (got.Selected != nil) != (state == "ready") || got.Selected != nil && got.Selected.IdentityMatched != (q.TeamID != "") {
+			t.Fatalf("%s: %s %v", state, raw, e)
+		}
+	}
+	check("ready")
+	q.Requirements = Requirements{"new-app", []string{"accessibility"}}
+	check("prepare")
+	q.Image = "demo"
+	check("ready")
+	q.TeamID, q.BundleID = p.Artifact.TeamID, p.Artifact.BundleID
+	check("ready")
+	q.TeamID = "AAAAAAAAA1"
+	check("refresh")
+	q.TeamID = p.Artifact.TeamID
+	q.Permissions = []string{"screen-recording"}
+	check("refresh")
+	f.admission.Lock()
+	f.active = true
+	f.admission.Unlock()
+	check("busy")
+	f.admission.Lock()
+	f.active = false
+	f.admission.Unlock()
+	if data, err := os.ReadFile(f.policyFile); err != nil || string(data) != string(original) || !absent(f.workspace) || !absent(filepath.Join(f.root, "calls")) {
+		t.Fatal("preflight changed policy or launched Tart")
+	}
+}

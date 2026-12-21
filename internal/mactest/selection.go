@@ -16,6 +16,9 @@ import (
 )
 
 type readiness struct {
+	State                string              `json:"state,omitempty" doc:"Project preflight: ready, prepare, refresh, busy, offline or incompatible."`
+	Next                 string              `json:"next_step,omitempty"`
+	IdentityMatched      bool                `json:"identity_matched,omitempty" doc:"Supplied metadata matches policy. The ZIP is still unverified."`
 	AllowStandardNetwork bool                `json:"allow_standard_network" doc:"Whether the owner permits standard Tart networking. Omitting network requests standard. When false, mac_test.start requires explicit offline."`
 	Permissions          permissionMode      `json:"permissions,omitempty" doc:"Mode checked by this preflight. Pin it with image on mac_test.start."`
 	Approval             string              `json:"approval,omitempty" doc:"Exact preapproved name checked for this caller. Pin it on mac_test.start."`
@@ -49,14 +52,17 @@ func (h *host) registerSelection(s *server.Server) {
 		if err := t.validate(); err != nil {
 			return selection{}, err
 		}
-		return h.selectHost(ctx, s.Registry(), t.Host, t.modeParams), nil
+		return h.selectHost(ctx, s.Registry(), t.Host, t.modeParams, nil), nil
 	})
 }
 
-func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string, mode modeParams) selection {
+func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string, mode modeParams, q *projectTarget) selection {
 	out := selection{Checked: []readiness{}}
 	add := func(host string, r readiness) bool {
 		r.Host = host
+		if q != nil {
+			q.assess(&r)
+		}
 		out.Checked = append(out.Checked, r)
 		if r.Slots == 1 && r.Permissions == mode.mode() && r.Approval == mode.name() && !r.Busy && r.HostID != "" && validImage(r.Image) && r.Reason == "" {
 			out.Selected = &r
@@ -88,8 +94,9 @@ func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string, m
 		var r readiness
 		switch {
 		case m.Stale || m.Status != fleet.Online || m.HostID == "" || m.NodeID == "":
+			r.State = "offline"
 			r.Reason = "offline, stale or ambiguous peer. Refresh host.list"
-		case m.APIRevision < rpc.MinRevision(run) || m.APIMinRevision > rpc.APIRevision:
+		case q != nil && m.APIRevision < rpc.MinRevision("mac_test.preflight") || m.APIRevision < rpc.MinRevision(run) || m.APIMinRevision > rpc.APIRevision:
 			r.Reason = "incompatible API revision for guest sessions. Check server.status"
 		default:
 			params, _ := json.Marshal(mode)
@@ -99,6 +106,7 @@ func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string, m
 			stop()
 			var live readiness
 			if err != nil || json.Unmarshal(reply, &live) != nil || live.HostID != m.HostID || live.Slots == 1 && !live.matches(mode) {
+				r.State = "offline"
 				r.Reason = "live identity or readiness unavailable. Check host.list, version and access"
 			} else {
 				r = live

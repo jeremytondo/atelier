@@ -79,11 +79,15 @@ func (a approval) valid() bool {
 	if !validImage(a.Image) || !teamID.MatchString(a.TeamID) || len(a.BundleID) > 200 || !bundleID.MatchString(a.BundleID) {
 		return false
 	}
-	if len(a.Checks) == 0 || len(a.Checks) > 8 {
+	return validChecks(a.Checks)
+}
+
+func validChecks(checks []string) bool {
+	if len(checks) == 0 || len(checks) > 8 {
 		return false
 	}
-	for i, name := range a.Checks {
-		if !shortName.MatchString(name) || slices.Contains(a.Checks[:i], name) {
+	for i, name := range checks {
+		if !shortName.MatchString(name) || slices.Contains(checks[:i], name) {
 			return false
 		}
 	}

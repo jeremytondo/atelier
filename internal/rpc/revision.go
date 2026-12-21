@@ -11,7 +11,7 @@ import (
 // Keep revision 10 for existing clients and providers. Revision 12 protects the new
 // connected default from callers and relays that assume offline guests.
 const (
-	APIRevision    = 12
+	APIRevision    = 13
 	APIMinRevision = 10
 	HostHeader     = "Atelier-Expected-Host"
 	NodeHeader     = "Atelier-Expected-Node"
@@ -37,6 +37,8 @@ func WithClientRevision(ctx context.Context, values []string) context.Context {
 // unversioned caller because it does not recognize these as mutations.
 func MinRevision(method string) int {
 	switch method {
+	case "mac_test.preflight":
+		return 13
 	case "mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop":
 		return 12
 	}

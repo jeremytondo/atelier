@@ -1,0 +1,3 @@
+[mac_test]
+image = "atelier"
+permissions = ["accessibility"]

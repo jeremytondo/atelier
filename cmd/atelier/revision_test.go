@@ -47,12 +47,12 @@ func TestChangeRevision(t *testing.T) {
 	}{
 		{"missing", nil},
 		{"old", []string{"7"}},
-		{"future", []string{"13"}},
+		{"future", []string{"14"}},
 		{"duplicate", []string{"9", "7"}},
 		{"malformed", []string{"9, 7"}},
 		{"previous", []string{"9"}},
 		{"baseline", []string{"10"}},
-		{"current", []string{"12"}},
+		{"current", []string{"13"}},
 	} {
 		compatible := tc.name == "current" || tc.name == "baseline"
 		for _, transport := range []string{"post", "websocket"} {
