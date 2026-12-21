@@ -216,7 +216,7 @@ func (p *plan) perform(ctx context.Context, w *workspace, r *result, q request) 
 	s := r.Session
 	seq := s.Last.Sequence
 	if q.argc == 0 {
-		if !p.capture(ctx, w, s) {
+		if !p.capture(ctx, w, s, nil) {
 			reply := receipt{Sequence: seq, Outcome: "unknown"}
 			if err := ctx.Err(); err != nil {
 				return reply, err

@@ -23,7 +23,7 @@ import (
 // Model a process crash by restoring the exact running record into a new
 // private server. No PID is trusted and no prior job is launched again.
 func TestSessionRestart(t *testing.T) {
-	for _, mode := range []string{"owned", "legacy", "unrecorded", "replacement", "socket", "foreign"} {
+	for _, mode := range []string{"owned", "zip", "legacy", "atelier-console-", "atelier-preparation-", "unrecorded", "replacement", "socket", "foreign"} {
 		t.Run(mode, func(t *testing.T) {
 			f := sessionFixture(t)
 			ts := testserver.Start(t)
@@ -31,6 +31,15 @@ func TestSessionRestart(t *testing.T) {
 			snap := job.ExampleStart(run)
 			if mode == "legacy" {
 				snap = job.ExampleStart(legacyRun)
+			}
+			if mode == "zip" {
+				snap = job.ExampleStart(attend)
+				write(t, filepath.Join(f.root, requestDir, ".request-interrupted"), "preserve")
+			}
+			residue := strings.HasPrefix(mode, "atelier-")
+			if residue {
+				snap = job.ExampleStart(attend)
+				write(t, filepath.Join(f.root, mode+"leftover", "private"), "preserve")
 			}
 			snap.HostID = ts.HostID()
 			snap.StartedAt = time.Now().UTC()
@@ -92,8 +101,8 @@ func TestSessionRestart(t *testing.T) {
 			raw, e := testclient.Call(t, testclient.New(t, ts), "job.get", encode(job.GetParams{JobID: snap.JobID}))
 			var got job.Snapshot
 			var r result
-			clean := mode == "owned" || mode == "legacy"
-			if e != nil || json.Unmarshal(raw, &got) != nil || got.State != job.Unknown || json.Unmarshal(got.Result, &r) != nil || r.Clean != clean || r.Session.Ready || r.Session.Last.Outcome != "unknown" || absent(f.workspace) != clean || (r.CleanupError == "") != clean || !absent(filepath.Join(f.root, "calls")) {
+			clean := mode == "owned" || mode == "legacy" || mode == "zip"
+			if e != nil || json.Unmarshal(raw, &got) != nil || got.State != job.Unknown || json.Unmarshal(got.Result, &r) != nil || r.Clean != clean || r.Session.Ready || r.Session.Last.Outcome != "unknown" || absent(f.workspace) != (clean || residue) || (r.CleanupError == "") != clean || !absent(filepath.Join(f.root, "calls")) {
 				t.Fatalf("restart %s %v", raw, e)
 			}
 			if mode == "legacy" && string(evidenceFile(t, testclient.New(t, ts), sessionRef{snap.HostID, snap.JobID}, "guest-01.png")) != "legacy pixels" {
@@ -101,10 +110,17 @@ func TestSessionRestart(t *testing.T) {
 			}
 			raw, e = testclient.Call(t, testclient.New(t, ts), "mac_test.status", "{}")
 			var status status
-			if e != nil || json.Unmarshal(raw, &status) != nil || (status.Recovery == "") != clean || strings.Contains(string(raw), snap.JobID) || strings.Contains(string(raw), s.Owner) {
+			if e != nil || json.Unmarshal(raw, &status) != nil || (status.Recovery == "") != (clean && mode != "zip") || strings.Contains(string(raw), snap.JobID) || strings.Contains(string(raw), s.Owner) {
 				t.Fatalf("recovery advice %s %v", raw, e)
 			}
-			if !clean {
+			if mode == "zip" && !strings.Contains(status.Recovery, requestDir) {
+				t.Fatal("missing separate request recovery warning")
+			}
+			if residue {
+				if !strings.Contains(r.CleanupError, mode) || !strings.Contains(status.Recovery, mode) || absent(filepath.Join(f.root, mode+"leftover", "private")) {
+					t.Fatal("did not preserve and report residue")
+				}
+			} else if !clean {
 				for _, name := range vmNames {
 					if absent(filepath.Join(path, name)) {
 						t.Fatal("removed uncertain member", name)
@@ -289,5 +305,63 @@ func TestGuardRejectsInvalidNetwork(t *testing.T) {
 				t.Fatalf("guard admitted invalid launch or failed unexpectedly: %v", err)
 			}
 		})
+	}
+}
+
+func TestRequestResidue(t *testing.T) {
+	for _, name := range []string{".request-interrupted", "orphan.zip"} {
+		t.Run(name, func(t *testing.T) {
+			f, q := approvalFixture(t)
+			req := f.prepareForTest(t, q, "needs_owner")
+			statusAdvice := func() string {
+				t.Helper()
+				raw, e := testclient.Call(t, f.c, "mac_test.status", "{}")
+				var st status
+				if e != nil || json.Unmarshal(raw, &st) != nil || st.Busy {
+					t.Fatal("status unavailable")
+				}
+				return st.Recovery
+			}
+			if f.inventory(t).Recovery != "" || statusAdvice() != "" {
+				t.Fatal("false alarm on pinned copy")
+			}
+			path := filepath.Join(f.root, requestDir, name)
+			write(t, path, "unexpected")
+			inv := f.inventory(t)
+			if len(inv.Pending) != 1 || inv.Pending[0].ID != req.ID {
+				t.Fatal("changed request")
+			}
+			if b, e := os.ReadFile(path); e != nil || string(b) != "unexpected" {
+				t.Fatal("lost residue")
+			}
+			for _, advice := range []string{inv.Recovery, statusAdvice()} {
+				if !strings.Contains(advice, requestDir) || strings.Contains(advice, name) || strings.Contains(advice, req.ID) {
+					t.Fatal("missing or unredacted ZIP residue warning")
+				}
+			}
+		})
+	}
+}
+
+func TestRequestResidueLinks(t *testing.T) {
+	f, q := approvalFixture(t)
+	req := f.prepareForTest(t, q, "needs_owner")
+	dir := filepath.Join(f.root, requestDir)
+	original := filepath.Join(dir, req.ID+".zip")
+	saved := filepath.Join(f.root, "saved.zip")
+	if os.Rename(original, saved) != nil || os.Symlink(saved, original) != nil {
+		t.Fatal("fixture")
+	}
+	if !strings.Contains(f.inventory(t).Recovery, requestDir) {
+		t.Fatal("followed linked member")
+	}
+	if os.Rename(dir, dir+".saved") != nil || os.Symlink(t.TempDir(), dir) != nil {
+		t.Fatal("fixture")
+	}
+	if !strings.Contains(f.inventory(t).Recovery, requestDir) {
+		t.Fatal("followed linked directory")
+	}
+	if data, e := os.ReadFile(saved); e != nil || string(data) != "signed" {
+		t.Fatal("changed linked content")
 	}
 }

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open VM Console · Atelier</title>
+<style nonce="{{.Nonce}}">
+:root{color-scheme:dark;font:16px system-ui;background:#12151b;color:#eef3ff}
+body{max-width:1440px;margin:0 auto;padding:1rem}
+h1{font-size:1.3rem}p{overflow-wrap:anywhere;max-width:62ch;line-height:1.4}
+button,input{font:inherit;border-radius:.55rem;border:1px solid #565d6e;background:#283043;padding:.65rem;color:inherit}
+#open{background:#b0f5d8;color:#152d24;font-weight:600}
+#screen{display:block;width:100%;max-width:1440px;touch-action:pinch-zoom;user-select:none;-webkit-touch-callout:none}
+#keys{display:flex;gap:.4rem;flex-wrap:wrap;padding:.6rem 0}
+[hidden]{display:none!important}#status{color:#b4d4fc}
+</style>
+<main>
+<h1>{{.App}} · {{.Checks}}</h1>
+<p>Verify this build before opening. Typing Done authorizes activation of <strong>{{.Name}}</strong> only after a fresh offline clone passes every check.</p>
+<p>{{.Artifact.BundleID}} · {{.Artifact.TeamID}} · {{.Artifact.Version}} ({{.Artifact.Build}})<br>ZIP SHA-256 <code>{{.Artifact.SHA256}}</code></p>
+<p id="instructions">Use only the disposable guest account. Approve the app in Settings. Close Settings and type Done in guest Terminal to disconnect and validate. Two minutes without input ends the attempt.</p>
+<button id="open">Open VM Console</button>
+<p id="status" role="status">Offline guest · Private session</p>
+<img id="screen" hidden alt="Offline Mac guest" draggable="false">
+<div id="keys" hidden>
+<input type="text" id="keyboard" aria-label="Guest keyboard" placeholder="Guest keyboard" autocomplete="off" autocapitalize="none" spellcheck="false" autocorrect="off">
+<button data-code="Tab">Tab</button><button data-code="Escape">Esc</button><button data-code="Backspace">⌫</button><button data-code="Enter">Return</button>
+<button id="leave">Disconnect</button>
+</div>
+</main>
+<script nonce="{{.Nonce}}">
+'use strict';
+const el = id => document.getElementById(id);
+const display = el('screen'), keyboard = el('keyboard'), statusLine = el('status');
+let socket, frame, touch, lastMove = 0;
+function send(event) {
+  if (!display.hidden && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event));
+}
+function disconnect() {
+  touch = null;
+  socket?.close();
+  display.hidden = el('keys').hidden = true;
+  display.removeAttribute('src');
+  if (frame) URL.revokeObjectURL(frame);
+  keyboard.value = '';
+}
+el('open').onclick = () => {
+  el('open').hidden = true;
+  statusLine.textContent = 'Checking inputs and starting the guest…';
+  socket = new WebSocket('ws://' + location.host + location.pathname);
+  socket.onmessage = event => {
+    if (socket.readyState !== WebSocket.OPEN || !(event.data instanceof Blob)) return;
+    if (frame) URL.revokeObjectURL(frame);
+    frame = URL.createObjectURL(new Blob([event.data], {type:'image/jpeg'}));
+    display.src = frame;
+    display.hidden = el('keys').hidden = false;
+    statusLine.textContent = 'Connected · Tap to click. One-finger drags take effect on release. Pinch to zoom. Use Guest keyboard to type.';
+  };
+  socket.onclose = () => {
+    disconnect();
+    statusLine.textContent = 'Disconnected. Check preparation status. If still pending, reopen the link after cleanup.';
+  };
+};
+el('leave').onclick = disconnect;
+window.addEventListener('pagehide', disconnect);
+function position(e) {
+  const rect = display.getBoundingClientRect();
+  const unit = x => Math.min(1, Math.max(0, x));
+  return {x:unit((e.clientX-rect.left)/rect.width),y:unit((e.clientY-rect.top)/rect.height)};
+}
+// A second finger can start anywhere on the page, even after a drag begins.
+// Keep touch local until release so browser zoom never clicks the guest.
+window.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'touch' && !e.isPrimary) touch = null;
+}, true);
+display.addEventListener('lostpointercapture', e => {
+  if (touch?.id === e.pointerId) touch = null;
+});
+function handleTouch(action, e) {
+  if (action === 'down') {
+    touch = {id:e.pointerId, x:e.clientX, y:e.clientY, start:position(e), moved:false};
+    return;
+  }
+  if (!touch || touch.id !== e.pointerId) return;
+  const drag = Math.hypot(e.clientX - touch.x, e.clientY - touch.y) >= 8;
+  if (action === 'move') {
+    if (drag) touch.moved = true;
+    return;
+  }
+  const {start, moved} = touch;
+  touch = null;
+  // A swipe back to the starting point is not a tap.
+  if (action !== 'up' || (moved && !drag)) return;
+  const end = drag ? position(e) : start;
+  send({type:'pointer',action:'down',...start});
+  if (drag) send({type:'pointer',action:'move',...end});
+  send({type:'pointer',action:'up',...end});
+}
+for (const action of ['down','move','up','cancel']) {
+  display.addEventListener('pointer'+action, e => {
+    if (!e.isPrimary) return;
+    if (action === 'down') {
+      lastMove = -Infinity;
+      display.setPointerCapture(e.pointerId);
+    }
+    if (e.pointerType === 'touch') return handleTouch(action, e);
+    if (action === 'move') {
+      if (!e.buttons || e.timeStamp - lastMove < 35) return;
+      lastMove = e.timeStamp;
+    }
+    send({type:'pointer',action:action === 'cancel' ? 'up' : action,...position(e)});
+  });
+}
+display.addEventListener('wheel', e => {
+  if (e.ctrlKey) return; // Let the browser handle trackpad zoom.
+  e.preventDefault();
+  send({type:'scroll',dy:Math.min(1000,Math.max(-1000,e.deltaY)),...position(e)});
+},{passive:false});
+for (const action of ['down','up']) {
+  window.addEventListener('key'+action, e => {
+    if (display.hidden || e.key==='Unidentified' || e.isComposing) return;
+    if (!e.code) {
+      if (e.key==='Enter' || e.key==='Backspace') {
+        e.preventDefault();
+        if (action==='down') press(e.key);
+      }
+      return;
+    }
+    if (e.target===keyboard && e.key.length===1) return;
+    e.preventDefault();
+    send({type:'key',action,code:e.code,key:e.key,shift:e.shiftKey,alt:e.altKey,ctrl:e.ctrlKey,meta:e.metaKey});
+  });
+}
+function press(code) {
+  for (const action of ['down','up']) send({type:'key',code,key:code,action,shift:false,alt:false,ctrl:false,meta:false});
+}
+document.querySelectorAll('[data-code]').forEach(b => b.onclick = () => press(b.dataset.code));
+keyboard.onpaste = keyboard.ondrop = e => e.preventDefault();
+// A nonempty field lets phone keyboards issue deleteContentBackward.
+keyboard.onfocus = keyboard.oninput = () => keyboard.value = ' ';
+keyboard.onblur = () => keyboard.value = '';
+keyboard.onbeforeinput = e => {
+  e.preventDefault();
+  if (e.inputType==='insertText' && /^[ -~]$/.test(e.data || '')) send({type:'text',text:e.data});
+  if (e.inputType==='deleteContentBackward') press('Backspace');
+  if (e.inputType==='insertLineBreak' || e.inputType==='insertParagraph') press('Enter');
+};
+</script>
+</html>

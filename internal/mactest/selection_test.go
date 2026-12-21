@@ -60,7 +60,7 @@ func TestSelectLiveMac(t *testing.T) {
 			return readiness{}, nil
 		}
 		n := p.Hosts[0]
-		r := readiness{HostID: "id" + n, Permissions: clean, Slots: 1, Image: f.image}
+		r := readiness{Revision: rpc.APIRevision, HostID: "id" + n, Permissions: clean, Slots: 1, Image: f.image}
 		r.Choices = map[string]approval{"clean": {Image: f.image}}
 		switch n {
 		case "inconsistent":
@@ -118,6 +118,13 @@ func TestSelectLiveMac(t *testing.T) {
 	}
 	check("", "@self")
 	check("idle", "idle")
+	for host, state := range map[string]string{"idle": "ready", "down": "offline", "legacy": "incompatible", "busy": "busy", "replaced": "offline"} {
+		raw, e := testclient.Call(t, f.c, "mac_test.preflight", encode(projectTarget{Host: host, Requirements: Requirements{Image: "clean"}}))
+		var got selection
+		if e != nil || json.Unmarshal(raw, &got) != nil || len(got.Checked) != 1 || got.Checked[0].State != state || (got.Selected != nil) != (state == "ready") {
+			t.Fatalf("peer %s: %s %v", host, raw, e)
+		}
+	}
 	for _, name := range []string{"busy", "down", "replaced", "legacy", "inconsistent", "unknown"} {
 		check(name, "")
 	}
@@ -323,5 +330,142 @@ func TestReadyNetworkRevoked(t *testing.T) {
 	var r readiness
 	if err != nil || json.Unmarshal(raw, &r) != nil || r.Slots != 0 || len(r.Choices) != 0 || r.AllowStandardNetwork || !strings.Contains(r.Reason, "policy changed") {
 		t.Fatalf("stale network approval: %s %v", raw, err)
+	}
+}
+
+func TestProjectPreflight(t *testing.T) {
+	f, p := appFixture(t)
+	p = approveApp(t, f, p)
+	original, err := os.ReadFile(f.policyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := projectTarget{Host: "@self", Requirements: Requirements{Image: "clean"}}
+	check := func(state string) {
+		t.Helper()
+		raw, e := testclient.Call(t, f.c, "mac_test.preflight", encode(q))
+		var got selection
+		if e != nil || json.Unmarshal(raw, &got) != nil || len(got.Checked) != 1 || got.Checked[0].State != state || got.Checked[0].Next == "" || (got.Selected != nil) != (state == "ready") || got.Selected != nil && got.Selected.IdentityMatched != (q.TeamID != "") {
+			t.Fatalf("%s: %s %v", state, raw, e)
+		}
+	}
+	check("ready")
+	q.Requirements = Requirements{"new-app", []string{"accessibility"}}
+	check("prepare")
+	q.Image = "demo"
+	check("ready")
+	q.TeamID, q.BundleID = p.Artifact.TeamID, p.Artifact.BundleID
+	check("ready")
+	q.TeamID = "AAAAAAAAA1"
+	check("refresh")
+	q.TeamID = p.Artifact.TeamID
+	q.Permissions = []string{"screen-recording"}
+	check("refresh")
+	f.admission.Lock()
+	f.active = true
+	f.admission.Unlock()
+	check("busy")
+	f.admission.Lock()
+	f.active = false
+	f.admission.Unlock()
+	if data, err := os.ReadFile(f.policyFile); err != nil || string(data) != string(original) || !absent(f.workspace) || !absent(filepath.Join(f.root, "calls")) {
+		t.Fatal("preflight changed policy or launched Tart")
+	}
+}
+
+func TestProjectRuleReadiness(t *testing.T) {
+	f, q := approvalFixture(t)
+	rule := projectRule{q.AppName, q.TeamID, q.BundleID, q.Permissions, strings.Repeat("a", 64)}
+	cfg := policyFile{policy: policy{HostID: f.id, SessionImage: f.image, Console: &consolePolicy{
+		Nodes: []string{"nOwner"}, SHA256: strings.Repeat("1", 64), Projects: map[string]projectRule{q.Image: rule},
+	}}, Sessions: new(true)}
+	save := func() { write(t, f.policyFile, encode(cfg)) }
+	save()
+	db := records{HostID: f.id, Active: map[string]activation{q.Image: {rule, localPrefix + strings.Repeat("1", 64)}}}
+	path := filepath.Join(f.home, ".config/atelier", recordFile)
+	write(t, path, encode(db))
+	check := func(req Requirements, state, reason string) {
+		t.Helper()
+		raw, e := testclient.Call(t, f.c, "mac_test.preflight", encode(projectTarget{Requirements: req, Host: "@self"}))
+		var got selection
+		if e != nil || json.Unmarshal(raw, &got) != nil || len(got.Checked) != 1 || got.Checked[0].State != state || !strings.Contains(got.Checked[0].Reason, reason) || (got.Selected != nil) != (state == "ready") {
+			t.Fatalf("want %s %s, got %s %v", state, reason, raw, e)
+		}
+	}
+	for reason, alter := range map[string]func(*projectRule){
+		"installer":         func(p *projectRule) { p.Installer = strings.Repeat("b", 64) },
+		"signing":           func(p *projectRule) { p.TeamID = "ABCDEFGHIJ" },
+		"permission checks": func(p *projectRule) { p.Checks = []string{"other"} },
+	} {
+		changed := rule
+		alter(&changed)
+		cfg.Console.Projects[q.Image] = changed
+		save()
+		check(q.Requirements, "refresh", reason)
+	}
+	cfg.Console.Projects[q.Image] = rule
+	save()
+	write(t, path, "{")
+	cleanReq := Requirements{Image: "clean"}
+	check(cleanReq, "ready", "")
+	runClean := runParams{HostID: f.id, Image: f.image, Network: offline, Artifact: *q.Artifact}
+	id := testclient.StartJob(t, f.c, run, encode(runClean))
+	f.stopReady(t, id)
+	if snap, r := f.waitSession(t, id); snap.State != job.Succeeded || !r.Clean {
+		t.Fatal("damaged request records blocked clean session")
+	}
+	check(q.Requirements, "incompatible", recordFile)
+	if _, e := testclient.Call(t, f.c, "mac_test.prepare", encode(q)); e == nil {
+		t.Fatal("accepted damaged request storage")
+	}
+	if _, e := testclient.Call(t, f.c, "mac_test.inventory", "{}"); e == nil {
+		t.Fatal("listed damaged request storage")
+	}
+	for _, alter := range []func(*projectRule){
+		func(p *projectRule) { p.TeamID = "short" }, func(p *projectRule) { p.BundleID = "invalid" },
+		func(p *projectRule) { p.Checks = []string{"a", "a"} }, func(p *projectRule) { p.AppName = "../X.app" },
+		func(p *projectRule) { p.Installer = "wrong" },
+	} {
+		invalid := rule
+		alter(&invalid)
+		cfg.Console.Projects[q.Image] = invalid
+		save()
+		check(cleanReq, "incompatible", "")
+	}
+	cfg.Console.Projects = map[string]projectRule{"clean": rule}
+	save()
+	check(cleanReq, "incompatible", "")
+	cfg.Console.Projects = map[string]projectRule{q.Image: rule}
+	cfg.Retire = f.image
+	save()
+	check(cleanReq, "incompatible", "")
+	cfg.Retire = ""
+	cfg.Approvals = map[string]approval{q.Image: {localPrefix + strings.Repeat("b", 64), rule.TeamID, rule.BundleID, rule.Checks}}
+	save()
+	check(cleanReq, "incompatible", "")
+	cfg.Approvals = nil
+	cfg.Sessions = nil
+	cfg.Base = destination(f.image)
+	save()
+	check(cleanReq, "incompatible", "")
+}
+
+func TestMissingNamedVM(t *testing.T) {
+	f, p := appFixture(t)
+	p = approveApp(t, f, p)
+	path := filepath.Join(f.root, "vms", destination(p.Image))
+	moved := path + "-moved"
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"refresh", "incompatible"} {
+		raw, e := testclient.Call(t, f.c, "mac_test.preflight", `{"image":"demo","permissions":["accessibility"],"host":"@self"}`)
+		var got selection
+		if e != nil || json.Unmarshal(raw, &got) != nil || len(got.Checked) != 1 || got.Checked[0].State != state || got.Selected != nil {
+			t.Fatalf("want %s got %s %v", state, raw, e)
+		}
+		if state == "refresh" && os.Mkdir(path, 0700) != nil {
+			t.Fatal("create incomplete VM")
+		}
 	}
 }

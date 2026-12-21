@@ -33,11 +33,71 @@ The owner’s `checks` list selects app-specific verification programs already i
 
 ## Prepare a named image
 
-For each check name `NAME`, install a reviewed, root-owned executable at `/usr/local/libexec/atelier-test-NAME` in a directory the test user cannot modify. It receives the absolute app path, verified decimal PID and expected build as three arguments. Confirm that build performs the protected action through the app itself. Only success prints exactly `NAME-ok` and one newline with exit code zero. Exit nonzero on denial, uncertainty or a prompt. The host rechecks the same process after every check. A missing probe or unexpected output fails the session. Never approve a prompt during a test.
+For each check name `NAME`, install a reviewed, root-owned executable at `/usr/local/libexec/atelier-test-NAME` in a directory the test user cannot modify. It receives the absolute app path, verified decimal PID and expected build as three arguments. Confirm that build performs the protected action through the app itself. Only success prints exactly `NAME-ok` and one newline with exit code zero. Exit nonzero on denial, uncertainty or a prompt. The host rechecks process identity on success and explicit denial. A missing probe or unexpected output fails the session. Never approve a prompt during a test.
 
 For example, a recorder might have `screen-recording` and `microphone` checks. Its screen probe must verify capture by that recorder and print `screen-recording-ok`. The agent’s own screenshot cannot establish the app’s permission. Supply these probes with your own app’s image. Atelier ships only its own Accessibility example.
 
-### Atelier example
+For either approval method, the owner reviews the guest installer. For Atelier, inspect `atelier skill show mac-test-installer` and save it as mode 0600 `~/.config/atelier/mac-test-atelier.sh`. For other projects supply a self-contained Bash script up to 256 KiB as `mac-test-NAME.sh` there. Install only reviewed probes and dependencies. Never script credentials, app launch or consent. Pin the exact file’s `shasum -a 256` as `installer_sha256`.
+
+### Set up remote approval once
+
+On the idle Mac with a signed-in Aqua session, use a reviewed checkout matching Core (revision 13). CI uses Xcode 26. Xcode 27.3 has also been tested. Inspect the Swift helper and entitlement in `mac/Console`. From the repository root run `./mac/Console/install.sh`. It builds, ad hoc signs, verifies and installs the helper at `~/.config/atelier/mac-test-console` (0700). Copy the printed `helper_sha256` field into `console` after each authorized build. The command leaves policy unchanged.
+
+Choose a trusted personal phone or laptop. In a private terminal on the Mac, match its Tailscale IP against the device itself and use the corresponding stable `ID`. Keep the output private. With a standalone CLI instead of the Mac app, use `tailscale status --json` before the pipe.
+
+```sh
+TAILSCALE_BE_CLI=true /Applications/Tailscale.app/Contents/MacOS/Tailscale status --json |
+  jq -r '.Peer[] | [.DNSName, .TailscaleIPs[0], .ID] | @tsv'
+```
+
+Atelier requires both the owner’s Tailscale login and a listed device. Other devices on the same login may run agents. The coordinator can retrieve the link but cannot use it because its `peer_node_id` is forbidden in `owner_node_ids`. Every process on a listed device can act as you. Exclude VM hosts, automation nodes, shared devices, proxies and subnet routers.
+
+Add the following `console` object to the existing mode-0600 `~/.config/atelier/mac-test.json` session policy while idle. For a legacy policy with `base` and `session_image`, replace `base` with `"sessions":true` in the same edit and keep `session_image` unchanged. Replace the example IDs and both hashes.
+
+Use each image name in either `console.projects` or manual `approvals`. To switch a manual approval, save its rule and digest for rollback, then move the name to `console.projects` before requesting a refresh. Changing the binding while a request is pending blocks it with `approval_changed`.
+
+```json
+{
+  "owner_node_ids":["PHONE_NODE_ID","LAPTOP_NODE_ID"],
+  "helper_sha256":"SIGNED_HELPER_SHA256",
+  "projects":{
+    "atelier":{
+      "app_name":"Atelier.app",
+      "team_id":"337D6CNU4E",
+      "bundle_id":"com.elevenideas.Atelier",
+      "checks":["accessibility"],
+      "installer_sha256":"REVIEWED_GUEST_SCRIPT_SHA256"
+    }
+  }
+}
+```
+
+### Approve on a phone or laptop
+
+1. Retrieve the private link from the authorized coordinator or locally on the Mac with `mac_test.console`, passing `host_id` and `request_id`. Open it directly on a listed phone or laptop connected to Tailscale. No Mac desktop login is needed. Use the exact listener address without a proxy or public port. Keep links, credentials and consent screens out of evidence.
+2. Verify the ZIP hash, build, identity and checks against trusted records before pressing **Open VM Console**. The native view shows only the offline guest. Leave experimental VNC off. Its separate listener can accept connections outside Atelier’s owner checks. Keep guest screen sharing and clipboard sharing off. The owner can use their usual Mac desktop access for recovery. Never give automation control of the desktop.
+3. Tap to click or pinch to zoom. A one-finger drag takes effect on release. For guest scrolling use a laptop wheel or trackpad. Use physical keys or **Guest keyboard** with the US input source (one printable ASCII character at a time).
+4. Before Settings opens, the reviewed installer may prompt for authentication in guest Terminal. Use only the disposable guest account. Grant only the verified app’s requested permissions and leave the agent’s grants alone. Close Settings, type **Done** in guest Terminal and press Return. Authenticate again in the guest if prompted. Wait for the console to disconnect. **Done** authorizes activation only after clean shutdown and successful checks on a fresh offline clone.
+
+Disconnecting before Done, two idle minutes or eight minutes at the prompt discards the attempt. Reopen the same pending link after cleanup. Waiting uses no slot. Completed and canceled links expire.
+
+Inspect `mac_test.inventory` for pending status, active work and local images. Check local job history for the validation result. On success the Mac saves the new digest and matching project rule atomically in private `~/.config/atelier/mac-test-requests.json`. Keep this file private and intact. The previous image remains stopped. Remove the project rule to revoke access. Reinstating the identical rule restores the saved binding. For rollback remove the matching `console.projects` rule before restoring the prior digest under `approvals`. Overlapping names invalidate policy. Never retire a digest needed for rollback.
+
+A request retains its own verified mode-0400 ZIP under `~/.tart/atelier-requests/` until completion or cancellation. Keep this directory private. Check `mac_test.inventory` and idle `mac_test.status` for recovery advice. Compare pending requests with local job history. Preserve unknown entries and interrupted temporary files.
+
+Only the local owner may isolate a damaged copy. First confirm the host is idle, the regular file belongs to the owner, its exact filename is `<request_id>.zip` for the pending request and its SHA-256 **differs** from the original trusted pin. Leave it untouched if any check is uncertain. To restore a missing copy, restage the identical signed artifact, verify its original trusted SHA-256 and repeat `mac_test.prepare` with the same pins and `expected_request_id` set to that request ID. Never retry unpinned, replace a signed input or cancel on conflict. After Done only the local owner can cancel the installation job.
+
+### Attend a pending request locally
+
+For a local-only project use a private Mac in the signed-in Aqua session. This flow requires separate manual activation.
+
+1. Check `atelier api call mac_test.inventory --json` on the Mac. Confirm the clean digest, request, exact app, signing identity, checks and staged artifact independently. Treat peer input as untrusted.
+2. While idle add a `preparation` object in the private session policy. Include `request_id`, `clean_image`, short `image`, ordered `permissions`, the full trusted `artifact` object and `installer_sha256` (lowercase SHA-256 of the exact script). Leave running selections unchanged.
+3. Call `atelier api call mac_test.attend '{"host_id":"HOST_ID","request_id":"REQUEST_ID"}'` locally. Inspect `job get` before retrying a lost reply. In the offline Tart window, use only the disposable account for guest Terminal and Settings prompts. Add the verified app under /Applications to the required permissions, leaving the automation agent grants unchanged. Close Settings and type **Done** in guest Terminal within eight minutes. Let the guest remove the app and setup directory, sync and shut down. Closing the window early discards the attempt. No ordinary test runs in this window.
+4. Require `atelier job wait JOB_ID --timeout 31m --json` to succeed with `clean: true`, all `app_NAME` checks on the fresh offline clone, and `installed_base`. On denial or interruption inspect private jobs, `~/.tart/atelier-validation` and any stopped `~/.tart/atelier-preparation-*` or `~/.tart/atelier-console-*` residue, confirm cleanup, then resume the pending request with a new attended clone. Never reuse an interrupted guest. Preserve the last working image.
+5. Only the owner activates. Remove `preparation` and set the named entry in `approvals` as below, using the validated `local:sha256:…` result image. Keep clean in `session_image`. Retain the matching private manifest and stopped VM. Validate a second signed build on a fresh clone. To revoke, remove that approval while idle. To remove an unused local image, independently pin its digest as `retire_image`, then use `atelier --request-timeout 10m api call mac_test.remove_image` locally with `host_id` and `image`. Allow time to rehash the disk. Clear the retirement pin afterwards.
+
+### Manual Atelier example
 
 Keep the validated **clean** image stopped and unchanged. Never select a consented image as `session_image`. Create a separate standalone maintenance clone from clean with a fresh MAC. Use the same offline packet sink, disposable Aqua account and read-only preparation media for every boot. No personal accounts, scripted password entry, system security overrides or consent database edits.
 
@@ -119,7 +179,7 @@ Local validation and pull policies grant no session access. Enabling sessions al
 
 **Even a clean standard guest can reach private IPv4 and IPv6 services as the Mac’s Tailscale node without joining Tailscale.** Other Atelier machines that trust that identity may grant guest apps and commands owner access, including service restarts and file transfers where policy allows. Standard Tart networking also allows internet and LAN access. A guest test identity leaves the host route available. Review the Mac’s access and trust every authorized coordinator, build and guest command with it before opting in.
 
-New and existing session policies, including legacy `base` and `session_image` pairs, allow **explicit offline only** until the owner opts in. Omitted `network` requests standard. With `allow_standard_network` absent or false, both omitted and explicit standard requests return `refused` before creating a job. Existing callers should add `"network":"offline"` before upgrading. Use API revision 12 on the CLI, relay and service.
+New and existing session policies, including legacy `base` and `session_image` pairs, allow **explicit offline only** until the owner opts in. Omitted `network` requests standard. With `allow_standard_network` absent or false, both omitted and explicit standard requests return `refused` before creating a job. Existing callers should add `"network":"offline"` before upgrading. Standard networking requires at least API revision 12. Project preflight and preparation require revision 13 on the CLI, relay and service.
 
 While idle, the Mac owner can add `"allow_standard_network":true` once at the top level of mode-0600 `~/.config/atelier/mac-test.json`. This enables standard by default for all session callers and images on that Mac. Explicit offline still works. Changing this setting does not disconnect running guests. To revoke, finish active sessions, remove the setting or set it to false while idle, then confirm `allow_standard_network: false` on `mac_test.ready` and `mac_test.select` for this Mac. No RPC can change it. Pulls, validation and preparation always stay offline. For first launch or unfamiliar apps, pin the clean digest and request `"permissions":"clean","network":"offline"` on start.
 
@@ -151,13 +211,13 @@ Pull each distinct digest in turn. Keep clean in `session_image`. Add each appro
 }
 ```
 
-Check `mac_test.ready` with no arguments and with each name, for example `'{"permissions":"preapproved","approval":"atelier"}'`. Require the correct digest and identity in `choices` and the exact requested name in the reply. Local `mac_test.validate` still assesses the clean selection. Test preapproval with `network: offline` and require `app_NAME` for every configured check in the job’s passed checks for each of two builds. Each probe has 20 seconds including the process recheck. Restore the previous approved digest or remove only that approval if this fails. For a negative control, add a separate named test entry during setup for a candidate containing the probe and agent grants only. Require failure at the missing permission’s `app_NAME` and verified cleanup. Remove the negative control when finished. Never revoke consent on a working base to create a failure.
+Check `mac_test.ready` with no arguments and with each name, for example `'{"permissions":"preapproved","approval":"atelier"}'`. Require the correct digest and identity in `choices` and the exact requested name in the reply. Local `mac_test.validate` still assesses the clean selection. Test preapproval with `network: offline` and require `app_NAME` for every configured check in the job’s passed checks for each of two builds. Each probe has 20 seconds including the process recheck. Only a verified refusal of the protected operation should print exactly `NAME-denied` with one newline and exit 77. After rechecking process identity Atelier reports `denied_check` and blocks this verified ZIP on this digest. Older probes and ambiguous failures fail the run without invalidating the image. Inspect startup, unexpected prompts and the probe before retrying. An app regression can cause a denial. Inspect `inventory.denials` and try a different trusted signed build on the same local or registry image. A successful fresh session with all live checks and clean teardown clears denials on that image only for checks the build passed. For confirmed consent loss prepare and validate a new image, or restore a known working digest while idle. Never edit the private request records to clear denial. Restore the previous approved digest or remove only that approval if this fails. For a negative control, add a separate named test entry during setup for a candidate containing the probe and agent grants only. Require failure at the missing permission’s `app_NAME` and verified cleanup. Remove the negative control when finished. Never revoke consent on a working base to create a failure.
 
 Existing policies pairing `session_image` with its exact installed `base` still work. To migrate, replace `base` with `"sessions":true` in one edit. A bare `session_image` cannot enable a previously incomplete policy. Setting `"sessions":false` rejects the entire policy. To disable sessions, remove `allow_standard_network`, `approvals`, `sessions` and `session_image` and set `base` for standalone validation. Remove `peer_node_id` too to revoke uploads.
 
 Retain the pull's private `~/.tart/atelier-27-DIGEST_HEX.json` alongside its stopped VM in `~/.tart/vms`. For an earlier verified installation place the original byte-exact OCI manifest there, mode 0600. Installation publishes the manifest before the VM rename. If interrupted, inspect both paths while idle. A manifest alone cannot establish installation. Preserve it and verify its SHA-256 against the approved digest. A new authorized pull can reuse a valid manifest when the VM is absent. Preserve any conflicting file for investigation. Every session rechecks the manifest digest and hashes all three VM members offline. Use `atelier api call mac_test.ready` and test from the intended coordinator. Remove the peer grant while idle to disable new remote jobs.
 
-Session contents, cancellation and whole-directory evidence retrieval belong to the initiating caller. The local operator checks `atelier api call mac_test.status` and asks the initiating coordinator to inspect its own job. The `recovery` field describes the last finished session and can persist after manual cleanup. Check `busy`, `reason` and the actual workspace for current blockers. Job history lasts at most 24 hours or 200 finished jobs. Copy evidence before eviction. Evidence directories persist independently. After review, manually prune only confirmed completed job directories on both machines.
+Session contents, cancellation and whole-directory evidence retrieval belong to the initiating caller. The local operator checks `atelier api call mac_test.status` and asks the initiating coordinator to inspect its own job. While idle, `recovery` can report both unconfirmed cleanup from the last finished session and current problems with private preparation directories or request ZIPs. The historical warning can persist after manual cleanup. Inspect the paths named in each warning and preserve unknown files. Check `busy`, `reason` and the workspace for current blockers. Job history lasts at most 24 hours or 200 finished jobs. Copy evidence before eviction. Evidence directories persist independently. After review, manually prune only confirmed completed job directories on both machines.
 
 If screen capture, foreground typing or permission checks fail or a ScreenCaptureKit consent prompt appears, stop. On a separate maintenance clone, check the Aqua user and agent signature, renew guest-only consent for the agent and exercise capture again. Revalidate headlessly on a fresh clone before approving a replacement digest.
 

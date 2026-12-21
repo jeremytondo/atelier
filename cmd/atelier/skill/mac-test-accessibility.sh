@@ -13,11 +13,20 @@ for _ in {1..14}; do
         "$jq" -e --arg build "$build" --arg version "$version" '
             .mac.state == "running" and .mac.running.build == $build and
             .mac.running.version == $version and .mac.installed.build == $build
-        ' >/dev/null &&
-       "$cli" --request-timeout 3s api call mac.window.list --json 2>/dev/null |
-        "$jq" -e '.on_desktop == true and (.windows | type == "array")' >/dev/null; then
-        printf 'accessibility-ok\n'
-        exit 0
+        ' >/dev/null; then
+        if reply=$("$cli" --request-timeout 3s api call mac.window.list --json 2>&1); then
+            if "$jq" -e '.on_desktop == true and (.windows | type == "array")' <<<"$reply" >/dev/null 2>&1; then
+                printf 'accessibility-ok\n'
+                exit 0
+            fi
+        # Other refused calls, transport errors and unknown versions are inconclusive.
+        elif [[ $? == 5 ]] && "$jq" -se '
+            length == 1 and .[0].error.data.code == "refused" and
+            .[0].error.message == "Atelier needs the Accessibility permission. Open Atelier in the menu bar to grant it."
+        ' <<<"$reply" >/dev/null 2>&1; then
+            printf 'accessibility-denied\n'
+            exit 77
+        fi
     fi
     sleep 1
 done

@@ -60,9 +60,10 @@ func TestSkillShowMacTest(t *testing.T) {
 	// Guides must work offline, including on a Linux source machine.
 	t.Setenv("ATELIER_SOCKET", filepath.Join(skillHome(t), "missing.sock"))
 	for topic, want := range map[string][]string{
+		"mac-test-installer":     {"#!/bin/bash", "/usr/bin/jq", "accessibility-ok", "\nPROBE\n", "/usr/local/libexec/atelier-test-accessibility"},
 		"mac-test-accessibility": {"#!/bin/bash", ".mac.running.build", "api call atelier.version", "api call mac.window.list", "accessibility-ok"},
 		"mac-test": {
-			"# Test a signed Mac app", "revision 12", "allow_standard_network", "Tailscale node", "owner access", "preapproved", "clean", "offline", "standard", "app_accessibility", "result.app_checks", "result.approval", "netstat",
+			"# Test a signed Mac app", "mac test-requirements", "mac_test.preflight", "mac_test.prepare", "mac_test.inventory", "mac_test.console", "Open VM Console", "revision 12", "allow_standard_network", "Tailscale node", "owner access", "preapproved", "clean", "offline", "standard", "app_accessibility", "result.app_checks", "result.approval", "netstat",
 			"mac_test.select", "mac_test.ready", "mac_test.start @start.json", "mac_test.exec @command.json", "mac_test.capture @action.json", "mac_test.read", "mac_test.stop @action.json",
 			"next_sequence", "Never replay", "guest-01.png", "Copy Configuration Path", "pbcopy", "second seed", "parent directory", "mac config init", "Accessibility",
 			"atelier cp -r", "received-JOB_ID", "job cancel", "directly on Linux", "running_build",
@@ -71,7 +72,8 @@ func TestSkillShowMacTest(t *testing.T) {
 			"result.clean", "result.verified_artifact", "not_tested", "atelier skill show mac-test-setup",
 		},
 		"mac-test-setup": {
-			"# Prepare a Mac test host", "mac-test-accessibility", "atelier-test-NAME", "approvals", `"checks":["screen-recording","microphone"]`, "preapproved", "team_id", "bundle_id", "offline", "standard",
+			"# Prepare a Mac test host", "./mac/Console/install.sh", "tailscale status --json", "Open VM Console",
+			"mac_test.attend", "mac_test.remove_image", "owner_node_ids", "helper_sha256", "installer_sha256", "mac-test-accessibility", "atelier-test-NAME", "approvals", `"checks":["screen-recording","microphone"]`, "preapproved", "team_id", "bundle_id", "offline", "standard",
 			"session_image", "allow_standard_network", "Tailscale node", "owner access", "peer_node_id", "manifest", "interrupted job",
 			"~/.config/atelier/mac-test.json", "ScreenCaptureKit", "App Store & Known Developers",
 			"spctl --status --verbose", "read:packages", "atelier skill show mac-test`",
@@ -316,7 +318,7 @@ func TestMacTestAccessibilityProbe(t *testing.T) {
 		t.Skip("executing the probe requires jq")
 	}
 	// Replace guest-only paths and plist lookup, keeping the filters intact.
-	probe = strings.NewReplacer(`cli="$app/Contents/Helpers/atelier"`, `replay() { cat "$app/$5"; }
+	probe = strings.NewReplacer(`cli="$app/Contents/Helpers/atelier"`, `replay() { if grep -q refused "$app/$5"; then cat "$app/$5" >&2; return 5; fi; cat "$app/$5"; }
 cli=replay`, "/usr/local/share/atelier-test/jq", `"$JQ"`, "/usr/bin/plutil", "echo_version", "sleep 1", "exit 1").Replace(probe)
 	for _, tc := range []struct {
 		name, version, windows string
@@ -325,6 +327,7 @@ cli=replay`, "/usr/local/share/atelier-test/jq", `"$JQ"`, "/usr/bin/plutil", "ec
 		{"success", version, validWindows, true},
 		{"wrong running build", `{"mac":{"state":"running","running":{"build":"405","version":"1.2.3"},"installed":{"build":"466"}}}`, validWindows, false},
 		{"wrong installed build", `{"mac":{"state":"running","running":{"build":"466","version":"1.2.3"},"installed":{"build":"405"}}}`, validWindows, false},
+		{"denied", version, `{"error":{"data":{"code":"refused"},"message":"Atelier needs the Accessibility permission. Open Atelier in the menu bar to grant it."}}`, false},
 		{"refused", version, `{"error":{"data":{"code":"refused"}}}`, false},
 		{"malformed", version, `{"on_desktop":true,"windows":null}`, false},
 	} {
@@ -338,7 +341,11 @@ cli=replay`, "/usr/local/share/atelier-test/jq", `"$JQ"`, "/usr/bin/plutil", "ec
 			cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", "echo_version() { echo 1.2.3; }\n"+probe, "probe", home, "123", build.Build)
 			cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "JQ=" + jq}
 			out, err := cmd.CombinedOutput()
-			if tc.wantOK {
+			if tc.name == "denied" {
+				if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 77 || string(out) != "accessibility-denied\n" {
+					t.Fatalf("missing denial signal: %v %s", err, out)
+				}
+			} else if tc.wantOK {
 				if err != nil || string(out) != "accessibility-ok\n" {
 					t.Fatalf("probe: %v %s", err, out)
 				}

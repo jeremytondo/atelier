@@ -16,6 +16,11 @@ import (
 )
 
 type readiness struct {
+	Denials              map[string]string   `json:"denials,omitempty" doc:"Checks denied on this image by verified artifact SHA-256. Different builds still require fresh checks."`
+	Revision             int                 `json:"api_revision,omitempty"`
+	State                string              `json:"state,omitempty" doc:"Project preflight: ready, prepare, refresh, busy, offline or incompatible."`
+	Next                 string              `json:"next_step,omitempty"`
+	IdentityMatched      bool                `json:"identity_matched,omitempty" doc:"Supplied metadata matches policy. The ZIP is still unverified."`
 	AllowStandardNetwork bool                `json:"allow_standard_network" doc:"Whether the owner permits standard Tart networking. Omitting network requests standard. When false, mac_test.start requires explicit offline."`
 	Permissions          permissionMode      `json:"permissions,omitempty" doc:"Mode checked by this preflight. Pin it with image on mac_test.start."`
 	Approval             string              `json:"approval,omitempty" doc:"Exact preapproved name checked for this caller. Pin it on mac_test.start."`
@@ -49,14 +54,17 @@ func (h *host) registerSelection(s *server.Server) {
 		if err := t.validate(); err != nil {
 			return selection{}, err
 		}
-		return h.selectHost(ctx, s.Registry(), t.Host, t.modeParams), nil
+		return h.selectHost(ctx, s.Registry(), t.Host, t.modeParams, nil), nil
 	})
 }
 
-func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string, mode modeParams) selection {
+func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string, mode modeParams, q *projectTarget) selection {
 	out := selection{Checked: []readiness{}}
 	add := func(host string, r readiness) bool {
 		r.Host = host
+		if q != nil {
+			q.assess(&r)
+		}
 		out.Checked = append(out.Checked, r)
 		if r.Slots == 1 && r.Permissions == mode.mode() && r.Approval == mode.name() && !r.Busy && r.HostID != "" && validImage(r.Image) && r.Reason == "" {
 			out.Selected = &r
@@ -88,8 +96,9 @@ func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string, m
 		var r readiness
 		switch {
 		case m.Stale || m.Status != fleet.Online || m.HostID == "" || m.NodeID == "":
+			r.State = "offline"
 			r.Reason = "offline, stale or ambiguous peer. Refresh host.list"
-		case m.APIRevision < rpc.MinRevision(run) || m.APIMinRevision > rpc.APIRevision:
+		case q != nil && m.APIRevision < rpc.MinRevision("mac_test.preflight") || m.APIRevision < rpc.MinRevision(run) || m.APIMinRevision > rpc.APIRevision:
 			r.Reason = "incompatible API revision for guest sessions. Check server.status"
 		default:
 			params, _ := json.Marshal(mode)
@@ -99,7 +108,10 @@ func (h *host) selectHost(ctx context.Context, reg *rpc.Registry, name string, m
 			stop()
 			var live readiness
 			if err != nil || json.Unmarshal(reply, &live) != nil || live.HostID != m.HostID || live.Slots == 1 && !live.matches(mode) {
+				r.State = "offline"
 				r.Reason = "live identity or readiness unavailable. Check host.list, version and access"
+			} else if q != nil && live.Revision < rpc.MinRevision("mac_test.preflight") {
+				r.Reason = "incompatible live API revision. Refresh host.list and upgrade the Mac"
 			} else {
 				r = live
 			}
@@ -126,7 +138,11 @@ func (r readiness) matches(mode modeParams) bool {
 	return a.valid() && a.Image == r.Image && a.TeamID == r.TeamID && a.BundleID == r.BundleID
 }
 
-func validImage(image string) bool {
+func validImage(image string) bool { return registryImage(image) || localImage(image) }
+func localImage(image string) bool {
+	return strings.HasPrefix(image, localPrefix) && digest.MatchString(strings.TrimPrefix(image, localPrefix))
+}
+func registryImage(image string) bool {
 	return strings.HasPrefix(image, imagePrefix) && digest.MatchString(strings.TrimPrefix(image, imagePrefix))
 }
 
@@ -135,7 +151,7 @@ func (h *host) ready(ctx context.Context, mode modeParams) readiness {
 	defer h.admission.Unlock()
 	p, err := h.sessionPolicy(ctx)
 	if err != nil {
-		return readiness{HostID: h.id, Reason: err.Message}
+		return readiness{Revision: rpc.APIRevision, HostID: h.id, Reason: err.Message}
 	}
 	r, base, _ := h.sessionBase(ctx, mode, p, true)
 	if base != nil {
@@ -159,7 +175,7 @@ func (h *host) sessionPolicy(ctx context.Context) (policy, *rpc.Error) {
 }
 
 func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, discover bool) (readiness, *vmFiles, *imageManifest) {
-	r := readiness{HostID: h.id}
+	r := readiness{Revision: rpc.APIRevision, HostID: h.id}
 	refuse := func(reason string) (readiness, *vmFiles, *imageManifest) { r.Reason = reason; return r, nil, nil }
 	r.Permissions, r.Approval = mode.mode(), mode.name()
 	choice := approval{Image: p.SessionImage}
@@ -190,11 +206,19 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, disco
 	if !current.equal(p) || ctx.Err() != nil {
 		return refuse("policy changed or preflight expired")
 	}
+	db, recordErr := h.records()
+	if selected != "clean" && recordErr != nil {
+		return refuse(recordErr.Message)
+	}
 	r.AllowStandardNetwork = p.AllowStandardNetwork
 	if discover {
 		r.Choices = make(map[string]approval)
 		installed := func(name string, a approval) {
-			if name == selected || h.manifest(a.Image) == nil {
+			if name == selected {
+				return
+			}
+			m := h.manifest(a.Image)
+			if m == nil || localImage(a.Image) && !m.Local.matches(p, name) {
 				return
 			}
 			if base := lockBase(filepath.Join(root, "vms", destination(a.Image))); base != nil {
@@ -204,18 +228,44 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, disco
 		}
 		installed("clean", approval{Image: p.SessionImage})
 		for name, a := range p.Approvals {
-			installed(name, a)
+			if recordErr == nil {
+				installed(name, a)
+			}
 		}
+	}
+	if selected != "clean" {
+		if p.Console != nil {
+			rule, configured := p.Console.Projects[selected]
+			if previous, ok := db.Active[selected]; ok && configured {
+				if changed := rule.changes(previous.Rule); changed != "" {
+					r.State = "refresh"
+					return refuse("owner project rule changed: " + changed)
+				}
+			}
+		}
+		r.Denials = db.Denials[r.Image]
 	}
 	if r.Image == "" {
 		return refuse("approval unavailable. Check the exact name with mac_test.ready or ask the owner to prepare a separate digest")
 	}
 	manifest := h.manifest(r.Image)
 	if manifest == nil {
+		if selected != "clean" && r.Choices["clean"].Image != "" {
+			r.State = "refresh"
+		}
 		return refuse("missing or invalid offline manifest. Check mode 0600, the selected digest and local pull")
 	}
-	base := lockBase(filepath.Join(root, "vms", destination(r.Image)))
+	if localImage(r.Image) && !manifest.Local.matches(p, selected) {
+		r.State = "refresh"
+		return refuse("local candidate clean base, name, signing identity or permission checks changed")
+	}
+	path := filepath.Join(root, "vms", destination(r.Image))
+	base := lockBase(path)
 	if base == nil {
+		if selected != "clean" && r.Choices["clean"].Image != "" && absent(path) {
+			r.State = "refresh"
+			return refuse("named VM is missing. Restore its verified digest or prepare a fresh candidate")
+		}
 		return refuse("check the selected base is present, stopped and standalone")
 	}
 	if discover {

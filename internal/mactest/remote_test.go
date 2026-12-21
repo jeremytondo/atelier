@@ -72,6 +72,27 @@ func TestSessionPeerBinding(t *testing.T) {
 			t.Fatalf("peer grant alone permitted standard networking: %v", e)
 		}
 	}
+	req := prepareParams{Requirements: Requirements{"demo", []string{"accessibility"}}, HostID: h.id, AppName: p.Artifact.AppName, TeamID: p.Artifact.TeamID, BundleID: p.Artifact.BundleID}
+	rawReq, eReq := testclient.Call(t, c, "mac_test.prepare", encode(req))
+	var prep pending
+	if eReq != nil || json.Unmarshal(rawReq, &prep) != nil || prep.ID == "" {
+		t.Fatal("request denied", eReq)
+	}
+	if _, e := testclient.Call(t, c, attend, encode(requestRef{h.id, prep.ID})); e == nil || e.Data.Code != rpc.CodeRefused {
+		t.Fatal("peer could access owner operation")
+	}
+	node.Store("nOther")
+	c.Close()
+	for method, data := range map[string]string{"mac_test.prepare": encode(req), "mac_test.inventory": "{}", "mac_test.cancel_preparation": encode(requestRef{h.id, prep.ID})} {
+		if _, e := testclient.Call(t, c, method, data); e == nil {
+			t.Fatal("other peer accessed", method)
+		}
+	}
+	node.Store("nApproved")
+	c.Close()
+	if _, e := testclient.Call(t, c, "mac_test.cancel_preparation", encode(requestRef{h.id, prep.ID})); e != nil {
+		t.Fatal(e)
+	}
 	grant.AllowStandardNetwork = true
 	write(t, f.policyFile, encode(grant))
 

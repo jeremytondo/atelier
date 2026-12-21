@@ -198,7 +198,7 @@ func Register(reg *rpc.Registry, e *Engine) {
 		}
 		// A peer can observe sanitized job events but cannot control a
 		// local Mac test job through the generic cancellation method.
-		if snap.Kind == "mac_test.validate" || snap.Kind == "mac_test.pull" {
+		if snap.Kind == "mac_test.validate" || snap.Kind == "mac_test.pull" || snap.Kind == "mac_test.attend" {
 			if doc, ok := reg.Describe(ctx, snap.Kind); !ok || doc.UnavailableReason == "local_only" {
 				return Snapshot{}, rpc.NewError(rpc.CodeRefused, "only a local caller can cancel a Mac test job")
 			}
@@ -228,7 +228,7 @@ func (p WaitParams) Duration() (time.Duration, error) {
 // changed in revision 8, including when called through a generic relay.
 func StartsChange(method string) bool {
 	switch method {
-	case "atelier.update", "service.restart", "service.repair", "os.update", "os.switch", "os.rollback", "os.reboot", "tools.update", "tools.confirm", "transfer.start", "mac_test.validate", "mac_test.pull", "mac_test.run", "mac_test.start":
+	case "atelier.update", "service.restart", "service.repair", "os.update", "os.switch", "os.rollback", "os.reboot", "tools.update", "tools.confirm", "transfer.start", "mac_test.validate", "mac_test.pull", "mac_test.attend", "mac_test.run", "mac_test.start":
 		return true
 	}
 	return false
@@ -243,7 +243,7 @@ func StateCheck(method string) string {
 		return "version"
 	case method == "mac_test.run" || method == "mac_test.start":
 		return "job list"
-	case method == "mac_test.validate" || method == "mac_test.pull":
+	case method == "mac_test.validate" || method == "mac_test.pull" || method == "mac_test.attend":
 		return "api call mac_test.status"
 	case method == "tools.confirm":
 		return "tools compare"

@@ -26,6 +26,10 @@ const pull = "mac_test.pull"
 const slotBusy = "Mac test slot busy. Check job.list"
 
 type policy struct {
+	Console   *consolePolicy   `json:"console,omitempty"`
+	Retire    string           `json:"retire_image,omitempty"`
+	Candidate *candidatePolicy `json:"preparation,omitempty"`
+
 	AllowStandardNetwork bool                `json:"allow_standard_network,omitempty"`
 	Approvals            map[string]approval `json:"approvals,omitempty"`
 	SessionImage         string              `json:"session_image,omitempty"`
@@ -45,7 +49,7 @@ type policyFile struct {
 var policySchema = rpc.SchemaFor[policyFile]()
 
 type status struct {
-	Recovery string `json:"recovery,omitempty" doc:"Historical cleanup warning for the last finished session. Check reason for current blockers."`
+	Recovery string `json:"recovery,omitempty" doc:"Cleanup or private preparation residue requiring local inspection. Check reason for current blockers."`
 	HostID   string `json:"host_id"`
 	Ready    bool   `json:"ready_to_validate" doc:"Can attempt local validation. Does not establish image provenance, sanitization or guest readiness."`
 	Busy     bool   `json:"busy"`
@@ -63,6 +67,7 @@ type pullParams struct {
 }
 
 type result struct {
+	DeniedCheck           string         `json:"denied_check,omitempty" doc:"Owner probe reported denial for this verified running build on this image."`
 	AppChecks             []string       `json:"app_checks,omitempty" doc:"Owner-required checks for this image. Require app_NAME in passed for every listed name before interacting. Absent for clean."`
 	Approval              string         `json:"approval,omitempty" doc:"Exact owner-approved name for a preapproved session."`
 	Network               networkMode    `json:"network,omitempty" doc:"Effective interactive boot network. Standard uses stock Tart networking. Offline discards guest packets."`
@@ -87,6 +92,10 @@ type statusProbe struct {
 }
 
 type host struct {
+	disconnect                       context.CancelFunc
+	consoleIdle                      time.Duration
+	verifyHelper                     func(context.Context, string) bool
+	installing                       string
 	guard                            bool
 	home, id, tart, workspace, stage string
 	capacity                         func(string) bool
@@ -108,7 +117,7 @@ type host struct {
 func Register(s *server.Server) {
 	home, _ := os.UserHomeDir()
 	h := &host{
-		guard: true, home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home),
+		verifyHelper: verifyConsoleHelper, guard: true, home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home),
 		verify: verifyTart, cloneFile: cloneFile, capacity: pullCapacity, sandbox: pullSandbox,
 		transport: &http.Transport{DisableKeepAlives: true},
 	}
@@ -124,6 +133,10 @@ func (h *host) register(s *server.Server) {
 	// opt-in and live tool, base and slot checks without running a VM.
 	s.AddCapability("mac_test", func(context.Context) bool { return h.supported })
 	h.registerSelection(s)
+	h.registerProject(s)
+	h.registerRequests(s)
+	h.registerAttendance(s)
+	h.registerConsole(s)
 	h.registerSessions(s)
 	example := job.ExampleStart(validate)
 	rpc.Register(s.Registry(), rpc.Spec{
@@ -136,7 +149,7 @@ func (h *host) register(s *server.Server) {
 		st, err := h.status(ctx)
 		if err == nil && !st.Busy {
 			for _, snap := range s.Jobs().List("") {
-				if !sessionKind(snap.Kind) || !snap.Done() {
+				if (!sessionKind(snap.Kind) && snap.Kind != attend) || !snap.Done() {
 					continue
 				}
 				var summary struct{ Clean bool }
@@ -145,6 +158,16 @@ func (h *host) register(s *server.Server) {
 				}
 				break
 			}
+		}
+		if err == nil && !st.Busy {
+			h.admission.Lock()
+			if h.installing == "" {
+				st.Recovery = strings.TrimSpace(st.Recovery + " " + h.preparationResidue())
+				if db, e := h.records(); e == nil {
+					st.Recovery = strings.TrimSpace(st.Recovery + " " + h.requestResidue(db))
+				}
+			}
+			h.admission.Unlock()
 		}
 		return st, err
 	})
@@ -264,33 +287,43 @@ func singleLink(info os.FileInfo) bool {
 
 func regular(info os.FileInfo) bool { return info.Mode().IsRegular() && singleLink(info) }
 
-// Resolve the private policy and staged artifact one component at a
-// time. Neither parent may be linked or writable by another user.
-func openHomeFile(home, parent, child, filename string) *os.File {
-	const flags = unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
-	dir, err := unix.Open(home, flags|unix.O_DIRECTORY, 0)
+const privateRead = unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
+
+// Resolve each directory without following links. Neither parent may
+// be writable by another user.
+func openHomeDir(home, parent, child string) (*os.File, error) {
+	dir, err := unix.Open(home, privateRead|unix.O_DIRECTORY, 0)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	for _, name := range []string{parent, child} {
-		next, err := unix.Openat(dir, name, flags|unix.O_DIRECTORY, 0)
+		next, err := unix.Openat(dir, name, privateRead|unix.O_DIRECTORY, 0)
 		unix.Close(dir)
 		if err != nil {
-			return nil
+			return nil, err
 		}
 		var st unix.Stat_t
 		if unix.Fstat(next, &st) != nil || int(st.Uid) != os.Geteuid() || st.Mode&0022 != 0 {
 			unix.Close(next)
-			return nil
+			return nil, unix.EPERM
 		}
 		dir = next
 	}
-	defer unix.Close(dir)
+	return os.NewFile(uintptr(dir), child), nil
+}
+
+func openHomeFile(home, parent, child, filename string) *os.File {
+	root, err := openHomeDir(home, parent, child)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	dir := int(root.Fd())
 	var st unix.Stat_t
 	if unix.Fstatat(dir, filename, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 {
 		return nil
 	}
-	fd, err := unix.Openat(dir, filename, flags|unix.O_NOCTTY, 0)
+	fd, err := unix.Openat(dir, filename, privateRead|unix.O_NOCTTY, 0)
 	if err != nil {
 		return nil
 	}
@@ -314,18 +347,18 @@ func (h *host) policy() (policy, bool) {
 		return policy{}, false
 	}
 	p = file.policy
-	if p.HostID != h.id || p.Peer != "" && !localName.MatchString(p.Peer) || p.Image != "" && !validImage(p.Image) {
+	if p.HostID != h.id || p.Peer != "" && !localName.MatchString(p.Peer) || p.Image != "" && !registryImage(p.Image) {
 		return policy{}, false
 	}
 	switch {
 	case file.Sessions != nil:
-		if !*file.Sessions || p.Base != "" || !validImage(p.SessionImage) {
+		if !*file.Sessions || p.Base != "" || !registryImage(p.SessionImage) {
 			return policy{}, false
 		}
 		p.Base = destination(p.SessionImage)
 	case p.SessionImage != "":
 		// Preserve only the exact pairing accepted by earlier servers.
-		if !validImage(p.SessionImage) || p.Base != destination(p.SessionImage) {
+		if !registryImage(p.SessionImage) || p.Base != destination(p.SessionImage) {
 			return policy{}, false
 		}
 	case p.Base != "":
@@ -335,7 +368,13 @@ func (h *host) policy() (policy, bool) {
 	case p.Image == "":
 		return policy{}, false
 	}
-	if (p.AllowStandardNetwork && p.SessionImage == "") || !p.validApprovals() {
+	if p.Console != nil && file.Sessions == nil || p.Retire != "" && !localImage(p.Retire) {
+		return policy{}, false
+	}
+	if p.Candidate != nil && (!p.Candidate.valid() || p.SessionImage == "") {
+		return policy{}, false
+	}
+	if (p.AllowStandardNetwork && p.SessionImage == "") || !h.resolveActivations(&p) || !p.validApprovals() {
 		return policy{}, false
 	}
 	return p, true

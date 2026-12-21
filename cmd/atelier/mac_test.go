@@ -287,3 +287,34 @@ func TestMacCoreRestartState(t *testing.T) {
 		}
 	}
 }
+
+func TestMacTestRequirements(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	noLocalServer(t)
+	for _, tc := range []struct{ input, want, field string }{
+		{"", "null", ""},
+		{"[future]\noption = 3", "null", ""},
+		{"[mac_test]\nimage='clean'", `{"image":"clean"}`, ""},
+		{"[mac_test]\nimage='atelier'\npermissions=['accessibility']", `{"image":"atelier","permissions":["accessibility"]}`, ""},
+		{"[mac_test]\nimage='clean'\npermissions=['accessibility']", "", "permissions"},
+		{"[mac_test]\nimage='app'", "", "permissions"},
+		{"[mac_test]\nimage='app'\npermissions=['ax','ax']", "", "permissions"},
+		{"[mac_test]\nimage='app'\npermissions=[1]", "", "permissions"},
+		{"[mac_test]\nimage='../../app'", "", "image"},
+		{"[mac_test]\nimage='clean'\nhost='secret'", "", "host"},
+		{"[mac_test]\nimage = '", "", "line 2"},
+		{"[mac_test]\n\"secret\\u001b\"=true", "", "unknown"},
+		{"[mac_test]\nsecret" + strings.Repeat("x", 4096) + "=true", "", "unknown"},
+	} {
+		if tc.input != "" {
+			if err := os.WriteFile(filepath.Join(root, "atelier.toml"), []byte(tc.input), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, stderr, code := cli(t, "", "mac", "test-requirements", root, "--json")
+		if strings.TrimSpace(out) != tc.want || (code == 0) != (tc.field == "") || !strings.Contains(stderr, tc.field) || strings.Contains(stderr, "secret") {
+			t.Errorf("%q: %d %q %q", tc.input, code, out, stderr)
+		}
+	}
+}

@@ -135,7 +135,9 @@ func (r result) reservationFailure(path string) (result, error) {
 
 func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin *artifact, data []byte, initial result, plan *plan) (r result, err error) {
 	limit := 4 * time.Minute
-	if plan != nil {
+	if plan != nil && plan.attend != nil {
+		limit = attendedLimit
+	} else if plan != nil {
 		limit = 10 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
@@ -156,8 +158,16 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 	defer func() {
 		j.Progress("cleanup", nil)
 		r.Clean = w.cleanup()
+		if home := w.consoleHome; home != nil {
+			// Only the signed helper's private runtime directories can be
+			// discarded. Never follow a replacement home or other entries.
+			if !sameDir(home) || home.RemoveAll("Library") != nil || home.RemoveAll("tmp") != nil || !sameDir(home) || os.Remove(home.Name()) != nil {
+				r.Clean = false
+			}
+			home.Close()
+		}
 		if !r.Clean {
-			r.CleanupError = "could not verify cleanup. Inspect ~/.tart/atelier-validation for moved or replaced entries. Do not remove unrelated files"
+			r.CleanupError = "could not verify cleanup. Inspect ~/.tart/atelier-validation and any ~/.tart/atelier-console-* for moved or replaced entries. Do not remove unrelated files"
 			err = rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
 		}
 	}()
@@ -177,6 +187,13 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 
 	if plan != nil {
 		w.supervised = h.guard
+		w.attended = plan.attend != nil
+		if w.attended {
+			w.viewer = plan.attend.viewer
+			if w.viewer != nil {
+				w.supervised = true
+			}
+		}
 		if !w.record(j, &r) {
 			r.Failed = "checkpoint"
 			return r, rpc.NewError(rpc.CodeUnavailable, "could not record clone ownership")
@@ -199,6 +216,14 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 		return r, rpc.NewError(rpc.CodeUnavailable, "could not launch isolated Tart")
 	}
 	defer func() {
+		if w.attended && err == nil {
+			r.TartExit = wait()
+			if ctx.Err() != nil || r.TartExit == nil || *r.TartExit != 0 || !w.owned() || !plan.attend.retain(ctx, w.probe) {
+				r.Failed = "shutdown_or_snapshot"
+				err = rpc.NewError(rpc.CodeUnavailable, "clean guest shutdown or snapshot unconfirmed. Inspect cleanup before retrying")
+			}
+			return
+		}
 		stop()
 		r.TartExit = wait()
 		if r.TartExit != nil && (err == nil || err == context.Canceled) {
@@ -206,9 +231,9 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 			err = rpc.NewError(rpc.CodeUnavailable, "Tart exited before validation completed")
 		}
 	}()
-	if plan != nil {
+	if plan != nil && plan.evidence != nil {
 		defer func() {
-			if !plan.export(guest, w, &r, j.ID()) && err == nil {
+			if !plan.export(w, &r, j.ID()) && err == nil {
 				r.Failed = "export_evidence"
 				r.Session.Expired = ctx.Err() == context.DeadlineExceeded
 				err = rpc.NewError(rpc.CodeUnavailable, "could not capture or save guest evidence")
@@ -219,8 +244,25 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 		return r, guestFailure(r.Failed)
 	}
 	if plan != nil {
+		if w.attended {
+			if !plan.attend.present(guest, w, pin, check) {
+				return r, guestFailure(r.Failed)
+			}
+			return r, nil
+		}
+		// A detached verification has no evidence destination. Fail closed
+		// on an incomplete plan before launching the app.
+		if (plan.evidence == nil || plan.verifyRemoval != nil) && !check("preparation_removed", func() bool {
+			path := plan.verifyRemoval
+			return plan.evidence == nil && path != nil && *path != "" && w.missing(guest, *path)
+		}) {
+			return r, guestFailure(r.Failed)
+		}
 		if !plan.launch(guest, w, &r, check) {
 			return r, guestFailure(r.Failed)
+		}
+		if plan.verifyRemoval != nil {
+			return r, nil
 		}
 		err = plan.interact(guest, w, &r, j)
 		r.Session.Expired = err != nil && ctx.Err() == context.DeadlineExceeded
@@ -261,11 +303,14 @@ func discardNetwork() (*os.File, *os.File) {
 // boot owns the only run handle. An early exit cancels guest probes.
 // Wait reaps this exact process before cleanup, even on job cancellation.
 func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connected bool) func() *int {
-	cmd := tartRun(ctx, w.tart, w.dir.Name(), connected)
+	cmd := tartRun(ctx, w.tart, w.dir.Name(), connected, w.attended)
 	mode := standard
 	var sink *os.File
 	if !connected {
 		mode = offline
+		if w.attended {
+			mode = attendedMode
+		}
 		guest, discard := discardNetwork()
 		if guest == nil {
 			return nil
@@ -280,7 +325,47 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connect
 		}
 	}
 	var parent *os.File
-	if w.supervised {
+	if w.viewer != nil {
+		if connected || !w.attended || !w.supervised || !w.owned() {
+			closeSink()
+			return nil
+		}
+		helper := w.helper(ctx, w.viewer.policy.Console)
+		if helper == "" {
+			closeSink()
+			return nil
+		}
+		lock := lockProbe(w.probe.dir)
+		if lock == nil {
+			closeSink()
+			return nil
+		}
+		defer lock.Close()
+		files := append(cmd.ExtraFiles, lock)
+		cmd = exec.CommandContext(ctx, helper)
+		cmd.Dir = w.dir.Name()
+		// Keep AppKit preferences and framework caches out of the
+		// strictly checked workspace and the logged-in owner's home.
+		home, err := os.MkdirTemp(filepath.Dir(cmd.Dir), "atelier-console-")
+		if err != nil {
+			closeSink()
+			return nil
+		}
+		w.consoleHome, err = os.OpenRoot(home)
+		if err != nil || !sameDir(w.consoleHome) || w.consoleHome.Mkdir("tmp", 0700) != nil {
+			closeSink()
+			return nil
+		}
+		cmd.Env = []string{systemPath, "HOME=" + home, "CFFIXED_USER_HOME=" + home, "TMPDIR=" + filepath.Join(home, "tmp"), "TART_HOME=" + cmd.Dir}
+		cmd.ExtraFiles = files
+		cmd.WaitDelay = 5 * time.Second
+		writer := w.viewer.attach(cmd)
+		if writer == nil {
+			closeSink()
+			return nil
+		}
+		defer writer.Close()
+	} else if w.supervised {
 		bin, e := os.Executable()
 		if e != nil {
 			closeSink()

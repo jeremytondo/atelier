@@ -105,6 +105,7 @@ type Server struct {
 	historyPath    string
 	policyPath     string
 	transferHome   string
+	console        http.Handler
 
 	tailnet      tailnetListener
 	tailnetAddrs func(ctx context.Context) ([]netip.Addr, error)
@@ -379,7 +380,7 @@ func (s *Server) Start() error {
 			})
 			s.log.Info("listening", "endpoint", l.Endpoint(), "admission", l.Admission)
 		case TailscaleOwner:
-			hs.Handler = s.admitOwner(l, routes)
+			hs.Handler = s.withConsole(l, s.admitOwner(l, routes))
 			hs.ConnContext = tailnetConnContext
 			s.startTailnet(l, hs)
 		}

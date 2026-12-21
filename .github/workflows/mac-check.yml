@@ -40,6 +40,8 @@ jobs:
           test -n "$xcode"
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
+      - name: Test the Mac console installer in a temporary home
+        run: Console/install-test.sh
       - run: swift build
       - run: swift test
       # The release scripts, against fake GitHub and tap commands.

@@ -53,7 +53,7 @@ case "$*" in
     echo '{"success":true,"data":{"apps":[{"pid":99,"bundle_id":"com.apple.finder"}]}}'
   else
     start=100
-    if [ -e ../replaced-process ] && [ -e initial-capture ]; then start=101; fi
+    if { [ -e ../replaced-process ] && [ -e initial-capture ]; } || { [ -e ../denied-replaced ] && [ -e refusal ]; }; then start=101; fi
     printf '{"success":true,"data":{"apps":[{"pid":123,"bundle_id":"com.example.Demo","process_start_identity_decimal":"%s"}]}}\n' "$start"
   fi ;;
  "exec probe /usr/bin/open -a TextEdit /tmp/atelier-"*".txt") test ! -e opened; touch opened ;;

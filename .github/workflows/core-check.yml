@@ -82,6 +82,9 @@ jobs:
           fi
       - if: steps.scope.outputs.scope == 'full'
         run: go vet ./...
+      - name: Check VM console gestures
+        if: steps.scope.outputs.scope == 'full' && runner.os == 'Linux'
+        run: node internal/mactest/console_test.mjs
       - name: Race tests (attempt ${{ github.run_attempt }})
         if: steps.scope.outputs.scope == 'full'
         run: python3 scripts/core-race.py

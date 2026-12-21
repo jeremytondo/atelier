@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -86,6 +87,9 @@ func (h *host) registerSessions(s *server.Server) {
 // actual data receiver must be the job's initiating personal node.
 func (h *host) allowCopy(ctx context.Context, e *job.Engine, rel, peer string, receive, recursive bool) bool {
 	parts := strings.Split(rel, "/")
+	if strings.EqualFold(parts[0], ".tart") {
+		return false
+	}
 	if !strings.EqualFold(parts[0], "atelier-mac-test") {
 		return true
 	}
@@ -150,13 +154,25 @@ func (h *host) startSession(ctx context.Context, e *job.Engine, p runParams) (jo
 		base.close()
 		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "selected image changed. Inspect mac_test.ready")
 	}
+	if check := ready.Denials[p.Artifact.SHA256]; check != "" {
+		base.close()
+		return job.Snapshot{}, rpc.Errorf(rpc.CodeRefused, "prior denial for this ZIP at %s. %s", check, denialRecovery)
+	}
 	if p.TimeoutSeconds == 0 {
 		p.TimeoutSeconds = 600
 	}
 	initial := result{AppChecks: cfg.Approvals[p.name()].Checks, Approval: p.name(), Network: p.Network, Permissions: p.mode(), Session: &session{Owner: owner(ctx), Expires: time.Now().UTC().Add(time.Duration(p.TimeoutSeconds) * time.Second)}, Image: p.Image, DeveloperIDAssessment: "not_tested", Passed: []string{}}
 	snap, err := e.StartRecorded(run, initial, func(ctx context.Context, j *job.Job) (any, error) {
 		defer func() { h.admission.Lock(); base.close(); h.active = false; h.admission.Unlock() }()
-		return h.runSession(ctx, j, p, initial, base, manifest)
+		r, err := h.runSession(ctx, j, p, initial, base, manifest)
+		denied := r.DeniedCheck != "" && r.Failed == "app_"+r.DeniedCheck
+		recovered := len(ready.Denials) > 0 && err == nil && r.Clean && r.Failed == ""
+		if p.mode() == preapproved && (denied || recovered) && r.VerifiedArtifact != nil && !r.Session.Expired {
+			if e := h.recordChecks(ctx, r); e != nil {
+				return r, e
+			}
+		}
+		return r, err
 	})
 	if err != nil {
 		base.close()
@@ -164,6 +180,39 @@ func (h *host) startSession(ctx context.Context, e *job.Engine, p runParams) (jo
 		h.active = true
 	}
 	return snap, err
+}
+
+// A denial identifies one verified ZIP on one digest. A different build
+// can clear only the checks it actually passed on that same image.
+func (h *host) recordChecks(ctx context.Context, r result) *rpc.Error {
+	h.admission.Lock()
+	defer h.admission.Unlock()
+	if ctx.Err() != nil {
+		return nil
+	}
+	db, e := h.records()
+	if e != nil {
+		return e
+	}
+	if r.DeniedCheck != "" {
+		if db.Denials == nil {
+			db.Denials = make(map[string]map[string]string)
+		}
+		if db.Denials[r.Image] == nil {
+			db.Denials[r.Image] = make(map[string]string)
+		}
+		db.Denials[r.Image][r.VerifiedArtifact.SHA256] = r.Failed
+	} else {
+		for hash, check := range db.Denials[r.Image] {
+			if slices.Contains(r.Passed, check) {
+				delete(db.Denials[r.Image], hash)
+			}
+		}
+		if len(db.Denials[r.Image]) == 0 {
+			delete(db.Denials, r.Image)
+		}
+	}
+	return h.saveRecords(db)
 }
 
 func (h *host) runSession(ctx context.Context, j *job.Job, p runParams, initial result, base *vmFiles, m *imageManifest) (r result, err error) {
@@ -195,14 +244,7 @@ func (h *host) runSession(ctx context.Context, j *job.Job, p runParams, initial 
 		return r, rpc.NewError(rpc.CodeRefused, "check the staged ZIP and SHA-256")
 	}
 	if !check("offline_image", func() bool {
-		for i, f := range base.files {
-			info, e := f.Stat()
-			if e != nil {
-				return false
-			}
-			base.frozen[i] = info
-		}
-		return base.bound() && m.matches(ctx, base) && base.bound()
+		return m.verifyStopped(ctx, base)
 	}) {
 		return r, rpc.NewError(rpc.CodeRefused, "offline base does not match the pinned manifest or the check was interrupted")
 	}

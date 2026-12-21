@@ -24,6 +24,8 @@ const fakeActions = `
  "exec probe /usr/local/libexec/atelier-test-accessibility /Applications/Demo App.app 123 "*)
   test -e launched
   test "$6" = "$(cat ../expected-build)"
+  pause grant
+  if [ -e ../denied-grant ] || [ -e ../denied-replaced ]; then touch refusal; echo accessibility-denied; exit 77; fi
   if [ -e ../grant-prompt ]; then exec /bin/sleep 45; fi
   if [ -e ../no-grant ]; then echo sensitive-error; exit 1; fi
   if [ -e ../wrong-grant ]; then echo agent-ok; exit 0; fi
@@ -35,6 +37,7 @@ const fakeActions = `
  "exec probe /usr/local/libexec/atelier-test-microphone /Applications/Demo App.app 123 "*)
   test -e launched
   test "$6" = "$(cat ../expected-build)"
+  if [ -e ../denied-mic ]; then echo microphone-denied; exit 77; fi
   if [ -e ../missing-mic ]; then exit 127; fi
   if [ -e ../wrong-mic ]; then echo accessibility-ok; exit 0; fi
   echo microphone-ok ;;
@@ -44,6 +47,7 @@ const fakeActions = `
   test ! -e ../bad-capture
   cat screen ;;
  "exec probe /usr/bin/stat -f %z "*)
+  if [ -e ../retained ] && [ "${6%/*}" = /private/tmp ]; then echo 4096; exit 0; fi
   echo "stat: $6: stat: No such file or directory" >&2
   exit 1 ;;
  "exec probe /bin/mv -n "*" /Applications/Demo App.app") test "$5" = "$(cat guest-dir)/unpacked/Demo App.app" ;;
@@ -129,6 +133,7 @@ func TestAppSession(t *testing.T) {
 				t.Fatal("launched without confirming editor exit")
 			}
 			if tc.fail != "" {
+				f.noScreenshots(t, snap, r)
 				return
 			}
 			dir := filepath.Join(f.home, "atelier-mac-test/evidence", id)
@@ -235,7 +240,7 @@ func TestSessionFailureBeforeExpiry(t *testing.T) {
 	write(t, filepath.Join(f.root, "pause-export"), "")
 	snap, r := f.wait(t, testclient.StartJob(t, f.c, run, encode(p)))
 	f.checkExport(t, snap)
-	if absent(filepath.Join(f.root, "paused")) || snap.State != job.Failed || !r.Clean || r.Session.Expired ||
+	if !absent(filepath.Join(f.root, "paused")) || len(r.Session.Screenshots) != 0 || snap.State != job.Failed || !r.Clean || r.Session.Expired ||
 		r.Failed != "peekaboo_permissions" || snap.Error == nil || !strings.Contains(snap.Error.Message, r.Failed) {
 		t.Fatalf("failed check lost during export: %s %v", snap.Result, snap.Error)
 	}
