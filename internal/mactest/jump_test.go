@@ -39,11 +39,16 @@ const fakeJump = `
    echo "${s%% *}  $6" ;;
  "exec probe /bin/chmod 700 "*"/bridge") ;;
  "exec probe /bin/launchctl submit -l org.atelier.jump -- "*"/bridge") touch submitted ;;
+ "exec probe /usr/bin/touch "*"/confirmed") pause confirmed; touch confirmed ;;
  "exec probe /bin/test -f "*"/sealed") test -e confirmed ;;
+ "exec probe /bin/launchctl list")
+   echo 'PID Status Label'
+   echo '20 0 test.agent'
+   if [ ! -e stopped ]; then touch stopped; echo '30 0 org.atelier.jump'; fi ;;
  "exec probe /bin/launchctl print-disabled system") echo '"com.apple.screensharing" => disabled' ;;
  "exec probe /usr/sbin/netstat -an -p tcp")
    echo 'Proto Recv-Q Send-Q Local Address Foreign Address (state)'
-   if [ -e shutdown ] && [ -e ../sharing ]; then echo 'tcp6 0 0 *.5900 *.* LISTEN'; fi ;;
+   if [ ! -e closed ] || { [ -e shutdown ] && [ -e ../sharing ]; }; then touch closed; echo 'tcp6 0 0 *.5900 *.* LISTEN'; fi ;;
  "exec probe /usr/bin/touch "*"/shutdown") touch shutdown ;;
 `
 
@@ -370,11 +375,23 @@ func TestJump(t *testing.T) {
 		t.Fatal("outage changed attempt or expiry")
 	}
 	laptop = viewer()
+	hold := filepath.Join(f.root, "pause-confirmed")
+	write(t, hold, "")
 	write(t, filepath.Join(f.root, "fake/done"), "")
+	testutil.WaitFor(t, 6*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
+	if info().Jump.State != "validating" || !absent(filepath.Join(f.root, "fake/confirmed")) {
+		t.Fatal("wrong state before confirmation")
+	}
+	if _, e := testclient.Call(t, f.c, "mac_test.cancel_preparation", ref); e == nil {
+		t.Fatal("canceled detached validation")
+	}
 	refused(laptop)
 	if c, e := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", status.Host, status.Port), time.Second); e == nil {
 		c.Close()
 		t.Fatal("listener survived Done")
+	}
+	if err := os.Remove(hold); err != nil {
+		t.Fatal(err)
 	}
 	idle()
 	inv := f.inventory(t)
@@ -384,7 +401,7 @@ func TestJump(t *testing.T) {
 	}
 	request("", "", "", 404)
 	calls, _ := os.ReadFile(filepath.Join(f.root, "calls"))
-	if strings.Count(string(calls), "--vsock-socket") != 1 || strings.Contains(string(calls), "--vnc") || strings.Count(string(calls), "print-disabled system") != 2 || !strings.Contains(string(calls), "atelier-test-accessibility") {
+	if strings.Count(string(calls), "--vsock-socket") != 1 || strings.Contains(string(calls), "--vnc") || strings.Count(string(calls), "print-disabled system") != 3 || !strings.Contains(string(calls), "atelier-test-accessibility") {
 		t.Fatal("unsafe boot or incomplete checks")
 	}
 	req = f.prepareForTest(t, q, "console_eligible")
@@ -457,5 +474,49 @@ func TestJumpFailureBeforeExpiry(t *testing.T) {
 	j.expire()
 	if j.failure("interrupted") != "interrupted" {
 		t.Fatal("timer overwrote an earlier failure")
+	}
+}
+
+func TestJumpSeal(t *testing.T) {
+	script := ownerScript("Demo.app", []string{"accessibility"}, true)
+	for _, step := range []string{
+		"Privacy_Accessibility", `"$dir/done"`, `"$dir/confirmed"`,
+		"remove org.atelier.jump || true\n",
+		"disable system/com.apple.screensharing\n",
+		"bootout system/com.apple.screensharing || true\n",
+		`"$dir/sealed"`, `"$dir/shutdown"`, `/bin/rm -rf "$dir"`, "/bin/sync", "/sbin/shutdown",
+	} {
+		_, after, ok := strings.Cut(script, step)
+		if !ok {
+			t.Fatalf("missing or out of order: %s", step)
+		}
+		script = after
+	}
+	if strings.Contains(ownerScript("Demo.app", nil, false), "launchctl") {
+		t.Fatal("changed local approval script")
+	}
+
+	const jobs = "PID\tStatus\tLabel\n"
+	if !bridgeRemoved(jobs + "10 0 com.apple.agent") {
+		t.Fatal("valid launchctl list refused")
+	}
+	for _, bad := range []string{"", jobs, jobs + "malformed job row", jobs + "- 0 org.atelier.jump"} {
+		if bridgeRemoved(bad) {
+			t.Fatal("bridge removal unconfirmed")
+		}
+	}
+	for _, bad := range []string{"", `"com.apple.screensharing" => enabled`, `"com.apple.screensharing.agent" => disabled`} {
+		if sharingDisabled.MatchString(bad) {
+			t.Fatal("sharing disablement unconfirmed")
+		}
+	}
+	const header = "Proto Recv-Q Send-Q Local Address Foreign Address (state)\n"
+	for _, bad := range []string{"", "Local Address Foreign Address", header + "tcp4 0 0", header + "tcp46 0 0 *.5900 *.* LISTEN", header + "tcp6 0 0 ::1.5900 ::1.55555 ESTABLISHED"} {
+		if screenPortClosed(bad) {
+			t.Fatal("Screen Sharing port closure unconfirmed")
+		}
+	}
+	if !screenPortClosed(header + "tcp4 0 0 127.0.0.1.5900 127.0.0.1.55555 TIME_WAIT") {
+		t.Fatal("inactive socket blocked shutdown")
 	}
 }

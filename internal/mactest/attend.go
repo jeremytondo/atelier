@@ -342,14 +342,23 @@ func (a *attendance) retain(ctx context.Context, vm *vmFiles) bool {
 
 // Runs inside the offline guest's foreground Terminal. Only the owner
 // interacts with sudo or Settings. Neither stdin nor output is bridged.
-const ownerScript = `#!/bin/bash
+func ownerScript(name string, checks []string, jump bool) string {
+	pane := "Privacy"
+	if slices.Contains(checks, "accessibility") {
+		pane += "_Accessibility"
+	}
+	seal := ""
+	if jump {
+		seal = sealJump
+	}
+	return `#!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
 dir=$PWD
-app='/Applications/APP_NAME'
+app='/Applications/` + name + `'
 echo 'Review the offline guest. Enter disposable guest credentials only here.'
 /bin/bash ./install.sh
-/usr/bin/open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility' || true
+/usr/bin/open 'x-apple.systempreferences:com.apple.preference.security?` + pane + `' || true
 echo 'Approve the app in Privacy & Security. Do not launch it. Close Settings.'
 while true; do
     read -r -p 'Type Done to remove preparation files, shut down and validate: ' answer
@@ -360,10 +369,11 @@ done
 cd /
 /usr/bin/touch "$dir/done"
 while [[ ! -e "$dir/confirmed" ]]; do /bin/sleep 1; done
-/bin/rm -rf "$dir"
+` + seal + `/bin/rm -rf "$dir"
 /bin/sync
 /usr/bin/sudo -n /sbin/shutdown -h now
 `
+}
 
 // Serialize Done with cancel_preparation. From here only the local owner
 // can cancel the detached validation job and confirm its cleanup.
@@ -383,14 +393,8 @@ func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, c
 	dir := filepath.Dir(filepath.Dir(w.app))
 	a.removed = dir
 	dest := "/Applications/" + pin.AppName
-	script := strings.Replace(ownerScript, "APP_NAME", pin.AppName, 1)
 	jump := a.viewer != nil && a.viewer.jump != nil
-	if jump {
-		script = strings.Replace(script, `/bin/rm -rf "$dir"`, sealJump+`/bin/rm -rf "$dir"`, 1)
-	}
-	if !slices.Contains(a.request.Permissions, "accessibility") {
-		script = strings.Replace(script, "?Privacy_Accessibility", "?Privacy", 1)
-	}
+	script := ownerScript(pin.AppName, a.request.Permissions, jump)
 	stage := func(name string, data []byte) bool {
 		path := dir + "/" + name
 		_, code := w.execute(ctx, data, "exec", "-i", "probe", "/bin/dd", "of="+path)
@@ -453,7 +457,11 @@ func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, c
 			return false
 		}
 		if a.viewer != nil {
-			if jump && !a.viewer.jump.verify(true) || !jump && !a.viewer.reauthorize() || !a.detach() {
+			verify := a.viewer.reauthorize
+			if jump {
+				verify = func() bool { return a.viewer.jump.verify(true) }
+			}
+			if !verify() || !a.detach() {
 				return false
 			}
 		}
@@ -468,8 +476,8 @@ func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, c
 	return check("disable_screen_sharing", func() bool {
 		if !poll(ctx, 30*time.Second, func(ctx context.Context) bool {
 			_, ok := w.guest(ctx, "/bin/test", "-f", dir+"/sealed")
-			return ok
-		}) || !w.sharingOff(ctx) {
+			return ok && w.sharingOff(ctx)
+		}) {
 			return false
 		}
 		_, ok := w.guest(ctx, "/usr/bin/touch", dir+"/shutdown")

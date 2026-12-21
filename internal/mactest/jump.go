@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -399,31 +400,67 @@ func (j *jumpSession) forward(owner context.Context, c *jumpConnection, path str
 
 // Executed in the owner's Terminal after sudo -v and only once the
 // service has closed the relay. No unattended password or sudoers rule.
-const sealJump = `/bin/launchctl remove org.atelier.jump
+const sealJump = `/bin/launchctl remove org.atelier.jump || true
 /usr/bin/sudo -n /bin/launchctl disable system/com.apple.screensharing
-/usr/bin/sudo -n /bin/launchctl bootout system/com.apple.screensharing
+/usr/bin/sudo -n /bin/launchctl bootout system/com.apple.screensharing || true
 /usr/bin/touch "$dir/sealed"
 while [[ ! -e "$dir/shutdown" ]]; do /bin/sleep 1; done
 `
 
-// Require positive evidence of persistent disablement and inspect all
-// TCP listeners, including wildcard and IPv6, before accepting a clone.
+// launchd may already have removed a job or still be closing sockets.
+// Require a readable job list without the bridge, persistent Screen
+// Sharing disablement and no live Screen Sharing socket on either family.
 func (w *workspace) sharingOff(ctx context.Context) bool {
+	jobs, ok := w.guest(ctx, "/bin/launchctl", "list")
+	if !ok || !bridgeRemoved(jobs) {
+		return false
+	}
 	disabled, ok := w.guest(ctx, "/bin/launchctl", "print-disabled", "system")
 	if !ok || !sharingDisabled.MatchString(disabled) {
 		return false
 	}
 	table, ok := w.guest(ctx, "/usr/sbin/netstat", "-an", "-p", "tcp")
-	if !ok || !strings.Contains(table, "Local Address") || !strings.Contains(table, "Foreign Address") {
+	return ok && screenPortClosed(table)
+}
+
+func bridgeRemoved(jobs string) bool {
+	header, rows, ok := strings.Cut(jobs, "\n")
+	if !ok || strings.Join(strings.Fields(header), " ") != "PID Status Label" || rows == "" {
 		return false
 	}
-	for line := range strings.SplitSeq(table, "\n") {
+	for line := range strings.SplitSeq(rows, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) > 0 && strings.HasPrefix(fields[0], "tcp") && (len(fields) < 5 || (strings.HasSuffix(fields[3], ".5900") && fields[len(fields)-1] != "TIME_WAIT")) {
+		if len(fields) < 3 || fields[2] == "org.atelier.jump" {
 			return false
+		}
+		for _, v := range fields[:2] {
+			if _, err := strconv.Atoi(v); err != nil && v != "-" {
+				return false
+			}
 		}
 	}
 	return true
+}
+
+func screenPortClosed(table string) bool {
+	header := false
+	for line := range strings.SplitSeq(table, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if !header {
+			header = strings.Join(fields, " ") == "Proto Recv-Q Send-Q Local Address Foreign Address (state)"
+			continue
+		}
+		if len(fields) < 6 || !strings.HasPrefix(fields[0], "tcp") || !strings.Contains(fields[3], ".") {
+			return false
+		}
+		if strings.HasSuffix(fields[3], ".5900") && fields[5] != "TIME_WAIT" {
+			return false
+		}
+	}
+	return header
 }
 
 var rfbHeader = regexp.MustCompile(`^RFB [0-9]{3}\.[0-9]{3}\n$`)

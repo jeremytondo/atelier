@@ -40,6 +40,11 @@ jobs:
           test -n "$xcode"
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
+      - name: Build and verify the approval guest bridge
+        run: |
+          bridge="$RUNNER_TEMP/atelier-jump"
+          /usr/bin/xcrun clang -arch arm64 -O2 -Wall -Wextra -Werror Guest/approval-bridge.c -o "$bridge"
+          /usr/bin/codesign --verify --strict "$bridge"
       - name: Test the Mac console installer in a temporary home
         run: Console/install-test.sh
       - run: swift build
