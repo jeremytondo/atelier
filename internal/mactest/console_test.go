@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
@@ -45,6 +47,12 @@ while [[ ! -f confirmed ]]; do
     esac
   fi
 done
+# Simulate a changed disk on successful refresh. Update fake Tart's
+# expected clone contents separately from the immutable clean VM.
+if [[ -e ../refresh ]]; then
+  cp ../refresh "$TART_HOME/vms/probe/disk.img"
+  cp ../refresh ../payload/disk.img
+fi
 rm -f received index booted
 exit 0
 `
@@ -107,7 +115,7 @@ func TestOwnerConsole(t *testing.T) {
 	if !strings.HasPrefix(url, origin+server.ConsolePath) {
 		t.Fatal("missing link")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	get := func(url string, want int) {
 		t.Helper()
@@ -182,11 +190,11 @@ func TestOwnerConsole(t *testing.T) {
 	if err != nil || len(homes) != 0 || link() != url || !absent(h.workspace) {
 		t.Fatal("idle console retained slot or lost request")
 	}
-	reset := func() {
+	reset := func() runParams {
 		if err := os.RemoveAll(filepath.Join(f.root, "fake")); err != nil {
 			t.Fatal(err)
 		}
-		prepareFakeApp(t, f)
+		return prepareFakeApp(t, f)
 	}
 	reset()
 	c = dial(origin, true)
@@ -209,23 +217,29 @@ func TestOwnerConsole(t *testing.T) {
 	if link() != url {
 		t.Fatal("lost pending link")
 	}
-	reset()
-	c = dial(origin, true)
-	frame(c)
-	for _, event := range []string{`{"type":"pointer","action":"down","x":0.5,"y":0.5}`, `{"type":"key","action":"down","code":"Enter","key":"Enter"}`} {
-		if err := c.Write(ctx, websocket.MessageText, []byte(event)); err != nil {
-			t.Fatal("input failed")
+	complete := func() {
+		t.Helper()
+		reset()
+		c := dial(origin, true)
+		frame(c)
+		for _, event := range []string{`{"type":"pointer","action":"down","x":0.5,"y":0.5}`, `{"type":"key","action":"down","code":"Enter","key":"Enter"}`} {
+			if err := c.Write(ctx, websocket.MessageText, []byte(event)); err != nil {
+				t.Fatal("input failed")
+			}
 		}
-	}
-	for {
-		if _, _, e := c.Read(ctx); e != nil {
-			break
+		for {
+			if _, _, e := c.Read(ctx); e != nil {
+				break
+			}
 		}
+		idle()
 	}
-	idle()
-	if inv := f.inventory(t); len(inv.Local) != 1 || inv.Images[q.Image].Image != inv.Local[0] || len(inv.Pending) != 0 || link() != "" {
+	complete()
+	inv := f.inventory(t)
+	if len(inv.Local) != 1 || inv.Images[q.Image].Image != inv.Local[0] || len(inv.Pending) != 0 || link() != "" {
 		t.Fatalf("completion failed: %+v", inv)
 	}
+	previous := inv.Images[q.Image].Image
 	get(url, 404)
 	dial(origin, false)
 	// Revoking the project removes its effective approval even though the
@@ -255,7 +269,47 @@ func TestOwnerConsole(t *testing.T) {
 	idle()
 	get(url, 404)
 	dial(origin, false)
-	if inv := f.inventory(t); len(inv.Pending) != 0 || inv.Images[q.Image].Image == "" || !absent(h.workspace) {
+	if inv := f.inventory(t); len(inv.Pending) != 0 || inv.Images[q.Image].Image != previous || !absent(h.workspace) {
 		t.Fatal("failed rollback after cancellation")
 	}
+
+	// The preserved digest must still boot and pass a different signed build.
+	p := reset()
+	p.Network, p.Permissions, p.Approval, p.Image = offline, preapproved, &q.Image, previous
+	p.Artifact = demo("signed update")
+	p.Artifact.Build = "406"
+	write(t, filepath.Join(f.home, "atelier-mac-test/apps/Demo.zip"), "signed update")
+	write(t, filepath.Join(f.root, "digest"), p.Artifact.SHA256)
+	write(t, filepath.Join(f.root, "expected-build"), p.Artifact.Build+"\n")
+	id := testclient.StartJob(t, f.c, run, encode(p))
+	f.stopReady(t, id)
+	snap := testclient.Wait(t, f.c, id)
+	var tested result
+	if snap.State != job.Succeeded || json.Unmarshal(snap.Result, &tested) != nil ||
+		tested.Image != previous || tested.Approval != q.Image || tested.Permissions != preapproved || tested.Network != offline ||
+		tested.VerifiedArtifact == nil || *tested.VerifiedArtifact != p.Artifact || tested.DeveloperIDAssessment != "accepted" ||
+		!slices.Contains(tested.Passed, "offline_image") || !slices.Contains(tested.Passed, "app_accessibility") ||
+		tested.Session == nil || tested.Session.Ready || !tested.Clean || !absent(h.workspace) || f.inventory(t).Active {
+		t.Fatalf("previous approval unusable after cancellation: %s %v", snap.Result, snap.Error)
+	}
+
+	// A new request can finish the refresh without overwriting the old digest.
+	q.Artifact = &p.Artifact
+	retry := f.prepareForTest(t, q, "awaiting_owner")
+	if retry.ID == req.ID || retry.Previous != previous {
+		t.Fatal("retry lost prior activation or revived canceled request")
+	}
+	ref = encode(requestRef{h.id, retry.ID})
+	url = link()
+	get(url, 200)
+	write(t, filepath.Join(f.root, "refresh"), "refreshed disk")
+	complete()
+	inv = f.inventory(t)
+	active := inv.Images[q.Image].Image
+	if active == previous || len(inv.Local) != 2 || !slices.Contains(inv.Local, active) || !slices.Contains(inv.Local, previous) ||
+		len(inv.Pending) != 0 || inv.Active || !absent(h.workspace) || link() != "" {
+		t.Fatalf("refresh retry failed: %+v", inv)
+	}
+	get(url, 404)
+	dial(origin, false)
 }
