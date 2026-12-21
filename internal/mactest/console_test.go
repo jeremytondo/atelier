@@ -91,6 +91,13 @@ func TestOwnerConsole(t *testing.T) {
 	driver := strings.Replace(fakeTart, fakeActions, strings.Replace(fakeAttendance, "touch done", "true", 1)+fakeActions, 1)
 	write(t, f.tart, fakePull+strings.ReplaceAll(driver, "../vms/golden/$name", "$source/$name"))
 	write(t, filepath.Join(f.root, "expected-build"), q.Artifact.Build+"\n")
+	cfg.Peer = "nPhone"
+	save()
+	if link() != "" {
+		t.Fatal("automation peer admitted as owner")
+	}
+	cfg.Peer = "nBuilder"
+	save()
 	url := link()
 	origin := "http://" + ts.Tailnet
 	if !strings.HasPrefix(url, origin+server.ConsolePath) {
@@ -117,6 +124,11 @@ func TestOwnerConsole(t *testing.T) {
 		}
 	}
 	get(url, 200)
+	cfg.Peer = "nPhone"
+	save()
+	get(url, 404)
+	cfg.Peer = "nBuilder"
+	save()
 	get(origin+"/ws", 403)
 	if f.inventory(t).Active || !absent(f.workspace) {
 		t.Fatal("GET booted guest")

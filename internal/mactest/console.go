@@ -338,7 +338,13 @@ func (r preparation) permitted(cfg policy) bool {
 // The activation index is separate from the operator's policy so an
 // interrupted install cannot overwrite changes or restore a revoked grant.
 func (h *host) resolveActivations(p *policy) bool {
-	if !p.Console.valid() || len(p.Console.Projects) == 0 {
+	if p.Console == nil {
+		return true
+	}
+	if !p.Console.valid() || slices.Contains(p.Console.Nodes, p.Peer) {
+		return false
+	}
+	if len(p.Console.Projects) == 0 {
 		return true
 	}
 	db, e := h.records()

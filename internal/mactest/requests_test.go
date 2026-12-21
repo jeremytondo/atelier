@@ -37,6 +37,27 @@ func (f *pullTest) inventory(t *testing.T) inventory {
 	}
 	return i
 }
+func TestRequestAfterBaseChange(t *testing.T) {
+	f, q := approvalFixture(t)
+	req := f.prepareForTest(t, q, "needs_owner")
+	old := encode(requestRef{f.id, req.ID})
+	cfg := policyFile{policy: policy{HostID: f.id, SessionImage: imagePrefix + strings.Repeat("f", 64)}, Sessions: new(true)}
+	write(t, f.policyFile, encode(cfg))
+	if got := f.prepareForTest(t, q, "base_changed"); got.ID != req.ID || !strings.Contains(got.Next, "cancel") {
+		t.Fatal("silently rebound old request")
+	}
+	if _, e := testclient.Call(t, f.c, attend, old); e == nil || !absent(f.workspace) {
+		t.Fatal("stale request used")
+	}
+	if _, e := testclient.Call(t, f.c, "mac_test.cancel_preparation", old); e != nil {
+		t.Fatal(e)
+	}
+	f.image = cfg.SessionImage
+	if got := f.prepareForTest(t, q, "needs_owner"); got.ID == req.ID || got.Clean != cfg.SessionImage {
+		t.Fatal("failed to renew request")
+	}
+}
+
 func TestPersistentRequests(t *testing.T) {
 	f, q := approvalFixture(t)
 	waiting := q

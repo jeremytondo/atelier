@@ -210,6 +210,9 @@ func TestMissingAppGrant(t *testing.T) {
 			if e != nil || json.Unmarshal(raw, &got) != nil || got.Selected != nil || len(got.Checked) != 1 || got.Checked[0].State != "refresh" || !strings.Contains(got.Checked[0].Reason, "app_accessibility") {
 				t.Fatalf("lost stale consent: %s %v", raw, e)
 			}
+			if _, e := testclient.Call(t, f.c, run, encode(p)); e == nil || !absent(f.workspace) {
+				t.Fatal("direct start bypassed failed live action")
+			}
 		})
 	}
 }

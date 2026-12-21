@@ -236,7 +236,7 @@ func (h *host) sessionBase(ctx context.Context, mode modeParams, p policy, disco
 		r.State = "refresh"
 		return refuse("local candidate clean base, name, signing identity or permission checks changed")
 	}
-	if discover && selected != "clean" {
+	if selected != "clean" {
 		db, e := h.records()
 		if e != nil {
 			return refuse(e.Message)

@@ -83,7 +83,14 @@ display.addEventListener('wheel', e => {
 },{passive:false});
 for (const action of ['down','up']) {
   window.addEventListener('key'+action, e => {
-    if (display.hidden || !e.code || e.key==='Unidentified' || e.isComposing) return;
+    if (display.hidden || e.key==='Unidentified' || e.isComposing) return;
+    if (!e.code) {
+      if (e.key==='Enter' || e.key==='Backspace') {
+        e.preventDefault();
+        if (action==='down') press(e.key);
+      }
+      return;
+    }
     if (e.target===keyboard && e.key.length===1) return;
     e.preventDefault();
     send({type:'key',action,code:e.code,key:e.key,shift:e.shiftKey,alt:e.altKey,ctrl:e.ctrlKey,meta:e.metaKey});
@@ -94,11 +101,14 @@ function press(code) {
 }
 document.querySelectorAll('[data-code]').forEach(b => b.onclick = () => press(b.dataset.code));
 keyboard.onpaste = keyboard.ondrop = e => e.preventDefault();
+// A nonempty field lets phone keyboards issue deleteContentBackward.
+keyboard.onfocus = keyboard.oninput = () => keyboard.value = ' ';
+keyboard.onblur = () => keyboard.value = '';
 keyboard.onbeforeinput = e => {
   e.preventDefault();
   if (e.inputType==='insertText' && /^[ -~]$/.test(e.data || '')) send({type:'text',text:e.data});
   if (e.inputType==='deleteContentBackward') press('Backspace');
+  if (e.inputType==='insertLineBreak' || e.inputType==='insertParagraph') press('Enter');
 };
-keyboard.oninput = () => keyboard.value = '';
 </script>
 </html>
