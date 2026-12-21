@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
 // The history record binds this exact job to the clone's directory and
@@ -87,12 +88,56 @@ func (h *host) recover(ctx context.Context, snap job.Snapshot) job.HistoricalRes
 		r.CleanupError = ""
 	}
 	if snap.Kind == attend {
+		if err := h.recordFailure(r.Session.RequestBinding, "interrupted"); err != nil {
+			r.Clean = false
+			r.CleanupError = strings.TrimSpace(r.CleanupError + " " + err.Message)
+		}
 		if advice := h.preparationResidue(); advice != "" {
 			r.Clean = false
 			r.CleanupError = strings.TrimSpace(r.CleanupError + " " + advice)
 		}
 	}
 	return r
+}
+
+// Job history never needs the private link or request ID. Only update
+// the exact still-pending request, even after cancellation and replacement.
+func (r preparation) binding() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(attend+":"+r.ID)))
+}
+
+// During startup recovery or under admission.
+func (h *host) recordFailure(binding, reason string) *rpc.Error {
+	if binding == "" {
+		return nil // Older history cannot identify a request.
+	}
+	db, err := h.records()
+	if err != nil {
+		return err
+	}
+	for i, r := range db.Requests {
+		if r.binding() == binding {
+			db.Requests[i].Failure = reason
+			return h.saveRecords(db)
+		}
+	}
+	return nil
+}
+
+// Only current residue blocks preparation. Historical cleanup warnings
+// still belong in the local job result after an operator resolves them.
+func (h *host) cleanupAdvice(db records) string {
+	var advice string
+	if !h.active {
+		if !absent(h.workspace) {
+			advice = "Inspect ~/.tart/atelier-validation locally. Confirm the guest stopped and preserve unknown files before retrying. "
+		}
+		if !absent(h.stage) {
+			advice += "Inspect ~/.tart/atelier-pull locally before retrying. "
+		}
+		advice += h.preparationResidue()
+	}
+	return strings.TrimSpace(advice + " " + h.requestResidue(db))
 }
 
 // Called during restart or while no preparation is active. A crash can

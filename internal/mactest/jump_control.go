@@ -8,10 +8,12 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/jeremytondo/atelier/internal/rpc"
 	"github.com/jeremytondo/atelier/internal/server"
 )
 
 type jumpStatus struct {
+	Recovery    string     `json:"recovery,omitempty"`
 	State       string     `json:"state" doc:"pending, preparing, ready, busy, rechecking, closing or validating. A busy viewer is never queued. Use the owner page for handoff."`
 	Attempt     string     `json:"attempt,omitempty" doc:"Private attempt ID for deduplicating ready notices."`
 	Verified    *artifact  `json:"verified_artifact,omitempty"`
@@ -25,7 +27,11 @@ func (h *host) jumpStatus(req preparation) jumpStatus {
 	h.admission.Lock()
 	defer h.admission.Unlock()
 	if h.installing != req.ID {
-		return jumpStatus{State: "pending"}
+		db, err := h.records()
+		if err != nil {
+			return jumpStatus{State: "pending", Recovery: err.Message}
+		}
+		return jumpStatus{State: "pending", Recovery: h.cleanupAdvice(db)}
 	}
 	if h.jump == nil || h.disconnect == nil {
 		return jumpStatus{State: "validating"}
@@ -75,7 +81,15 @@ func (h *host) jumpControl(s *server.Server, w http.ResponseWriter, r *http.Requ
 			v := &viewer{jump: j, ctx: j.ctx, end: j.stop, policy: cfg, reauthorize: j.authorized}
 			if _, err := h.startAttendance(ctx, s.Jobs(), ref, v); err != nil {
 				j.stop()
-				http.Error(w, "Check the Mac slot, pending request and cleanup before retrying.", http.StatusConflict)
+				message := "Check the Mac slot, pending request and cleanup before retrying."
+				if status := h.jumpStatus(req); status.Recovery != "" {
+					message = status.Recovery
+				} else if status.State != "pending" {
+					message = "Preparation is already active. Refresh for status."
+				} else if e, ok := err.(*rpc.Error); ok && e.Message == slotBusy {
+					message = slotBusy
+				}
+				http.Error(w, message, http.StatusConflict)
 				return
 			}
 		case "handoff":

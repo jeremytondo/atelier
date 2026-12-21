@@ -18,8 +18,9 @@ code{user-select:all}small{display:block}
 {{with .Status}}
 {{if eq .State "pending"}}
 {{if $.Request.Failure}}<p>Previous attempt ended at {{$.Request.Failure}}. Check cleanup before retrying.</p>{{end}}
+{{if .Recovery}}<p>{{.Recovery}}</p>{{else}}
 <p>Verify this build against trusted records. You can leave during startup and return here for the Jump Desktop destination.</p>
-<button data-action="start">Start preparation</button>
+<button data-action="start">Start preparation</button>{{end}}
 {{else if eq .State "preparing"}}
 <p>Preparing the offline Mac. You can close this page.</p>
 {{else if eq .State "rechecking"}}
@@ -45,6 +46,10 @@ if(button) button.onclick=async()=>{
  try{
   const result=await fetch(location.pathname,{method:"POST",headers:{"Atelier-Action":button.dataset.action,"Atelier-Attempt":button.dataset.attempt||""}});
   if(result.ok){location.reload();return}
+  if(result.status===409){
+   document.querySelector("[role=status]").textContent=await result.text();
+   return;
+  }
  }catch{}
  document.querySelector("[role=status]").textContent="Action unconfirmed. Refresh and check the slot and request before retrying.";
 };

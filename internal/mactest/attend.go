@@ -92,11 +92,16 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 	if v == nil && !r.trusted(cfg.Candidate) || v != nil && !r.permitted(cfg) {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "check the request, owner-approved preparation inputs and clean base")
 	}
+	if v != nil && v.jump != nil && !h.active {
+		if advice := h.cleanupAdvice(db); advice != "" {
+			return job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, advice)
+		}
+	}
 	ready, base, m := h.sessionBase(ctx, modeParams{}, cfg, false)
 	if base == nil {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, ready.Reason)
 	}
-	initial := result{Network: offline, Session: &session{Owner: owner(ctx), Expires: time.Now().UTC().Add(30 * time.Minute)}, Approval: r.Image, AppChecks: r.Permissions, DeveloperIDAssessment: "not_tested", Clean: true, Passed: []string{}}
+	initial := result{Network: offline, Session: &session{RequestBinding: r.binding(), Owner: owner(ctx), Expires: time.Now().UTC().Add(30 * time.Minute)}, Approval: r.Image, AppChecks: r.Permissions, DeveloperIDAssessment: "not_tested", Clean: true, Passed: []string{}}
 	a := attendance{staging: &staging{host: h}, cfg: cfg, request: r, viewer: v}
 	snap, err := e.StartRecorded(attend, initial, func(ctx context.Context, j *job.Job) (any, error) {
 		defer func() {
@@ -124,25 +129,17 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 			// Keep the interrupted step in the job result, but distinguish
 			// losing the viewer from exhausting the guest readiness timeout.
 			disconnected := v != nil && !v.ready.Load() && v.ctx.Err() != nil && ctx.Err() == context.Canceled && out.Clean
-			h.admission.Lock()
-			db, e := h.records()
-			if e == nil {
-				for i, r := range db.Requests {
-					if r.ID == p.ID {
-						db.Requests[i].Failure = out.Failed
-						if disconnected && v.jump == nil {
-							db.Requests[i].Failure = "console_disconnected_during_startup"
-						} else if out.Failed == "" {
-							db.Requests[i].Failure = "interrupted_or_unconfirmed"
-						}
-						if v != nil && v.jump != nil && h.disconnect != nil {
-							db.Requests[i].Failure = v.jump.failure(db.Requests[i].Failure)
-						}
-						e = h.saveRecords(db)
-						break
-					}
-				}
+			failure := out.Failed
+			if disconnected && v.jump == nil {
+				failure = "console_disconnected_during_startup"
+			} else if failure == "" {
+				failure = "interrupted_or_unconfirmed"
 			}
+			h.admission.Lock()
+			if v != nil && v.jump != nil && h.disconnect != nil {
+				failure = v.jump.failure(failure)
+			}
+			e := h.recordFailure(initial.Session.RequestBinding, failure)
 			h.admission.Unlock()
 			if e != nil {
 				return out, e

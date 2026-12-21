@@ -173,6 +173,9 @@ func (h *host) registerConsole(s *server.Server) {
 		link := consoleLink{URL: "http://" + address + server.ConsolePath + p.ID}
 		if cfg.Console.Jump != nil {
 			status := h.jumpStatus(req)
+			if status.Recovery != "" {
+				return consoleLink{}, rpc.NewError(rpc.CodeUnavailable, status.Recovery)
+			}
 			link.Jump = &status
 		}
 		return link, nil

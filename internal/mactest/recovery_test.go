@@ -79,6 +79,15 @@ func TestSessionRestart(t *testing.T) {
 				write(t, filepath.Join(path, "foreign"), "preserve")
 			}
 			if mode == "vsock" || mode == "unrecorded-vsock" {
+				snap.Kind = attend
+				pin := demo("signed")
+				p := preparation{ID: "pending", Clean: f.image, prepareParams: prepareParams{HostID: snap.HostID, Requirements: Requirements{"demo", []string{"accessibility"}}, AppName: pin.AppName, TeamID: pin.TeamID, BundleID: pin.BundleID, Artifact: &pin}}
+				other := p
+				other.ID, other.Image = "unrelated", "other"
+				write(t, filepath.Join(f.home, ".config/atelier", recordFile), encode(records{HostID: snap.HostID, Requests: []preparation{other, p}}))
+				cfg := policyFile{policy: policy{HostID: snap.HostID, SessionImage: f.image, Console: &consolePolicy{Nodes: []string{"nPhone"}, SHA256: pin.SHA256, Projects: map[string]projectRule{p.Image: {p.AppName, p.TeamID, p.BundleID, p.Permissions, pin.SHA256}}}}, Sessions: new(true)}
+				write(t, f.policyFile, encode(cfg))
+				s.RequestBinding = p.binding()
 				socket := filepath.Join(path, jumpSocket)
 				bindControlSocket(t, socket)
 				// Linux fixtures use ctime in place of APFS birth time. Capture
@@ -118,6 +127,13 @@ func TestSessionRestart(t *testing.T) {
 			clean := mode == "owned" || mode == "vsock" || mode == "legacy" || mode == "zip"
 			if e != nil || json.Unmarshal(raw, &got) != nil || got.State != job.Unknown || json.Unmarshal(got.Result, &r) != nil || r.Clean != clean || r.Session.Ready || r.Session.Last.Outcome != "unknown" || absent(f.workspace) != (clean || residue) || (r.CleanupError == "") != clean || !absent(filepath.Join(f.root, "calls")) {
 				t.Fatalf("restart %s %v", raw, e)
+			}
+			if mode == "vsock" || mode == "unrecorded-vsock" {
+				raw, e := testclient.Call(t, testclient.New(t, ts), "mac_test.inventory", "{}")
+				var inv inventory
+				if e != nil || json.Unmarshal(raw, &inv) != nil || inv.Active || strings.Contains(inv.Recovery, "atelier-validation") == clean || len(inv.Pending) != 2 || inv.Pending[0].Failure != "" || inv.Pending[1].Failure != "interrupted" || inv.Pending[1].State != "retry" {
+					t.Fatal("wrong interrupted request or workspace guidance", e)
+				}
 			}
 			if mode == "legacy" && string(evidenceFile(t, testclient.New(t, ts), sessionRef{snap.HostID, snap.JobID}, "guest-01.png")) != "legacy pixels" {
 				t.Fatal("legacy screenshot unavailable")

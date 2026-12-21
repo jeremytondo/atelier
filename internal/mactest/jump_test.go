@@ -188,6 +188,21 @@ func TestJump(t *testing.T) {
 			t.Fatal("workspace residue")
 		}
 	}
+	// Preserve unknown residue and withhold Start until it is resolved.
+	write(t, filepath.Join(f.workspace, "foreign"), "preserve")
+	if _, e := testclient.Call(t, f.c, "mac_test.console", ref); e == nil || !strings.Contains(e.Message, "atelier-validation") {
+		t.Fatal("start link offered during recovery")
+	}
+	page := request("", "", "", 200)
+	if strings.Contains(page, "Start preparation") || !strings.Contains(page, "atelier-validation") || !strings.Contains(request("start", origin, "", 409), "atelier-validation") {
+		t.Fatal("controls hid cleanup blocker")
+	}
+	if err := os.Rename(f.workspace, filepath.Join(f.root, "preserved")); err != nil {
+		t.Fatal(err)
+	}
+	if info().URL != link.URL || f.inventory(t).Recovery != "" {
+		t.Fatal("resolved workspace blocked retry")
+	}
 	// A pin mismatch fails before any clone. Reuse the migrated request.
 	disk := seed.Disk
 	seed.Disk = hash("wrong")

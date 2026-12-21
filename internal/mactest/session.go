@@ -30,21 +30,22 @@ type runParams struct {
 }
 
 type session struct {
-	VSock       string        `json:"vsock_binding,omitempty"`
-	Clone       string        `json:"clone_binding,omitempty"`
-	Socket      string        `json:"socket_binding,omitempty"`
-	Owner       string        `json:"owner" doc:"Opaque initiating principal binding."`
-	Expires     time.Time     `json:"expires_at"`
-	PID         int           `json:"pid,omitempty" doc:"Verified guest app PID at launch."`
-	Start       string        `json:"process_start_identity_decimal,omitempty" doc:"Peekaboo process generation at launch. Recheck before input."`
-	Ready       bool          `json:"ready" doc:"The session is accepting a command, capture or stop at next_sequence."`
-	Evidence    string        `json:"evidence,omitempty"`
-	Screenshots []string      `json:"screenshots,omitempty"`
-	Log         string        `json:"log,omitempty"`
-	Next        int           `json:"next_sequence,omitempty" doc:"Use this exact value once with exec, capture or stop while ready."`
-	Last        *actionStatus `json:"last,omitempty" doc:"Most recent admitted request. Pending at interruption means unknown. Never repeat input."`
-	Commands    []string      `json:"commands,omitempty" doc:"Private command receipts for mac_test.read."`
-	Expired     bool          `json:"expired,omitempty"`
+	RequestBinding string        `json:"request_binding,omitempty"`
+	VSock          string        `json:"vsock_binding,omitempty"`
+	Clone          string        `json:"clone_binding,omitempty"`
+	Socket         string        `json:"socket_binding,omitempty"`
+	Owner          string        `json:"owner" doc:"Opaque initiating principal binding."`
+	Expires        time.Time     `json:"expires_at"`
+	PID            int           `json:"pid,omitempty" doc:"Verified guest app PID at launch."`
+	Start          string        `json:"process_start_identity_decimal,omitempty" doc:"Peekaboo process generation at launch. Recheck before input."`
+	Ready          bool          `json:"ready" doc:"The session is accepting a command, capture or stop at next_sequence."`
+	Evidence       string        `json:"evidence,omitempty"`
+	Screenshots    []string      `json:"screenshots,omitempty"`
+	Log            string        `json:"log,omitempty"`
+	Next           int           `json:"next_sequence,omitempty" doc:"Use this exact value once with exec, capture or stop while ready."`
+	Last           *actionStatus `json:"last,omitempty" doc:"Most recent admitted request. Pending at interruption means unknown. Never repeat input."`
+	Commands       []string      `json:"commands,omitempty" doc:"Private command receipts for mac_test.read."`
+	Expired        bool          `json:"expired,omitempty"`
 }
 
 type actionStatus struct {

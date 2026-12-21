@@ -193,6 +193,9 @@ func (h *host) describeRequest(r preparation, cfg policy, db records) pending {
 		p.State, p.Next = "console_eligible", "verify the private ZIP, installer, access setup and listener with mac_test.console before notifying the owner"
 		if r.Failure != "" {
 			p.State, p.Next = "retry", "inspect prior cleanup and last_failure, then reopen the private link for a fresh attempt"
+			if r.Failure == "interrupted" {
+				p.Next = "preparation interrupted. Check local job history and inventory recovery before starting this request again"
+			}
 		}
 	case r.Failure != "" && r.trusted(cfg.Candidate):
 		p.State, p.Next = "retry", "inspect local job history and cleanup. Correct the reported failure and retry mac_test.attend on a fresh clone"
@@ -296,10 +299,7 @@ func (h *host) registerRequests(s *server.Server) {
 			return inventory{}, e
 		}
 		out := inventory{HostID: h.id, Denials: db.Denials, Images: map[string]approval{"clean": {Image: cfg.SessionImage}}, Active: h.active, Pending: []pending{}, Local: []string{}}
-		if h.installing == "" {
-			out.Recovery = h.preparationResidue()
-		}
-		out.Recovery = strings.TrimSpace(out.Recovery + " " + h.requestResidue(db))
+		out.Recovery = h.cleanupAdvice(db)
 		for name, a := range cfg.Approvals {
 			out.Images[name] = a
 		}
