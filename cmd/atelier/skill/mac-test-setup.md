@@ -6,7 +6,7 @@ These are **operator steps**. Atelier can pull one approved private digest and v
 
 Use an explicitly approved Apple silicon Mac with virtualization available. Once the shared desktop or workstation tools have synced, check `mise dot conflicts`, run `mise install tart` and confirm the path with `mise which tart`. The service checks the signed Cirrus Labs Tart 2.43.0 bundle at `~/.local/share/mise/installs/tart/2.43.0/tart.app`. Installation alone grants no hosting permission and starts no guest or image download.
 
-After updating Atelier, check `atelier skill status` on each participating machine. Run `atelier skill setup` to refresh outdated agent instructions.
+The server refreshes installed skills at startup. If `atelier skill status` reports an outdated launcher, run `atelier skill setup` on that machine.
 
 Allow one active guest. The ATE-174 spike used 4 vCPUs, 8192 MiB guest RAM and a 50 GB virtual disk on a 16 GB Mac. Allow RAM for the host and disk for the download (about 31 GB), working base (about 36 GB), candidate and clone growth. A pull or session requires at least 60 GiB free on the Tart volume, 16 GiB of physical RAM and four logical CPUs. Allow more disk for larger images. APFS copy-on-write savings vary. Check session capacity with `mac_test.ready`.
 

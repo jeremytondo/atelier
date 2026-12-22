@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -128,7 +129,7 @@ func skillStates(t *testing.T) map[string]string {
 func TestSkillLifecycle(t *testing.T) {
 	home := skillHome(t)
 	claude := filepath.Join(home, ".claude", "skills", "atelier", "SKILL.md")
-	codex := filepath.Join(home, ".codex", "skills", "atelier", "SKILL.md")
+	codex := filepath.Join(home, ".agents", "skills", "atelier", "SKILL.md")
 
 	// No agent found: nothing to do, and nothing created.
 	if _, stderr, code := cli(t, "", "skill", "setup"); code != 3 || !strings.Contains(stderr, "--agent") {
@@ -151,7 +152,7 @@ func TestSkillLifecycle(t *testing.T) {
 		!strings.Contains(string(data), "Mac app testing") || !strings.Contains(string(data), "atelier skill show") {
 		t.Errorf("SKILL.md:\n%s", data)
 	}
-	if diff := cmp.Diff(map[string]string{"claude": skillInstalled, "codex": skillMissing}, skillStates(t)); diff != "" {
+	if diff := cmp.Diff(map[string]string{"antigravity": skillMissing, "claude": skillInstalled, "codex": skillMissing}, skillStates(t)); diff != "" {
 		t.Errorf("status after setup (-want +got):\n%s", diff)
 	}
 
@@ -180,7 +181,7 @@ func TestSkillLifecycle(t *testing.T) {
 	if _, stderr, code := cli(t, "", "skill", "setup", "--agent", "codex"); code != 5 || !strings.Contains(stderr, codex) {
 		t.Errorf("setup over an unmanaged skill: exit %d: %s", code, stderr)
 	}
-	if diff := cmp.Diff(map[string]string{"claude": skillInstalled, "codex": skillUnmanaged}, skillStates(t)); diff != "" {
+	if diff := cmp.Diff(map[string]string{"antigravity": skillMissing, "claude": skillInstalled, "codex": skillUnmanaged}, skillStates(t)); diff != "" {
 		t.Errorf("status (-want +got):\n%s", diff)
 	}
 
@@ -194,7 +195,7 @@ func TestSkillLifecycle(t *testing.T) {
 	if data, err := os.ReadFile(codex); err != nil || string(data) != string(mine) {
 		t.Errorf("remove touched the unmanaged skill: %q, %v", data, err)
 	}
-	if diff := cmp.Diff(map[string]string{"claude": skillMissing, "codex": skillUnmanaged}, skillStates(t)); diff != "" {
+	if diff := cmp.Diff(map[string]string{"antigravity": skillMissing, "claude": skillMissing, "codex": skillUnmanaged}, skillStates(t)); diff != "" {
 		t.Errorf("status after remove (-want +got):\n%s", diff)
 	}
 
@@ -215,12 +216,47 @@ func TestSkillHonorsAgentHomes(t *testing.T) {
 	}
 }
 
+func TestSkillRefreshRespectsOwnership(t *testing.T) {
+	home := skillHome(t)
+	claude := filepath.Join(home, ".claude", "skills", "atelier", "SKILL.md")
+	codex := filepath.Join(home, ".agents", "skills", "atelier", "SKILL.md")
+	for _, path := range []string{claude, codex} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(claude, []byte("custom"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refreshInstalledSkills(slog.Default())
+	if got, err := os.ReadFile(claude); err != nil || string(got) != "custom" {
+		t.Fatalf("changed custom launcher: %q, %v", got, err)
+	}
+	if _, err := os.Lstat(codex); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("reinstalled removed launcher: %v", err)
+	}
+
+	// An inaccessible agent home must not prevent another agent's refresh.
+	t.Setenv("CLAUDE_CONFIG_DIR", claude)
+	if err := os.WriteFile(codex, []byte(skillMarker), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	refreshInstalledSkills(slog.New(slog.NewTextHandler(&log, nil)))
+	if !strings.Contains(log.String(), "agent=claude") {
+		t.Errorf("missing warning: %s", log.String())
+	}
+	if got, err := os.ReadFile(codex); err != nil || string(got) != skillFile {
+		t.Errorf("failed to update Codex: %q, %v", got, err)
+	}
+}
+
 // A SKILL.md that's a symlink is never setup's, even to a file setup
 // installed: setup doesn't write through it, and remove doesn't delete it.
 func TestSkillLeavesSymlinksAlone(t *testing.T) {
 	home := skillHome(t)
 	claude := filepath.Join(home, ".claude", "skills", "atelier", "SKILL.md")
-	codex := filepath.Join(home, ".codex", "skills", "atelier", "SKILL.md")
+	codex := filepath.Join(home, ".agents", "skills", "atelier", "SKILL.md")
 	for _, path := range []string{claude, codex} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -239,9 +275,10 @@ func TestSkillLeavesSymlinksAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if diff := cmp.Diff(map[string]string{"claude": skillUnmanaged, "codex": skillUnmanaged}, skillStates(t)); diff != "" {
+	if diff := cmp.Diff(map[string]string{"antigravity": skillMissing, "claude": skillUnmanaged, "codex": skillUnmanaged}, skillStates(t)); diff != "" {
 		t.Errorf("status (-want +got):\n%s", diff)
 	}
+	refreshInstalledSkills(slog.Default())
 	if _, stderr, code := cli(t, "", "skill", "setup"); code != 5 {
 		t.Errorf("setup over symlinks: exit %d: %s", code, stderr)
 	}

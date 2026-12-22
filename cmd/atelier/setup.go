@@ -54,7 +54,8 @@ func newSetupCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "setup [--role desktop|workstation] [--token-stdin]",
 		Short: "Set up this machine for its owner, and wire the whole stack",
-		Long: `Sets up this machine for its owner, adopts the owner's dotfiles and
+		Long: `Sets up this machine for its owner, adopts the owner's dotfiles,
+installs the agent skill for Claude Code, Codex and Antigravity, and
 configures services for the platform's role.
 
   desktop      On a Mac, Atelier.app and Rex.app run their own servers.
@@ -174,7 +175,11 @@ func runSetup(cmd *cobra.Command, flags setupFlags) error {
 		LingerDir:   lingerDir,
 		MisePath:    misePath,
 		GitHub:      github.DeviceFlow{BaseURL: "https://github.com"},
-		Service:     func() (service.Config, error) { return serviceConfig(true) },
+		InstallSkills: func() error {
+			_, err := installSkills(skillAgents, false)
+			return err
+		},
+		Service: func() (service.Config, error) { return serviceConfig(true) },
 		Health: func(ctx context.Context, role string) []string {
 			return doctor.Lines(doctor.Run(ctx, machineDoctor(role)))
 		},

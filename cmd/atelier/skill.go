@@ -2,10 +2,8 @@ package main
 
 import (
 	"embed"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,95 +67,15 @@ The guide to Atelier comes from the installed ` + "`atelier`" + ` binary, so it 
 and follow what it prints. In short: run ` + "`atelier whoami --json`" + ` first to confirm the machine, find methods with ` + "`atelier api list --json`" + ` and ` + "`atelier api describe <method>`" + `, call them with ` + "`atelier api call <method> '<json params>'`" + `, and branch on exit codes and ` + "`error.data.code`" + `.
 `
 
-// skillAgent is a coding agent skill setup can install the skill for.
-type skillAgent struct {
-	id, name string
-	// env overrides the agent's home directory, which is home/dir otherwise.
-	env, dir string
-}
-
-// The skill lives at <agent home>/skills/atelier/SKILL.md for each agent.
-var skillAgents = []skillAgent{
-	{id: "claude", name: "Claude Code", env: "CLAUDE_CONFIG_DIR", dir: ".claude"},
-	{id: "codex", name: "Codex", env: "CODEX_HOME", dir: ".codex"},
-}
-
-func (a skillAgent) home() (string, error) {
-	if dir := os.Getenv(a.env); dir != "" {
-		return dir, nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, a.dir), nil
-}
-
-// Skill states.
-const (
-	skillMissing   = "missing"
-	skillInstalled = "installed"
-	skillOutdated  = "outdated"
-	// skillUnmanaged is a SKILL.md skill setup didn't install, which it
-	// leaves alone.
-	skillUnmanaged = "unmanaged"
-)
-
-// skillInstall is where an agent's skill is, and its state.
-type skillInstall struct {
-	Agent string `json:"agent"`
-	Name  string `json:"name"`
-	Path  string `json:"path"`
-	// Detected is whether the agent's home directory exists.
-	Detected bool   `json:"detected"`
-	State    string `json:"state"`
-}
-
-func inspectSkill(a skillAgent) (skillInstall, error) {
-	home, err := a.home()
-	if err != nil {
-		return skillInstall{}, err
-	}
-	in := skillInstall{Agent: a.id, Name: a.name, Path: filepath.Join(home, "skills", "atelier", "SKILL.md")}
-	if info, err := os.Stat(home); err == nil && info.IsDir() {
-		in.Detected = true
-	}
-	// A symlink, directory or anything else but a regular file is never
-	// setup's, so setup never writes through it and remove never deletes it.
-	info, err := os.Lstat(in.Path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		in.State = skillMissing
-		return in, nil
-	case err != nil:
-		return in, err
-	case !info.Mode().IsRegular():
-		in.State = skillUnmanaged
-		return in, nil
-	}
-	data, err := os.ReadFile(in.Path)
-	switch {
-	case err != nil:
-		return in, err
-	case string(data) == skillFile:
-		in.State = skillInstalled
-	case strings.Contains(string(data), skillMarker):
-		in.State = skillOutdated
-	default:
-		in.State = skillUnmanaged
-	}
-	return in, nil
-}
-
 func newSkillCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "skill",
 		Short: "Show the agent guide, and install it as a skill for coding agents",
 		Long: `Atelier's guide for coding agents is built into this binary. show prints it.
-setup installs a small skill for Claude Code (~/.claude/skills/atelier) and
-Codex (~/.codex/skills/atelier) that tells the agent to run atelier skill show,
-so upgrading atelier updates what agents know. status shows where it's
-installed, and remove deletes what setup installed.`,
+setup installs local launchers for Claude Code, Codex and Antigravity.
+They read the guide with atelier skill show. On startup the server refreshes
+outdated launchers installed by setup, unless run with --local-only.
+status shows where it's installed, and remove deletes what setup installed.`,
 		RunE: g.group,
 	}
 	cmd.AddCommand(newSkillShowCmd(g), newSkillSetupCmd(g), newSkillStatusCmd(g), newSkillRemoveCmd(g))
@@ -222,7 +140,7 @@ func selectAgents(ids []string) ([]skillAgent, error) {
 	}
 	for _, id := range ids {
 		if !slices.ContainsFunc(skillAgents, func(a skillAgent) bool { return a.id == id }) {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "unknown agent %q; use claude or codex", id)
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "unknown agent %q; use claude, codex or antigravity", id)
 		}
 	}
 	return agents, nil
@@ -233,49 +151,28 @@ func newSkillSetupCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "setup [--agent AGENT]... [--json]",
 		Short: "Install or update the skill for coding agents",
-		Long: `Installs the skill for every agent whose home directory exists (~/.claude,
-~/.codex, or $CLAUDE_CONFIG_DIR and $CODEX_HOME), or for those --agent names.
-A SKILL.md that setup didn't install is left alone, and setup exits 5.`,
+		Long: `Install in detected agent homes or select agents explicitly with --agent.
+Claude Code uses ~/.claude, Codex uses ~/.agents, and Antigravity uses
+~/.gemini/config. CLAUDE_CONFIG_DIR and CODEX_HOME override the first two.
+An existing ~/.codex also identifies Codex.
+
+Setup replaces links to an Atelier-managed ~/.codex/skills/atelier with
+independent directories. It leaves the old source in place while migrating.
+Other links and unmanaged skills are left alone and reported with exit 5.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			agents, err := selectAgents(ids)
 			if err != nil {
 				return err
 			}
-			var results []skillInstall
-			var refused []string
-			for _, a := range agents {
-				in, err := inspectSkill(a)
-				if err != nil {
-					return err
-				}
-				if len(ids) == 0 && !in.Detected {
-					continue
-				}
-				switch in.State {
-				case skillUnmanaged:
-					refused = append(refused, in.Path)
-				case skillMissing, skillOutdated:
-					if err := os.MkdirAll(filepath.Dir(in.Path), 0o755); err != nil {
-						return err
-					}
-					if err := os.WriteFile(in.Path, []byte(skillFile), 0o644); err != nil {
-						return err
-					}
-					in.State = skillInstalled
-				}
-				results = append(results, in)
-			}
-			if len(results) == 0 {
-				return rpc.NewError(rpc.CodeNotFound, "found no coding agent (~/.claude or ~/.codex); name one with --agent claude or --agent codex")
+			results, setupErr := installSkills(agents, len(ids) == 0)
+			if len(results) == 0 && setupErr == nil {
+				return rpc.NewError(rpc.CodeNotFound, "no coding agent found; select one with --agent")
 			}
 			if err := printSkills(cmd, g, results); err != nil {
 				return err
 			}
-			if len(refused) > 0 {
-				return rpc.Errorf(rpc.CodeRefused, "left %s alone: atelier didn't install it; move it away and run atelier skill setup again", strings.Join(refused, " and "))
-			}
-			return nil
+			return setupErr
 		},
 	}
 	agentFlag(cmd, &ids)
@@ -287,12 +184,12 @@ func newSkillStatusCmd(g *globalFlags) *cobra.Command {
 		Use:   "status [--json]",
 		Short: "Show where the skill is installed, and whether it's current",
 		Long: `Shows, for each agent, the skill's path and state: installed, outdated (an
-older atelier installed it; run atelier skill setup), missing, or unmanaged
-(a SKILL.md atelier didn't install).`,
+older launcher), linked (run atelier skill setup to migrate), missing, or
+unmanaged. Legacy Codex is the original source, if still installed.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var results []skillInstall
-			for _, a := range skillAgents {
+			for _, a := range installedSkillTargets() {
 				in, err := inspectSkill(a)
 				if err != nil {
 					return err
@@ -309,12 +206,16 @@ func newSkillRemoveCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "remove [--agent AGENT]... [--json]",
 		Short: "Delete the skill setup installed",
-		Long:  `Deletes the SKILL.md atelier skill setup installed, for every agent or those --agent names. Anything else is left alone.`,
-		Args:  cobra.NoArgs,
+		Long: `Remove Atelier-managed launchers or their legacy links. With no --agent,
+also remove the old Codex source. Leave unrelated files and links alone.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			agents, err := selectAgents(ids)
 			if err != nil {
 				return err
+			}
+			if len(ids) == 0 {
+				agents = installedSkillTargets()
 			}
 			var results []skillInstall
 			for _, a := range agents {
@@ -322,12 +223,19 @@ func newSkillRemoveCmd(g *globalFlags) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if in.State == skillInstalled || in.State == skillOutdated {
+				if in.State == skillLinked {
+					if err := os.Remove(filepath.Dir(in.Path)); err != nil {
+						return err
+					}
+					in.State = skillMissing
+				} else if in.State == skillInstalled || in.State == skillOutdated {
 					if err := os.Remove(in.Path); err != nil {
 						return err
 					}
 					// Only if it's now empty.
-					os.Remove(filepath.Dir(in.Path))
+					if info, err := os.Lstat(filepath.Dir(in.Path)); err == nil && info.IsDir() {
+						os.Remove(filepath.Dir(in.Path))
+					}
 					in.State = skillMissing
 				}
 				results = append(results, in)
