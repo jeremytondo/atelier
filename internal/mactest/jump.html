@@ -19,7 +19,7 @@ code{user-select:all}small{display:block}
 {{if eq .State "pending"}}
 {{if $.Request.Failure}}<p>Previous attempt ended at {{$.Request.Failure}}. Check cleanup before retrying.</p>{{end}}
 {{if .Recovery}}<p>{{.Recovery}}</p>{{else}}
-<p>Verify this build against trusted records. You can leave during startup and return here for the Jump Desktop destination.</p>
+<p>Verify this build against trusted records. After pressing Start, keep this page open until you see <b>Preparing the offline Mac</b>. Then you can leave and return here for the Jump Desktop destination.</p>
 <button data-action="start">Start preparation</button>{{end}}
 {{else if eq .State "preparing"}}
 <p>Preparing the offline Mac. You can close this page.</p>
@@ -32,6 +32,7 @@ code{user-select:all}small{display:block}
 {{else}}
 <h2>{{if eq .State "busy"}}Viewer busy{{else}}Verified and ready{{end}}</h2>
 <p>Jump Desktop · VNC<br>Host <code>{{.Host}}</code><br>Port <code>{{.Port}}</code><br>Expires <time datetime="{{.Expires.Format "2006-01-02T15:04:05Z07:00"}}">{{.Expires.Format "15:04:05 UTC"}}</time></p>
+<p>This status is a snapshot. Refresh to check the viewer before switching devices.</p>
 <p>Reconnect from the current device, or take over here to disconnect any viewer and reserve the same guest for this device. Use only the guest account. Type Done in guest Terminal to finish.</p>
 <button data-action="handoff" data-attempt="{{.Attempt}}">Take over on this device</button>
 {{end}}
@@ -43,6 +44,7 @@ const button=document.querySelector("button"), expiry=document.querySelector("ti
 if(expiry) expiry.textContent=new Date(expiry.dateTime).toLocaleTimeString();
 if(button) button.onclick=async()=>{
  button.disabled=true;
+ if(button.dataset.action==="start") document.querySelector("[role=status]").textContent="Confirming start… Keep this page open.";
  try{
   const result=await fetch(location.pathname,{method:"POST",headers:{"Atelier-Action":button.dataset.action,"Atelier-Attempt":button.dataset.attempt||""}});
   if(result.ok){location.reload();return}

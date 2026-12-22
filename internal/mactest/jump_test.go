@@ -188,7 +188,8 @@ func TestJump(t *testing.T) {
 		}
 		return string(body)
 	}
-	if link.Jump.State != "pending" || !strings.Contains(request("", "", "", 200), "Start preparation") {
+	pendingPage := request("", "", "", 200)
+	if link.Jump.State != "pending" || !strings.Contains(pendingPage, "Start preparation") || !strings.Contains(pendingPage, "Confirming start") || strings.Contains(pendingPage, "setTimeout") {
 		t.Fatal("missing controls")
 	}
 	request("start", "", "", 404)
@@ -354,7 +355,8 @@ func TestJump(t *testing.T) {
 	phone := viewer()
 	refused(pending)
 	refused(dial())
-	if info().Jump.State != "busy" || !strings.Contains(request("", "", "", 200), "Viewer busy") {
+	busyPage := request("", "", "", 200)
+	if info().Jump.State != "busy" || !strings.Contains(busyPage, "Viewer busy") || !strings.Contains(busyPage, "snapshot") || strings.Contains(busyPage, "setTimeout") {
 		t.Fatal("busy hidden")
 	}
 	// A failed watcher probe retains the listener, but neither the HTTP
