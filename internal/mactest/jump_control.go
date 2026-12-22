@@ -42,7 +42,7 @@ func (h *host) jumpStatus(req preparation) jumpStatus {
 	out := jumpStatus{State: "preparing", Attempt: j.attempt}
 	if j.closed || j.finishing || !j.expires.IsZero() && !time.Now().Before(j.expires) {
 		out.State = "closing"
-	} else if j.paused {
+	} else if j.paused || j.s.ConsoleAddress() != j.endpoint {
 		out.State = "rechecking"
 	} else if j.listener != nil {
 		ap, err := netip.ParseAddrPort(j.listener.Addr().String())
@@ -77,7 +77,7 @@ func (h *host) jumpControl(s *server.Server, w http.ResponseWriter, r *http.Requ
 		}
 		switch r.Header.Get("Atelier-Action") {
 		case "start":
-			j := newJumpSession(s, h, ctx, cfg, req)
+			j := newJumpSession(s, h, ctx, cfg, req, r.Host)
 			v := &viewer{jump: j, ctx: j.ctx, end: j.stop, policy: cfg, reauthorize: j.authorized}
 			if _, err := h.startAttendance(ctx, s.Jobs(), ref, v); err != nil {
 				j.stop()
@@ -94,7 +94,7 @@ func (h *host) jumpControl(s *server.Server, w http.ResponseWriter, r *http.Requ
 			}
 		case "handoff":
 			h.admission.Lock()
-			ok := h.installing == ref.ID && h.disconnect != nil && h.jump != nil && cfg.equal(h.jump.cfg) && h.jump.handoff(ctx, r.Header.Get("Atelier-Attempt"))
+			ok := h.installing == ref.ID && h.disconnect != nil && h.jump != nil && h.jump.endpoint == r.Host && cfg.equal(h.jump.cfg) && h.jump.handoff(ctx, r.Header.Get("Atelier-Attempt"))
 			h.admission.Unlock()
 			if !ok {
 				http.Error(w, "Refresh and check this attempt.", http.StatusConflict)

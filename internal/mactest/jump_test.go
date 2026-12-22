@@ -39,6 +39,7 @@ const fakeJump = `
    echo "${s%% *}  $6" ;;
  "exec probe /bin/chmod 700 "*"/bridge") ;;
  "exec probe /bin/launchctl submit -l org.atelier.jump -- "*"/bridge") touch submitted ;;
+ "exec probe /bin/test -f "*"/done") test -f done && touch done-seen ;;
  "exec probe /usr/bin/touch "*"/confirmed") pause confirmed; touch confirmed ;;
  "exec probe /bin/test -f "*"/sealed") test -e confirmed ;;
  "exec probe /bin/launchctl list")
@@ -86,9 +87,18 @@ func TestJump(t *testing.T) {
 			ln, e := net.Listen("tcp4", "127.0.0.1:0")
 			return testJumpListener{ln}, e
 		}}
+	var warning atomic.Bool
+	var receiver atomic.Value
+	receiver.Store("nMac")
 	ts := testserver.StartWith(t, testserver.Options{Configure: h.register,
+		TailnetAddrs: func(context.Context) ([]netip.Addr, error) {
+			if warning.Load() {
+				return nil, context.DeadlineExceeded
+			}
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		},
 		Tailscale: func(context.Context) (tailscale.Status, error) {
-			return tailscale.Status{BackendState: "Running", Self: &tailscale.Node{ID: "nMac", DNSName: "mini.example.ts.net.", TailscaleIPs: []string{"127.0.0.1"}, UserID: 1}, User: map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "test"}}}, nil
+			return tailscale.Status{BackendState: "Running", Self: &tailscale.Node{ID: receiver.Load().(string), DNSName: "mini.example.ts.net.", TailscaleIPs: []string{"127.0.0.1"}, UserID: 1}, User: map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "test"}}}, nil
 		},
 		WhoIs: func(ctx context.Context, ip netip.Addr) (tailscale.WhoIs, error) {
 			id := node.Load().(string)
@@ -238,6 +248,13 @@ func TestJump(t *testing.T) {
 			t.Fatal("not preparing")
 		}
 		testutil.WaitFor(t, 10*time.Second, func() bool { return !absent(filepath.Join(f.root, "fake/submitted")) })
+		if badHeader {
+			// Status fails as the guest becomes reachable. Readiness must
+			// wait for a live binding instead of parsing an empty endpoint.
+			warning.Store(true)
+			ts.RefreshConsoleAddress()
+			testutil.WaitFor(t, 2*time.Second, func() bool { return ts.ConsoleAddress() == "" })
+		}
 		ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(f.workspace, "vms/probe", jumpSocket), Net: "unix"})
 		if err != nil {
 			t.Fatal(err)
@@ -272,6 +289,11 @@ func TestJump(t *testing.T) {
 			case <-time.After(6 * time.Second):
 				t.Fatal("invalid RFB reply did not trigger another readiness probe")
 			}
+			if h.jumpStatus(req.preparation).State != "rechecking" {
+				t.Fatal("published readiness or ended the guest during address outage")
+			}
+			warning.Store(false)
+			testutil.WaitFor(t, 5*time.Second, func() bool { return ts.ConsoleAddress() == ts.Tailnet })
 			badHeader = false
 		}
 		var status jumpStatus
@@ -335,6 +357,37 @@ func TestJump(t *testing.T) {
 	if info().Jump.State != "busy" || !strings.Contains(request("", "", "", 200), "Viewer busy") {
 		t.Fatal("busy hidden")
 	}
+	// A failed watcher probe retains the listener, but neither the HTTP
+	// control nor the raw viewer can use it until both checks pass again.
+	addressOutage := func(viewer net.Conn) {
+		t.Helper()
+		warning.Store(true)
+		ts.RefreshConsoleAddress()
+		refused(viewer)
+		if ts.ConsoleAddress() != "" || h.jumpStatus(req.preparation).State != "rechecking" {
+			t.Fatal("lost guest on transient address warning")
+		}
+		refused(dial())
+		request("handoff", origin, status.Attempt, 404)
+	}
+	// A slow current-viewer lookup must not defer the disconnect until
+	// its own five-second timeout.
+	rawNode.Store("checking")
+	select {
+	case <-checking:
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing viewer recheck")
+	}
+	addressOutage(phone)
+	rawNode.Store("nPhone")
+	warning.Store(false)
+	testutil.WaitFor(t, 5*time.Second, func() bool {
+		return ts.ConsoleAddress() == ts.Tailnet && info().Jump.State == "ready"
+	})
+	if after := info().Jump; after.Attempt != status.Attempt || !after.Expires.Equal(*status.Expires) {
+		t.Fatal("address warning changed attempt or expiry")
+	}
+	phone = viewer()
 	phone.Close()
 	testutil.WaitFor(t, 2*time.Second, func() bool { return info().Jump.State == "ready" })
 	phone = viewer()
@@ -377,16 +430,13 @@ func TestJump(t *testing.T) {
 	laptop = viewer()
 	hold := filepath.Join(f.root, "pause-confirmed")
 	write(t, hold, "")
-	rawNode.Store("outage")
+	addressOutage(laptop)
 	write(t, filepath.Join(f.root, "fake/done"), "")
-	testutil.WaitFor(t, 6*time.Second, func() bool {
-		state := info().Jump.State
-		return state == "closing" || state == "rechecking"
-	})
+	testutil.WaitFor(t, 5*time.Second, func() bool { return !absent(filepath.Join(f.root, "fake/done-seen")) })
 	if !absent(filepath.Join(f.root, "paused")) {
 		t.Fatal("confirmed during outage")
 	}
-	rawNode.Store("nLaptop")
+	warning.Store(false)
 	testutil.WaitFor(t, 6*time.Second, func() bool { return !absent(filepath.Join(f.root, "paused")) })
 	if info().Jump.State != "validating" || !absent(filepath.Join(f.root, "fake/confirmed")) {
 		t.Fatal("wrong state before confirmation")
@@ -453,6 +503,18 @@ func TestJump(t *testing.T) {
 	if inv := f.inventory(t); inv.Pending[0].Failure != "jump_authorization_lost" {
 		t.Fatal("missing authorization failure")
 	}
+	// A healthy address alone is insufficient if the receiver changed
+	// during the outage, even with the original owner and viewer IDs.
+	rawNode.Store("nLaptop")
+	status = start()
+	addressOutage(viewer())
+	receiver.Store("nReplacement")
+	warning.Store(false)
+	idle()
+	if inv := f.inventory(t); inv.Pending[0].Failure != "jump_authorization_lost" || inv.Images[q.Image].Image != previous {
+		t.Fatal("accepted a different receiver after address recovery")
+	}
+	receiver.Store("nMac")
 	node.Store("nPhone")
 	rawNode.Store("nPhone")
 	h.jumpLimit = time.Second

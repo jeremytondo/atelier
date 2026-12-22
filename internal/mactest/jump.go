@@ -86,7 +86,7 @@ type jumpListener func(context.Context, netip.AddrPort) (net.Listener, error)
 type jumpSession struct {
 	s                 *server.Server
 	host              *host
-	attempt           string
+	attempt, endpoint string
 	ctx               context.Context
 	cancel            context.CancelFunc
 	cfg               policy
@@ -118,12 +118,12 @@ func (c *jumpConnection) close() {
 	}
 }
 
-func newJumpSession(s *server.Server, h *host, ctx context.Context, cfg policy, req preparation) *jumpSession {
+func newJumpSession(s *server.Server, h *host, ctx context.Context, cfg policy, req preparation, endpoint string) *jumpSession {
 	// Keep only the verified identity across browser disconnects. Job
 	// shutdown, revocation and a hard deadline own the new lifetime.
 	owner := context.WithoutCancel(ctx)
 	life, cancel := context.WithCancel(owner)
-	return &jumpSession{s: s, host: h, attempt: rand.Text(), ctx: life, cancel: cancel, checking: make(map[*jumpConnection]bool), controller: owner, cfg: cfg, request: req}
+	return &jumpSession{s: s, host: h, attempt: rand.Text(), endpoint: endpoint, ctx: life, cancel: cancel, checking: make(map[*jumpConnection]bool), controller: owner, cfg: cfg, request: req}
 }
 
 func (j *jumpSession) failure(step string) string {
@@ -229,6 +229,7 @@ func (j *jumpSession) verify(done bool) bool {
 		}
 		j.paused = true
 		j.dropViewers()
+		j.s.RefreshConsoleAddress()
 		j.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -241,14 +242,17 @@ func (j *jumpSession) verify(done bool) bool {
 func (j *jumpSession) watch() {
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
+	changed := j.s.ConsoleChanges()
 	for {
 		select {
 		case <-j.ctx.Done():
 			return
 		case <-tick.C:
-			if !j.authorized() {
-				return
-			}
+		case <-changed:
+			changed = j.s.ConsoleChanges()
+		}
+		if !j.authorized() {
+			return
 		}
 	}
 }
@@ -256,7 +260,7 @@ func (j *jumpSession) watch() {
 func (j *jumpSession) handoff(ctx context.Context, attempt string) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.closed || j.paused || j.finishing || j.listener == nil || attempt != j.attempt || !time.Now().Before(j.expires) {
+	if j.closed || j.paused || j.finishing || j.listener == nil || attempt != j.attempt || j.s.ConsoleAddress() != j.endpoint || !time.Now().Before(j.expires) {
 		return false
 	}
 	j.controller = context.WithoutCancel(ctx)
@@ -284,7 +288,7 @@ func (w *workspace) openJump(ctx context.Context, j *jumpSession) bool {
 	}) || !w.owned() || !j.authorized() {
 		return false
 	}
-	ap, err := netip.ParseAddrPort(j.s.ConsoleAddress())
+	ap, err := netip.ParseAddrPort(j.endpoint)
 	if err != nil || !ap.Addr().Is4() {
 		return false
 	}
@@ -353,7 +357,7 @@ func (j *jumpSession) forward(owner context.Context, c *jumpConnection, path str
 	}
 	cfg, ok := j.host.policy()
 	j.mu.Lock()
-	if !j.checking[c] || j.closed || j.paused || j.finishing || j.current != nil || !time.Now().Before(j.expires) {
+	if !j.checking[c] || j.s.ConsoleAddress() != j.endpoint || j.closed || j.paused || j.finishing || j.current != nil || !time.Now().Before(j.expires) {
 		j.mu.Unlock()
 		return
 	}
