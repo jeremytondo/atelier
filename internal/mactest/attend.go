@@ -447,7 +447,7 @@ func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, c
 		defer a.viewer.jump.stop()
 	}
 	if a.viewer != nil {
-		if !a.viewer.reauthorize() {
+		if !check("owner_authorization", a.viewer.reauthorize) {
 			return false
 		}
 		a.viewer.last.Store(time.Now().UnixNano())

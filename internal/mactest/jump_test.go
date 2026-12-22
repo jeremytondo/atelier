@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
+	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
 	"github.com/jeremytondo/atelier/internal/testutil/testserver"
@@ -76,6 +77,7 @@ func TestJump(t *testing.T) {
 	t.Setenv("TMPDIR", "/tmp") // Darwin sockaddr_un is limited to 104 bytes.
 	f, q := approvalFixture(t)
 	var node, rawNode atomic.Value
+	var revokePhone atomic.Bool
 	rawNode.Store("nPhone")
 	checking := make(chan struct{}, 2)
 	node.Store("nPhone")
@@ -101,6 +103,11 @@ func TestJump(t *testing.T) {
 			return tailscale.Status{BackendState: "Running", Self: &tailscale.Node{ID: receiver.Load().(string), DNSName: "mini.example.ts.net.", TailscaleIPs: []string{"127.0.0.1"}, UserID: 1}, User: map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "test"}}}, nil
 		},
 		WhoIs: func(ctx context.Context, ip netip.Addr) (tailscale.WhoIs, error) {
+			if server.PersonalNode(ctx) == "nPhone" && revokePhone.Swap(false) {
+				if err := os.Rename(f.policyFile+".revoked", f.policyFile); err != nil {
+					t.Error(err)
+				}
+			}
 			id := node.Load().(string)
 			if ip.String() == "127.0.0.2" {
 				id = rawNode.Load().(string)
@@ -447,10 +454,14 @@ func TestJump(t *testing.T) {
 		t.Fatal("canceled detached validation")
 	}
 	refused(laptop)
-	if c, e := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", status.Host, status.Port), time.Second); e == nil {
-		c.Close()
-		t.Fatal("listener survived Done")
+	listenerClosed := func() {
+		t.Helper()
+		if c, e := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", status.Host, status.Port), time.Second); e == nil {
+			c.Close()
+			t.Fatal("listener survived Done")
+		}
 	}
+	listenerClosed()
 	if err := os.Remove(hold); err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +493,11 @@ func TestJump(t *testing.T) {
 	write(t, filepath.Join(f.root, "fake/done"), "")
 	testutil.WaitFor(t, 6*time.Second, func() bool {
 		state := info().Jump.State
-		return state == "closing" || state == "rechecking"
+		if state == "closing" {
+			listenerClosed()
+			return true
+		}
+		return state == "rechecking"
 	})
 	refused(c)
 	idle()
@@ -490,24 +505,27 @@ func TestJump(t *testing.T) {
 		t.Fatal("persistent identity outage did not block sealing")
 	}
 	rawNode.Store("nLaptop")
-	status = start()
-	c = viewer()
-	rawNode.Store("nBuilder")
-	c.SetReadDeadline(time.Now().Add(7 * time.Second))
-	var b [1]byte
-	if n, e := c.Read(b[:]); n != 0 || e == nil || os.IsTimeout(e) {
-		t.Fatal("revoked connection survived")
+	for _, identity := range []*atomic.Value{&rawNode, &node} {
+		status = start()
+		c = viewer()
+		identity.Store("nBuilder")
+		c.SetReadDeadline(time.Now().Add(7 * time.Second))
+		var b [1]byte
+		if n, e := c.Read(b[:]); n != 0 || e == nil || os.IsTimeout(e) {
+			t.Fatal("revoked connection survived")
+		}
+		if info().Jump.State == "rechecking" {
+			t.Fatal("an explicit refusal must end the attempt without retrying")
+		}
+		idle()
+		if inv := f.inventory(t); inv.Pending[0].Failure != "jump_authorization_lost" {
+			t.Fatal("missing authorization failure")
+		}
+		identity.Store("nLaptop")
 	}
-	if info().Jump.State == "rechecking" {
-		t.Fatal("an explicit refusal must end the attempt without retrying")
-	}
-	idle()
-	if inv := f.inventory(t); inv.Pending[0].Failure != "jump_authorization_lost" {
-		t.Fatal("missing authorization failure")
-	}
+
 	// A healthy address alone is insufficient if the receiver changed
 	// during the outage, even with the original owner and viewer IDs.
-	rawNode.Store("nLaptop")
 	status = start()
 	addressOutage(viewer())
 	receiver.Store("nReplacement")
@@ -517,7 +535,26 @@ func TestJump(t *testing.T) {
 		t.Fatal("accepted a different receiver after address recovery")
 	}
 	receiver.Store("nMac")
+
+	// Remove the second device during its final WhoIs, after the initial
+	// policy check. The handoff must not report success or transfer control.
+	status = start()
+	c = viewer()
+	cfg.Console.Nodes = []string{"nLaptop"}
+	write(t, f.policyFile+".revoked", encode(cfg))
+	revokePhone.Store(true)
 	node.Store("nPhone")
+	request("handoff", origin, status.Attempt, 409)
+	if revokePhone.Load() {
+		t.Fatal("handoff never rechecked the requesting device")
+	}
+	idle()
+	refused(c)
+	if inv := f.inventory(t); inv.Pending[0].Failure != "jump_authorization_lost" {
+		t.Fatal("policy change did not close the attempt")
+	}
+	cfg.Console.Nodes = []string{"nPhone", "nLaptop"}
+	save()
 	rawNode.Store("nPhone")
 	h.jumpLimit = time.Second
 	status = start()

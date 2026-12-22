@@ -94,7 +94,11 @@ func (h *host) jumpControl(s *server.Server, w http.ResponseWriter, r *http.Requ
 			}
 		case "handoff":
 			h.admission.Lock()
-			ok := h.installing == ref.ID && h.disconnect != nil && h.jump != nil && h.jump.endpoint == r.Host && cfg.equal(h.jump.cfg) && h.jump.handoff(ctx, r.Header.Get("Atelier-Attempt"))
+			// WhoIs may have taken several seconds since the device list was checked.
+			current, valid := h.policy()
+			ok := valid && ctx.Err() == nil && current.equal(cfg) && h.installing == ref.ID &&
+				h.disconnect != nil && h.jump != nil && h.jump.endpoint == r.Host &&
+				cfg.equal(h.jump.cfg) && h.jump.handoff(ctx, r.Header.Get("Atelier-Attempt"))
 			h.admission.Unlock()
 			if !ok {
 				http.Error(w, "Refresh and check this attempt.", http.StatusConflict)
