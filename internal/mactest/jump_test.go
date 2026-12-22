@@ -78,6 +78,7 @@ func TestJump(t *testing.T) {
 	f, q := approvalFixture(t)
 	var node, rawNode atomic.Value
 	var revokePhone atomic.Bool
+	var revokeAtDone atomic.Pointer[preparation]
 	rawNode.Store("nPhone")
 	checking := make(chan struct{}, 2)
 	node.Store("nPhone")
@@ -103,6 +104,10 @@ func TestJump(t *testing.T) {
 			return tailscale.Status{BackendState: "Running", Self: &tailscale.Node{ID: receiver.Load().(string), DNSName: "mini.example.ts.net.", TailscaleIPs: []string{"127.0.0.1"}, UserID: 1}, User: map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "test"}}}, nil
 		},
 		WhoIs: func(ctx context.Context, ip netip.Addr) (tailscale.WhoIs, error) {
+			if r := revokeAtDone.Load(); r != nil && h.jumpStatus(*r).State == "closing" {
+				revokeAtDone.Store(nil)
+				revokePhone.Store(true)
+			}
 			if server.PersonalNode(ctx) == "nPhone" && revokePhone.Swap(false) {
 				if err := os.Rename(f.policyFile+".revoked", f.policyFile); err != nil {
 					t.Error(err)
@@ -556,6 +561,24 @@ func TestJump(t *testing.T) {
 	cfg.Console.Nodes = []string{"nPhone", "nLaptop"}
 	save()
 	rawNode.Store("nPhone")
+
+	// Done closes the port before the last identity lookup. Change the
+	// policy during that lookup and require refusal before guest confirmation.
+	status = start()
+	cfg.Console.Nodes = []string{"nLaptop"}
+	write(t, f.policyFile+".revoked", encode(cfg))
+	revokeAtDone.Store(&req.preparation)
+	write(t, filepath.Join(f.root, "fake/done"), "")
+	idle()
+	if revokeAtDone.Load() != nil || revokePhone.Load() || !absent(filepath.Join(f.root, "fake/confirmed")) {
+		t.Fatal("Done did not reject revocation during the final lookup")
+	}
+	if inv := f.inventory(t); inv.Pending[0].Failure != "jump_authorization_lost" || inv.Images[q.Image].Image != previous {
+		t.Fatal("revocation at Done lost the failure reason or prior approval")
+	}
+	cfg.Console.Nodes = []string{"nPhone", "nLaptop"}
+	save()
+
 	h.jumpLimit = time.Second
 	status = start()
 	c = viewer()

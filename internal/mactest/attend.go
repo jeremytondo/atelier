@@ -469,7 +469,8 @@ func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, c
 			if jump {
 				verify = func() bool { return a.viewer.jump.verify(true) }
 			}
-			if !verify() || !a.detach() {
+			// The owner may have revoked access during the final lookup.
+			if !verify() || !a.current(ctx) || !a.detach() {
 				return false
 			}
 		}

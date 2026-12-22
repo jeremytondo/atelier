@@ -212,6 +212,13 @@ func (j *jumpSession) verify(done bool) bool {
 		if j.closed {
 			return false
 		}
+		// Shutdown cancels the server before closing its listener. The
+		// address watcher can observe that close before job cancellation.
+		if j.s.Context().Err() != nil {
+			j.reason = "interrupted"
+			j.stopLocked()
+			return false
+		}
 		if owner != j.controller {
 			return true // freshly authorized handoff
 		}
