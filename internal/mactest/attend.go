@@ -352,8 +352,13 @@ func (a *attendance) retain(ctx context.Context, vm *vmFiles) bool {
 // interacts with sudo or Settings. Neither stdin nor output is bridged.
 func ownerScript(name string, checks []string, jump bool) string {
 	pane := "Privacy"
+	instructions := `echo "Approve the requested permissions for $app in Privacy & Security."`
 	if slices.Contains(checks, "accessibility") {
 		pane += "_Accessibility"
+		instructions += `
+echo "In Accessibility, check the entry for $app."
+echo "If missing, click +, select $app and click Open."
+echo "Turn on access for the app itself. Leave tart-guest-agent unchanged."`
 	}
 	seal := ""
 	if jump {
@@ -367,7 +372,8 @@ app='/Applications/` + name + `'
 echo 'Review the offline guest. Enter disposable guest credentials only here.'
 /bin/bash ./install.sh
 /usr/bin/open 'x-apple.systempreferences:com.apple.preference.security?` + pane + `' || true
-echo 'Approve the app in Privacy & Security. Do not launch it. Close Settings.'
+` + instructions + `
+echo 'Do not launch the app. Close Settings and return to this Terminal window.'
 while true; do
     read -r -p 'Type Done to remove preparation files, shut down and validate: ' answer
     [[ "$answer" = Done ]] && break

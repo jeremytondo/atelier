@@ -418,7 +418,11 @@ func TestJump(t *testing.T) {
 	testutil.WaitFor(t, 2*time.Second, func() bool { return info().Jump.State == "ready" })
 	phone = viewer()
 	node.Store("nLaptop")
-	if !strings.Contains(request("", "", "", 200), "Reserved for another device") {
+	page = request("", "", "", 200)
+	if !strings.Contains(page, "/Applications/"+q.AppName) || !strings.Contains(page, "Approve.command") {
+		t.Fatal("missing app-specific guest approval steps")
+	}
+	if !strings.Contains(page, "Reserved for another device") {
 		t.Fatal("takeover page did not identify the existing reservation")
 	}
 	request("handoff", origin, "stale", 409)
@@ -646,7 +650,7 @@ func TestJumpFailureBeforeExpiry(t *testing.T) {
 func TestJumpSeal(t *testing.T) {
 	script := ownerScript("Demo.app", []string{"accessibility"}, true)
 	for _, step := range []string{
-		"Privacy_Accessibility", `"$dir/done"`, `"$dir/confirmed"`,
+		"Privacy_Accessibility", "click +, select $app", "Leave tart-guest-agent unchanged", `"$dir/done"`, `"$dir/confirmed"`,
 		"remove org.atelier.jump || true\n",
 		"disable system/com.apple.screensharing\n",
 		"bootout system/com.apple.screensharing || true\n",
@@ -679,7 +683,7 @@ func TestJumpSeal(t *testing.T) {
 	const header = "Proto Recv-Q Send-Q Local Address Foreign Address (state)\n"
 	const end = "\nnetstat-ok"
 	for _, bad := range []string{
-		"", header, "netstat failed" + end, "warning\n" + header + end,
+		"", header, "Active Internet connections (including servers)" + end, "netstat failed" + end, "warning\n" + header + end,
 		"Local Address Foreign Address" + end, header + "tcp4 0 0" + end,
 		header + "tcp46 0 0 *.5900 *.* LISTEN" + end,
 		header + "tcp6 0 0 ::1.5900 ::1.55555 ESTABLISHED" + end,
