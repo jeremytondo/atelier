@@ -135,6 +135,8 @@ func (h *host) cleanupAdvice(db records) string {
 		if !absent(h.stage) {
 			advice += "Inspect ~/.tart/atelier-pull locally before retrying. "
 		}
+	}
+	if h.installing == "" {
 		advice += h.preparationResidue()
 	}
 	return strings.TrimSpace(advice + " " + h.requestResidue(db))

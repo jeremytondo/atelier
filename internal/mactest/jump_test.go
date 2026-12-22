@@ -78,7 +78,8 @@ func TestJump(t *testing.T) {
 	f, q := approvalFixture(t)
 	var node, rawNode atomic.Value
 	var revokePhone atomic.Bool
-	var revokeAtDone atomic.Pointer[preparation]
+	var revokeAtDone, outageAtDone atomic.Pointer[preparation]
+	finalLookup := make(chan struct{}, 1)
 	rawNode.Store("nPhone")
 	checking := make(chan struct{}, 2)
 	node.Store("nPhone")
@@ -104,6 +105,13 @@ func TestJump(t *testing.T) {
 			return tailscale.Status{BackendState: "Running", Self: &tailscale.Node{ID: receiver.Load().(string), DNSName: "mini.example.ts.net.", TailscaleIPs: []string{"127.0.0.1"}, UserID: 1}, User: map[string]tailscale.UserProfile{"1": {ID: 1, LoginName: "test"}}}, nil
 		},
 		WhoIs: func(ctx context.Context, ip netip.Addr) (tailscale.WhoIs, error) {
+			if r := outageAtDone.Load(); r != nil && h.jumpStatus(*r).State == "closing" {
+				select {
+				case finalLookup <- struct{}{}:
+				default:
+				}
+				return tailscale.WhoIs{}, context.DeadlineExceeded
+			}
 			if r := revokeAtDone.Load(); r != nil && h.jumpStatus(*r).State == "closing" {
 				revokeAtDone.Store(nil)
 				revokePhone.Store(true)
@@ -406,9 +414,15 @@ func TestJump(t *testing.T) {
 	testutil.WaitFor(t, 2*time.Second, func() bool { return info().Jump.State == "ready" })
 	phone = viewer()
 	node.Store("nLaptop")
+	if !strings.Contains(request("", "", "", 200), "Reserved for another device") {
+		t.Fatal("takeover page did not identify the existing reservation")
+	}
 	request("handoff", origin, "stale", 409)
 	request("handoff", origin, status.Attempt, 204)
 	refused(phone)
+	if page := request("", "", "", 200); !strings.Contains(page, "Reserved for this device") || strings.Contains(page, "nLaptop") || strings.Contains(page, "nPhone") {
+		t.Fatal("cannot privately confirm the handoff after disconnect")
+	}
 	refused(dial()) // old device cannot reclaim the empty slot
 	rawNode.Store("nLaptop")
 	laptop := viewer()
@@ -494,18 +508,17 @@ func TestJump(t *testing.T) {
 	}
 	status = start()
 	c := viewer()
-	rawNode.Store("outage")
+	outageAtDone.Store(&req.preparation)
 	write(t, filepath.Join(f.root, "fake/done"), "")
-	testutil.WaitFor(t, 6*time.Second, func() bool {
-		state := info().Jump.State
-		if state == "closing" {
-			listenerClosed()
-			return true
-		}
-		return state == "rechecking"
-	})
+	select {
+	case <-finalLookup:
+		listenerClosed()
+	case <-time.After(6 * time.Second):
+		t.Fatal("missing final Done lookup")
+	}
 	refused(c)
 	idle()
+	outageAtDone.Store(nil)
 	if inv := f.inventory(t); inv.Pending[0].Failure != "jump_authorization_unavailable" || !absent(filepath.Join(f.root, "fake/confirmed")) {
 		t.Fatal("persistent identity outage did not block sealing")
 	}

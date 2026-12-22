@@ -13,6 +13,8 @@ import (
 )
 
 type jumpStatus struct {
+	ReservedHere bool `json:"-"` // Only the owner's page knows which device is asking.
+
 	Recovery    string     `json:"recovery,omitempty"`
 	State       string     `json:"state" doc:"pending, preparing, ready, busy, rechecking, closing or validating. A busy viewer is never queued. Use the owner page for handoff."`
 	Attempt     string     `json:"attempt,omitempty" doc:"Private attempt ID for deduplicating ready notices."`
@@ -24,6 +26,10 @@ type jumpStatus struct {
 }
 
 func (h *host) jumpStatus(req preparation) jumpStatus {
+	return h.jumpStatusFor(req, "")
+}
+
+func (h *host) jumpStatusFor(req preparation, node string) jumpStatus {
 	h.admission.Lock()
 	defer h.admission.Unlock()
 	if h.installing != req.ID {
@@ -48,6 +54,7 @@ func (h *host) jumpStatus(req preparation) jumpStatus {
 		ap, err := netip.ParseAddrPort(j.listener.Addr().String())
 		if err == nil {
 			out.State = "ready"
+			out.ReservedHere = node != "" && node == server.PersonalNode(j.controller)
 			if j.current != nil {
 				out.State = "busy"
 			}
@@ -119,5 +126,5 @@ func (h *host) jumpControl(s *server.Server, w http.ResponseWriter, r *http.Requ
 		Nonce   string
 		Request preparation
 		Status  jumpStatus
-	}{nonce, req, h.jumpStatus(req)})
+	}{nonce, req, h.jumpStatusFor(req, server.PersonalNode(ctx))})
 }

@@ -32,8 +32,8 @@ code{user-select:all}small{display:block}
 {{else}}
 <h2>{{if eq .State "busy"}}Viewer busy{{else}}Verified and ready{{end}}</h2>
 <p>Jump Desktop · VNC<br>Host <code>{{.Host}}</code><br>Port <code>{{.Port}}</code><br>Expires <time datetime="{{.Expires.Format "2006-01-02T15:04:05Z07:00"}}">{{.Expires.Format "15:04:05 UTC"}}</time></p>
-<p>This status is a snapshot. Refresh to check the viewer before switching devices.</p>
-<p>Reconnect from the current device, or take over here to disconnect any viewer and reserve the same guest for this device. Use only the guest account. Type Done in guest Terminal to finish.</p>
+<p><b>{{if .ReservedHere}}Reserved for this device{{else}}Reserved for another device{{end}}</b>. Refresh this snapshot to check the current reservation.</p>
+<p>Taking over disconnects any viewer and keeps the same guest and expiry. Use only the guest account. Type Done in guest Terminal to finish.</p>
 <button data-action="handoff" data-attempt="{{.Attempt}}">Take over on this device</button>
 {{end}}
 {{end}}

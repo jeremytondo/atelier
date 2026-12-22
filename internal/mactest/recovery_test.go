@@ -338,6 +338,19 @@ func TestGuardRejectsInvalidNetwork(t *testing.T) {
 	}
 }
 
+func TestPreparationResidueDuringCleanSession(t *testing.T) {
+	f, p := appFixture(t)
+	write(t, filepath.Join(f.root, "atelier-preparation-leftover", "private"), "preserve")
+	id := testclient.StartJob(t, f.c, run, encode(p))
+	waitReady(t, f.c, sessionRef{f.id, id}, 1)
+	inv := f.inventory(t)
+	f.stopReady(t, id)
+	f.waitSession(t, id)
+	if !inv.Active || !strings.Contains(inv.Recovery, "atelier-preparation-") || strings.Contains(inv.Recovery, "atelier-validation") {
+		t.Fatal("inventory must distinguish interrupted preparation from the active clean workspace")
+	}
+}
+
 func TestRequestResidue(t *testing.T) {
 	for _, name := range []string{".request-interrupted", "orphan.zip"} {
 		t.Run(name, func(t *testing.T) {
