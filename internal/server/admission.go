@@ -272,7 +272,8 @@ func (s *Server) checkTailnetRequest(r *http.Request, local net.Addr) (int, *rpc
 }
 
 // New connections and HTTP dispatch never queue. WebSocket dispatch
-// gets a short wait, while protected deliveries retain the full deadline.
+// gets a short wait. Protected deliveries and live console rechecks
+// retain the full lookup deadline.
 func (s *Server) acquireIdentitySlot(ctx context.Context, delivering bool) bool {
 	if !delivering {
 		select {

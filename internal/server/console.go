@@ -73,12 +73,12 @@ func (s *Server) ConsoleAccess(ctx context.Context) int {
 	if !ok || PersonalNode(ctx) == "" {
 		return http.StatusForbidden
 	}
-	return s.checkConsole(ctx, who, who.local, who.remote)
+	return s.checkConsole(ctx, who, who.local, who.remote, true)
 }
 
 // Check before and after the live lookup. A warning during WhoIs also
 // suspends access, but cannot override a definitive identity refusal.
-func (s *Server) checkConsole(ctx context.Context, who *connWho, local, remote net.Addr) int {
+func (s *Server) checkConsole(ctx context.Context, who *connWho, local, remote net.Addr, recheck bool) int {
 	observation := s.consoleObservation()
 	if status := s.consoleEndpoint(who.local.String()); status != http.StatusOK {
 		return status
@@ -86,7 +86,9 @@ func (s *Server) checkConsole(ctx context.Context, who *connWho, local, remote n
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(observation, cancel)()
-	v := s.identify(ctx, local, remote, false)
+	// Only previously admitted connections can wait for a slot. The
+	// identity lookup deadline includes time spent waiting.
+	v := s.identify(ctx, local, remote, recheck)
 	status := s.consoleEndpoint(who.local.String())
 	if status == http.StatusForbidden {
 		return status
@@ -153,11 +155,10 @@ func (s *Server) ConsoleViewer(ctx context.Context, c net.Conn) func(context.Con
 	if err != nil || e != nil || control.Addr() != local.Addr() {
 		return nil
 	}
-	check := func(ctx context.Context) int {
-		return s.checkConsole(ctx, who, c.LocalAddr(), c.RemoteAddr())
-	}
-	if check(ctx) != http.StatusOK {
+	if s.checkConsole(ctx, who, c.LocalAddr(), c.RemoteAddr(), false) != http.StatusOK {
 		return nil
 	}
-	return check
+	return func(ctx context.Context) int {
+		return s.checkConsole(ctx, who, c.LocalAddr(), c.RemoteAddr(), true)
+	}
 }
