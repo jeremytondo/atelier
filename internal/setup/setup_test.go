@@ -397,6 +397,12 @@ func TestRunWithToken(t *testing.T) {
 	// An explicit first login may already have publishing rights.
 	f.touch(t, filepath.Join(f.dir, "scopes"), "gist, read:org, repo, workflow, read:project, write:packages")
 	f.opts.Dotfiles = "https://github.com/octo/dotfiles"
+	f.opts.InstallSkills = func() error {
+		if !mise.Adopted(f.home) {
+			t.Fatal("installed skills before adopting dotfiles")
+		}
+		return errors.New("permission denied")
+	}
 	f.touch(t, filepath.Join(f.dir, "gh-keys"), "ssh-ed25519 AAAA octo\n")
 	ui := &fakeUI{}
 
@@ -444,6 +450,8 @@ func TestRunWithToken(t *testing.T) {
 		"==> Turn on linger",
 		"==> Set the login shell to zsh",
 		"==> Adopt the dotfiles",
+		"==> Install the Atelier agent skills",
+		"Could not install every agent skill. Check atelier skill status. permission denied",
 		"==> Install the Atelier server",
 		"    this machine isn't on the tailnet, so Tailscale Serve's :8443 is left for a later run of setup",
 		"==> Run Rex's server",

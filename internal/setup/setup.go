@@ -101,6 +101,8 @@ type Options struct {
 	// MisePath is mise, or "" when it isn't installed.
 	MisePath string
 	GitHub   github.DeviceFlow
+	// InstallSkills provisions the local agent launchers before starting the server.
+	InstallSkills func() error
 	// Service describes the Atelier service, with its socket paths; setup
 	// names the binary it runs.
 	Service func() (service.Config, error)
@@ -228,6 +230,16 @@ func Run(ctx context.Context, opts Options, ui UI) error {
 		)
 	}
 	steps = append(steps, step{"Adopt the dotfiles", s.adopt})
+
+	// Skill installation failures must not prevent the machine from coming online.
+	if opts.InstallSkills != nil {
+		steps = append(steps, step{"Install the Atelier agent skills", func(context.Context) error {
+			if err := opts.InstallSkills(); err != nil {
+				ui.Say("Could not install every agent skill. Check atelier skill status. " + err.Error())
+			}
+			return nil
+		}})
+	}
 
 	// After them: wire what they installed.
 	if role == Desktop {

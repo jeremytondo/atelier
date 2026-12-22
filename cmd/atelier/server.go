@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -113,6 +114,11 @@ SIGINT or SIGTERM shuts the server down and removes server.sock.`,
 				return err
 			}
 			registerServerAPIs(srv, followFleet && !localOnly)
+			// Refresh only after this build starts serving. Private development
+			// servers must leave the installed build's skills alone.
+			if !localOnly {
+				srv.Go(func(context.Context) { refreshInstalledSkills(logger) })
+			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 			return srv.Run(ctx)

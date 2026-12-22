@@ -54,7 +54,8 @@ func newSetupCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "setup [--role desktop|workstation] [--token-stdin]",
 		Short: "Set up this machine for its owner, and wire the whole stack",
-		Long: `Sets up this machine for its owner, adopts the owner's dotfiles and
+		Long: `Sets up this machine for its owner, adopts the owner's dotfiles,
+installs the agent skill for Claude Code, Codex and Antigravity, and
 configures services for the platform's role.
 
   desktop      On a Mac, Atelier.app and Rex.app run their own servers.
@@ -62,6 +63,8 @@ configures services for the platform's role.
 
 Use --role to confirm the platform's role. Setup refuses any other role.
 Running setup again skips completed steps and repairs changed settings.
+Setup overwrites custom Atelier skills and replaces symlinks at the skill
+directory or SKILL.md without changing their targets.
 For unattended setup, --token-stdin reads a GitHub token from standard input.
 
   gh auth token | ssh <host> atelier-setup --token-stdin
@@ -174,7 +177,11 @@ func runSetup(cmd *cobra.Command, flags setupFlags) error {
 		LingerDir:   lingerDir,
 		MisePath:    misePath,
 		GitHub:      github.DeviceFlow{BaseURL: "https://github.com"},
-		Service:     func() (service.Config, error) { return serviceConfig(true) },
+		InstallSkills: func() error {
+			_, err := installSkills(skillAgents, false)
+			return err
+		},
+		Service: func() (service.Config, error) { return serviceConfig(true) },
 		Health: func(ctx context.Context, role string) []string {
 			return doctor.Lines(doctor.Run(ctx, machineDoctor(role)))
 		},
