@@ -29,7 +29,9 @@ const fakeJump = `
    test "$(cat "$TART_HOME/vms/probe/disk.img")" = seed
    touch booted
    trap 'exit 1' INT
-   while [ ! -e shutdown ]; do sleep 0.02; done
+   # Only the fake VM owns the discard socket and probe lock. A sleep
+   # surviving an interrupted shell must not keep either descriptor open.
+   while [ ! -e shutdown ]; do sleep 0.02 3>&- 4>&-; done
    cp ../payload/disk.img "$TART_HOME/vms/probe/disk.img"
    rm -f received index booted
    exit 0 ;;
@@ -230,7 +232,7 @@ func TestJump(t *testing.T) {
 		t.Helper()
 		testutil.WaitFor(t, 25*time.Second, func() bool { return !f.inventory(t).Active })
 		if !absent(f.workspace) {
-			t.Fatal("workspace residue")
+			t.Fatalf("workspace residue after guest exit: %s", f.inventory(t).Recovery)
 		}
 	}
 	// Preserve unknown residue and withhold Start until it is resolved.
