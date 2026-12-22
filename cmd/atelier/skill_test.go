@@ -170,16 +170,13 @@ func TestSkillLifecycle(t *testing.T) {
 		t.Errorf("state after updating = %s, want installed", got)
 	}
 
-	// A Codex skill atelier didn't install is left alone.
+	// Status and removal leave a custom skill alone until setup replaces it.
 	mine := []byte("---\nname: atelier\n---\nmy own\n")
 	if err := os.MkdirAll(filepath.Dir(codex), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(codex, mine, 0o644); err != nil {
 		t.Fatal(err)
-	}
-	if _, stderr, code := cli(t, "", "skill", "setup", "--agent", "codex"); code != 5 || !strings.Contains(stderr, codex) {
-		t.Errorf("setup over an unmanaged skill: exit %d: %s", code, stderr)
 	}
 	if diff := cmp.Diff(map[string]string{"antigravity": skillMissing, "claude": skillInstalled, "codex": skillUnmanaged}, skillStates(t)); diff != "" {
 		t.Errorf("status (-want +got):\n%s", diff)
@@ -197,6 +194,20 @@ func TestSkillLifecycle(t *testing.T) {
 	}
 	if diff := cmp.Diff(map[string]string{"antigravity": skillMissing, "claude": skillMissing, "codex": skillUnmanaged}, skillStates(t)); diff != "" {
 		t.Errorf("status after remove (-want +got):\n%s", diff)
+	}
+
+	notes := filepath.Join(filepath.Dir(codex), "notes")
+	if err := os.WriteFile(notes, mine, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := cli(t, "", "skill", "setup", "--agent", "codex"); code != 0 {
+		t.Fatalf("setup over a custom skill: exit %d: %s", code, stderr)
+	}
+	if got := skillStates(t)["codex"]; got != skillInstalled {
+		t.Errorf("custom skill after setup = %s, want installed", got)
+	}
+	if data, err := os.ReadFile(notes); err != nil || string(data) != string(mine) {
+		t.Errorf("setup changed a sibling: %q, %v", data, err)
 	}
 
 	if _, stderr, code := cli(t, "", "skill", "setup", "--agent", "cursor"); code != 2 {
@@ -251,9 +262,7 @@ func TestSkillRefreshRespectsOwnership(t *testing.T) {
 	}
 }
 
-// A SKILL.md that's a symlink is never setup's, even to a file setup
-// installed: setup doesn't write through it, and remove doesn't delete it.
-func TestSkillLeavesSymlinksAlone(t *testing.T) {
+func TestSkillSetupReplacesFileLinks(t *testing.T) {
 	home := skillHome(t)
 	claude := filepath.Join(home, ".claude", "skills", "atelier", "SKILL.md")
 	codex := filepath.Join(home, ".agents", "skills", "atelier", "SKILL.md")
@@ -262,13 +271,13 @@ func TestSkillLeavesSymlinksAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Claude Code's is dangling; Codex's points at a file setup installed.
+	// A dangling link and a link to an outdated launcher.
 	dangling := filepath.Join(home, "nowhere.md")
 	if err := os.Symlink(dangling, claude); err != nil {
 		t.Fatal(err)
 	}
 	marked := filepath.Join(home, "marked.md")
-	if err := os.WriteFile(marked, []byte(skillFile), 0o644); err != nil {
+	if err := os.WriteFile(marked, []byte(skillMarker), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(marked, codex); err != nil {
@@ -279,19 +288,25 @@ func TestSkillLeavesSymlinksAlone(t *testing.T) {
 		t.Errorf("status (-want +got):\n%s", diff)
 	}
 	refreshInstalledSkills(slog.Default())
-	if _, stderr, code := cli(t, "", "skill", "setup"); code != 5 {
-		t.Errorf("setup over symlinks: exit %d: %s", code, stderr)
+	if _, stderr, code := cli(t, "", "skill", "remove"); code != 0 {
+		t.Fatalf("remove: exit %d: %s", code, stderr)
+	}
+	for _, path := range []string{claude, codex} {
+		if _, err := os.Readlink(path); err != nil {
+			t.Errorf("refresh or remove changed %s: %v", path, err)
+		}
+	}
+	if _, stderr, code := cli(t, "", "skill", "setup"); code != 0 {
+		t.Fatalf("setup over symlinks: exit %d: %s", code, stderr)
+	}
+	if states := skillStates(t); states["claude"] != skillInstalled || states["codex"] != skillInstalled {
+		t.Errorf("setup did not replace file links: %v", states)
 	}
 	if _, err := os.Lstat(dangling); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("setup wrote through the dangling symlink: %v", err)
 	}
-	if _, stderr, code := cli(t, "", "skill", "remove"); code != 0 {
-		t.Fatalf("remove: exit %d: %s", code, stderr)
-	}
-	for _, path := range []string{claude, codex, marked} {
-		if _, err := os.Lstat(path); err != nil {
-			t.Errorf("remove deleted %s: %v", path, err)
-		}
+	if got, err := os.ReadFile(marked); err != nil || string(got) != skillMarker {
+		t.Errorf("changed link target: %q, %v", got, err)
 	}
 }
 

@@ -231,12 +231,11 @@ func Run(ctx context.Context, opts Options, ui UI) error {
 	}
 	steps = append(steps, step{"Adopt the dotfiles", s.adopt})
 
-	// A custom skill or an unwritable agent directory must not prevent
-	// the machine from coming online.
+	// Skill installation failures must not prevent the machine from coming online.
 	if opts.InstallSkills != nil {
 		steps = append(steps, step{"Install the Atelier agent skills", func(context.Context) error {
 			if err := opts.InstallSkills(); err != nil {
-				ui.Say("Some skills were left alone. Check atelier skill status. " + err.Error())
+				ui.Say("Could not install every agent skill. Check atelier skill status. " + err.Error())
 			}
 			return nil
 		}})

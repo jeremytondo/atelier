@@ -8,8 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
 type skillAgent struct {
@@ -51,7 +49,7 @@ type skillInstall struct {
 	State    string `json:"state"`
 }
 
-func inspectSkill(a skillAgent) (skillInstall, error) {
+func skillTarget(a skillAgent) (skillInstall, error) {
 	home, err := a.home()
 	if err != nil {
 		return skillInstall{}, err
@@ -63,9 +61,17 @@ func inspectSkill(a skillAgent) (skillInstall, error) {
 		// Codex may already be configured before its shared skill directory exists.
 		in.Detected = in.Detected || isAgentDir(filepath.Join(filepath.Dir(home), ".codex"))
 	}
+	return in, nil
+}
+
+func inspectSkill(a skillAgent) (skillInstall, error) {
+	in, err := skillTarget(a)
+	if err != nil {
+		return in, err
+	}
 	// The skill directory and the launcher must both be real entries.
 	// A link to a managed launcher may belong to another installer.
-	info, err := os.Lstat(dir)
+	info, err := os.Lstat(filepath.Dir(in.Path))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		in.State = skillMissing
@@ -112,7 +118,7 @@ func refreshInstalledSkills(logger *slog.Logger) {
 	for _, agent := range skillAgents {
 		in, err := inspectSkill(agent)
 		if err == nil && in.State == skillOutdated {
-			err = writeSkill(in.Path, true)
+			err = writeSkill(in.Path)
 		}
 		if err != nil {
 			logger.Warn("could not refresh Atelier skill", "agent", agent.id, "err", err)
@@ -120,47 +126,68 @@ func refreshInstalledSkills(logger *slog.Logger) {
 	}
 }
 
-// Install every requested target independently. An unmanaged skill in
-// one agent must not block the others or machine setup.
+// An error in one agent home must not block the others or machine setup.
 func installSkills(agents []skillAgent, detectedOnly bool) ([]skillInstall, error) {
 	var results []skillInstall
 	var failures []error
-	var refused []string
 	for _, a := range agents {
-		in, err := inspectSkill(a)
-		if err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", a.name, err))
-			continue
-		}
-		if detectedOnly && !in.Detected {
-			continue
-		}
-		switch in.State {
-		case skillUnmanaged:
-			refused = append(refused, in.Path)
-		case skillMissing:
-			if err = os.MkdirAll(filepath.Dir(in.Path), 0o755); err == nil {
-				err = writeSkill(in.Path, false)
+		in, err := skillTarget(a)
+		if err == nil {
+			if detectedOnly && !in.Detected {
+				continue
 			}
-		case skillOutdated:
-			err = writeSkill(in.Path, true)
+			err = installSkill(in.Path)
 		}
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", a.name, err))
 			continue
 		}
-		if in.State != skillUnmanaged {
-			in.State = skillInstalled
-		}
+		in.State = skillInstalled
 		results = append(results, in)
-	}
-	if len(refused) > 0 {
-		failures = append(failures, rpc.Errorf(rpc.CodeRefused, "left %s alone: atelier didn't install it", strings.Join(refused, " and ")))
 	}
 	return results, errors.Join(failures...)
 }
 
-func writeSkill(path string, replace bool) error {
+func installSkill(path string) error {
+	// Replace a link at skills/atelier before creating anything inside it.
+	dir := filepath.Dir(path)
+	info, err := os.Lstat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	case !info.IsDir():
+		if err := os.Remove(dir); err != nil {
+			return err
+		}
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			return err
+		}
+	default:
+		// Rename replaces a file or symlink directly. Preserve a directory
+		// occupying the filename without recursively deleting its contents.
+		if entry, err := os.Lstat(path); err == nil && entry.IsDir() {
+			backup, err := os.MkdirTemp(dir, ".previous-*")
+			if err != nil {
+				return err
+			}
+			if err := os.Rename(path, filepath.Join(backup, "SKILL.md")); err != nil {
+				os.Remove(backup)
+				return err
+			}
+		} else if err == nil && entry.Mode().IsRegular() && entry.Size() == int64(len(skillFile)) {
+			if data, err := os.ReadFile(path); err == nil && string(data) == skillFile {
+				return nil
+			}
+		}
+	}
+	return writeSkill(path)
+}
+
+func writeSkill(path string) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".SKILL.md.*")
 	if err != nil {
 		return err
@@ -176,9 +203,6 @@ func writeSkill(path string, replace bool) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
-	}
-	if !replace {
-		return os.Link(tmp.Name(), path)
 	}
 	return os.Rename(tmp.Name(), path)
 }

@@ -156,8 +156,8 @@ Claude Code uses ~/.claude, Codex uses ~/.agents, and Antigravity uses
 ~/.gemini/config. CLAUDE_CONFIG_DIR and CODEX_HOME override the first two.
 An existing ~/.codex also identifies Codex.
 
-Setup leaves symlinked skill directories, symlinked launchers and custom
-skills alone and reports them as unmanaged with exit 5.`,
+Setup overwrites skills/atelier/SKILL.md, including custom versions.
+It replaces symlinks at atelier or SKILL.md without changing their targets.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			agents, err := selectAgents(ids)

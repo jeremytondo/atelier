@@ -401,7 +401,7 @@ func TestRunWithToken(t *testing.T) {
 		if !mise.Adopted(f.home) {
 			t.Fatal("installed skills before adopting dotfiles")
 		}
-		return errors.New("custom launcher")
+		return errors.New("permission denied")
 	}
 	f.touch(t, filepath.Join(f.dir, "gh-keys"), "ssh-ed25519 AAAA octo\n")
 	ui := &fakeUI{}
@@ -451,7 +451,7 @@ func TestRunWithToken(t *testing.T) {
 		"==> Set the login shell to zsh",
 		"==> Adopt the dotfiles",
 		"==> Install the Atelier agent skills",
-		"Some skills were left alone. Check atelier skill status. custom launcher",
+		"Could not install every agent skill. Check atelier skill status. permission denied",
 		"==> Install the Atelier server",
 		"    this machine isn't on the tailnet, so Tailscale Serve's :8443 is left for a later run of setup",
 		"==> Run Rex's server",

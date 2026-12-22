@@ -63,6 +63,8 @@ configures services for the platform's role.
 
 Use --role to confirm the platform's role. Setup refuses any other role.
 Running setup again skips completed steps and repairs changed settings.
+Setup overwrites custom Atelier skills and replaces symlinks at the skill
+directory or SKILL.md without changing their targets.
 For unattended setup, --token-stdin reads a GitHub token from standard input.
 
   gh auth token | ssh <host> atelier-setup --token-stdin

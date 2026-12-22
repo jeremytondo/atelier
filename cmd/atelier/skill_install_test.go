@@ -41,10 +41,10 @@ func TestSkillMachineSetup(t *testing.T) {
 	}
 }
 
-func TestSkillLeavesDirectoryLinksAlone(t *testing.T) {
+func TestSkillSetupReplacesDirectoryLinks(t *testing.T) {
 	for _, tc := range []struct{ agent, dir, target, content string }{
 		{"claude", ".claude", "other", "user content"},
-		{"codex", ".agents", ".codex/skills/atelier", skillMarker + "\nold"},
+		{"codex", ".agents", "shared", skillMarker + "\nold"},
 		{"antigravity", ".gemini/config", "dangling", ""},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
@@ -69,19 +69,58 @@ func TestSkillLeavesDirectoryLinksAlone(t *testing.T) {
 				t.Fatalf("state = %s, want unmanaged", got)
 			}
 			refreshInstalledSkills(slog.Default())
-			if _, stderr, code := cli(t, "", "skill", "setup"); code != 5 {
-				t.Fatalf("setup exit %d: %s", code, stderr)
-			}
 			if _, stderr, code := cli(t, "", "skill", "remove"); code != 0 {
 				t.Fatal(stderr)
 			}
 			if dest, err := os.Readlink(dir); err != nil || dest != target {
 				t.Fatalf("changed link: %q, %v", dest, err)
 			}
+			for range 2 {
+				if _, stderr, code := cli(t, "", "skill", "setup"); code != 0 {
+					t.Fatalf("setup exit %d: %s", code, stderr)
+				}
+				if got := skillStates(t)[tc.agent]; got != skillInstalled {
+					t.Fatalf("state after setup = %s, want installed", got)
+				}
+			}
+			if _, stderr, code := cli(t, "", "skill", "remove"); code != 0 {
+				t.Fatal(stderr)
+			}
+			if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("skill directory remains: %v", err)
+			}
 			got, err := os.ReadFile(filepath.Join(target, "SKILL.md"))
 			if string(got) != tc.content || (tc.content == "" && !errors.Is(err, fs.ErrNotExist)) {
 				t.Fatalf("changed target: %q, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestSkillSetupReplacesConflictingEntries(t *testing.T) {
+	home := skillHome(t)
+	dir := filepath.Join(home, ".claude", "skills", "atelier")
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, []byte("file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	codex := filepath.Join(home, ".agents", "skills", "atelier")
+	if err := os.MkdirAll(filepath.Join(codex, "SKILL.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codex, "SKILL.md", "notes"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installSkills(skillAgents, false); err != nil {
+		t.Fatal(err)
+	}
+	if states := skillStates(t); states["claude"] != skillInstalled || states["codex"] != skillInstalled {
+		t.Fatalf("after machine setup: %v", states)
+	}
+	backups, err := filepath.Glob(filepath.Join(codex, ".previous-*", "SKILL.md", "notes"))
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("missing previous directory: %v, %v", backups, err)
 	}
 }
