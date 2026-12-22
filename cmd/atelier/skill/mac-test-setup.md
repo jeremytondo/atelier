@@ -89,9 +89,9 @@ Use each image name in either `console.projects` or manual `approvals`. To switc
 }
 ```
 
-**Upgrade from revision 13.** Upgrade the CLI, relay and Mac to revision 14 before adding `console.jump`. While idle, add the Jump settings above to the existing `console` object. Preserve project rules, device pins, approvals, the request file and its ZIPs. The old `helper_sha256` is accepted for migration only. You can remove it in the same edit. Core no longer runs the old helper. Until Jump is configured, existing images remain usable and pending requests stay saved. Remote approval links are unavailable. Retry `mac_test.console` with the original request after setup.
+**Upgrade from revision 13.** First save a private copy of `mac-test.json` and keep the installed `mac-test-console` helper for rollback. Upgrade the CLI, relay and Mac to revision 14 before adding `console.jump`. While idle, add the Jump settings above to the existing `console` object. Preserve project rules, device pins, approvals, the request file and its ZIPs. The old `helper_sha256` is accepted for migration only. You can remove it in the same edit. Core no longer runs the old helper. Until Jump is configured, existing images remain usable and pending requests stay saved. Remote approval links are unavailable. Retry `mac_test.console` with the original request after setup.
 
-Malformed hashes or overlapping device roles invalidate the whole policy. Restore the last valid policy before running tests. A missing bridge or seed, stale file hash or clean binding mismatch in an otherwise valid policy blocks only Jump preparation. **Before downgrading to Core revision 13**, restore the saved revision 13 policy while idle. That revision rejects policies containing `console.jump`.
+Malformed hashes or overlapping device roles invalidate the whole policy. Restore the last valid policy before running tests. A missing bridge or seed, stale file hash or clean binding mismatch in an otherwise valid policy blocks only Jump preparation. **Before downgrading to Core revision 13**, restore the saved revision 13 policy and its matching helper while idle. That revision rejects policies containing `console.jump`.
 
 ### Approve with Jump Desktop
 
