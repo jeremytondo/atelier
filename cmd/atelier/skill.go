@@ -156,9 +156,8 @@ Claude Code uses ~/.claude, Codex uses ~/.agents, and Antigravity uses
 ~/.gemini/config. CLAUDE_CONFIG_DIR and CODEX_HOME override the first two.
 An existing ~/.codex also identifies Codex.
 
-Setup replaces links to an Atelier-managed ~/.codex/skills/atelier with
-independent directories. It leaves the old source in place while migrating.
-Other links and unmanaged skills are left alone and reported with exit 5.`,
+Setup leaves symlinked skill directories, symlinked launchers and custom
+skills alone and reports them as unmanaged with exit 5.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			agents, err := selectAgents(ids)
@@ -183,13 +182,12 @@ func newSkillStatusCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status [--json]",
 		Short: "Show where the skill is installed, and whether it's current",
-		Long: `Shows, for each agent, the skill's path and state: installed, outdated (an
-older launcher), linked (run atelier skill setup to migrate), missing, or
-unmanaged. Legacy Codex is the original source, if still installed.`,
+		Long: `Show each agent's skill path and state. Symlinked skill directories,
+symlinked launchers and custom skills are unmanaged.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var results []skillInstall
-			for _, a := range installedSkillTargets() {
+			for _, a := range skillAgents {
 				in, err := inspectSkill(a)
 				if err != nil {
 					return err
@@ -206,16 +204,13 @@ func newSkillRemoveCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "remove [--agent AGENT]... [--json]",
 		Short: "Delete the skill setup installed",
-		Long: `Remove Atelier-managed launchers or their legacy links. With no --agent,
-also remove the old Codex source. Leave unrelated files and links alone.`,
+		Long: `Remove Atelier-managed launchers for all agents or the selected agents.
+Leave custom skills and symlinks alone.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			agents, err := selectAgents(ids)
 			if err != nil {
 				return err
-			}
-			if len(ids) == 0 {
-				agents = installedSkillTargets()
 			}
 			var results []skillInstall
 			for _, a := range agents {
@@ -223,12 +218,7 @@ also remove the old Codex source. Leave unrelated files and links alone.`,
 				if err != nil {
 					return err
 				}
-				if in.State == skillLinked {
-					if err := os.Remove(filepath.Dir(in.Path)); err != nil {
-						return err
-					}
-					in.State = skillMissing
-				} else if in.State == skillInstalled || in.State == skillOutdated {
+				if in.State == skillInstalled || in.State == skillOutdated {
 					if err := os.Remove(in.Path); err != nil {
 						return err
 					}

@@ -23,10 +23,6 @@ var skillAgents = []skillAgent{
 	{id: "antigravity", name: "Antigravity", dir: ".gemini/config"},
 }
 
-// Leave the original source in place during migration. Older installations
-// can still require it, even after all three links have been replaced.
-var legacyCodex = skillAgent{id: "codex-legacy", name: "Legacy Codex", dir: ".codex"}
-
 func (a skillAgent) home() (string, error) {
 	if a.env != "" {
 		if dir := os.Getenv(a.env); dir != "" {
@@ -45,7 +41,6 @@ const (
 	skillInstalled = "installed"
 	skillOutdated  = "outdated"
 	skillUnmanaged = "unmanaged"
-	skillLinked    = "linked"
 )
 
 type skillInstall struct {
@@ -65,12 +60,11 @@ func inspectSkill(a skillAgent) (skillInstall, error) {
 	in := skillInstall{Agent: a.id, Name: a.name, Path: filepath.Join(dir, "SKILL.md")}
 	in.Detected = isAgentDir(home)
 	if a.id == "codex" && os.Getenv(a.env) == "" {
-		old, err := legacyCodex.home()
-		if err != nil {
-			return in, err
-		}
-		in.Detected = in.Detected || isAgentDir(old)
+		// Codex may already be configured before its shared skill directory exists.
+		in.Detected = in.Detected || isAgentDir(filepath.Join(filepath.Dir(home), ".codex"))
 	}
+	// The skill directory and the launcher must both be real entries.
+	// A link to a managed launcher may belong to another installer.
 	info, err := os.Lstat(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -80,8 +74,6 @@ func inspectSkill(a skillAgent) (skillInstall, error) {
 		return in, err
 	case info.IsDir():
 		in.State, err = launcherState(in.Path)
-	case info.Mode()&os.ModeSymlink != 0 && a != legacyCodex:
-		in.State, err = linkedSkillState(dir)
 	default:
 		in.State = skillUnmanaged
 	}
@@ -91,38 +83,6 @@ func inspectSkill(a skillAgent) (skillInstall, error) {
 func isAgentDir(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
-}
-
-// Only recognize the old layout: a direct link to this user's real
-// .codex/skills/atelier directory containing an Atelier-owned launcher.
-// HOME can have two spellings, e.g. /home and /var/home.
-func linkedSkillState(dir string) (string, error) {
-	old, err := legacyCodex.home()
-	if err != nil {
-		return "", err
-	}
-	source := filepath.Join(old, "skills", "atelier")
-	target, err := os.Readlink(dir)
-	if err != nil {
-		return "", err
-	}
-	if !filepath.IsAbs(target) {
-		// Preserve the kernel's interpretation of ".." after symlinks.
-		target = filepath.Dir(dir) + "/" + target
-	}
-	src, err := os.Lstat(source)
-	if err != nil || !src.IsDir() {
-		return skillUnmanaged, nil
-	}
-	dst, err := os.Lstat(target)
-	if err != nil || !os.SameFile(src, dst) {
-		return skillUnmanaged, nil
-	}
-	state, err := launcherState(filepath.Join(source, "SKILL.md"))
-	if state == skillInstalled || state == skillOutdated {
-		return skillLinked, nil
-	}
-	return skillUnmanaged, err
 }
 
 func launcherState(path string) (string, error) {
@@ -148,19 +108,8 @@ func launcherState(path string) (string, error) {
 	}
 }
 
-// Status, refresh and untargeted removal also cover pre-migration installs.
-// Never create the legacy source, or cross into it from a custom CODEX_HOME.
-func installedSkillTargets() []skillAgent {
-	if os.Getenv("CODEX_HOME") == "" {
-		if in, err := inspectSkill(legacyCodex); err == nil && (in.State == skillInstalled || in.State == skillOutdated) {
-			return append(skillAgents, legacyCodex)
-		}
-	}
-	return skillAgents
-}
-
 func refreshInstalledSkills(logger *slog.Logger) {
-	for _, agent := range installedSkillTargets() {
+	for _, agent := range skillAgents {
 		in, err := inspectSkill(agent)
 		if err == nil && in.State == skillOutdated {
 			err = writeSkill(in.Path, true)
@@ -195,8 +144,6 @@ func installSkills(agents []skillAgent, detectedOnly bool) ([]skillInstall, erro
 			}
 		case skillOutdated:
 			err = writeSkill(in.Path, true)
-		case skillLinked:
-			err = migrateSkill(filepath.Dir(in.Path))
 		}
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", a.name, err))
@@ -213,38 +160,6 @@ func installSkills(agents []skillAgent, detectedOnly bool) ([]skillInstall, erro
 	return results, errors.Join(failures...)
 }
 
-// Stage a complete directory and atomically exchange it with the old link.
-// Never write through a link or recursively delete anything we displaced.
-func migrateSkill(dir string) error {
-	stage, err := os.MkdirTemp(filepath.Dir(dir), ".atelier-*")
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(stage, "SKILL.md")
-	if err := os.WriteFile(path, []byte(skillFile), 0o644); err != nil {
-		os.Remove(path)
-		os.Remove(stage)
-		return err
-	}
-	if err := swapSkillPaths(stage, dir); err != nil {
-		os.Remove(path)
-		os.Remove(stage)
-		return err
-	}
-	// A second setup or a user edit may have replaced the link since
-	// inspection. Restore anything we didn't intend to displace.
-	if state, err := linkedSkillState(stage); err != nil || state != skillLinked {
-		if err := swapSkillPaths(stage, dir); err != nil {
-			return fmt.Errorf("restore %s from %s: %w", dir, stage, err)
-		}
-		os.Remove(path)
-		os.Remove(stage)
-		return fmt.Errorf("%s changed during migration; run skill setup again", dir)
-	}
-	return os.Remove(stage)
-}
-
-// Publish a complete launcher even when several agents share its directory.
 func writeSkill(path string, replace bool) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".SKILL.md.*")
 	if err != nil {

@@ -42,21 +42,14 @@ func TestServerRunShutsDownCleanly(t *testing.T) {
 	}
 }
 
-func TestServerRefreshesSharedSkill(t *testing.T) {
+func TestServerRefreshesInstalledSkill(t *testing.T) {
 	home := skillHome(t)
 	t.Setenv("ATELIER_SOCKET", filepath.Join(testutil.SocketDir(t), "server.sock"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	codex := filepath.Join(home, ".codex", "skills", "atelier")
-	claude := filepath.Join(home, ".claude", "skills", "atelier")
-	for _, dir := range []string{codex, filepath.Dir(claude)} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Symlink(codex, claude); err != nil {
+	path := filepath.Join(home, ".agents", "skills", "atelier", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(codex, "SKILL.md")
 	old := skillMarker + "\nold launcher\n"
 	if err := os.WriteFile(path, []byte(old), 0o644); err != nil {
 		t.Fatal(err)
@@ -73,9 +66,6 @@ func TestServerRefreshesSharedSkill(t *testing.T) {
 		}
 		if got, err := os.ReadFile(path); err != nil || string(got) != tc.want {
 			t.Errorf("%s: launcher = %q, %v", tc.flag, got, err)
-		}
-		if dest, err := os.Readlink(claude); err != nil || dest != codex {
-			t.Errorf("%s: skill link = %q, %v", tc.flag, dest, err)
 		}
 	}
 }

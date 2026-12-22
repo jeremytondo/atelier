@@ -12,8 +12,6 @@ Back up local shell and GitHub CLI config first; adopting the private `jeremyton
 - **Linux**: install [Atelier OS](os/README.md) and log in interactively to run `atelier-setup` (or pass a token with `gh auth token | ssh vm atelier-setup --token-stdin`).
 - Verify with `atelier doctor` and `atelier whoami --json`.
 
-If mise links the Atelier skill across agents, run `atelier skill setup` on each upgraded machine with the default agent homes. Check `atelier skill status` for independent installations before removing the shared skill declaration and bootstrap hook from dotfiles. Once nothing uses the old source, remove just that copy with `CODEX_HOME="$HOME/.codex" atelier skill remove --agent codex`.
-
 ## Core release channels
 
 Linux defaults to stable Core independently of the OS image. To track `dev`, merge this entry into `[tools]` in `~/.config/mise/config.local.toml` (remove only that entry to return to stable):
