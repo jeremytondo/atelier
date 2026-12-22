@@ -446,6 +446,9 @@ func TestJump(t *testing.T) {
 	if n, e := c.Read(b[:]); n != 0 || e == nil || os.IsTimeout(e) {
 		t.Fatal("revoked connection survived")
 	}
+	if info().Jump.State == "rechecking" {
+		t.Fatal("an explicit refusal must end the attempt without retrying")
+	}
 	idle()
 	if inv := f.inventory(t); inv.Pending[0].Failure != "jump_authorization_lost" {
 		t.Fatal("missing authorization failure")
@@ -474,6 +477,19 @@ func TestJump(t *testing.T) {
 	request("", "", "", 404)
 	if inv := f.inventory(t); len(inv.Pending) != 0 || inv.Images[q.Image].Image != previous {
 		t.Fatal("cancellation lost previous approval")
+	}
+
+	// A graceful service shutdown should give the same retry guidance as a crash.
+	req = f.prepareForTest(t, q, "console_eligible")
+	ref = encode(requestRef{h.id, req.ID})
+	link = info()
+	status = start()
+	c = viewer()
+	ts.Stop(t)
+	refused(c)
+	db, failure := h.records()
+	if failure != nil || len(db.Requests) != 1 || db.Requests[0].ID != req.ID || db.Requests[0].Failure != "interrupted" || !absent(f.workspace) {
+		t.Fatal("service shutdown did not preserve the interrupted request")
 	}
 }
 

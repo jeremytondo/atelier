@@ -103,7 +103,7 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 	}
 	initial := result{Network: offline, Session: &session{RequestBinding: r.binding(), Owner: owner(ctx), Expires: time.Now().UTC().Add(30 * time.Minute)}, Approval: r.Image, AppChecks: r.Permissions, DeveloperIDAssessment: "not_tested", Clean: true, Passed: []string{}}
 	a := attendance{staging: &staging{host: h}, cfg: cfg, request: r, viewer: v}
-	snap, err := e.StartRecorded(attend, initial, func(ctx context.Context, j *job.Job) (any, error) {
+	snap, err := e.StartRecorded(attend, initial, func(jobCtx context.Context, j *job.Job) (any, error) {
 		defer func() {
 			h.admission.Lock()
 			defer h.admission.Unlock()
@@ -113,7 +113,7 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 			h.disconnect = nil
 			h.jump = nil
 		}()
-		ctx, cancel := context.WithDeadline(ctx, initial.Session.Expires)
+		ctx, cancel := context.WithDeadline(jobCtx, initial.Session.Expires)
 		defer cancel()
 		if v != nil {
 			defer v.end()
@@ -130,7 +130,9 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 			// losing the viewer from exhausting the guest readiness timeout.
 			disconnected := v != nil && !v.ready.Load() && v.ctx.Err() != nil && ctx.Err() == context.Canceled && out.Clean
 			failure := out.Failed
-			if disconnected && v.jump == nil {
+			if v != nil && v.jump != nil && jobCtx.Err() != nil {
+				failure = "interrupted"
+			} else if disconnected && v.jump == nil {
 				failure = "console_disconnected_during_startup"
 			} else if failure == "" {
 				failure = "interrupted_or_unconfirmed"
