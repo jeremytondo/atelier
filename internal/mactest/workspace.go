@@ -91,8 +91,6 @@ func (v *vmFiles) bound() bool {
 type workspace struct {
 	jump, verifySharingOff bool
 	vsock                  os.FileInfo
-	viewer                 *viewer
-	consoleHome            *os.Root
 	recovering             bool
 	recordSocket           func() bool
 	supervised             bool

@@ -11,12 +11,14 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/integrations/tailscale"
+	"github.com/jeremytondo/atelier/internal/job"
 	"github.com/jeremytondo/atelier/internal/server"
 	"github.com/jeremytondo/atelier/internal/testutil"
 	"github.com/jeremytondo/atelier/internal/testutil/testclient"
@@ -151,9 +153,15 @@ func TestJump(t *testing.T) {
 	}}, Sessions: new(true)}
 	save := func() { write(t, f.policyFile, encode(cfg)) }
 	save()
-	req := f.prepareForTest(t, q, "console_eligible")
+	req := f.prepareForTest(t, q, "needs_owner")
 	ref := encode(requestRef{h.id, req.ID})
 	driver := strings.Replace(fakeTart, fakeActions, fakeJump+strings.Replace(fakeAttendance, "touch done", "true", 1)+fakeActions, 1)
+	// An unrelated upload replaces the shared basename before the owner
+	// returns. Compare both guest transfers to the original signed input.
+	upload := filepath.Join(f.home, "atelier-mac-test/apps/Demo.zip")
+	write(t, upload, "unrelated update")
+	write(t, filepath.Join(f.root, "expected-zip"), "signed")
+	driver = strings.Replace(driver, "../../atelier-mac-test/apps/Demo.zip", "../expected-zip", 1)
 	write(t, f.tart, fakePull+"if [ ! -f ../fake/shutdown ]; then source=../atelier-jump-seed; fi\n"+strings.ReplaceAll(driver, "../vms/golden/$name", "$source/$name"))
 	write(t, filepath.Join(f.root, "expected-build"), q.Artifact.Build+"\n")
 	write(t, filepath.Join(f.home, ".config/atelier/mac-test-demo.sh"), "installer")
@@ -482,6 +490,16 @@ func TestJump(t *testing.T) {
 	if _, e := testclient.Call(t, f.c, "mac_test.cancel_preparation", ref); e == nil {
 		t.Fatal("canceled detached validation")
 	}
+	preflight := func(state string) string {
+		t.Helper()
+		raw, e := testclient.Call(t, f.c, "mac_test.preflight", encode(projectTarget{Requirements: q.Requirements, Host: "@self", TeamID: q.TeamID, BundleID: q.BundleID, ArtifactSHA256: q.Artifact.SHA256}))
+		var got selection
+		if e != nil || json.Unmarshal(raw, &got) != nil || len(got.Checked) != 1 || got.Checked[0].State != state || (got.Selected != nil) != (state == "ready") {
+			t.Fatalf("preflight %s %v", raw, e)
+		}
+		return got.Checked[0].Image
+	}
+	preflight("busy")
 	refused(laptop)
 	listenerClosed := func() {
 		t.Helper()
@@ -500,13 +518,42 @@ func TestJump(t *testing.T) {
 	if len(inv.Pending) != 0 || !localImage(previous) {
 		t.Fatalf("activation failed: %+v", inv.Pending)
 	}
+	if preflight("ready") != previous || !absent(filepath.Join(f.root, requestDir, req.ID+".zip")) {
+		t.Fatal("missed activation or retained ZIP after detached verification")
+	}
 	request("", "", "", 404)
 	calls, _ := os.ReadFile(filepath.Join(f.root, "calls"))
 	if strings.Count(string(calls), "--vsock-socket") != 1 || strings.Contains(string(calls), "--vnc") || strings.Count(string(calls), "print-disabled system") != 3 || !strings.Contains(string(calls), "atelier-test-accessibility") {
 		t.Fatal("unsafe boot or incomplete checks")
 	}
+	// Revoking the project removes its effective approval even though the
+	// validated local candidate is retained. A canceled link never reopens.
+	cfg.Console.Projects = nil
+	save()
+	if inv := f.inventory(t); inv.Images[q.Image].Image != "" || len(inv.Local) != 1 {
+		t.Fatal("revoked project still granted")
+	}
+	cfg.Console.Projects = map[string]projectRule{q.Image: {q.AppName, q.TeamID, q.BundleID, q.Permissions, hash("installer")}}
+	save()
+	write(t, upload, "signed")
 	req = f.prepareForTest(t, q, "console_eligible")
 	ref = encode(requestRef{h.id, req.ID})
+	// A revised owner rule hides the old digest from selection while
+	// retaining the previous binding for a refresh of the same project.
+	original := cfg.Console.Projects[q.Image]
+	changed := original
+	changed.Installer = hash("revised")
+	cfg.Console.Projects[q.Image] = changed
+	save()
+	if inv := f.inventory(t); inv.Images[q.Image].Image != "" || len(inv.Pending) != 1 || inv.Pending[0].State != "console_eligible" || inv.Pending[0].Previous != previous {
+		t.Fatal("lost saved prior approval after rule change")
+	}
+	f.prepareForTest(t, q, "console_eligible", req.ID)
+	if _, e := testclient.Call(t, f.c, "mac_test.console", ref); e == nil || !strings.Contains(e.Message, "installer") {
+		t.Fatal("revised installer not checked")
+	}
+	cfg.Console.Projects[q.Image] = original
+	save()
 	link = info()
 	write(t, filepath.Join(f.root, "sharing"), "")
 	status = start()
@@ -625,6 +672,62 @@ func TestJump(t *testing.T) {
 	if inv := f.inventory(t); len(inv.Pending) != 0 || inv.Images[q.Image].Image != previous {
 		t.Fatal("cancellation lost previous approval")
 	}
+
+	if !absent(filepath.Join(f.root, requestDir, req.ID+".zip")) {
+		t.Fatal("canceled request retained its ZIP")
+	}
+
+	// The preserved digest must still boot and pass a different signed build.
+	if err := os.RemoveAll(filepath.Join(f.root, "fake")); err != nil {
+		t.Fatal(err)
+	}
+	p := prepareFakeApp(t, f)
+	write(t, filepath.Join(f.root, "fake/shutdown"), "")
+	cfg.Console.SHA256, cfg.Console.Jump = hash("legacy"), nil
+	save()
+	p.Network, p.Permissions, p.Approval, p.Image = offline, preapproved, &q.Image, previous
+	p.Artifact = demo("signed update")
+	p.Artifact.Build = "406"
+	write(t, upload, "signed update")
+	write(t, filepath.Join(f.root, "expected-zip"), "signed update")
+	write(t, filepath.Join(f.root, "digest"), p.Artifact.SHA256)
+	write(t, filepath.Join(f.root, "expected-build"), p.Artifact.Build+"\n")
+	id := testclient.StartJob(t, f.c, run, encode(p))
+	f.stopReady(t, id)
+	snap := testclient.Wait(t, f.c, id)
+	var tested result
+	if snap.State != job.Succeeded || json.Unmarshal(snap.Result, &tested) != nil ||
+		tested.Image != previous || tested.Approval != q.Image || tested.Permissions != preapproved || tested.Network != offline ||
+		tested.VerifiedArtifact == nil || *tested.VerifiedArtifact != p.Artifact || tested.DeveloperIDAssessment != "accepted" ||
+		!slices.Contains(tested.Passed, "offline_image") || !slices.Contains(tested.Passed, "app_accessibility") ||
+		tested.Session == nil || tested.Session.Ready || !tested.Clean || !absent(h.workspace) || f.inventory(t).Active {
+		t.Fatalf("previous approval unusable after cancellation: %s %v", snap.Result, snap.Error)
+	}
+
+	// A new request can finish the refresh without overwriting the old digest.
+	cfg.Console.Jump = seed
+	save()
+	q.Artifact = &p.Artifact
+	retry := f.prepareForTest(t, q, "console_eligible")
+	if retry.ID == req.ID || retry.Previous != previous {
+		t.Fatal("retry lost prior activation or revived canceled request")
+	}
+	ref = encode(requestRef{h.id, retry.ID})
+	link = info()
+	if err := os.Remove(filepath.Join(f.root, "sharing")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(f.root, "payload/disk.img"), "refreshed disk")
+	status = start()
+	write(t, filepath.Join(f.root, "fake/done"), "")
+	idle()
+	inv = f.inventory(t)
+	active := inv.Images[q.Image].Image
+	if active == previous || len(inv.Local) != 2 || !slices.Contains(inv.Local, active) || !slices.Contains(inv.Local, previous) ||
+		len(inv.Pending) != 0 || inv.Active || !absent(h.workspace) {
+		t.Fatalf("refresh retry failed: %+v", inv)
+	}
+	request("", "", "", 404)
 
 	// A graceful service shutdown should give the same retry guidance as a crash.
 	req = f.prepareForTest(t, q, "console_eligible")

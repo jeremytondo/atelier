@@ -199,8 +199,10 @@ func (h *host) describeRequest(r preparation, cfg policy, db records) pending {
 		}
 	case r.Failure != "" && r.trusted(cfg.Candidate):
 		p.State, p.Next = "retry", "inspect local job history and cleanup. Correct the reported failure and retry mac_test.attend on a fresh clone"
-	case cfg.Candidate == nil || !r.trusted(cfg.Candidate):
-		p.State, p.Next = "needs_owner", "owner must pin reviewed preparation inputs in mac-test.json before console access"
+	case cfg.Console != nil && cfg.Console.Jump == nil && !r.trusted(cfg.Candidate):
+		p.State, p.Next = "needs_owner", setupJump
+	case !r.trusted(cfg.Candidate):
+		p.State, p.Next = "needs_owner", "owner must pin reviewed preparation inputs in mac-test.json before approval"
 	default:
 		p.State, p.Next = "awaiting_owner", "owner can run mac_test.attend locally. Inspect job.list after interruption before retrying"
 	}

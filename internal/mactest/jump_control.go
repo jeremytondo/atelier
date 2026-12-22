@@ -71,10 +71,6 @@ var jumpPage = template.Must(template.New("controls").Parse(jumpHTML))
 
 func (h *host) jumpControl(s *server.Server, w http.ResponseWriter, r *http.Request, ref requestRef, req preparation, cfg policy) {
 	ctx := r.Context()
-	if r.Header.Get("Upgrade") != "" {
-		http.NotFound(w, r)
-		return
-	}
 	if r.Method == "POST" {
 		// The server already requires a single exact Origin and Host. Never
 		// act on navigation, prefetch, a form or a cross-origin request.
@@ -85,8 +81,7 @@ func (h *host) jumpControl(s *server.Server, w http.ResponseWriter, r *http.Requ
 		switch r.Header.Get("Atelier-Action") {
 		case "start":
 			j := newJumpSession(s, h, ctx, cfg, req, r.Host)
-			v := &viewer{jump: j, ctx: j.ctx, end: j.stop, policy: cfg, reauthorize: j.authorized}
-			if _, err := h.startAttendance(ctx, s.Jobs(), ref, v); err != nil {
+			if _, err := h.startAttendance(ctx, s.Jobs(), ref, j); err != nil {
 				j.stop()
 				message := "Check the Mac slot, pending request and cleanup before retrying."
 				if status := h.jumpStatus(req); status.Recovery != "" {

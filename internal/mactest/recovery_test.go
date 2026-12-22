@@ -85,7 +85,7 @@ func TestSessionRestart(t *testing.T) {
 				other := p
 				other.ID, other.Image = "unrelated", "other"
 				write(t, filepath.Join(f.home, ".config/atelier", recordFile), encode(records{HostID: snap.HostID, Requests: []preparation{other, p}}))
-				cfg := policyFile{policy: policy{HostID: snap.HostID, SessionImage: f.image, Console: &consolePolicy{Nodes: []string{"nPhone"}, SHA256: pin.SHA256, Projects: map[string]projectRule{p.Image: {p.AppName, p.TeamID, p.BundleID, p.Permissions, pin.SHA256}}}}, Sessions: new(true)}
+				cfg := policyFile{policy: policy{HostID: snap.HostID, SessionImage: f.image, Console: &consolePolicy{Nodes: []string{"nPhone"}, Jump: &jumpPolicy{pin.SHA256, f.image, pin.SHA256, pin.SHA256, pin.SHA256}, Projects: map[string]projectRule{p.Image: {p.AppName, p.TeamID, p.BundleID, p.Permissions, pin.SHA256}}}}, Sessions: new(true)}
 				write(t, f.policyFile, encode(cfg))
 				s.RequestBinding = p.binding()
 				socket := filepath.Join(path, jumpSocket)

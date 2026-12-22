@@ -119,13 +119,13 @@ func (s *Server) withConsole(l Listener, api http.Handler) http.Handler {
 		handler := s.console
 		s.mu.Unlock()
 		who, ok := r.Context().Value(connWhoKey{}).(*connWho)
-		if handler == nil || !ok || r.Method != "GET" && r.Method != "POST" || r.RequestURI != r.URL.Path || r.Host != who.local.String() || r.Host != s.ConsoleAddress() {
+		if handler == nil || !ok || len(r.Header.Values("Upgrade")) != 0 || r.Method != "GET" && r.Method != "POST" || r.RequestURI != r.URL.Path || r.Host != who.local.String() || r.Host != s.ConsoleAddress() {
 			http.NotFound(w, r)
 			return
 		}
-		// Accept top-level navigation, never cross-origin scripted upgrades.
+		// Accept top-level navigation, require the exact origin on actions.
 		origins := r.Header.Values("Origin")
-		if len(origins) > 1 || len(origins) == 1 && origins[0] != "http://"+r.Host || (r.Method == "POST" || r.Header.Get("Upgrade") != "") && len(origins) != 1 {
+		if len(origins) > 1 || len(origins) == 1 && origins[0] != "http://"+r.Host || r.Method == "POST" && len(origins) != 1 {
 			http.NotFound(w, r)
 			return
 		}

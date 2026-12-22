@@ -143,9 +143,9 @@ func (h *host) cleanupAdvice(db records) string {
 }
 
 // Called during restart or while no preparation is active. A crash can
-// leave an unrecorded helper home or a stopped snapshot outside the clone.
+// leave a stopped snapshot or a pre-upgrade helper home outside the clone.
 func (h *host) preparationResidue() string {
-	const advice = "Inspect ~/.tart/atelier-console-* and ~/.tart/atelier-preparation-* locally. Confirm the helper stopped and preserve unknown files"
+	const advice = "Inspect ~/.tart/atelier-console-* and ~/.tart/atelier-preparation-* locally. Confirm any previous preparation has stopped and preserve unknown files"
 	entries, err := os.ReadDir(filepath.Dir(h.workspace))
 	if err != nil && !os.IsNotExist(err) {
 		return advice

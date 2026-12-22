@@ -158,16 +158,8 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 	defer func() {
 		j.Progress("cleanup", nil)
 		r.Clean = w.cleanup()
-		if home := w.consoleHome; home != nil {
-			// Only the signed helper's private runtime directories can be
-			// discarded. Never follow a replacement home or other entries.
-			if !sameDir(home) || home.RemoveAll("Library") != nil || home.RemoveAll("tmp") != nil || !sameDir(home) || os.Remove(home.Name()) != nil {
-				r.Clean = false
-			}
-			home.Close()
-		}
 		if !r.Clean {
-			r.CleanupError = "could not verify cleanup. Inspect ~/.tart/atelier-validation and any ~/.tart/atelier-console-* for moved or replaced entries. Do not remove unrelated files"
+			r.CleanupError = "could not verify cleanup. Inspect ~/.tart/atelier-validation for moved or replaced entries. Do not remove unrelated files"
 			err = rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
 		}
 	}()
@@ -188,12 +180,9 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 	if plan != nil {
 		w.supervised = h.guard
 		w.attended = plan.attend != nil
-		if w.attended {
-			w.viewer = plan.attend.viewer
-			if w.viewer != nil {
-				w.jump = w.viewer.jump != nil
-				w.supervised = true
-			}
+		w.jump = w.attended && plan.attend.remote != nil
+		if w.jump {
+			w.supervised = true
 		}
 		if !w.record(j, &r) {
 			r.Failed = "checkpoint"
@@ -305,7 +294,7 @@ func discardNetwork() (*os.File, *os.File) {
 // boot owns the only run handle. An early exit cancels guest probes.
 // Wait reaps this exact process before cleanup, even on job cancellation.
 func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connected bool) func() *int {
-	if w.jump && (connected || !w.attended || !w.supervised || w.viewer == nil) {
+	if w.jump && (connected || !w.attended || !w.supervised) {
 		return nil
 	}
 	mode := offline
@@ -334,47 +323,7 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connect
 		}
 	}
 	var parent *os.File
-	if w.viewer != nil && !w.jump {
-		if connected || !w.attended || !w.supervised || !w.owned() {
-			closeSink()
-			return nil
-		}
-		helper := w.helper(ctx, w.viewer.policy.Console)
-		if helper == "" {
-			closeSink()
-			return nil
-		}
-		lock := lockProbe(w.probe.dir)
-		if lock == nil {
-			closeSink()
-			return nil
-		}
-		defer lock.Close()
-		files := append(cmd.ExtraFiles, lock)
-		cmd = exec.CommandContext(ctx, helper)
-		cmd.Dir = w.dir.Name()
-		// Keep AppKit preferences and framework caches out of the
-		// strictly checked workspace and the logged-in owner's home.
-		home, err := os.MkdirTemp(filepath.Dir(cmd.Dir), "atelier-console-")
-		if err != nil {
-			closeSink()
-			return nil
-		}
-		w.consoleHome, err = os.OpenRoot(home)
-		if err != nil || !sameDir(w.consoleHome) || w.consoleHome.Mkdir("tmp", 0700) != nil {
-			closeSink()
-			return nil
-		}
-		cmd.Env = []string{systemPath, "HOME=" + home, "CFFIXED_USER_HOME=" + home, "TMPDIR=" + filepath.Join(home, "tmp"), "TART_HOME=" + cmd.Dir}
-		cmd.ExtraFiles = files
-		cmd.WaitDelay = 5 * time.Second
-		writer := w.viewer.attach(cmd)
-		if writer == nil {
-			closeSink()
-			return nil
-		}
-		defer writer.Close()
-	} else if w.supervised {
+	if w.supervised {
 		bin, e := os.Executable()
 		if e != nil {
 			closeSink()

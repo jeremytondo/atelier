@@ -44,7 +44,8 @@ type attendance struct {
 	cfg       policy
 	request   preparation
 	installer []byte
-	viewer    *viewer
+	remote    *jumpSession
+	detachJob func() bool
 }
 
 func (h *host) registerAttendance(s *server.Server) {
@@ -57,13 +58,13 @@ func (h *host) registerAttendance(s *server.Server) {
 	rpc.Register(s.Registry(), rpc.Spec{Name: "mac_test.remove_image", Examples: []rpc.Example{{Title: "Retire a local candidate", Params: removal{ex.HostID, localPrefix + strings.Repeat("0", 64)}}}, Summary: "Remove one stopped local candidate explicitly retired in private policy.", Safety: rpc.Mutating, LocalOnly: true, Capability: "mac_test", RequireRevision: true}, h.removeImage)
 }
 
-func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef, v *viewer) (job.Snapshot, error) {
+func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef, remote *jumpSession) (job.Snapshot, error) {
 	h.admission.Lock()
 	defer h.admission.Unlock()
 	var cfg policy
-	if v != nil {
+	if remote != nil {
 		current, ok := h.policy()
-		if !ok || !current.equal(v.policy) || ctx.Err() != nil || !current.Console.valid() || !slices.Contains(current.Console.Nodes, server.PersonalNode(ctx)) {
+		if !ok || !current.equal(remote.cfg) || ctx.Err() != nil || !current.Console.valid() || !slices.Contains(current.Console.Nodes, server.PersonalNode(ctx)) {
 			return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "owner console policy changed")
 		}
 		cfg = current
@@ -86,13 +87,13 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 	if _, reason := r.changedBinding(cfg, db); reason != "" {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, reason)
 	}
-	if v != nil && v.jump != nil && (r.Artifact == nil || *r.Artifact != *v.jump.request.Artifact || !r.matches(v.jump.request.prepareParams)) {
+	if remote != nil && (r.Artifact == nil || *r.Artifact != *remote.request.Artifact || !r.matches(remote.request.prepareParams)) {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "owner request changed")
 	}
-	if v == nil && !r.trusted(cfg.Candidate) || v != nil && !r.permitted(cfg) {
+	if remote == nil && !r.trusted(cfg.Candidate) || remote != nil && !r.permitted(cfg) {
 		return job.Snapshot{}, rpc.NewError(rpc.CodeRefused, "check the request, owner-approved preparation inputs and clean base")
 	}
-	if v != nil && v.jump != nil && !h.active {
+	if remote != nil && !h.active {
 		if advice := h.cleanupAdvice(db); advice != "" {
 			return job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, advice)
 		}
@@ -102,7 +103,7 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 		return job.Snapshot{}, rpc.NewError(rpc.CodeUnavailable, ready.Reason)
 	}
 	initial := result{Network: offline, Session: &session{RequestBinding: r.binding(), Owner: owner(ctx), Expires: time.Now().UTC().Add(30 * time.Minute)}, Approval: r.Image, AppChecks: r.Permissions, DeveloperIDAssessment: "not_tested", Clean: true, Passed: []string{}}
-	a := attendance{staging: &staging{host: h}, cfg: cfg, request: r, viewer: v}
+	a := attendance{staging: &staging{host: h}, cfg: cfg, request: r, remote: remote}
 	snap, err := e.StartRecorded(attend, initial, func(jobCtx context.Context, j *job.Job) (any, error) {
 		defer func() {
 			h.admission.Lock()
@@ -115,31 +116,24 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 		}()
 		ctx, cancel := context.WithDeadline(jobCtx, initial.Session.Expires)
 		defer cancel()
-		if v != nil {
-			defer v.end()
-			v.done = context.AfterFunc(v.ctx, cancel)
-			defer v.done()
-			if v.jump != nil {
-				defer context.AfterFunc(ctx, v.jump.stop)()
-				go v.jump.watch()
-			}
+		if remote != nil {
+			defer remote.stop()
+			a.detachJob = context.AfterFunc(remote.ctx, cancel)
+			defer a.detachJob()
+			defer context.AfterFunc(ctx, remote.stop)()
+			go remote.watch()
 		}
 		out, err := a.run(ctx, j, initial, base, m)
 		if err != nil {
-			// Keep the interrupted step in the job result, but distinguish
-			// losing the viewer from exhausting the guest readiness timeout.
-			disconnected := v != nil && !v.ready.Load() && v.ctx.Err() != nil && ctx.Err() == context.Canceled && out.Clean
 			failure := out.Failed
-			if v != nil && v.jump != nil && jobCtx.Err() != nil {
+			if remote != nil && jobCtx.Err() != nil {
 				failure = "interrupted"
-			} else if disconnected && v.jump == nil {
-				failure = "console_disconnected_during_startup"
 			} else if failure == "" {
 				failure = "interrupted_or_unconfirmed"
 			}
 			h.admission.Lock()
-			if v != nil && v.jump != nil && h.disconnect != nil {
-				failure = v.jump.failure(failure)
+			if remote != nil && h.disconnect != nil {
+				failure = remote.failure(failure)
 			}
 			e := h.recordFailure(initial.Session.RequestBinding, failure)
 			h.admission.Unlock()
@@ -154,9 +148,9 @@ func (h *host) startAttendance(ctx context.Context, e *job.Engine, p requestRef,
 	} else {
 		h.active = true
 		h.installing = p.ID
-		if v != nil {
-			h.disconnect = v.end
-			h.jump = v.jump
+		if remote != nil {
+			h.disconnect = remote.stop
+			h.jump = remote
 		}
 	}
 	return snap, err
@@ -184,8 +178,8 @@ func (a *attendance) readInstaller(pin string) bool {
 func (a *attendance) current(ctx context.Context) bool {
 	cfg, ok := a.policy()
 	if !ok || !cfg.equal(a.cfg) {
-		if a.viewer != nil && a.viewer.jump != nil {
-			a.viewer.jump.stopWithReason("jump_authorization_lost")
+		if a.remote != nil {
+			a.remote.stopWithReason("jump_authorization_lost")
 		}
 		return false
 	}
@@ -197,7 +191,7 @@ func (a *attendance) run(ctx context.Context, j *job.Job, r0 result, base *vmFil
 	pin := a.request.Artifact
 	data := a.requestZIP(a.request)
 	var installer string
-	if a.viewer != nil {
+	if a.remote != nil {
 		installer = a.cfg.Console.Projects[a.request.Image].Installer
 	} else {
 		installer = a.cfg.Candidate.Installer
@@ -222,7 +216,7 @@ func (a *attendance) run(ctx context.Context, j *job.Job, r0 result, base *vmFil
 			err = rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
 		}
 	}()
-	jump := a.viewer != nil && a.viewer.jump != nil
+	jump := a.remote != nil
 	if jump {
 		j.Progress("verify_jump_seed", nil)
 		p := a.cfg.Console.Jump
@@ -292,7 +286,7 @@ func (a *attendance) run(ctx context.Context, j *job.Job, r0 result, base *vmFil
 		return r, rpc.NewError(rpc.CodeUnavailable, "installation unconfirmed. Check policy and inspect candidate destination before retrying")
 	}
 	r.InstalledBase = destination(r.Image)
-	if a.viewer != nil {
+	if a.remote != nil {
 		if db.Active == nil {
 			db.Active = make(map[string]activation)
 		}
@@ -394,12 +388,12 @@ while [[ ! -e "$dir/confirmed" ]]; do /bin/sleep 1; done
 func (a *attendance) detach() bool {
 	a.admission.Lock()
 	defer a.admission.Unlock()
-	v := a.viewer
-	if a.installing != a.request.ID || a.disconnect == nil || v.ctx.Err() != nil || !v.done() {
+	v := a.remote
+	if a.installing != a.request.ID || a.disconnect == nil || v.ctx.Err() != nil || !a.detachJob() {
 		return false
 	}
 	a.disconnect = nil
-	v.end()
+	v.stop()
 	return true
 }
 
@@ -407,7 +401,7 @@ func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, c
 	dir := filepath.Dir(filepath.Dir(w.app))
 	a.removed = dir
 	dest := "/Applications/" + pin.AppName
-	jump := a.viewer != nil && a.viewer.jump != nil
+	jump := a.remote != nil
 	script := ownerScript(pin.AppName, a.request.Permissions, jump)
 	stage := func(name string, data []byte) bool {
 		path := dir + "/" + name
@@ -446,18 +440,14 @@ func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, c
 	if jump {
 		if !check("jump_screen_sharing", func() bool {
 			_, ok := w.guest(ctx, "/bin/launchctl", "submit", "-l", "org.atelier.jump", "--", dir+"/bridge")
-			return ok && w.openJump(ctx, a.viewer.jump)
+			return ok && w.openJump(ctx, a.remote)
 		}) {
 			return false
 		}
-		defer a.viewer.jump.stop()
-	}
-	if a.viewer != nil {
-		if !check("owner_authorization", a.viewer.reauthorize) {
+		defer a.remote.stop()
+		if !check("owner_authorization", a.remote.authorized) {
 			return false
 		}
-		a.viewer.last.Store(time.Now().UnixNano())
-		a.viewer.ready.Store(true)
 	}
 	if !check("waiting_for_owner_in_guest", func() bool {
 		if !poll(ctx, 8*time.Minute, func(ctx context.Context) bool {
@@ -470,13 +460,9 @@ func (a *attendance) present(ctx context.Context, w *workspace, pin *artifact, c
 		}) || !w.missing(ctx, dest) || !a.current(ctx) {
 			return false
 		}
-		if a.viewer != nil {
-			verify := a.viewer.reauthorize
-			if jump {
-				verify = func() bool { return a.viewer.jump.verify(true) }
-			}
+		if jump {
 			// The owner may have revoked access during the final lookup.
-			if !verify() || !a.current(ctx) || !a.detach() {
+			if !a.remote.verify(true) || !a.current(ctx) || !a.detach() {
 				return false
 			}
 		}
