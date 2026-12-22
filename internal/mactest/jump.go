@@ -428,7 +428,10 @@ func (w *workspace) sharingOff(ctx context.Context) bool {
 	if !ok || !sharingDisabled.MatchString(disabled) {
 		return false
 	}
-	table, ok := w.guest(ctx, "/usr/sbin/netstat", "-an", "-p", "tcp")
+	// macOS prints nothing, including no header, on an offline guest
+	// with zero TCP sockets. Require positive confirmation of completion
+	// so missing output or a failed command cannot pass as an empty table.
+	table, ok := w.guest(ctx, "/bin/sh", "-c", "/usr/sbin/netstat -an -p tcp 2>&1 && echo netstat-ok")
 	return ok && screenPortClosed(table)
 }
 
@@ -451,7 +454,14 @@ func bridgeRemoved(jobs string) bool {
 	return true
 }
 
-func screenPortClosed(table string) bool {
+func screenPortClosed(report string) bool {
+	if report == "netstat-ok" {
+		return true
+	}
+	table, complete := strings.CutSuffix(report, "\nnetstat-ok")
+	if !complete {
+		return false
+	}
 	header := false
 	for line := range strings.SplitSeq(table, "\n") {
 		fields := strings.Fields(line)
@@ -459,7 +469,13 @@ func screenPortClosed(table string) bool {
 			continue
 		}
 		if !header {
-			header = strings.Join(fields, " ") == "Proto Recv-Q Send-Q Local Address Foreign Address (state)"
+			if line == "Active Internet connections (including servers)" {
+				continue
+			}
+			if strings.Join(fields, " ") != "Proto Recv-Q Send-Q Local Address Foreign Address (state)" {
+				return false
+			}
+			header = true
 			continue
 		}
 		if len(fields) < 6 || !strings.HasPrefix(fields[0], "tcp") || !strings.Contains(fields[3], ".") {

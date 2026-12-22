@@ -48,9 +48,13 @@ const fakeJump = `
    echo '20 0 test.agent'
    if [ ! -e stopped ]; then touch stopped; echo '30 0 org.atelier.jump'; fi ;;
  "exec probe /bin/launchctl print-disabled system") echo '"com.apple.screensharing" => disabled' ;;
- "exec probe /usr/sbin/netstat -an -p tcp")
-   echo 'Proto Recv-Q Send-Q Local Address Foreign Address (state)'
-   if [ ! -e closed ] || { [ -e shutdown ] && [ -e ../sharing ]; }; then touch closed; echo 'tcp6 0 0 *.5900 *.* LISTEN'; fi ;;
+ "exec probe /bin/sh -c /usr/sbin/netstat -an -p tcp 2>&1 && echo netstat-ok")
+   if [ ! -e closed ] || { [ -e shutdown ] && [ -e ../sharing ]; }; then
+     touch closed
+     echo 'Proto Recv-Q Send-Q Local Address Foreign Address (state)'
+     echo 'tcp6 0 0 *.5900 *.* LISTEN'
+   fi
+   echo netstat-ok ;;
  "exec probe /usr/bin/touch "*"/shutdown") touch shutdown ;;
 `
 
@@ -673,12 +677,21 @@ func TestJumpSeal(t *testing.T) {
 		}
 	}
 	const header = "Proto Recv-Q Send-Q Local Address Foreign Address (state)\n"
-	for _, bad := range []string{"", "Local Address Foreign Address", header + "tcp4 0 0", header + "tcp46 0 0 *.5900 *.* LISTEN", header + "tcp6 0 0 ::1.5900 ::1.55555 ESTABLISHED"} {
+	const end = "\nnetstat-ok"
+	for _, bad := range []string{
+		"", header, "netstat failed" + end, "warning\n" + header + end,
+		"Local Address Foreign Address" + end, header + "tcp4 0 0" + end,
+		header + "tcp46 0 0 *.5900 *.* LISTEN" + end,
+		header + "tcp6 0 0 ::1.5900 ::1.55555 ESTABLISHED" + end,
+	} {
 		if screenPortClosed(bad) {
 			t.Fatal("Screen Sharing port closure unconfirmed")
 		}
 	}
-	if !screenPortClosed(header + "tcp4 0 0 127.0.0.1.5900 127.0.0.1.55555 TIME_WAIT") {
+	if !screenPortClosed("netstat-ok") {
+		t.Fatal("macOS omits the header when no TCP sockets exist")
+	}
+	if !screenPortClosed("Active Internet connections (including servers)\n" + header + "tcp4 0 0 127.0.0.1.5900 127.0.0.1.55555 TIME_WAIT" + end) {
 		t.Fatal("inactive socket blocked shutdown")
 	}
 }
