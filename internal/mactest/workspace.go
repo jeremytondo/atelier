@@ -89,13 +89,13 @@ func (v *vmFiles) bound() bool {
 // Tart takes paths. Check all bindings on each dispatch and on return.
 // Once lost, ownership cannot be restored by putting an old name back.
 type workspace struct {
-	viewer       *viewer
-	consoleHome  *os.Root
-	recovering   bool
-	recordSocket func() bool
-	supervised   bool
-	attended     bool
-	app          string
+	jump, verifySharingOff bool
+	vsock                  os.FileInfo
+	recovering             bool
+	recordSocket           func() bool
+	supervised             bool
+	attended               bool
+	app                    string
 	*host
 	dir, vms    *os.Root
 	scratch     [2]*os.Root
@@ -109,25 +109,28 @@ type workspace struct {
 // Tart creates control.sock during boot and can leave it on exit. Only
 // remove a socket observed during this run, never a later replacement.
 func (w *workspace) socketBound() bool {
-	info, err := w.probe.dir.Lstat("control.sock")
+	return w.boundSocket("control.sock", &w.socket) && (!w.jump || w.boundSocket(jumpSocket, &w.vsock))
+}
+func (w *workspace) boundSocket(name string, pin *os.FileInfo) bool {
+	info, err := w.probe.dir.Lstat(name)
 	if os.IsNotExist(err) {
 		return true
 	}
 	if err != nil || info.Mode()&os.ModeSocket == 0 || !singleLink(info) {
 		return false
 	}
-	if w.socket == nil && w.runCtx != nil {
+	if *pin == nil && w.runCtx != nil {
 		if w.runCtx.Err() != nil {
 			// A canceled probe can return during shutdown. Cleanup checks
 			// the pre-interrupt identity once the run has been reaped.
 			return true
 		}
-		w.socket = info
+		*pin = info
 		if w.recordSocket != nil && !w.recordSocket() {
 			return false
 		}
 	}
-	return w.socket != nil && os.SameFile(w.socket, info)
+	return *pin != nil && os.SameFile(*pin, info)
 }
 
 func (w *workspace) owned() bool {
@@ -228,6 +231,12 @@ func (w *workspace) cleanup() bool {
 func (w *workspace) removeProbe() bool {
 	if !w.owned() {
 		return false
+	}
+	if w.vsock != nil {
+		if err := w.probe.dir.Remove(jumpSocket); err != nil && !os.IsNotExist(err) {
+			return false
+		}
+		w.vsock = nil
 	}
 	if w.socket != nil {
 		if err := w.probe.dir.Remove("control.sock"); err != nil && !os.IsNotExist(err) {

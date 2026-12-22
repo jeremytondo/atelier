@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/job"
+	"github.com/jeremytondo/atelier/internal/rpc"
 )
 
 // The history record binds this exact job to the clone's directory and
@@ -53,8 +54,19 @@ func (w *workspace) binding(id string) string {
 func (w *workspace) record(j *job.Job, r *result) bool {
 	r.Session.Clone = w.binding(j.ID())
 	w.recordSocket = func() bool {
-		r.Session.Socket = fingerprint(j.ID(), w.socket)
-		return r.Session.Socket != "" && j.Checkpoint(*r) == nil
+		if w.socket != nil {
+			r.Session.Socket = fingerprint(j.ID(), w.socket)
+			if r.Session.Socket == "" {
+				return false
+			}
+		}
+		if w.vsock != nil {
+			r.Session.VSock = fingerprint(j.ID(), w.vsock)
+			if r.Session.VSock == "" {
+				return false
+			}
+		}
+		return j.Checkpoint(*r) == nil
 	}
 	return r.Session.Clone != "" && j.Checkpoint(*r) == nil
 }
@@ -76,6 +88,10 @@ func (h *host) recover(ctx context.Context, snap job.Snapshot) job.HistoricalRes
 		r.CleanupError = ""
 	}
 	if snap.Kind == attend {
+		if err := h.recordFailure(r.Session.RequestBinding, "interrupted"); err != nil {
+			r.Clean = false
+			r.CleanupError = strings.TrimSpace(r.CleanupError + " " + err.Message)
+		}
 		if advice := h.preparationResidue(); advice != "" {
 			r.Clean = false
 			r.CleanupError = strings.TrimSpace(r.CleanupError + " " + advice)
@@ -84,10 +100,52 @@ func (h *host) recover(ctx context.Context, snap job.Snapshot) job.HistoricalRes
 	return r
 }
 
+// Job history never needs the private link or request ID. Only update
+// the exact still-pending request, even after cancellation and replacement.
+func (r preparation) binding() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(attend+":"+r.ID)))
+}
+
+// During startup recovery or under admission.
+func (h *host) recordFailure(binding, reason string) *rpc.Error {
+	if binding == "" {
+		return nil // Older history cannot identify a request.
+	}
+	db, err := h.records()
+	if err != nil {
+		return err
+	}
+	for i, r := range db.Requests {
+		if r.binding() == binding {
+			db.Requests[i].Failure = reason
+			return h.saveRecords(db)
+		}
+	}
+	return nil
+}
+
+// Only current residue blocks preparation. Historical cleanup warnings
+// still belong in the local job result after an operator resolves them.
+func (h *host) cleanupAdvice(db records) string {
+	var advice string
+	if !h.active {
+		if !absent(h.workspace) {
+			advice = "Inspect ~/.tart/atelier-validation locally. Confirm the guest stopped and preserve unknown files before retrying. "
+		}
+		if !absent(h.stage) {
+			advice += "Inspect ~/.tart/atelier-pull locally before retrying. "
+		}
+	}
+	if h.installing == "" {
+		advice += h.preparationResidue()
+	}
+	return strings.TrimSpace(advice + " " + h.requestResidue(db))
+}
+
 // Called during restart or while no preparation is active. A crash can
-// leave an unrecorded helper home or a stopped snapshot outside the clone.
+// leave a stopped snapshot or a pre-upgrade helper home outside the clone.
 func (h *host) preparationResidue() string {
-	const advice = "Inspect ~/.tart/atelier-console-* and ~/.tart/atelier-preparation-* locally. Confirm the helper stopped and preserve unknown files"
+	const advice = "Inspect ~/.tart/atelier-console-* and ~/.tart/atelier-preparation-* locally. Confirm any previous preparation has stopped and preserve unknown files"
 	entries, err := os.ReadDir(filepath.Dir(h.workspace))
 	if err != nil && !os.IsNotExist(err) {
 		return advice
@@ -154,6 +212,16 @@ func (h *host) reclaim(ctx context.Context, id string, s *session) bool {
 			return false
 		}
 		w.socket = socket
+		expected++
+	} else if !os.IsNotExist(err) {
+		return false
+	}
+	if socket, err := probe.dir.Lstat(jumpSocket); err == nil {
+		if s.VSock == "" || fingerprint(id, socket) != s.VSock {
+			return false
+		}
+		w.jump = true
+		w.vsock = socket
 		expected++
 	} else if !os.IsNotExist(err) {
 		return false

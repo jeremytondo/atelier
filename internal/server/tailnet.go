@@ -31,6 +31,12 @@ type tailnetListener struct {
 	// warning says why the addresses can't be read now, while the listener
 	// stays bound where it was.
 	warning string
+
+	// The single attended guest can request an early probe while paused.
+	// A change also interrupts any slow identity checks using the old state.
+	refresh     chan struct{}
+	observation context.Context
+	invalidate  context.CancelFunc
 }
 
 // tailnetState is the tailnet listener's bound addresses, as host:port, why
@@ -60,6 +66,7 @@ func (s *Server) tailnetBound(ip netip.Addr) bool {
 // addresses, serving them with hs, and then follows them every
 // tailnetWatch until the server shuts down.
 func (s *Server) startTailnet(l Listener, hs *http.Server) {
+	s.tailnet.refresh = make(chan struct{}, 1)
 	s.syncTailnet(s.ctx, l, hs)
 	s.serving.Go(func() {
 		tick := time.NewTicker(tailnetWatch)
@@ -69,8 +76,9 @@ func (s *Server) startTailnet(l Listener, hs *http.Server) {
 			case <-s.ctx.Done():
 				return
 			case <-tick.C:
-				s.syncTailnet(s.ctx, l, hs)
+			case <-s.tailnet.refresh:
 			}
+			s.syncTailnet(s.ctx, l, hs)
 		}
 	})
 }
@@ -100,6 +108,7 @@ func (s *Server) syncTailnet(ctx context.Context, l Listener, hs *http.Server) {
 	for addr, ln := range t.bound {
 		if !slices.Contains(addrs, addr) {
 			delete(t.bound, addr)
+			t.notifyChange()
 			ln.Close()
 			s.log.Info("stopped listening", "endpoint", l.Endpoint(), "addr", ln.Addr().String())
 		}
@@ -118,6 +127,7 @@ func (s *Server) syncTailnet(ctx context.Context, l Listener, hs *http.Server) {
 			continue
 		}
 		t.bound[addr] = ln
+		t.notifyChange()
 		s.serving.Go(func() { s.serveTailnet(l, hs, addr, ln) })
 		s.log.Info("listening", "endpoint", l.Endpoint(), "addr", ln.Addr().String(), "admission", l.Admission)
 	}
@@ -136,6 +146,7 @@ func (s *Server) serveTailnet(l Listener, hs *http.Server, addr netip.Addr, ln n
 		return // closed when the machine let go of addr
 	}
 	delete(t.bound, addr)
+	t.notifyChange()
 	ln.Close()
 	if !errors.Is(err, http.ErrServerClosed) {
 		s.setTailnetProblem(l, fmt.Sprintf("serving %s stopped (%v); it's bound again within %s", ln.Addr(), err, tailnetWatch))
@@ -164,4 +175,12 @@ func (s *Server) setTailnetWarning(l Listener, warning string) {
 		s.log.Warn("can't follow the tailnet addresses", "endpoint", l.Endpoint(), "why", warning)
 	}
 	s.tailnet.warning = warning
+	s.tailnet.notifyChange()
+}
+
+func (t *tailnetListener) notifyChange() {
+	if t.invalidate != nil {
+		t.invalidate()
+	}
+	t.observation, t.invalidate = context.WithCancel(context.Background())
 }

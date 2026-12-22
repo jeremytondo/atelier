@@ -633,3 +633,23 @@ func TestCleanupTracksRunSocket(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedInterruptDoesNotAdoptSockets(t *testing.T) {
+	h, _, _, _ := fixture(t)
+	w := cloneFixture(t, h, func() {})
+	defer w.base.close()
+	w.jump = true
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	dir := w.probe.dir.Name()
+	for _, name := range []string{"control.sock", jumpSocket} {
+		bindControlSocket(t, filepath.Join(dir, name))
+	}
+	var err error
+	w.socket, w.vsock, err = w.interruptGuest(cmd.Process)
+	if err == nil || w.socket != nil || w.vsock != nil || w.cleanup() || absent(filepath.Join(dir, jumpSocket)) || absent(filepath.Join(dir, "control.sock")) {
+		t.Fatal("adopted late socket after failed interrupt")
+	}
+}

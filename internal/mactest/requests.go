@@ -176,6 +176,10 @@ func (r preparation) changedBinding(cfg policy, db records) (string, string) {
 func (h *host) describeRequest(r preparation, cfg policy, db records) pending {
 	p := pending{preparation: r}
 	if h.installing == r.ID {
+		if h.jump != nil && h.disconnect != nil {
+			p.State, p.Next = "attending", "check mac_test.console privately for verified Jump readiness and expiry"
+			return p
+		}
 		p.State, p.Next = "validating", "wait for the local validation job and inspect its cleanup result"
 		return p
 	}
@@ -186,14 +190,19 @@ func (h *host) describeRequest(r preparation, cfg policy, db records) pending {
 	case r.Artifact == nil:
 		p.State, p.Next = "needs_build", "stage a signed ZIP and repeat mac_test.prepare with expected_request_id and artifact"
 	case r.permitted(cfg):
-		p.State, p.Next = "console_eligible", "verify the private ZIP, installer, signed helper and listener with mac_test.console before notifying the owner"
+		p.State, p.Next = "console_eligible", "verify the private ZIP, installer, access setup and listener with mac_test.console before notifying the owner"
 		if r.Failure != "" {
 			p.State, p.Next = "retry", "inspect prior cleanup and last_failure, then reopen the private link for a fresh attempt"
+			if r.Failure == "interrupted" {
+				p.Next = "preparation interrupted. Check local job history and inventory recovery before starting this request again"
+			}
 		}
 	case r.Failure != "" && r.trusted(cfg.Candidate):
 		p.State, p.Next = "retry", "inspect local job history and cleanup. Correct the reported failure and retry mac_test.attend on a fresh clone"
-	case cfg.Candidate == nil || !r.trusted(cfg.Candidate):
-		p.State, p.Next = "needs_owner", "owner must pin reviewed preparation inputs in mac-test.json before console access"
+	case cfg.Console != nil && cfg.Console.Jump == nil && !r.trusted(cfg.Candidate):
+		p.State, p.Next = "needs_owner", setupJump
+	case !r.trusted(cfg.Candidate):
+		p.State, p.Next = "needs_owner", "owner must pin reviewed preparation inputs in mac-test.json before approval"
 	default:
 		p.State, p.Next = "awaiting_owner", "owner can run mac_test.attend locally. Inspect job.list after interruption before retrying"
 	}
@@ -292,10 +301,7 @@ func (h *host) registerRequests(s *server.Server) {
 			return inventory{}, e
 		}
 		out := inventory{HostID: h.id, Denials: db.Denials, Images: map[string]approval{"clean": {Image: cfg.SessionImage}}, Active: h.active, Pending: []pending{}, Local: []string{}}
-		if h.installing == "" {
-			out.Recovery = h.preparationResidue()
-		}
-		out.Recovery = strings.TrimSpace(out.Recovery + " " + h.requestResidue(db))
+		out.Recovery = h.cleanupAdvice(db)
 		for name, a := range cfg.Approvals {
 			out.Images[name] = a
 		}

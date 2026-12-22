@@ -41,7 +41,18 @@ For either approval method, the owner reviews the guest installer. For Atelier, 
 
 ### Set up remote approval once
 
-On the idle Mac with a signed-in Aqua session, use a reviewed checkout matching Core (revision 13). CI uses Xcode 26. Xcode 27.3 has also been tested. Inspect the Swift helper and entitlement in `mac/Console`. From the repository root run `./mac/Console/install.sh`. It builds, ad hoc signs, verifies and installs the helper at `~/.config/atelier/mac-test-console` (0700). Copy the printed `helper_sha256` field into `console` after each authorized build. The command leaves policy unchanged.
+Use Core API revision 14 on the CLI, relay and Mac for Jump Desktop. Keep the service and Tailscale running. Routine approvals need no host desktop login. The guest account must sign in to Aqua automatically.
+
+1. On an idle Mac, make a **separate offline copy** of the verified clean VM using the isolation steps above. In that disposable guest enable Screen Sharing once in System Settings → General → Sharing. Allow only the disposable user. Use the disposable guest account’s own login in Jump. Leave legacy VNC passwords, Remote Management, Remote Login and file sharing off. Never install Jump Desktop Connect or enable Tart VNC. Do not change clean or a working approval.
+2. Shut down cleanly. Place only the stopped standalone copy’s `config.json`, `nvram.bin` and `disk.img` in mode-0700 `~/.tart/atelier-jump-seed/` outside the selectable VMs. Pin their individual `shasum -a 256` values and the original clean digest below. Keep the seed private, never publish it, and rebuild it when clean changes.
+3. Review the guest bridge in a checkout matching Core. Build on Apple silicon, verify and pin the executable. It runs from the temporary guest preparation directory and connects only the host vsock to guest loopback Screen Sharing. Nothing needs installing in the seed.
+
+```sh
+bridge="$HOME/.config/atelier/mac-test-jump"
+(umask 077 && /usr/bin/xcrun clang -arch arm64 -O2 -Wall -Wextra -Werror mac/Guest/approval-bridge.c -o "$bridge") &&
+  chmod 700 "$bridge" && /usr/bin/codesign --verify --strict "$bridge" &&
+  shasum -a 256 "$bridge" "$HOME"/.tart/atelier-jump-seed/{config.json,nvram.bin,disk.img}
+```
 
 Choose a trusted personal phone or laptop. In a private terminal on the Mac, match its Tailscale IP against the device itself and use the corresponding stable `ID`. Keep the output private. With a standalone CLI instead of the Mac app, use `tailscale status --json` before the pipe.
 
@@ -52,14 +63,20 @@ TAILSCALE_BE_CLI=true /Applications/Tailscale.app/Contents/MacOS/Tailscale statu
 
 Atelier requires both the owner’s Tailscale login and a listed device. Other devices on the same login may run agents. The coordinator can retrieve the link but cannot use it because its `peer_node_id` is forbidden in `owner_node_ids`. Every process on a listed device can act as you. Exclude VM hosts, automation nodes, shared devices, proxies and subnet routers.
 
-Add the following `console` object to the existing mode-0600 `~/.config/atelier/mac-test.json` session policy while idle. For a legacy policy with `base` and `session_image`, replace `base` with `"sessions":true` in the same edit and keep `session_image` unchanged. Replace the example IDs and both hashes.
+Add the following `console` object to the existing mode-0600 `~/.config/atelier/mac-test.json` session policy while idle. For a legacy policy with `base` and `session_image`, replace `base` with `"sessions":true` in the same edit and keep `session_image` unchanged. Replace the example IDs, digest and hashes. Keep all SHA-256 pins lowercase.
 
 Use each image name in either `console.projects` or manual `approvals`. To switch a manual approval, save its rule and digest for rollback, then move the name to `console.projects` before requesting a refresh. Changing the binding while a request is pending blocks it with `approval_changed`.
 
 ```json
 {
   "owner_node_ids":["PHONE_NODE_ID","LAPTOP_NODE_ID"],
-  "helper_sha256":"SIGNED_HELPER_SHA256",
+  "jump":{
+    "clean_image":"EXACT_SESSION_IMAGE",
+    "config_sha256":"CONFIG_SHA256",
+    "nvram_sha256":"NVRAM_SHA256",
+    "disk_sha256":"DISK_SHA256",
+    "bridge_sha256":"BRIDGE_SHA256"
+  },
   "projects":{
     "atelier":{
       "app_name":"Atelier.app",
@@ -72,14 +89,21 @@ Use each image name in either `console.projects` or manual `approvals`. To switc
 }
 ```
 
-### Approve on a phone or laptop
+**Upgrade from revision 13.** First save a private copy of `mac-test.json` and keep the installed `mac-test-console` helper for rollback. Upgrade the CLI, relay and Mac to revision 14 before adding `console.jump`. While idle, add the Jump settings above to the existing `console` object. Preserve project rules, device pins, approvals, the request file and its ZIPs. The old `helper_sha256` is accepted for migration only. You can remove it in the same edit. Core no longer runs the old helper. Until Jump is configured, existing images remain usable and pending requests stay saved. Remote approval links are unavailable. Retry `mac_test.console` with the original request after setup.
 
-1. Retrieve the private link from the authorized coordinator or locally on the Mac with `mac_test.console`, passing `host_id` and `request_id`. Open it directly on a listed phone or laptop connected to Tailscale. No Mac desktop login is needed. Use the exact listener address without a proxy or public port. Keep links, credentials and consent screens out of evidence.
-2. Verify the ZIP hash, build, identity and checks against trusted records before pressing **Open VM Console**. The native view shows only the offline guest. Leave experimental VNC off. Its separate listener can accept connections outside Atelier’s owner checks. Keep guest screen sharing and clipboard sharing off. The owner can use their usual Mac desktop access for recovery. Never give automation control of the desktop.
-3. Tap to click or pinch to zoom. A one-finger drag takes effect on release. For guest scrolling use a laptop wheel or trackpad. Use physical keys or **Guest keyboard** with the US input source (one printable ASCII character at a time).
-4. Before Settings opens, the reviewed installer may prompt for authentication in guest Terminal. Use only the disposable guest account. Grant only the verified app’s requested permissions and leave the agent’s grants alone. Close Settings, type **Done** in guest Terminal and press Return. Authenticate again in the guest if prompted. Wait for the console to disconnect. **Done** authorizes activation only after clean shutdown and successful checks on a fresh offline clone.
+Malformed hashes or overlapping device roles invalidate the whole policy. Restore the last valid policy before running tests. A missing bridge or seed, stale file hash or clean binding mismatch in an otherwise valid policy blocks only Jump preparation. **Before downgrading to Core revision 13**, restore the saved revision 13 policy and its matching helper while idle. That revision rejects policies containing `console.jump`.
 
-Disconnecting before Done, two idle minutes or eight minutes at the prompt discards the attempt. Reopen the same pending link after cleanup. Waiting uses no slot. Completed and canceled links expire.
+### Approve with Jump Desktop
+
+1. Retrieve the private `mac_test.console` URL from the coordinator or locally using the pinned `host_id` and `request_id`. On an allowed Tailscale device verify the ZIP hash, signing identity, build and permissions against trusted records. Press **Start preparation**. Stay on the page during **Confirming start**. Once **Preparing the offline Mac** appears, you can leave. Pending requests use no slot.
+2. Return to the same page or use the private ready notice. Save the displayed host and TCP port 15900 as a **VNC** connection in Jump Desktop. Use a direct connection with clipboard sync and credential saving off. Allow only your personal devices to reach that port over Tailscale. Authenticate only to the disposable guest. Never use a proxy, public forwarding, the host login or host desktop automation.
+3. Disconnect and reconnect on the same device until the displayed expiry, at most eight minutes from readiness. A second viewer is refused immediately. The page shows a snapshot. Refresh to check **Viewer busy** before switching devices. On the other allowed device open the same private link and choose **Take over on this device**. This disconnects the current viewer and reserves the same guest for the new device without extending expiry. If your phone lost its connection and the page still shows **Viewer busy**, choose **Take over on this device** on the same phone to clear the stuck viewer, then reconnect.
+4. Authenticate at the guest Terminal prompt as needed. Approve only the requested permissions. For Atelier Accessibility, look for **Atelier** in guest Settings → Privacy & Security → Accessibility. If missing, click **+**, select `/Applications/Atelier.app` and click **Open**. Check that Atelier itself is enabled. Leave the separate `tart-guest-agent` grant unchanged. Do not launch the app.
+5. Close Settings. In guest Terminal, choose **Window → Approve.command**, type **Done** and press Return. Confirm any guest admin prompt. Access closes before the guest disables Screen Sharing, removes staging and shuts down. The Mac checks that sharing stays off and verifies the protected actions on a fresh offline clone before activation.
+
+If a live Tailscale address or identity lookup is temporarily unavailable, the Mac disconnects all viewers and pauses access for up to eight seconds to verify the original endpoint and device again. If the control page returns 404 during an outage, refresh the same private link once Tailscale recovers. Check the original request if the page stays unavailable. Reconnect when ready. Handoff stays blocked while access is paused. The expiry never moves. Done also requires successful verification. A refusal or policy change ends the attempt immediately.
+
+After `interrupted`, `jump_expired`, `jump_authorization_unavailable`, `jump_authorization_lost` or a failed check, inspect the original request, current inventory recovery advice and local job history. Confirm cleanup and device authorization before retrying the same request. Never assume interruption means approval. If Start is withheld, inspect the indicated workspace on the Mac, confirm the guest has stopped and preserve uncertain entries. Refresh after resolving the residue. For `verify_jump_seed` check the stopped copy and pins. For `jump_screen_sharing` check the bridge, guest sharing, Tailscale IPv4 interface and port availability. For `disable_screen_sharing` or `screen_sharing_disabled` inspect an isolated copy and never activate it manually. Cancellation and completion invalidate the link. Keep destinations, links, credentials, input and consent screens private.
 
 Inspect `mac_test.inventory` for pending status, active work and local images. Check local job history for the validation result. On success the Mac saves the new digest and matching project rule atomically in private `~/.config/atelier/mac-test-requests.json`. Keep this file private and intact. The previous image remains stopped. Remove the project rule to revoke access. Reinstating the identical rule restores the saved binding. For rollback remove the matching `console.projects` rule before restoring the prior digest under `approvals`. Overlapping names invalidate policy. Never retire a digest needed for rollback.
 

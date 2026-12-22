@@ -49,6 +49,8 @@ type Options struct {
 	OSImage func() (string, bool)
 	// Tailscale reads Tailscale's state; it defaults to failing.
 	Tailscale func(context.Context) (tailscale.Status, error)
+	// TailnetAddrs simulates address changes on the loopback listener.
+	TailnetAddrs func(context.Context) ([]netip.Addr, error)
 	// WhoIs says who each connection to the tailnet listener comes from;
 	// it defaults to failing.
 	WhoIs func(context.Context, netip.Addr) (tailscale.WhoIs, error)
@@ -98,7 +100,10 @@ func StartWith(t testing.TB, opts Options) *Server {
 		FleetPolicyPath: opts.FleetPolicyPath,
 		SocketPath:      ts.Socket,
 		TailnetPort:     "0",
-		TailnetAddrs: func(context.Context) ([]netip.Addr, error) {
+		TailnetAddrs: func(ctx context.Context) ([]netip.Addr, error) {
+			if opts.TailnetAddrs != nil {
+				return opts.TailnetAddrs(ctx)
+			}
 			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 		},
 		// Its callers come from 127.0.0.1 too, as if from other machines.

@@ -158,16 +158,8 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 	defer func() {
 		j.Progress("cleanup", nil)
 		r.Clean = w.cleanup()
-		if home := w.consoleHome; home != nil {
-			// Only the signed helper's private runtime directories can be
-			// discarded. Never follow a replacement home or other entries.
-			if !sameDir(home) || home.RemoveAll("Library") != nil || home.RemoveAll("tmp") != nil || !sameDir(home) || os.Remove(home.Name()) != nil {
-				r.Clean = false
-			}
-			home.Close()
-		}
 		if !r.Clean {
-			r.CleanupError = "could not verify cleanup. Inspect ~/.tart/atelier-validation and any ~/.tart/atelier-console-* for moved or replaced entries. Do not remove unrelated files"
+			r.CleanupError = "could not verify cleanup. Inspect ~/.tart/atelier-validation for moved or replaced entries. Do not remove unrelated files"
 			err = rpc.NewError(rpc.CodeUnavailable, r.CleanupError)
 		}
 	}()
@@ -188,11 +180,9 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 	if plan != nil {
 		w.supervised = h.guard
 		w.attended = plan.attend != nil
-		if w.attended {
-			w.viewer = plan.attend.viewer
-			if w.viewer != nil {
-				w.supervised = true
-			}
+		w.jump = w.attended && plan.attend.remote != nil
+		if w.jump {
+			w.supervised = true
 		}
 		if !w.record(j, &r) {
 			r.Failed = "checkpoint"
@@ -240,6 +230,7 @@ func (h *host) validateClone(ctx context.Context, j *job.Job, base *vmFiles, pin
 			}
 		}()
 	}
+	w.verifySharingOff = plan != nil && plan.verifySharingOff
 	if !w.validateGuest(guest, check) || pin != nil && !w.assess(guest, pin, data, check, &r) {
 		return r, guestFailure(r.Failed)
 	}
@@ -303,14 +294,21 @@ func discardNetwork() (*os.File, *os.File) {
 // boot owns the only run handle. An early exit cancels guest probes.
 // Wait reaps this exact process before cleanup, even on job cancellation.
 func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connected bool) func() *int {
-	cmd := tartRun(ctx, w.tart, w.dir.Name(), connected, w.attended)
-	mode := standard
+	if w.jump && (connected || !w.attended || !w.supervised) {
+		return nil
+	}
+	mode := offline
+	switch {
+	case connected:
+		mode = standard
+	case w.jump:
+		mode = jumpMode
+	case w.attended:
+		mode = attendedMode
+	}
+	cmd := tartRun(ctx, w.tart, w.dir.Name(), mode)
 	var sink *os.File
 	if !connected {
-		mode = offline
-		if w.attended {
-			mode = attendedMode
-		}
 		guest, discard := discardNetwork()
 		if guest == nil {
 			return nil
@@ -325,47 +323,7 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connect
 		}
 	}
 	var parent *os.File
-	if w.viewer != nil {
-		if connected || !w.attended || !w.supervised || !w.owned() {
-			closeSink()
-			return nil
-		}
-		helper := w.helper(ctx, w.viewer.policy.Console)
-		if helper == "" {
-			closeSink()
-			return nil
-		}
-		lock := lockProbe(w.probe.dir)
-		if lock == nil {
-			closeSink()
-			return nil
-		}
-		defer lock.Close()
-		files := append(cmd.ExtraFiles, lock)
-		cmd = exec.CommandContext(ctx, helper)
-		cmd.Dir = w.dir.Name()
-		// Keep AppKit preferences and framework caches out of the
-		// strictly checked workspace and the logged-in owner's home.
-		home, err := os.MkdirTemp(filepath.Dir(cmd.Dir), "atelier-console-")
-		if err != nil {
-			closeSink()
-			return nil
-		}
-		w.consoleHome, err = os.OpenRoot(home)
-		if err != nil || !sameDir(w.consoleHome) || w.consoleHome.Mkdir("tmp", 0700) != nil {
-			closeSink()
-			return nil
-		}
-		cmd.Env = []string{systemPath, "HOME=" + home, "CFFIXED_USER_HOME=" + home, "TMPDIR=" + filepath.Join(home, "tmp"), "TART_HOME=" + cmd.Dir}
-		cmd.ExtraFiles = files
-		cmd.WaitDelay = 5 * time.Second
-		writer := w.viewer.attach(cmd)
-		if writer == nil {
-			closeSink()
-			return nil
-		}
-		defer writer.Close()
-	} else if w.supervised {
+	if w.supervised {
 		bin, e := os.Executable()
 		if e != nil {
 			closeSink()
@@ -392,15 +350,10 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connect
 		cmd.ExtraFiles = files
 		cmd.WaitDelay = 7 * time.Second
 	}
-	// Tart can bind between guest probes. Observe the socket before
-	// interrupting this process, never by discovering it after Wait.
-	var atStop os.FileInfo
+	var atStop, vsockAtStop os.FileInfo
 	cmd.Cancel = func() error {
-		info, _ := w.probe.dir.Lstat("control.sock")
-		err := cmd.Process.Signal(os.Interrupt)
-		if err == nil && info != nil && info.Mode()&os.ModeSocket != 0 && singleLink(info) {
-			atStop = info
-		}
+		var err error
+		atStop, vsockAtStop, err = w.interruptGuest(cmd.Process)
 		return err
 	}
 	if !w.owned() || cmd.Start() != nil {
@@ -448,6 +401,13 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connect
 				lock.Close()
 			}
 		}
+		if vsockAtStop != nil {
+			if w.vsock == nil {
+				w.vsock = vsockAtStop
+			} else if !os.SameFile(w.vsock, vsockAtStop) {
+				w.lost = true
+			}
+		}
 		if w.socket == nil {
 			w.socket = atStop
 		} else if atStop != nil && !os.SameFile(w.socket, atStop) {
@@ -455,4 +415,25 @@ func (w *workspace) boot(ctx context.Context, cancel context.CancelFunc, connect
 		}
 		return exit
 	}
+}
+
+// Tart can bind between guest probes. A first observation before a
+// failed interrupt cannot prove that either socket belongs to this run.
+func (w *workspace) interruptGuest(process *os.Process) (os.FileInfo, os.FileInfo, error) {
+	observe := func(name string) os.FileInfo {
+		info, err := w.probe.dir.Lstat(name)
+		if err != nil || info.Mode()&os.ModeSocket == 0 || !singleLink(info) {
+			return nil
+		}
+		return info
+	}
+	control := observe("control.sock")
+	var vsock os.FileInfo
+	if w.jump {
+		vsock = observe(jumpSocket)
+	}
+	if err := process.Signal(os.Interrupt); err != nil {
+		return nil, nil, err
+	}
+	return control, vsock, nil
 }

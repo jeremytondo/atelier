@@ -92,9 +92,10 @@ type statusProbe struct {
 }
 
 type host struct {
+	jumpLimit                        time.Duration
+	jump                             *jumpSession
+	listenJump                       jumpListener
 	disconnect                       context.CancelFunc
-	consoleIdle                      time.Duration
-	verifyHelper                     func(context.Context, string) bool
 	installing                       string
 	guard                            bool
 	home, id, tart, workspace, stage string
@@ -117,7 +118,7 @@ type host struct {
 func Register(s *server.Server) {
 	home, _ := os.UserHomeDir()
 	h := &host{
-		verifyHelper: verifyConsoleHelper, guard: true, home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home),
+		listenJump: listenJump, guard: true, home: home, supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home),
 		verify: verifyTart, cloneFile: cloneFile, capacity: pullCapacity, sandbox: pullSandbox,
 		transport: &http.Transport{DisableKeepAlives: true},
 	}

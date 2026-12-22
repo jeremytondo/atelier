@@ -18,14 +18,17 @@ import (
 const guardNetwork = "ATELIER_GUARD_NETWORK"
 const GuardArg = "__atelier_mac_test_guard"
 
-func tartRun(ctx context.Context, bin, dir string, connected, attended bool) *exec.Cmd {
+func tartRun(ctx context.Context, bin, dir string, mode networkMode) *exec.Cmd {
 	args := []string{"run"}
-	if !connected {
+	if mode != standard {
 		args = append(args, "--net-fd=3")
 	}
 	args = append(args, "--no-audio", "--no-clipboard")
-	if !attended || connected {
+	if mode != attendedMode {
 		args = append(args, "--no-graphics")
+	}
+	if mode == jumpMode {
+		args = append(args, "--no-usb-accessories", "--vsock-socket", "15900")
 	}
 	args = append(args, "probe")
 	cmd := exec.CommandContext(ctx, bin, args...)
@@ -50,7 +53,7 @@ func guard(verify func(context.Context, string) bool) int {
 	defer stop()
 	mode := networkMode(os.Getenv(guardNetwork))
 	limit := 10 * time.Minute
-	if mode == attendedMode {
+	if mode == attendedMode || mode == jumpMode {
 		limit = attendedLimit
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
@@ -61,7 +64,7 @@ func guard(verify func(context.Context, string) bool) int {
 	}
 	var files []*os.File
 	switch mode {
-	case offline, attendedMode:
+	case offline, attendedMode, jumpMode:
 		kind, err := unix.GetsockoptInt(3, unix.SOL_SOCKET, unix.SO_TYPE)
 		if err != nil || kind != unix.SOCK_DGRAM {
 			return 1
@@ -92,7 +95,7 @@ func guard(verify func(context.Context, string) bool) int {
 		return 1
 	}
 	bin := tartPath(filepath.Dir(filepath.Dir(dir)))
-	cmd := tartRun(ctx, bin, dir, mode == standard, mode == attendedMode)
+	cmd := tartRun(ctx, bin, dir, mode)
 	cmd.ExtraFiles = append(files, lock)
 	return supervise(ctx, cancel, os.Stdin, cmd, verify)
 }

@@ -23,7 +23,7 @@ import (
 // Model a process crash by restoring the exact running record into a new
 // private server. No PID is trusted and no prior job is launched again.
 func TestSessionRestart(t *testing.T) {
-	for _, mode := range []string{"owned", "zip", "legacy", "atelier-console-", "atelier-preparation-", "unrecorded", "replacement", "socket", "foreign"} {
+	for _, mode := range []string{"owned", "zip", "legacy", "atelier-console-", "atelier-preparation-", "unrecorded", "replacement", "socket", "vsock", "unrecorded-vsock", "foreign"} {
 		t.Run(mode, func(t *testing.T) {
 			f := sessionFixture(t)
 			ts := testserver.Start(t)
@@ -78,6 +78,29 @@ func TestSessionRestart(t *testing.T) {
 			if mode == "foreign" {
 				write(t, filepath.Join(path, "foreign"), "preserve")
 			}
+			if mode == "vsock" || mode == "unrecorded-vsock" {
+				snap.Kind = attend
+				pin := demo("signed")
+				p := preparation{ID: "pending", Clean: f.image, prepareParams: prepareParams{HostID: snap.HostID, Requirements: Requirements{"demo", []string{"accessibility"}}, AppName: pin.AppName, TeamID: pin.TeamID, BundleID: pin.BundleID, Artifact: &pin}}
+				other := p
+				other.ID, other.Image = "unrelated", "other"
+				write(t, filepath.Join(f.home, ".config/atelier", recordFile), encode(records{HostID: snap.HostID, Requests: []preparation{other, p}}))
+				cfg := policyFile{policy: policy{HostID: snap.HostID, SessionImage: f.image, Console: &consolePolicy{Nodes: []string{"nPhone"}, Jump: &jumpPolicy{pin.SHA256, f.image, pin.SHA256, pin.SHA256, pin.SHA256}, Projects: map[string]projectRule{p.Image: {p.AppName, p.TeamID, p.BundleID, p.Permissions, pin.SHA256}}}}, Sessions: new(true)}
+				write(t, f.policyFile, encode(cfg))
+				s.RequestBinding = p.binding()
+				socket := filepath.Join(path, jumpSocket)
+				bindControlSocket(t, socket)
+				// Linux fixtures use ctime in place of APFS birth time. Capture
+				// the directory binding after adding the socket in both cases.
+				s.Clone = w.binding(snap.JobID)
+				if mode == "vsock" {
+					info, err := os.Lstat(socket)
+					if err != nil {
+						t.Fatal(err)
+					}
+					s.VSock = fingerprint(snap.JobID, info)
+				}
+			}
 			if mode == "socket" {
 				bindControlSocket(t, filepath.Join(path, "control.sock"))
 			}
@@ -101,9 +124,16 @@ func TestSessionRestart(t *testing.T) {
 			raw, e := testclient.Call(t, testclient.New(t, ts), "job.get", encode(job.GetParams{JobID: snap.JobID}))
 			var got job.Snapshot
 			var r result
-			clean := mode == "owned" || mode == "legacy" || mode == "zip"
+			clean := mode == "owned" || mode == "vsock" || mode == "legacy" || mode == "zip"
 			if e != nil || json.Unmarshal(raw, &got) != nil || got.State != job.Unknown || json.Unmarshal(got.Result, &r) != nil || r.Clean != clean || r.Session.Ready || r.Session.Last.Outcome != "unknown" || absent(f.workspace) != (clean || residue) || (r.CleanupError == "") != clean || !absent(filepath.Join(f.root, "calls")) {
 				t.Fatalf("restart %s %v", raw, e)
+			}
+			if mode == "vsock" || mode == "unrecorded-vsock" {
+				raw, e := testclient.Call(t, testclient.New(t, ts), "mac_test.inventory", "{}")
+				var inv inventory
+				if e != nil || json.Unmarshal(raw, &inv) != nil || inv.Active || strings.Contains(inv.Recovery, "atelier-validation") == clean || len(inv.Pending) != 2 || inv.Pending[0].Failure != "" || inv.Pending[1].Failure != "interrupted" || inv.Pending[1].State != "retry" {
+					t.Fatal("wrong interrupted request or workspace guidance", e)
+				}
 			}
 			if mode == "legacy" && string(evidenceFile(t, testclient.New(t, ts), sessionRef{snap.HostID, snap.JobID}, "guest-01.png")) != "legacy pixels" {
 				t.Fatal("legacy screenshot unavailable")
@@ -305,6 +335,19 @@ func TestGuardRejectsInvalidNetwork(t *testing.T) {
 				t.Fatalf("guard admitted invalid launch or failed unexpectedly: %v", err)
 			}
 		})
+	}
+}
+
+func TestPreparationResidueDuringCleanSession(t *testing.T) {
+	f, p := appFixture(t)
+	write(t, filepath.Join(f.root, "atelier-preparation-leftover", "private"), "preserve")
+	id := testclient.StartJob(t, f.c, run, encode(p))
+	waitReady(t, f.c, sessionRef{f.id, id}, 1)
+	inv := f.inventory(t)
+	f.stopReady(t, id)
+	f.waitSession(t, id)
+	if !inv.Active || !strings.Contains(inv.Recovery, "atelier-preparation-") || strings.Contains(inv.Recovery, "atelier-validation") {
+		t.Fatal("inventory must distinguish interrupted preparation from the active clean workspace")
 	}
 }
 
