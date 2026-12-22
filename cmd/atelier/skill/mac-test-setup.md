@@ -89,7 +89,9 @@ Use each image name in either `console.projects` or manual `approvals`. To switc
 }
 ```
 
-**Migration and rollback.** Add only `console.jump` to a working console policy while idle. Keep the same projects, device pins, approvals, request file, ZIPs and links. Jump takes precedence, even if `helper_sha256` remains. A malformed policy, including invalid hash syntax or overlapping device roles, invalidates the entire Mac test configuration. Restore the last valid policy before running any tests. A missing bridge or seed, stale file hash or clean binding mismatch in an otherwise valid Jump configuration blocks Jump preparation. Existing clean and approved images remain usable. To return to the legacy **Open VM Console** flow while awaiting device acceptance, restore the signed helper pin and remove `jump` while idle. Make this policy change **before downgrading to Core revision 13**. That revision rejects the entire policy if it contains `console.jump`. The legacy helper requires host Aqua and the reviewed `./mac/Console/install.sh` build. Closing that tab discards the attempt.
+**Upgrade from revision 13.** Upgrade the CLI, relay and Mac to revision 14 before adding `console.jump`. While idle, add the Jump settings above to the existing `console` object. Preserve project rules, device pins, approvals, the request file and its ZIPs. The old `helper_sha256` is accepted for migration only. You can remove it in the same edit. Core no longer runs the old helper. Until Jump is configured, existing images remain usable and pending requests stay saved. Remote approval links are unavailable. Retry `mac_test.console` with the original request after setup.
+
+Malformed hashes or overlapping device roles invalidate the whole policy. Restore the last valid policy before running tests. A missing bridge or seed, stale file hash or clean binding mismatch in an otherwise valid policy blocks only Jump preparation. **Before downgrading to Core revision 13**, restore the saved revision 13 policy while idle. That revision rejects policies containing `console.jump`.
 
 ### Approve with Jump Desktop
 
