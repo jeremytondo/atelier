@@ -18,7 +18,8 @@ A new macOS version downloads about 31 GB first. A Mac runs two macOS VMs at mos
 
 ## Work in it
 
-- `vm.exec` runs commands as `admin`, with passwordless `sudo`. Set `--request-timeout` above `timeout_seconds`.
+- `vm.exec` runs commands as `admin`, with passwordless `sudo`. Set `--request-timeout` above `timeout_seconds`. If the reply is lost, so is the output, so send long work to a file.
+- Commands run outside the desktop session. For anything that needs the window server, prefix `sudo launchctl asuser 501 sudo -u admin`.
 - `vm.write` and `vm.read` copy files in 512 KiB chunks. Pass large parameters from a file with `@params.json`. For anything big, `atelier cp` it to the Mac or have the VM download it.
 - Open apps on the desktop with `vm.exec` and `/usr/bin/open`.
 - `vm.screenshot` returns a JPEG. Save it with `jq -r .jpeg | base64 -d > screen.jpg` and look at it.
