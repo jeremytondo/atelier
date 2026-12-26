@@ -228,7 +228,7 @@ func (p WaitParams) Duration() (time.Duration, error) {
 // changed in revision 8, including when called through a generic relay.
 func StartsChange(method string) bool {
 	switch method {
-	case "atelier.update", "service.restart", "service.repair", "os.update", "os.switch", "os.rollback", "os.reboot", "tools.update", "tools.confirm", "transfer.start", "mac_test.validate", "mac_test.pull", "mac_test.attend", "mac_test.run", "mac_test.start":
+	case "atelier.update", "service.restart", "service.repair", "os.update", "os.switch", "os.rollback", "os.reboot", "tools.update", "tools.confirm", "transfer.start", "mac_test.validate", "mac_test.pull", "mac_test.attend", "mac_test.run", "mac_test.start", "vm.create", "vm.start", "vm.stop", "vm.save":
 		return true
 	}
 	return false
@@ -245,6 +245,8 @@ func StateCheck(method string) string {
 		return "job list"
 	case method == "mac_test.validate" || method == "mac_test.pull" || method == "mac_test.attend":
 		return "api call mac_test.status"
+	case strings.HasPrefix(method, "vm."):
+		return "api call vm.list"
 	case method == "tools.confirm":
 		return "tools compare"
 	case method == "tools.update":

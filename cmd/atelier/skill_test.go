@@ -35,6 +35,7 @@ func TestSkillShow(t *testing.T) {
 		"--host NAME",
 		"--endpoint",
 		"atelier api describe",
+		"atelier skill show mac-vm`",
 		"atelier skill show mac-test`",
 		"atelier skill show mac-test-setup`",
 		"atelier events --json",
@@ -63,6 +64,7 @@ func TestSkillShowMacTest(t *testing.T) {
 	for topic, want := range map[string][]string{
 		"mac-test-installer":     {"#!/bin/bash", "/usr/bin/jq", "accessibility-ok", "\nPROBE\n", "/usr/local/libexec/atelier-test-accessibility"},
 		"mac-test-accessibility": {"#!/bin/bash", ".mac.running.build", "api call atelier.version", "api call mac.window.list", "accessibility-ok"},
+		"mac-vm":                 {"# Use a throwaway Mac VM", "vm.create", "vm.input", "vm.save", "vm.delete", "without asking", `"network":"offline"`},
 		"mac-test": {
 			"# Test a signed Mac app", "mac test-requirements", "mac_test.preflight", "mac_test.prepare", "mac_test.inventory", "mac_test.console", "Jump Desktop", "jump.attempt", "expires_at", "Take over on this device", "console.jump", "revision 12", "allow_standard_network", "Tailscale node", "owner access", "preapproved", "clean", "offline", "standard", "app_accessibility", "result.app_checks", "result.approval", "netstat",
 			"mac_test.select", "mac_test.ready", "mac_test.start @start.json", "mac_test.exec @command.json", "mac_test.capture @action.json", "mac_test.read", "mac_test.stop @action.json",

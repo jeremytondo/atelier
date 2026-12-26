@@ -25,6 +25,7 @@ import (
 	"github.com/jeremytondo/atelier/internal/serviceapi"
 	"github.com/jeremytondo/atelier/internal/socket"
 	"github.com/jeremytondo/atelier/internal/t3api"
+	"github.com/jeremytondo/atelier/internal/vm"
 )
 
 func newServerCmd(g *globalFlags) *cobra.Command {
@@ -139,6 +140,7 @@ func registerServerAPIs(srv *server.Server, followFleet bool) {
 	osapi.Register(srv, osapi.Config{})
 	miseapi.Register(srv, miseapi.Config{})
 	mactest.Register(srv)
+	vm.Register(srv)
 	serviceapi.Register(srv, serviceapi.Config{MacReport: helper.Report})
 	rexapi.Register(srv, rexapi.Config{})
 	t3api.Register(srv, t3api.Config{})

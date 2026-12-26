@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -47,12 +48,12 @@ func TestChangeRevision(t *testing.T) {
 	}{
 		{"missing", nil},
 		{"old", []string{"7"}},
-		{"future", []string{"15"}},
+		{"future", []string{"16"}},
 		{"duplicate", []string{"9", "7"}},
 		{"malformed", []string{"9, 7"}},
 		{"previous", []string{"9"}},
 		{"baseline", []string{"10"}},
-		{"current", []string{"14"}},
+		{"current", []string{"15"}},
 	} {
 		compatible := tc.name == "current" || tc.name == "baseline"
 		for _, transport := range []string{"post", "websocket"} {
@@ -221,7 +222,7 @@ func TestChangeRevisionOldServer(t *testing.T) {
 func TestGuestChangeRevision(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	local, peer := fleetServer(t)
-	methods := []string{"mac_test.console", "mac_test.inventory", "mac_test.preflight", "mac_test.prepare", "mac_test.cancel_preparation", "mac_test.remove_image", "mac_test.attend", "mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop"}
+	methods := []string{"mac_test.console", "mac_test.inventory", "mac_test.preflight", "mac_test.prepare", "mac_test.cancel_preparation", "mac_test.remove_image", "mac_test.attend", "mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop", "vm.create", "vm.exec", "vm.input", "vm.delete"}
 	var dispatched atomic.Int32
 	for _, ts := range []*testserver.Server{local, peer} {
 		for _, name := range methods {
@@ -238,25 +239,28 @@ func TestGuestChangeRevision(t *testing.T) {
 		}
 	}
 	target := "unix://" + local.Socket
-	for _, revision := range [][]string{nil, {"10"}, {"11"}, {"12"}, {"13"}, {"14"}} {
+	for _, revision := range [][]string{nil, {"10"}, {"11"}, {"12"}, {"13"}, {"14"}, {"15"}} {
 		for _, transport := range []string{"post", "websocket"} {
 			call := func(method, params string) peerReply { return peerPOSTRevision(t, target, method, params, revision...) }
 			if transport == "websocket" {
 				call = wireSession(t, local.Socket, revision)
 			}
-			current := len(revision) == 1 && (revision[0] == "12" || revision[0] == "13" || revision[0] == "14")
+			version := 0
+			if len(revision) == 1 {
+				version, _ = strconv.Atoi(revision[0])
+			}
 			all := call("host.call", `{"hosts":["ws1"],"method":"help.all"}`)
 			var catalog rpc.Catalog
 			if json.Unmarshal(all.Result, &catalog) != nil {
 				t.Fatalf("relay catalog: %v", all.Error)
 			}
 			if !slices.ContainsFunc(catalog.Methods, func(doc rpc.MethodDoc) bool {
-				return doc.Name == "mac_test.exec" && doc.Available == current
+				return doc.Name == "mac_test.exec" && doc.Available == (version >= 12)
 			}) {
 				t.Fatalf("wrong guest availability in relay catalog for %v", revision)
 			}
 			for _, name := range methods {
-				current := current && (revision[0] == "13" || revision[0] == "14" || rpc.MinRevision(name) <= 12)
+				current := version >= rpc.MinRevision(name)
 				for _, dst := range []string{"", "@self", "ws1"} {
 					method, params := name, "{}"
 					if dst != "" {

@@ -11,7 +11,7 @@ import (
 // Keep revision 10 for existing clients and providers. Revision 12 protects the new
 // connected default from callers and relays that assume offline guests.
 const (
-	APIRevision    = 14
+	APIRevision    = 15
 	APIMinRevision = 10
 	HostHeader     = "Atelier-Expected-Host"
 	NodeHeader     = "Atelier-Expected-Node"
@@ -41,6 +41,8 @@ func MinRevision(method string) int {
 		return 13
 	case "mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop":
 		return 12
+	case "vm.create", "vm.start", "vm.stop", "vm.save", "vm.extend", "vm.exec", "vm.write", "vm.input", "vm.delete", "vm.delete_image":
+		return 15
 	}
 	return APIMinRevision
 }
@@ -89,7 +91,7 @@ var RevisionNote = fmt.Sprintf("Check server.status first. Send %s: %d on POST /
 // A generic call or relay must also check compatibility before these writes.
 func ChangesState(method string) bool {
 	switch method {
-	case "mac_test.prepare", "mac_test.cancel_preparation", "mac_test.remove_image", "mac_test.exec", "mac_test.capture", "mac_test.stop", "job.cancel", "rex.focus", "mac.notify", "mac.app.open", "mac.window.focus", "mac.window.cycle", "mac.window.move", "mac.window.arrange", "mac.space.focus", "mac.space.next", "mac.space.previous", "mac.space.move", "mac.space.shift", "mac.desktop.create", "mac.desktop.delete", "mac.quick_app.toggle", "mac.config.init", "mac.config.reload":
+	case "vm.extend", "vm.exec", "vm.write", "vm.input", "vm.delete", "vm.delete_image", "mac_test.prepare", "mac_test.cancel_preparation", "mac_test.remove_image", "mac_test.exec", "mac_test.capture", "mac_test.stop", "job.cancel", "rex.focus", "mac.notify", "mac.app.open", "mac.window.focus", "mac.window.cycle", "mac.window.move", "mac.window.arrange", "mac.space.focus", "mac.space.next", "mac.space.previous", "mac.space.move", "mac.space.shift", "mac.desktop.create", "mac.desktop.delete", "mac.quick_app.toggle", "mac.config.init", "mac.config.reload":
 		return true
 	}
 	return false

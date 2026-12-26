@@ -179,7 +179,7 @@ func TestSurfaceInvariants(t *testing.T) {
 			t.Errorf("%s: job acceptance and registration disagree", m.Name)
 		}
 		// Interactive actions mutate an existing guest without starting a job.
-		guestAction := strings.HasPrefix(m.Name, "mac_test.") && m.Safety == rpc.Mutating && !starts
+		guestAction := (strings.HasPrefix(m.Name, "mac_test.") || strings.HasPrefix(m.Name, "vm.")) && m.Safety == rpc.Mutating && !starts
 		if guestAction && !rpc.ChangesState(m.Name) {
 			t.Errorf("%s: missing mutation checks", m.Name)
 		}
@@ -193,7 +193,7 @@ func TestSurfaceInvariants(t *testing.T) {
 				}
 			}
 			// RPC-only validation returns immediately through api call.
-			if m.Name != "mac_test.validate" && m.Name != "mac_test.attend" && m.Name != "mac_test.pull" && m.Name != "mac_test.start" {
+			if !strings.HasPrefix(m.Name, "vm.") && m.Name != "mac_test.validate" && m.Name != "mac_test.attend" && m.Name != "mac_test.pull" && m.Name != "mac_test.start" {
 				needNoWait[m.Name] = true
 			}
 		}
