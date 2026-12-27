@@ -138,13 +138,6 @@ import Testing
           $0.installed = [safari]
           $0.windowMenus[1] = [.fill: ArrangementItem(isEnabled: true)]
         }
-        if name == "mac.quick_app.toggle" {
-          try "[[quick-apps]]\napp = \"Safari\"\n".write(to: file, atomically: true, encoding: .utf8)
-          mac.change {
-            $0.apps[2] = (safari, false)
-            $0.frames[2] = CGRect(x: 0, y: 0, width: 500, height: 400)
-          }
-        }
         let provider = MacProvider(atelier: Atelier(mac, configFile: file), notifier: FakeNotifier())
         let answer = try await provider.answer(name, example["params"]).get()
         checkResult(answer, for: name)
@@ -277,7 +270,7 @@ import Testing
     mac.change { $0.installed.append(downloaded) }
     #expect(code(await call("mac.app.open", ["bundle_id": "com.example.Evil"])) == .notFound)
     #expect(mac.state.withLock(\.launches) == ["Notes", "Notes"])
-    mac.change { $0.apps[90] = (downloaded, false) }
+    mac.change { $0.apps[90] = downloaded }
     let evil = try await call("mac.app.open", ["bundle_id": "com.example.Evil"]).get()
     #expect(evil["opened"] == true)
     mac.change { $0.refusesLaunch = true }
@@ -565,45 +558,6 @@ import Testing
     #expect(warnings.first?["location"] == "theme")
     #expect(warnings.first?["message"] != nil)
     #expect(report.contains("not shown in the menu"))
-  }
-
-  @Test func quickAppSelectorsOnlyResolveConfiguredApps() async throws {
-    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let file = folder.appending(path: "config.toml")
-    let notes = AppReference(
-      url: URL(filePath: "/Applications/Notes.app"), bundleID: "com.apple.Notes", name: "Notes")
-    let mac = FakeMac.oneDisplay(focusedWindow: 1, windows: [window(1), window(2)])
-    mac.change {
-      $0.installed = [notes]
-      $0.apps[2] = (notes, false)
-      $0.frames[2] = CGRect(x: 0, y: 0, width: 500, height: 400)
-    }
-    let config = "[[quick-apps]]\napp = \"com.apple.Notes\"\n"
-    try config.write(to: file, atomically: true, encoding: .utf8)
-    let provider = MacProvider(atelier: Atelier(mac, configFile: file), notifier: notifier)
-    let toggle = "mac.quick_app.toggle"
-    for (selector, shown) in [("Notes", true), (notes.url.path, false), ("com.apple.Notes", true)] {
-      let result = try await provider.answer(toggle, ["app": .string(selector)]).get()
-      #expect(result == ["app": "com.apple.Notes", "shown": .bool(shown)])
-      let list = try await provider.answer("mac.quick_app.list", nil).get()
-      checkResult(list, for: "mac.quick_app.list")
-      #expect(list == ["apps": [["app": "com.apple.Notes", "name": "Notes", "shown": .bool(shown)]]])
-    }
-    // The hide was requested but its effect could not be confirmed.
-    mac.change { $0.ignoresHiding = true }
-    let count = mac.requests.count
-    #expect(code(await provider.answer(toggle, ["app": "Notes"])) == .internal)
-    #expect(Array(mac.requests.dropFirst(count)) == ["hide 2"])
-    let duplicate = config + "[[quick-apps]]\napp = \"/Applications/Notes.app\"\n"
-    try duplicate.write(to: file, atomically: true, encoding: .utf8)
-    _ = try await provider.answer("mac.config.reload", nil).get()
-    let before = mac.requests
-    #expect(code(await provider.answer(toggle, ["app": "Notes"])) == .badRequest)
-    #expect(code(await provider.answer(toggle, ["app": "/tmp/unconfigured.app"])) == .notFound)
-    #expect(mac.requests == before)
-    #expect(mac.state.withLock(\.launches).isEmpty)
   }
 
   @Test func withoutAccessibilityCallsAreRefused() async {

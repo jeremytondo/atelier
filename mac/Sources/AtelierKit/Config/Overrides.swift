@@ -17,14 +17,6 @@ struct Overrides: Equatable, Sendable {
     var location: String
   }
 
-  struct QuickApp: Equatable, Sendable {
-    var app: String
-    var leader: String?
-    var shortcut: String?
-    var size: QuickAppSettings.Size?
-    var location: String
-  }
-
   var theme: String?
   var leaderKey: String?
   var leaderDelay: Double?
@@ -36,7 +28,6 @@ struct Overrides: Equatable, Sendable {
   var spaceListEnabled: Bool?
   var global: [Entry<String>] = []
   var leader: [Entry<LeaderTarget>] = []
-  var quickApps: [QuickApp] = []
   var problems: [Problem] = []
 
   static func parse(_ text: String) -> Result<Overrides, Problem> {
@@ -54,7 +45,6 @@ struct Overrides: Equatable, Sendable {
       case "window-list": overrides.readWindowList(root, key)
       case "space-list": overrides.readSpaceList(root, key)
       case "keymap": overrides.readKeymap(root, key)
-      case "quick-apps": overrides.readQuickApps(root, key)
       default: overrides.report(key, "is not a setting Atelier knows")
       }
     }
@@ -156,50 +146,6 @@ struct Overrides: Equatable, Sendable {
         }
       default: report("keymap.\(name)", "is not a keymap; the keymaps are global and leader")
       }
-    }
-  }
-
-  private mutating func readQuickApps(_ root: TOMLTable, _ key: String) {
-    guard let array = try? root.array(forKey: key) else {
-      report("quick-apps", "must be a list of [[quick-apps]] tables")
-      return
-    }
-    for index in 0..<array.count {
-      var location = "quick-apps #\(index + 1)"
-      guard let table = try? array.table(atIndex: index) else {
-        report(location, "must be a [[quick-apps]] table")
-        continue
-      }
-      guard let app = try? table.string(forKey: "app"),
-        !app.trimmingCharacters(in: .whitespaces).isEmpty
-      else {
-        report(location, "needs an app: a name, bundle identifier, or path")
-        continue
-      }
-      location = "quick-apps \"\(app)\""
-      var entry = QuickApp(app: app.trimmingCharacters(in: .whitespaces), location: location)
-      for name in table.keys {
-        switch name {
-        case "app": break
-        case "leader": entry.leader = string(table, name, at: "\(location) leader")
-        case "shortcut": entry.shortcut = string(table, name, at: "\(location) shortcut")
-        case "size":
-          guard let size = try? table.table(forKey: name),
-            size.keys.sorted() == ["height", "width"],
-            let width = try? size.integer(forKey: "width"),
-            let height = try? size.integer(forKey: "height"), width > 0, height > 0
-          else {
-            report("\(location) size", "must be { width = 900, height = 650 } in points")
-            continue
-          }
-          entry.size = QuickAppSettings.Size(width: Int(width), height: Int(height))
-        default:
-          report(
-            "\(location) \(name)",
-            "is not a Quick App setting; they are app, leader, shortcut, and size")
-        }
-      }
-      quickApps.append(entry)
     }
   }
 

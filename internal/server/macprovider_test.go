@@ -60,11 +60,10 @@ func TestMacAppProvider(t *testing.T) {
 		"mac.app.open", "mac.config.check", "mac.config.init",
 		"mac.config.path", "mac.config.reload", "mac.config.show",
 		"mac.desktop.create", "mac.desktop.delete", "mac.notify",
-		"mac.quick_app.list", "mac.quick_app.toggle", "mac.space.focus",
-		"mac.space.list", "mac.space.move", "mac.space.next",
-		"mac.space.previous", "mac.space.shift", "mac.window.arrange",
-		"mac.window.cycle", "mac.window.focus", "mac.window.list",
-		"mac.window.move",
+		"mac.space.focus", "mac.space.list", "mac.space.move",
+		"mac.space.next", "mac.space.previous", "mac.space.shift",
+		"mac.window.arrange", "mac.window.cycle", "mac.window.focus",
+		"mac.window.list", "mac.window.move",
 	}
 	if !got.Registered || got.Namespace != "mac" || !slices.Equal(got.Methods, want) {
 		t.Fatalf("provider.register = %+v, want %v", got, want)

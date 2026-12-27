@@ -12,8 +12,6 @@ package struct Patience: Sendable {
   package var confirmation = Duration.seconds(1)
   /// For a raised window to take the keyboard.
   package var focus = Duration.seconds(1)
-  /// For a launched app to show a window.
-  package var launch = Duration.seconds(4)
 
   package init() {}
 }
@@ -46,7 +44,6 @@ actor Workspace {
   let mac: any Mac
   let patience: Patience
   private(set) var lists = WindowLists()
-  var quickApp = QuickAppState()
   private var file: WindowListFile?
   private var hasRestored = false
   /// Only workspace commands take their own census when they finish.
@@ -76,11 +73,9 @@ actor Workspace {
     file = stateFolder.map(WindowListFile.init)
   }
 
-  /// Keeps the lists current between commands, for as long as the Mac sends
-  /// hints, and the shown Quick App in step with the keyboard at all times.
+  /// Keeps the lists current between commands for as long as the Mac sends hints.
   func watch() async {
     for await _ in mac.changes() {
-      await followQuickApps()
       if running != .workspace { _ = try? await observe() }
     }
   }
@@ -156,11 +151,7 @@ actor Workspace {
     return displays.first { $0.currentSpace == current }
   }
 
-  private func apply(_ census: Snapshot, focused: UInt32?, keyboardDisplay: String) {
-    // Windows of apps under Quick App behavior are not for the lists.
-    let snapshot = Snapshot(
-      displays: census.displays,
-      windows: census.windows.filter { !quickApp.summoned.contains($0.app) })
+  private func apply(_ snapshot: Snapshot, focused: UInt32?, keyboardDisplay: String) {
     if hasRestored {
       lists.reconcile(with: snapshot, focused: focused)
     } else {

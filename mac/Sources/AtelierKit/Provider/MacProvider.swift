@@ -146,14 +146,6 @@ final class MacProvider: Sendable {
       }
       return ["id": .int(id), "destination_id": .int(target)]
 
-    case "mac.quick_app.list":
-      await atelier.config.ready()
-      let apps = await atelier.quickApps.list()
-      return ["apps": .array(apps.map(Self.json))]
-
-    case "mac.quick_app.toggle":
-      return try await toggle(Params(params))
-
     case "mac.config.show":
       let report = await atelier.config.show()
       return [
@@ -481,43 +473,6 @@ extension MacProvider {
     var result: [String: JSONValue] = ["id": .int(id), "switched": .bool(reason == nil)]
     if let reason { result["reason"] = .string(reason) }
     return .object(result)
-  }
-
-  private static func json(_ app: QuickAppInfo) -> JSONValue {
-    var item: [String: JSONValue] = ["app": .string(app.app), "shown": .bool(app.isShown)]
-    if let name = app.name { item["name"] = .string(name) }
-    if let leader = app.leader { item["leader"] = .string(leader) }
-    if let shortcut = app.shortcut { item["shortcut"] = .string(shortcut) }
-    if let problem = app.problem { item["problem"] = .string(problem) }
-    return .object(item)
-  }
-
-  private func toggle(_ params: Params) async throws(RPCError) -> JSONValue {
-    guard let selector = try params.string("app"), !selector.isEmpty else {
-      throw RPCError(.badRequest, "Give a configured Quick App.", field: "app")
-    }
-    // Resolve only configured references. A caller's path is never opened
-    // or looked up. Prefer an exact binding, just like the native shortcut.
-    let settings = await atelier.config.show().configuration.quickApps
-    let mac = atelier.runner.mac
-    let exact = settings.filter { $0.app == selector }
-    let matches = exact.isEmpty ? settings.filter { setting in
-      guard let app = mac.findApp(setting.app) else { return false }
-      return app.name == selector || app.bundleID == selector || app.url.path == selector
-    } : exact
-    guard let match = matches.first else {
-      throw RPCError(.notFound, "No such Quick App. Check mac.quick_app.list.", field: "app")
-    }
-    guard matches.count == 1 else {
-      throw RPCError(.badRequest, "Ambiguous Quick App. Use its configured reference.", field: "app")
-    }
-    guard let app = mac.findApp(match.app) else {
-      throw RPCError(.notFound, QuickApps.notFound(match.app), field: "app")
-    }
-    let shown = try await kit { () async throws(AtelierError) in
-      try await atelier.quickApps.workspace.toggleQuickApp(app, size: match.size)
-    }
-    return ["app": .string(match.app), "shown": .bool(shown)]
   }
 
   private static func problems(_ problems: [Problem]) -> JSONValue {

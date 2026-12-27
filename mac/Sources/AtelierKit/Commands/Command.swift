@@ -19,8 +19,6 @@ package enum Command: Hashable, Sendable {
   case desktopsNew
   case desktopsSelect(Int)
   case desktopsDelete
-  case quickAppsList
-  case quickAppsToggle(String)
   case configShow
   case configCheck
   case configPath
@@ -75,8 +73,6 @@ package enum Command: Hashable, Sendable {
       guard let number else { return nil }
       self = .desktopsSelect(number)
     case ("desktops delete", nil, _): self = .desktopsDelete
-    case ("quick-apps list", nil, _): self = .quickAppsList
-    case ("quick-apps toggle", .some, _): self = .quickAppsToggle(arguments.joined(separator: " "))
     case ("config show", nil, _): self = .configShow
     case ("config check", nil, _): self = .configCheck
     case ("config path", nil, _): self = .configPath
@@ -108,8 +104,6 @@ package enum Command: Hashable, Sendable {
     case .desktopsNew: "desktops new"
     case .desktopsSelect(let number): "desktops select \(number)"
     case .desktopsDelete: "desktops delete"
-    case .quickAppsList: "quick-apps list"
-    case .quickAppsToggle(let app): "quick-apps toggle \(app)"
     case .configShow: "config show"
     case .configCheck: "config check"
     case .configPath: "config path"
@@ -123,7 +117,7 @@ package enum Command: Hashable, Sendable {
   /// A query answers; it has nothing to do for a key.
   package var isQuery: Bool {
     switch self {
-    case .windowsList, .spacesList, .quickAppsList, .configShow, .configCheck, .configPath, .doctor:
+    case .windowsList, .spacesList, .configShow, .configCheck, .configPath, .doctor:
       true
     default: false
     }
@@ -155,8 +149,6 @@ package enum Command: Hashable, Sendable {
     case .desktopsNew: "New Desktop"
     case .desktopsSelect(let number): "Desktop \(number)"
     case .desktopsDelete: "Delete Desktop"
-    case .quickAppsList: "Quick App List"
-    case .quickAppsToggle(let app): app
     case .configShow: "Show Configuration"
     case .configCheck: "Check Configuration"
     case .configPath: "Configuration Path"

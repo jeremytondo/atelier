@@ -252,8 +252,6 @@ import Testing
     #expect(!report.text.contains("⌥⌘1 "))
     #expect(mac.hotKeys.contains(chord("cmd+option+1")))
     #expect(await atelier.config.problems().isEmpty)
-    try write("[[quick-apps]]\napp = 1\n")
-    #expect(await atelier.config.check().problems.map(\.location) == ["quick-apps #1"])
     try write("nope")
     #expect(await atelier.config.check().rejection?.location == "line 1")
   }

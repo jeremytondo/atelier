@@ -93,8 +93,6 @@ func TestMacCommands(t *testing.T) {
 		{[]string{"space", "shift", "--offset=-1"}, "mac.space.shift", `{"offset":-1}`, `{"changed":false}`, "Space order unchanged"},
 		{[]string{"desktop", "create"}, "mac.desktop.create", "{}", `{"id":7,"switched":true}`, "Created Desktop id=7"},
 		{[]string{"desktop", "delete", "7"}, "mac.desktop.delete", `{"id":7}`, `{"id":7,"destination_id":2}`, "Windows moved to Desktop id=2"},
-		{[]string{"quick-app", "list"}, "mac.quick_app.list", "{}", `{"apps":[{"app":"Notes","shown":true}]}`, "Notes  shown=true"},
-		{[]string{"quick-app", "toggle", "/Applications/Test App.app"}, "mac.quick_app.toggle", `{"app":"/Applications/Test App.app"}`, `{"app":"Test App","shown":false}`, "Hid Test App"},
 		{[]string{"config", "show"}, "mac.config.show", "{}", `{"report":"Theme: light","theme":"light","problems":[]}`, "Theme: light"},
 		{[]string{"config", "check"}, "mac.config.check", "{}", `{"valid":true,"problems":[]}`, "Configuration valid"},
 		{[]string{"config", "path"}, "mac.config.path", "{}", `{"path":"/tmp/My App/test.toml"}`, "/tmp/My App/test.toml\n"},

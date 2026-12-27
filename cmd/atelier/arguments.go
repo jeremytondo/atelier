@@ -19,7 +19,7 @@ var subjects = map[string]string{
 	"job.recover": "job_id", "job.get": "job_id", "job.wait": "job_id", "job.cancel": "job_id",
 	"service.restart": "name", "service.repair": "name", "service.logs": "name",
 	"os.switch": "channel", "mac.notify": "title", "mac.window.cycle": "direction",
-	"mac.window.arrange": "arrangement", "mac.desktop.delete": "id", "mac.quick_app.toggle": "app",
+	"mac.window.arrange": "arrangement", "mac.desktop.delete": "id",
 }
 
 func flagName(key string) string { return strings.ReplaceAll(key, "_", "-") }

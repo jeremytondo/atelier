@@ -71,7 +71,7 @@ import Testing
     ("s", "shift+l", "shift+right", "spaces move by 1"),
   ]
 
-  @Test func theDefaultsAreTheEverydayKeysAndNoQuickApps() {
+  @Test func theDefaultsAreTheEverydayKeys() {
     let configuration = resolve("")
     #expect(configuration.problems.isEmpty)
     #expect(configuration.global.count == Defaults.global.count)
@@ -93,8 +93,6 @@ import Testing
     #expect(
       configuration.spaceList
         == SpaceListSettings(modifiers: [.option], delay: .milliseconds(200), isEnabled: true))
-    #expect(configuration.quickApps.isEmpty)
-    // Quick Apps has nothing under it, so it is not offered.
     #expect(keys(of: configuration.menu) == ["s", "w", "c"])
     let windows = submenu(configuration.menu, "w")
     #expect(windows?.label == "Windows")
@@ -417,16 +415,11 @@ import Testing
 
       [keymap.leader]
       "s 1" = "desktops select 1"
-
-      [[quick-apps]]
-      app = "Notes"
-      shortcut = "option+shift+2"
       """)
     #expect(configuration.problems.isEmpty)
     #expect(configuration.global[chord("option+1")] == .desktopsSelect(1))
     #expect(configuration.global[chord("option+2")] == nil)
     #expect(configuration.global[chord("option+shift+1")] == .windowsSelect(1))
-    #expect(configuration.global[chord("option+shift+2")] == .quickAppsToggle("Notes"))
     // What the file leaves alone takes the new defaults.
     #expect(configuration.global[chord("option+3")] == .spacesSelect(3))
     #expect(configuration.global[chord("option+shift+3")] == .spacesMoveTo(3))
@@ -478,67 +471,6 @@ import Testing
     #expect(submenu(configuration.menu, "c") == nil)
   }
 
-  @Test func quickAppsBindDirectlyWithOptionalKeys() {
-    let configuration = resolve(
-      """
-      [[quick-apps]]
-      app = "1Password"
-      leader = "a p"
-      shortcut = "ctrl+option+p"
-
-      [[quick-apps]]
-      app = "com.apple.Notes"
-      size = { width = 900, height = 650 }
-
-      [[quick-apps]]
-      app = "/Applications/Ghostty.app"
-      leader = "a g"
-      """)
-    #expect(configuration.problems.isEmpty)
-    #expect(
-      configuration.quickApps.map(\.app) == [
-        "1Password", "com.apple.Notes", "/Applications/Ghostty.app",
-      ])
-    #expect(configuration.quickApps[0].leader == [chord("a"), chord("p")])
-    #expect(configuration.quickApps[0].shortcut == chord("ctrl+option+p"))
-    #expect(configuration.quickApps[1].leader == nil)
-    #expect(configuration.quickApps[1].shortcut == nil)
-    #expect(configuration.quickApps[1].size == QuickAppSettings.Size(width: 900, height: 650))
-    #expect(configuration.global[chord("ctrl+option+p")] == .quickAppsToggle("1Password"))
-    let apps = submenu(configuration.menu, "a")!
-    #expect(apps.label == "Quick Apps")
-    #expect(command(apps, "p") == .quickAppsToggle("1Password"))
-    #expect(command(apps, "g") == .quickAppsToggle("/Applications/Ghostty.app"))
-  }
-
-  @Test func quickAppProblemsAreNamedByApp() {
-    let configuration = resolve(
-      """
-      [[quick-apps]]
-      app = "1Password"
-      shortcut = "p"
-
-      [[quick-apps]]
-      app = "1Password"
-
-      [[quick-apps]]
-      colour = "red"
-
-      [[quick-apps]]
-      app = "Notes"
-      size = { width = 0, height = 10 }
-      leader = "a fn+n"
-      """)
-    #expect(
-      configuration.problems.map(\.location) == [
-        "quick-apps #3", "quick-apps \"Notes\" size", "quick-apps \"1Password\" shortcut",
-        "quick-apps \"1Password\"", "quick-apps \"Notes\" leader",
-      ])
-    #expect(configuration.quickApps.map(\.app) == ["1Password", "Notes"])
-    #expect(configuration.quickApps[0].shortcut == nil)
-    #expect(configuration.quickApps[1].leader == nil)
-  }
-
   @Test func theThemeIsSystemUnlessTheFileNamesAnother() {
     #expect(resolve("").theme == .system)
     for theme in [Theme.light, .dark, .system] {
@@ -587,10 +519,6 @@ import Testing
       [keymap.global]
       "cmd+option+1" = "unbind"
       "bad" = "desktops new"
-
-      [[quick-apps]]
-      app = "1Password"
-      leader = "a p"
       """)
     let report = ConfigReport(file: nil, configuration: configuration, rejection: nil)
     let text = report.text
@@ -613,8 +541,6 @@ import Testing
       ConfigReport(file: nil, configuration: wide, rejection: nil).text.contains(
         "  ⌃⌥⇧⌘Space  desktops new"))
     #expect(!text.contains("⌥⌘1 "))
-    #expect(text.contains("  a       Quick Apps\n    p       quick-apps toggle 1Password"))
-    #expect(text.contains("Quick Apps:\n  1Password  leader a p"))
     // Keys without a row in the menu are in effect, so they are listed, and marked.
     #expect(
       text.contains(

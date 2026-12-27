@@ -500,13 +500,6 @@ actor LeaderSession {
           label = spaces[position - 1].name
         case .desktopsSelect(let number):
           guard number >= 1, number <= display?.desktops.count ?? 0 else { return nil }
-        case .quickAppsToggle(let app):
-          // By the name on disk, not the bundle identifier or path configured.
-          if let found = mac.findApp(app) {
-            label = found.name
-          } else {
-            unavailable = QuickApps.notFound(app)
-          }
         default: break
         }
         return LeaderEntry(

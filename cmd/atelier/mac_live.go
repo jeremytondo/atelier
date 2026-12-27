@@ -43,7 +43,6 @@ func addMacLiveCommands(parent *cobra.Command, g *globalFlags) {
 	window := group("window", "Inspect and manage numbered windows on the current Desktop")
 	space := group("space", "Navigate Spaces by Mission Control position or Desktop number")
 	desktop := group("desktop", "Create or delete a Desktop on a single display")
-	quick := group("quick-app", "List and toggle configured Quick Apps")
 	config := group("config", "Inspect or maintain the running app's configuration")
 	add := func(cmd *cobra.Command, name, example string) {
 		def := macMethods()["mac."+name]
@@ -73,8 +72,6 @@ func addMacLiveCommands(parent *cobra.Command, g *globalFlags) {
 	add(space, "space.shift", "mac space shift --offset -1")
 	add(desktop, "desktop.create", "mac desktop create")
 	add(desktop, "desktop.delete", "mac desktop delete 17")
-	add(quick, "quick_app.list", "mac quick-app list")
-	add(quick, "quick_app.toggle", `mac quick-app toggle "Notes"`)
 	for _, action := range []string{"show", "check", "path", "init", "reload"} {
 		add(config, "config."+action, "mac config "+action)
 	}
@@ -107,18 +104,14 @@ func (g *globalFlags) missingMacMethod(cmd *cobra.Command, method string) error 
 
 func printMacResult(w io.Writer, method string, raw json.RawMessage, asJSON bool) error {
 	var r struct {
-		Delivered, Opened, Changed, Shown, Switched, Valid bool
-		ID                                                 int64
-		DestinationID                                      int64 `json:"destination_id"`
-		Path, Report, App                                  string
-		Problems                                           []struct{ Location, Message string }
-		Apps                                               []struct {
-			App, Name, Leader, Shortcut, Problem string
-			Shown                                bool
-		}
-		Reason, Name, Display string
-		OnDesktop             bool `json:"on_desktop"`
-		Windows               []struct {
+		Delivered, Opened, Changed, Switched, Valid bool
+		ID                                          int64
+		DestinationID                               int64 `json:"destination_id"`
+		Path, Report                                string
+		Problems                                    []struct{ Location, Message string }
+		Reason, Name, Display                       string
+		OnDesktop                                   bool `json:"on_desktop"`
+		Windows                                     []struct {
 			Slot, ID         int64
 			App, Title       string
 			Visible, Focused bool
@@ -185,25 +178,6 @@ func printMacResult(w io.Writer, method string, raw json.RawMessage, asJSON bool
 		}
 	case "desktop.delete":
 		fmt.Fprintf(&out, "Deleted Desktop id=%d. Windows moved to Desktop id=%d.\n", r.ID, r.DestinationID)
-	case "quick_app.list":
-		if len(r.Apps) == 0 {
-			out.WriteString("No Quick Apps configured.\n")
-		}
-		for _, app := range r.Apps {
-			fmt.Fprintf(&out, "app=%s  shown=%t", escapeControls(app.App), app.Shown)
-			for _, detail := range []string{app.Name, app.Leader, app.Shortcut, app.Problem} {
-				if detail != "" {
-					fmt.Fprintf(&out, "  %s", escapeControls(detail))
-				}
-			}
-			out.WriteByte('\n')
-		}
-	case "quick_app.toggle":
-		if r.Shown {
-			fmt.Fprintf(&out, "Showing %s.\n", escapeControls(r.App))
-		} else {
-			fmt.Fprintf(&out, "Hid %s.\n", escapeControls(r.App))
-		}
 	case "config.path":
 		fmt.Fprintln(&out, escapeControls(r.Path))
 	case "config.init":

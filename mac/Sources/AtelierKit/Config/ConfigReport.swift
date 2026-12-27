@@ -66,18 +66,6 @@ public struct ConfigReport: Sendable {
       .sorted { $0.0 < $1.0 }.map { "  \(Self.column($0.0, 8))  \($0.1)" }
     lines.append("Leader menu:")
     lines += Self.lines(of: configuration.menu, indent: "  ")
-    if configuration.quickApps.isEmpty {
-      lines.append("Quick Apps: none")
-    } else {
-      lines.append("Quick Apps:")
-      lines += configuration.quickApps.map { app in
-        var parts = [app.app]
-        if let leader = app.leader { parts.append("leader \(KeyGrammar.describe(leader))") }
-        if let shortcut = app.shortcut { parts.append("shortcut \(KeyGrammar.describe(shortcut))") }
-        if let size = app.size { parts.append("\(size.width) × \(size.height)") }
-        return "  " + parts.joined(separator: "  ")
-      }
-    }
     return lines.joined(separator: "\n")
   }
 

@@ -1,6 +1,6 @@
 # Atelier for Mac
 
-Atelier.app bundles the `atelier` CLI/server and provides keyboard control of windows and Spaces, Quick Apps and a fleet menu bar (Apple silicon, macOS 27).
+Atelier.app bundles the `atelier` CLI/server, provides keyboard control of windows and Spaces, and shows the fleet in the menu bar (Apple silicon, macOS 27).
 
 ## Install and channels
 

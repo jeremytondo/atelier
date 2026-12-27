@@ -75,7 +75,6 @@ enum Defaults {
       k: "windows arrange top-quarters", l: "windows arrange right-quarters")
     + [
       ("w a q", .command("windows arrange quarters")),
-      ("a", .menu("Quick Apps")),
       ("c", .menu("Configuration")),
       ("c r", .command("config reload")),
     ]
@@ -122,11 +121,6 @@ enum Defaults {
     # [keymap.leader]
     # "x" = { menu = "Extras" }
     # "x n" = "desktops new"
-    #
-    # [[quick-apps]]
-    # app = "1Password"
-    # leader = "a p"
-    # shortcut = "ctrl+option+p"
 
     """
 }
