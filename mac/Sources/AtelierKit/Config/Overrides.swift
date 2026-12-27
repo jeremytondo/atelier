@@ -141,7 +141,7 @@ struct Overrides: Equatable, Sendable {
           } else {
             report(
               location,
-              "must be a command such as \"desktops new\", \"unbind\", or { menu = \"Name\" }")
+              "must be a command such as \"spaces next\", \"unbind\", or { menu = \"Name\" }")
           }
         }
       default: report("keymap.\(name)", "is not a keymap; the keymaps are global and leader")

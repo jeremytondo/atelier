@@ -133,19 +133,6 @@ final class MacProvider: Sendable {
     case "mac.space.next", "mac.space.previous", "mac.space.move", "mac.space.shift":
       return try await navigate(method, Params(params))
 
-    case "mac.desktop.create":
-      return try await createDesktop()
-
-    case "mac.desktop.delete":
-      let id = try Params(params).positive("id")
-      let destination = try await kit { () async throws(AtelierError) in
-        try await atelier.desktops.workspace.deleteDesktop(expecting: UInt64(id))
-      }
-      guard let target = Int(exactly: destination) else {
-        throw RPCError(.internal, "Deleted Desktop \(id). Windows moved to Desktop ID \(destination).")
-      }
-      return ["id": .int(id), "destination_id": .int(target)]
-
     case "mac.config.show":
       let report = await atelier.config.show()
       return [
@@ -210,7 +197,6 @@ final class MacProvider: Sendable {
       RPCError(.unavailable, error.message)
     case .uncertain:
       RPCError(.internal, "Completion uncertain. \(error.message) Check the current state before retrying.")
-    case .incomplete, .desktopCreated: RPCError(.internal, error.message)
     }
   }
 
@@ -453,26 +439,6 @@ extension MacProvider {
       }
     }
     return ["changed": .bool(outcome == .changed)]
-  }
-
-  private func createDesktop() async throws(RPCError) -> JSONValue {
-    let created: UInt64
-    let reason: String?
-    do throws(AtelierError) {
-      created = try await atelier.desktops.workspace.newDesktop()
-      reason = nil
-    } catch .desktopCreated(let id, let message) {
-      created = id
-      reason = message
-    } catch {
-      throw Self.rpcError(error)
-    }
-    guard let id = Int(exactly: created) else {
-      throw RPCError(.internal, "Created Desktop \(created). Check Spaces before doing anything else.")
-    }
-    var result: [String: JSONValue] = ["id": .int(id), "switched": .bool(reason == nil)]
-    if let reason { result["reason"] = .string(reason) }
-    return .object(result)
   }
 
   private static func problems(_ problems: [Problem]) -> JSONValue {

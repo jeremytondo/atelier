@@ -86,7 +86,6 @@ import Testing
     #expect(configuration.global[chord("cmd+option+shift+3")] == .windowsMove(.toSlot(3)))
     #expect(configuration.global[chord("cmd+option+]")] == .windowsCycle(.next))
     #expect(configuration.global[chord("ctrl+option+left")] == .spacesMoveBy(-1))
-    #expect(configuration.global[chord("ctrl+option+delete")] == .desktopsDelete)
     #expect(configuration.global[chord("ctrl+option+cmd+r")] == .configReload)
     #expect(configuration.leader == Defaults.leader)
     #expect(configuration.windowListModifiers == [.command, .option])
@@ -146,7 +145,7 @@ import Testing
     let configuration = resolve(
       """
       [keymap.leader]
-      "w h" = "desktops new"
+      "w h" = "spaces next"
       "w j" = "unbind"
       "w up" = "unbind"
       "w right" = "windows arrange right"
@@ -157,7 +156,7 @@ import Testing
     #expect(configuration.problems.isEmpty)
     let windows = try #require(menu(configuration, at: "w"))
     // Changing or removing the Vim key leaves its arrow working and unseen.
-    #expect(command(windows, "h") == .desktopsNew)
+    #expect(command(windows, "h") == .spacesNext)
     #expect(command(windows, "left") == .windowsArrange(.left))
     #expect(isHidden(windows, "left") == true)
     #expect(command(windows, "j") == nil)
@@ -187,10 +186,10 @@ import Testing
     let configuration = resolve(
       """
       [keymap.leader]
-      "X n" = "desktops new"
-      "shift+y n" = "desktops new"
+      "X n" = "spaces next"
+      "shift+y n" = "spaces next"
       "z" = { menu = "Zed" }
-      "z n" = "desktops new"
+      "z n" = "spaces next"
       """)
     #expect(configuration.problems.isEmpty)
     #expect(submenu(configuration.menu, "x")?.label == "x")
@@ -229,12 +228,12 @@ import Testing
       "ctrl+w+" = "windows select 1"
       "cmd+option+q" = "windows close"
       "fn+ctrl+f" = "windows arrange fill"
-      "q" = "desktops new"
+      "q" = "spaces next"
       "cmd+option+e" = 3
 
       [keymap.leader]
-      "x" = "desktops new"
-      "x t" = "desktops delete"
+      "x" = "spaces next"
+      "x t" = "spaces previous"
       "y" = 7
       """)
     #expect(
@@ -247,7 +246,7 @@ import Testing
     #expect(configuration.problems[4].message.contains("not a command"))
     #expect(configuration.problems[7].message.contains("passes through \"x\""))
     #expect(configuration.global[chord("ctrl+option+w")] == .windowsSelect(1))
-    #expect(command(configuration.menu, "x") == .desktopsNew)
+    #expect(command(configuration.menu, "x") == .spacesNext)
   }
 
   @Test func aQueryCannotBeBoundToAKey() {
@@ -292,8 +291,8 @@ import Testing
       "option+command+w" = "windows select 2"
 
       [keymap.leader]
-      "x a" = "desktops new"
-      "X A" = "desktops delete"
+      "x a" = "spaces next"
+      "X A" = "spaces previous"
       """)
     #expect(configuration.problems.count == 2)
     #expect(configuration.problems[0].location == "keymap.global \"option+command+w\"")
@@ -301,7 +300,7 @@ import Testing
       configuration.problems[0].message == "is the same key as keymap.global \"cmd+option+w\"")
     #expect(configuration.problems[1].location == "keymap.leader \"X A\"")
     #expect(configuration.global[chord("cmd+option+w")] == .windowsSelect(1))
-    #expect(command(submenu(configuration.menu, "x")!, "a") == .desktopsNew)
+    #expect(command(submenu(configuration.menu, "x")!, "a") == .spacesNext)
   }
 
   @Test func theLeaderKeyIsItsOwnAndDisplacesADefault() {
@@ -432,23 +431,23 @@ import Testing
     let configuration = resolve(
       """
       [keymap.leader]
-      "w f" = "desktops new"
+      "w f" = "spaces next"
       "x" = { menu = "Extras" }
-      "x n" = "desktops new"
+      "x n" = "spaces next"
       "w" = { menu = "Fenster" }
       "c" = "unbind"
-      "s" = "desktops delete"
+      "s" = "spaces previous"
       """)
     #expect(configuration.problems.isEmpty)
     #expect(keys(of: configuration.menu) == ["s", "w", "x"])
     let windows = submenu(configuration.menu, "w")!
     #expect(windows.label == "Fenster")
-    #expect(command(windows, "f") == .desktopsNew)
+    #expect(command(windows, "f") == .spacesNext)
     #expect(command(windows, "c") == .windowsArrange(.center))
     #expect(submenu(configuration.menu, "x")?.label == "Extras")
-    #expect(command(submenu(configuration.menu, "x")!, "n") == .desktopsNew)
+    #expect(command(submenu(configuration.menu, "x")!, "n") == .spacesNext)
     // A command at a shipped submenu replaces the whole submenu.
-    #expect(command(configuration.menu, "s") == .desktopsDelete)
+    #expect(command(configuration.menu, "s") == .spacesPrevious)
   }
 
   @Test func sequencesUnderAnUnboundOrCommandPrefixAreProblems() {
@@ -456,10 +455,10 @@ import Testing
       """
       [keymap.leader]
       "c" = "unbind"
-      "c x" = "desktops new"
-      "y t" = "desktops new"
-      "y" = "desktops delete"
-      "w f c" = "desktops new"
+      "c x" = "spaces next"
+      "y t" = "spaces next"
+      "y" = "spaces previous"
+      "w f c" = "spaces next"
       """)
     #expect(
       configuration.problems.map(\.text) == [
@@ -467,7 +466,7 @@ import Testing
         "keymap.leader \"y\": is both a command and the start of another sequence",
         "keymap.leader \"w f c\": passes through \"w f\", which is a command; unbind that first",
       ])
-    #expect(command(submenu(configuration.menu, "y")!, "t") == .desktopsNew)
+    #expect(command(submenu(configuration.menu, "y")!, "t") == .spacesNext)
     #expect(submenu(configuration.menu, "c") == nil)
   }
 
@@ -518,7 +517,7 @@ import Testing
       """
       [keymap.global]
       "cmd+option+1" = "unbind"
-      "bad" = "desktops new"
+      "bad" = "spaces next"
       """)
     let report = ConfigReport(file: nil, configuration: configuration, rejection: nil)
     let text = report.text
@@ -536,10 +535,10 @@ import Testing
     #expect(text.contains("Window list: hold ⌥⌘\nSpace list: hold ⌥; appears after 0.2 s\n"))
     #expect(report.spaceListModifierPieces == ["⌥"])
     // A label longer than its column is never cut short.
-    let wide = resolve("[keymap.global]\n\"ctrl+option+shift+cmd+space\" = \"desktops new\"")
+    let wide = resolve("[keymap.global]\n\"ctrl+option+shift+cmd+space\" = \"spaces next\"")
     #expect(
       ConfigReport(file: nil, configuration: wide, rejection: nil).text.contains(
-        "  ⌃⌥⇧⌘Space  desktops new"))
+        "  ⌃⌥⇧⌘Space  spaces next"))
     #expect(!text.contains("⌥⌘1 "))
     // Keys without a row in the menu are in effect, so they are listed, and marked.
     #expect(

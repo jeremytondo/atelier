@@ -102,24 +102,15 @@ package protocol Mac: Sendable {
   /// A Desktop has no entry; it goes by its number.
   func spaceNames() -> [UInt64: String]
 
-  /// Nil when Dock would not say.
-  func isMissionControlOpen() async -> Bool?
-
   /// Asks macOS to make `space` the current Space of `display`, the way the
   /// user would. The caller reads `spaces()` afterwards for the result.
   func switchSpace(to space: UInt64, on display: String, expecting: [DisplaySpaces]) async
     -> SpaceDispatch
 
-  /// Asks macOS for one new Desktop, which it adds after the display's last Space.
-  func createDesktop(expecting: [DisplaySpaces]) async -> DesktopCreation
-
   /// Moves a Space to a zero-based place among all the Spaces of its display.
   func moveSpace(
     _ id: UInt64, toIndex index: Int, onDisplay display: String, expecting: [DisplaySpaces]
   ) async -> SpaceDispatch
-
-  /// Removes a Space. macOS moves its windows to the Space being shown.
-  func destroySpace(_ id: UInt64, expecting: [DisplaySpaces]) async -> SpaceDispatch
 
   /// Shows a window of `app` if it is minimized or its app is hidden, and asks
   /// for it to come forward. The caller watches `focus()` for the result.
@@ -279,14 +270,6 @@ package enum SpaceDispatch: Sendable, Equatable {
   /// The action was blocked before dispatch.
   case refused(String)
   /// The request went out and failed part-way, so the outcome is unknown.
-  case uncertain(String)
-}
-
-package enum DesktopCreation: Sendable, Equatable {
-  case created(UInt64)
-  case changed
-  case unsupported(String)
-  case refused(String)
   case uncertain(String)
 }
 

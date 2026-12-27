@@ -1,7 +1,6 @@
 import AppKit
 import ApplicationServices
 import Client
-import DesktopBridge
 
 /// The real Mac.
 package struct LiveMac: Mac {
@@ -104,10 +103,6 @@ package struct LiveMac: Mac {
     }
   }
 
-  package func isMissionControlOpen() async -> Bool? {
-    await Background.run { MissionControl.isOpen }
-  }
-
   package func switchSpace(to space: UInt64, on display: String, expecting: [DisplaySpaces]) async
     -> SpaceDispatch
   {
@@ -119,30 +114,14 @@ package struct LiveMac: Mac {
     return await shortcuts.switchSpace(to: space, on: display, expecting: expecting)
   }
 
-  /// Dock keeps its own list of Desktops, and its shortcuts reach a new one
-  /// only once that list has it, so creation waits a moment for Dock.
-  package func createDesktop(expecting: [DisplaySpaces]) async -> DesktopCreation {
-    let dockCount = skyLight.dockDesktopCount()
-    let result = await bridge(expecting: expecting) { DesktopBridge.createDesktop() }
-    guard case .sent(let id) = result else { return result.creation }
-    let deadline = ContinuousClock.now + .seconds(1)
-    while let dockCount, skyLight.dockDesktopCount() == dockCount, ContinuousClock.now < deadline {
-      try? await Task.sleep(for: .milliseconds(10))
-    }
-    return .created(id)
-  }
-
   package func moveSpace(
     _ id: UInt64, toIndex index: Int, onDisplay display: String, expecting: [DisplaySpaces]
   ) async -> SpaceDispatch {
     guard let index = UInt32(exactly: index) else { return .refused("No such place") }
-    return await bridge(expecting: expecting) {
-      DesktopBridge.moveSpace(id, to: index, onDisplay: display)
-    }.dispatch
-  }
-
-  package func destroySpace(_ id: UInt64, expecting: [DisplaySpaces]) async -> SpaceDispatch {
-    await bridge(expecting: expecting) { DesktopBridge.destroySpace(id) }.dispatch
+    return await MainActor.run {
+      guard spaces() == expecting else { return .changed }
+      return skyLight.move(id, to: index, on: display)
+    }
   }
 
   package func raise(window: UInt32, of app: Int32) async -> RaiseResult {
@@ -191,56 +170,5 @@ package struct LiveMac: Mac {
 
   package func launch(_ app: AppReference) async -> Int32? {
     await Apps.launch(app)
-  }
-
-  private enum BridgeResult {
-    case sent(UInt64)
-    case changed
-    case unsupported(String)
-    case refused(String)
-    case uncertain(String)
-
-    var dispatch: SpaceDispatch {
-      switch self {
-      case .sent: .sent
-      case .changed: .changed
-      case .unsupported(let reason): .unsupported(reason)
-      case .refused(let reason): .refused(reason)
-      case .uncertain(let reason): .uncertain(reason)
-      }
-    }
-
-    var creation: DesktopCreation {
-      switch self {
-      case .sent(let id): .created(id)
-      case .changed: .changed
-      case .unsupported(let reason): .unsupported(reason)
-      case .refused(let reason): .refused(reason)
-      case .uncertain(let reason): .uncertain(reason)
-      }
-    }
-  }
-
-  /// Dock registers Desktops made this way only from macOS 27. On macOS 26
-  /// WindowServer makes a Desktop that Mission Control never shows.
-  ///
-  /// The last look at the Spaces and the operation run together on the main
-  /// thread, which the operations need anyway, with no pause between them.
-  private func bridge(
-    expecting: [DisplaySpaces], _ operation: @MainActor @Sendable () -> DesktopBridgeResult
-  ) async -> BridgeResult {
-    guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 else {
-      return .unsupported("This needs macOS 27.")
-    }
-    return await MainActor.run {
-      guard spaces() == expecting else { return .changed }
-      let result = operation()
-      return switch result.status {
-      case .sent: .sent(result.spaceID)
-      case .unsupported: .unsupported(result.reason ?? "Unsupported on this macOS.")
-      case .refused: .refused(result.reason ?? "macOS refused.")
-      default: .uncertain(result.reason ?? "macOS gave no reason.")
-      }
-    }
   }
 }

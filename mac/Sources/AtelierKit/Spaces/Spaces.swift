@@ -168,10 +168,15 @@ extension Workspace {
     let moved = spaces.remove(at: from)
     spaces.insert(moved, at: to)
     let expected = DisplaySpaces(id: display.id, currentSpace: display.currentSpace, spaces: spaces)
-    try check(
-      await mac.moveSpace(moved.id, toIndex: to, onDisplay: display.id, expecting: [display]),
-      "moved", of: "Spaces")
-    guard await confirmed(expected) else {
+    switch await mac.moveSpace(moved.id, toIndex: to, onDisplay: display.id, expecting: [display]) {
+    case .sent: break
+    case .changed: throw .targetChanged("The Spaces changed just before, so nothing was moved.")
+    case .unsupported(let reason): throw .unsupported(reason)
+    case .unavailable(let reason): throw .failed(reason)
+    case .refused(let reason): throw .refused(reason)
+    case .uncertain(let reason): throw .uncertain(reason)
+    }
+    guard await wait(patience.confirmation, until: { mac.spaces() == [expected] }) else {
       throw .uncertain("macOS did not confirm the move. Check Mission Control.")
     }
   }

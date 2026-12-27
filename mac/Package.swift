@@ -2,8 +2,7 @@
 import PackageDescription
 
 // Each layer knows only the one below it: `UI`, then `AtelierKit`, then
-// `MacOS`. `DesktopBridge` is the one piece of Objective-C, which only `MacOS`
-// uses. `Client` is what the private helper and the app's server agree on,
+// `MacOS`. `Client` is what the private helper and the app's server agree on,
 // so the helper never links the app's behavior. `ServerLink` is the app's
 // WebSocket to the Atelier server on this Mac, over which `AtelierKit` offers
 // `mac.*`. `App/` holds the bundle that links `UI` and `AtelierKit`.
@@ -28,8 +27,7 @@ let package = Package(
       ],
       // The one copy of mac.*'s registration, which the Go server's tests read too.
       resources: [.copy("Provider/provider-register.json")]),
-    .target(name: "MacOS", dependencies: ["DesktopBridge", "Client"]),
-    .target(name: "DesktopBridge"),
+    .target(name: "MacOS", dependencies: ["Client"]),
     .target(name: "Client"),
     .target(name: "ServerLink"),
     .executableTarget(name: "AtelierSupport", dependencies: ["Client"], path: "Sources/CLI"),

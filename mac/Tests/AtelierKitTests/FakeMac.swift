@@ -70,23 +70,16 @@ final class FakeMac: Mac, Sendable {
     var frozenApps: Set<Int32> = []
     var ignoresRaise = false
     var losesMenuPressReply = false
-    var isMissionControlOpen: Bool? = false
     /// Says it switched Spaces and stays where it is.
     var ignoresSwitches = false
     var switchResult = SpaceDispatch.sent
-    var creation: DesktopCreation?
-    var createsUnseenDesktop = false
     var moveResult = SpaceDispatch.sent
-    var destroyResult = SpaceDispatch.sent
     var ignoresSpaceChanges = false
     /// Runs once, just after the next census is taken: a change on the Mac
     /// that the census missed.
     var afterSnapshot: (@Sendable (inout State) -> Void)?
-    /// Runs once, just after the next switch of Spaces.
-    var afterSwitch: (@Sendable (inout State) -> Void)?
     /// Runs once, just after the next move of a Space.
     var afterMove: (@Sendable (inout State) -> Void)?
-    var nextSpace: UInt64 = 100
     /// Everything asked of the Mac that could change it, in order.
     var requests: [String] = []
     /// The global shortcuts registered now.
@@ -331,7 +324,6 @@ final class FakeMac: Mac, Sendable {
 
   func spaceNames() -> [UInt64: String] { state.withLock(\.spaceNames) }
 
-  func isMissionControlOpen() async -> Bool? { state.withLock(\.isMissionControlOpen) }
 
   func switchSpace(to space: UInt64, on display: String, expecting: [DisplaySpaces]) async
     -> SpaceDispatch
@@ -341,24 +333,7 @@ final class FakeMac: Mac, Sendable {
       state.requests.append("switch to \(space)")
       guard state.switchResult == .sent, !state.ignoresSwitches else { return state.switchResult }
       state.show(space)
-      let afterSwitch = state.afterSwitch
-      state.afterSwitch = nil
-      afterSwitch?(&state)
       return .sent
-    }
-  }
-
-  func createDesktop(expecting: [DisplaySpaces]) async -> DesktopCreation {
-    state.withLock { state in
-      guard state.displays == expecting else { return .changed }
-      state.requests.append("create")
-      if let creation = state.creation { return creation }
-      let id = state.nextSpace
-      state.nextSpace += 1
-      if !state.createsUnseenDesktop {
-        state.replaceSpaces { $0 + [Space(id: id, isDesktop: true)] }
-      }
-      return .created(id)
     }
   }
 
@@ -378,21 +353,6 @@ final class FakeMac: Mac, Sendable {
       let afterMove = state.afterMove
       state.afterMove = nil
       afterMove?(&state)
-      return .sent
-    }
-  }
-
-  func destroySpace(_ id: UInt64, expecting: [DisplaySpaces]) async -> SpaceDispatch {
-    state.withLock { state in
-      guard state.displays == expecting else { return .changed }
-      state.requests.append("destroy \(id)")
-      guard state.destroyResult == .sent, !state.ignoresSpaceChanges else {
-        return state.destroyResult
-      }
-      let shown = state.displays[0].currentSpace
-      state.replaceSpaces { $0.filter { $0.id != id } }
-      // macOS moves the windows of a deleted Desktop to the one being shown.
-      state.windows = state.windows.map { $0.spaces == [id] ? $0.with(spaces: [shown]) : $0 }
       return .sent
     }
   }

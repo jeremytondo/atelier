@@ -302,11 +302,6 @@ actor Workspace {
     return true
   }
 
-  func forgetList(of desktop: UInt64) {
-    lists.forget(desktop: desktop)
-    save()
-  }
-
   /// True as soon as `condition` holds; false once `limit` passes without it.
   func wait(_ limit: Duration, until condition: () async -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + limit

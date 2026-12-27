@@ -172,9 +172,4 @@ struct WindowLists: Equatable, Sendable {
     order[desktop] = list
     return true
   }
-
-  mutating func forget(desktop: UInt64) {
-    byDesktop[desktop] = nil
-    order[desktop] = nil
-  }
 }

@@ -16,9 +16,7 @@ package enum Command: Hashable, Sendable {
   case spacesMove(from: Int, to: Int)
   case spacesMoveBy(Int)
   case spacesMoveTo(Int)
-  case desktopsNew
   case desktopsSelect(Int)
-  case desktopsDelete
   case configShow
   case configCheck
   case configPath
@@ -68,11 +66,9 @@ package enum Command: Hashable, Sendable {
     case ("spaces move", _, 2):
       guard let from = Int(arguments[0]), let second else { return nil }
       self = .spacesMove(from: from, to: second)
-    case ("desktops new", nil, _): self = .desktopsNew
     case ("desktops select", _, 1):
       guard let number else { return nil }
       self = .desktopsSelect(number)
-    case ("desktops delete", nil, _): self = .desktopsDelete
     case ("config show", nil, _): self = .configShow
     case ("config check", nil, _): self = .configCheck
     case ("config path", nil, _): self = .configPath
@@ -101,9 +97,7 @@ package enum Command: Hashable, Sendable {
     case .spacesMove(let from, let to): "spaces move \(from) \(to)"
     case .spacesMoveBy(let offset): "spaces move by \(offset)"
     case .spacesMoveTo(let position): "spaces move to \(position)"
-    case .desktopsNew: "desktops new"
     case .desktopsSelect(let number): "desktops select \(number)"
-    case .desktopsDelete: "desktops delete"
     case .configShow: "config show"
     case .configCheck: "config check"
     case .configPath: "config path"
@@ -146,9 +140,7 @@ package enum Command: Hashable, Sendable {
     case .spacesMoveBy(let offset):
       offset > 0 ? "Move Space \(offset) Later" : "Move Space \(offset.magnitude) Earlier"
     case .spacesMoveTo(let position): "Move Space to \(position)"
-    case .desktopsNew: "New Desktop"
     case .desktopsSelect(let number): "Desktop \(number)"
-    case .desktopsDelete: "Delete Desktop"
     case .configShow: "Show Configuration"
     case .configCheck: "Check Configuration"
     case .configPath: "Configuration Path"

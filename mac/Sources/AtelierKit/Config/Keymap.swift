@@ -226,7 +226,7 @@ enum Keymap {
           guard let command = Command(words: words) else {
             report(
               entry.location,
-              "\"\(words)\" is not a command. Use a binding such as \"desktops new\""
+              "\"\(words)\" is not a command. Use a binding such as \"spaces next\""
             )
             continue
           }

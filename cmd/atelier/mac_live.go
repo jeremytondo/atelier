@@ -42,7 +42,6 @@ func addMacLiveCommands(parent *cobra.Command, g *globalFlags) {
 	app := group("app", "Open a Mac app")
 	window := group("window", "Inspect and manage numbered windows on the current Desktop")
 	space := group("space", "Navigate Spaces by Mission Control position or Desktop number")
-	desktop := group("desktop", "Create or delete a Desktop on a single display")
 	config := group("config", "Inspect or maintain the running app's configuration")
 	add := func(cmd *cobra.Command, name, example string) {
 		def := macMethods()["mac."+name]
@@ -70,8 +69,6 @@ func addMacLiveCommands(parent *cobra.Command, g *globalFlags) {
 	add(space, "space.previous", "mac space previous")
 	add(space, "space.move", "mac space move --from 1 --to 3")
 	add(space, "space.shift", "mac space shift --offset -1")
-	add(desktop, "desktop.create", "mac desktop create")
-	add(desktop, "desktop.delete", "mac desktop delete 17")
 	for _, action := range []string{"show", "check", "path", "init", "reload"} {
 		add(config, "config."+action, "mac config "+action)
 	}
@@ -104,14 +101,12 @@ func (g *globalFlags) missingMacMethod(cmd *cobra.Command, method string) error 
 
 func printMacResult(w io.Writer, method string, raw json.RawMessage, asJSON bool) error {
 	var r struct {
-		Delivered, Opened, Changed, Switched, Valid bool
-		ID                                          int64
-		DestinationID                               int64 `json:"destination_id"`
-		Path, Report                                string
-		Problems                                    []struct{ Location, Message string }
-		Reason, Name, Display                       string
-		OnDesktop                                   bool `json:"on_desktop"`
-		Windows                                     []struct {
+		Delivered, Opened, Changed, Valid bool
+		Path, Report                      string
+		Problems                          []struct{ Location, Message string }
+		Reason, Name, Display             string
+		OnDesktop                         bool `json:"on_desktop"`
+		Windows                           []struct {
 			Slot, ID         int64
 			App, Title       string
 			Visible, Focused bool
@@ -126,10 +121,9 @@ func printMacResult(w io.Writer, method string, raw json.RawMessage, asJSON bool
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return rpc.Errorf(rpc.CodeUnavailable, "invalid mac.%s result: %v", method, err)
 	}
-	// A partial change or an invalid file has a useful RPC result even
-	// though the command did not fully succeed. Keep it on stdout.
+	// Keep the report on stdout even when the configuration is invalid.
 	var status error
-	if method == "desktop.create" && !r.Switched || method == "config.check" && !r.Valid {
+	if method == "config.check" && !r.Valid {
 		status = exitError{1}
 	}
 	if asJSON {
@@ -169,15 +163,6 @@ func printMacResult(w io.Writer, method string, raw json.RawMessage, asJSON bool
 		change("Switched Space.", "Already on that Space.")
 	case "space.move", "space.shift":
 		change("Space order changed.", "Space order unchanged.")
-	case "desktop.create":
-		fmt.Fprintf(&out, "Created Desktop id=%d. ", r.ID)
-		if r.Switched {
-			out.WriteString("Switched to it.\n")
-		} else {
-			fmt.Fprintf(&out, "Switch unconfirmed. %s Check mac space list before retrying.\n", escapeControls(r.Reason))
-		}
-	case "desktop.delete":
-		fmt.Fprintf(&out, "Deleted Desktop id=%d. Windows moved to Desktop id=%d.\n", r.ID, r.DestinationID)
 	case "config.path":
 		fmt.Fprintln(&out, escapeControls(r.Path))
 	case "config.init":

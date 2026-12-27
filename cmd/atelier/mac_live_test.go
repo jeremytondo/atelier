@@ -91,8 +91,6 @@ func TestMacCommands(t *testing.T) {
 		{[]string{"space", "previous"}, "mac.space.previous", "{}", `{"changed":false}`, "Already on"},
 		{[]string{"space", "move", "--from=3", "--to=1"}, "mac.space.move", `{"from":3,"to":1}`, `{"changed":true}`, "Space order changed"},
 		{[]string{"space", "shift", "--offset=-1"}, "mac.space.shift", `{"offset":-1}`, `{"changed":false}`, "Space order unchanged"},
-		{[]string{"desktop", "create"}, "mac.desktop.create", "{}", `{"id":7,"switched":true}`, "Created Desktop id=7"},
-		{[]string{"desktop", "delete", "7"}, "mac.desktop.delete", `{"id":7}`, `{"id":7,"destination_id":2}`, "Windows moved to Desktop id=2"},
 		{[]string{"config", "show"}, "mac.config.show", "{}", `{"report":"Theme: light","theme":"light","problems":[]}`, "Theme: light"},
 		{[]string{"config", "check"}, "mac.config.check", "{}", `{"valid":true,"problems":[]}`, "Configuration valid"},
 		{[]string{"config", "path"}, "mac.config.path", "{}", `{"path":"/tmp/My App/test.toml"}`, "/tmp/My App/test.toml\n"},
@@ -163,10 +161,9 @@ func TestMacNativeFailures(t *testing.T) {
 		number, exit                                   int
 	}{
 		{peer, "window focus --slot 2 --id 42", "mac.window.focus", `{"slot":2,"id":42}`, "refused", "The slot changed.", -32001, 5},
-		{peer, "desktop delete 17", "mac.desktop.delete", `{"id":17}`, "refused", "The Desktop changed.", -32001, 5},
 		{local, "config reload", "mac.config.reload", "{}", "refused", "The previous configuration stays active.", -32001, 5},
 		{peer, "window focus --slot 2 --id 42", "mac.window.focus", `{"slot":2,"id":42}`, "unavailable", "Atelier is busy.", -32003, 7},
-		{peer, "desktop delete 17", "mac.desktop.delete", `{"id":17}`, "internal", "Completion uncertain. Check Mission Control.", -32603, 1},
+		{peer, "space move --from 1 --to 2", "mac.space.move", `{"from":1,"to":2}`, "internal", "Completion uncertain. Check Mission Control.", -32603, 1},
 	}
 	var calls []macCall
 	for _, tc := range cases {
@@ -281,7 +278,7 @@ func TestMissingMac(t *testing.T) {
 	}
 	for _, tc := range []struct{ group, command, want string }{
 		{"window", "arrange", "bottom-quarters"}, {"window", "move", "--offset -1"},
-		{"desktop", "delete", "Windows move"}, {"config", "init", "Local only"},
+		{"config", "init", "Local only"},
 	} {
 		out, stderr, exit := run(t, "mac", tc.group, tc.command, "--help")
 		if exit != 0 || stderr != "" || !strings.Contains(out, tc.want) {
@@ -300,11 +297,10 @@ func TestMacReportsAndGuards(t *testing.T) {
 	run := compiledCLI(t, ts.Socket, "ATELIER_CONFIG="+file)
 	t.Setenv("HOME", t.TempDir())
 	peer := "http://" + ts.Tailnet
-	partial := macCall{[]string{"desktop", "create"}, "mac.desktop.create", "{}", `{"id":73,"switched":false,"reason":"Switch failed."}`, "Created Desktop id=73"}
 	invalid := macCall{[]string{"config", "check"}, "mac.config.check", "{}", `{"valid":false,"problems":[{"location":"line 3","message":"Invalid value"}]}`, "line 3  Invalid value"}
-	macScript(t, ts.Socket, []macCall{partial, partial, partial, invalid, invalid, invalid})
+	macScript(t, ts.Socket, []macCall{invalid, invalid, invalid})
 	for _, args := range [][]string{
-		{"desktop", "delete"}, {"desktop", "delete", "0"}, {"window", "arrange", "nope"},
+		{"window", "arrange", "nope"},
 		{"window", "move", "--offset=-1", "--slot=2"}, {"space", "shift", "--position=1", "--offset=-2"},
 		{"config", "init", "path=/tmp/other"},
 	} {
@@ -312,17 +308,15 @@ func TestMacReportsAndGuards(t *testing.T) {
 			t.Errorf("%v: exit %d, stdout %q", args, exit, out)
 		}
 	}
-	for _, c := range []macCall{partial, invalid} {
-		reply := peerPOST(t, peer, c.method, "{}")
-		args := append([]string{"--endpoint", peer, "mac"}, c.command...)
-		out, stderr, exit := run(t, append(args, "--json")...)
-		if exit != 1 || stderr != "" || reply.Error != nil {
-			t.Fatalf("%s: %d %q %q %+v", c.method, exit, out, stderr, reply)
-		}
-		testutil.SameJSON(t, c.method, []byte(out), string(reply.Result))
-		if out, stderr, exit := run(t, args...); exit != 1 || stderr != "" || !strings.Contains(out, c.human) {
-			t.Fatalf("%s: %d %q %q", c.method, exit, out, stderr)
-		}
+	reply := peerPOST(t, peer, invalid.method, "{}")
+	args := append([]string{"--endpoint", peer, "mac"}, invalid.command...)
+	out, stderr, exit := run(t, append(args, "--json")...)
+	if exit != 1 || stderr != "" || reply.Error != nil {
+		t.Fatalf("%s: %d %q %q %+v", invalid.method, exit, out, stderr, reply)
+	}
+	testutil.SameJSON(t, invalid.method, []byte(out), string(reply.Result))
+	if out, stderr, exit := run(t, args...); exit != 1 || stderr != "" || !strings.Contains(out, invalid.human) {
+		t.Fatalf("%s: %d %q %q", invalid.method, exit, out, stderr)
 	}
 	offline := "unix://" + filepath.Join(testutil.SocketDir(t), "offline.sock")
 	if _, _, exit := run(t, "--endpoint", offline, "mac", "config", "init"); exit != 7 {
@@ -333,17 +327,9 @@ func TestMacReportsAndGuards(t *testing.T) {
 	}
 }
 
-func TestPrintLargeDesktopIDs(t *testing.T) {
-	var out strings.Builder
-	err := printMacResult(&out, "desktop.delete", json.RawMessage(`{"id":9007199254740993,"destination_id":9007199254740995}`), false)
-	if err != nil || out.String() != "Deleted Desktop id=9007199254740993. Windows moved to Desktop id=9007199254740995.\n" {
-		t.Fatalf("large IDs: %q, %v", out.String(), err)
-	}
-}
-
 func TestLegacySubjectAssignments(t *testing.T) {
 	noLocalServer(t)
-	for _, args := range []string{"mac notify title=hello", "mac notify body=text", "service restart name=rex", "mac desktop delete id=1", "mac desktop delete 1=2", "job get job_id=job_123"} {
+	for _, args := range []string{"mac notify title=hello", "mac notify body=text", "service restart name=rex", "job get job_id=job_123"} {
 		_, detail, code := cli(t, "", strings.Fields(args)...)
 		if code != 2 || !strings.Contains(detail, "positional") {
 			t.Error(args, code, detail)

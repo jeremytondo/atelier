@@ -80,7 +80,7 @@ import Testing
     #expect(reply == Reply(ok: true, output: "Atelier is quitting.", pid: getpid()))
     #expect(mac.requests.isEmpty)
     // Nothing starts once Atelier is leaving.
-    await #expect(throws: AtelierError.busy) { try await atelier.perform(.desktopsNew) }
+    await #expect(throws: AtelierError.busy) { try await atelier.perform(.spacesNext) }
     #expect(mac.requests.isEmpty)
   }
 

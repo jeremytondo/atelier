@@ -15,7 +15,7 @@ import Testing
     let first = Task { try await atelier.spaces.next() }
     while mac.requests.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
     await #expect(throws: AtelierError.busy) { try await atelier.windows.select(2) }
-    await #expect(throws: AtelierError.busy) { try await atelier.desktops.delete() }
+    await #expect(throws: AtelierError.busy) { try await atelier.desktops.select(number: 2) }
     await #expect(throws: AtelierError.busy) { try await atelier.spaces.select(position: 3) }
     // A query is not a command.
     #expect(try await atelier.slots() == [1, 2])
@@ -53,7 +53,7 @@ import Testing
     let atelier = Atelier(mac)
     _ = try await atelier.spaces.list()
     var changes = await atelier.spaces.changes().makeAsyncIterator()
-    #expect(try await atelier.desktops.new() == .changed)
+    #expect(try await atelier.spaces.move(from: 1, to: 2) == .changed)
     await changes.next()
   }
 }
