@@ -34,7 +34,7 @@ Create one VM per macOS version, side by side.
 When an app needs the same setup for every test, reuse a saved image that already has it. Keep the setup steps in the app's repository, so any agent can rebuild the image:
 
 - `vm/setup.sh` installs what the app needs, run with `vm.exec`. Leave out the build under test.
-- `vm/README.md` names the current image, such as `example-27.3-v1`, and lists the permissions to grant on screen and how to check them.
+- `vm/README.md` names the current image, such as `example-273-v1`, and lists the permissions to grant on screen and how to check them.
 
 1. If `vm.list` has the image the README names, pass it as `image` to `vm.create`.
 2. Otherwise create a VM from `macos`, follow `vm/`, then `vm.save` it under that name. Installed apps and the permissions you granted come along.
