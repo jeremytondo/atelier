@@ -64,7 +64,7 @@ struct SupportReport: Encodable {
   var versions: Versions
   var checks: [Check] = []
 
-  init(_ d: Diagnosis) {
+  init(_ d: Diagnosis, permission: WorkspacePermission = .current) {
     versions = Versions(state: "unavailable")
     if let installed = d.installed {
       let matches = (installed.version, installed.build) == (Build.version, Build.number)
@@ -113,11 +113,18 @@ struct SupportReport: Encodable {
               : " Check Update Installed in the Atelier menu. Reinstall Atelier.app if verification failed.")
         )
       }
-      check(
-        "Accessibility", app.hasAccessibility,
-        app.hasAccessibility
-          ? "Granted to Atelier.app."
-          : "Missing. Enable Atelier in System Settings → Privacy & Security → Accessibility.")
+      if permission == .protectionOverride && app.permission != .protectionOverride {
+        check(
+          permission.name, false,
+          "This running build cannot verify full access. Update and restart Atelier.app.")
+      } else {
+        check(
+          permission.name, app.hasAccessibility,
+          app.hasAccessibility
+            ? "Granted to Atelier.app."
+            : "Missing. Open System Settings → Privacy & Security → \(permission.name). "
+              + permission.instruction)
+      }
       check("Login Items", !app.login.needsAttention, app.login.summary, app.login.advice)
       if let order = app.spaceOrder {
         check("Space order", !order.rearrangesByUse, order.summary, order.advice)
@@ -144,7 +151,7 @@ struct SupportReport: Encodable {
         "\(file) holds the server label. \(fix), then run atelier mac restart.")
     }
     if versions.running == nil {
-      for name in ["Accessibility", "Login Items", "Space order", "Configuration", "Update"] {
+      for name in [permission.name, "Login Items", "Space order", "Configuration", "Update"] {
         check(
           name, false,
           "Unavailable until Atelier.app answers. Run atelier doctor again after opening it.")

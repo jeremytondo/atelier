@@ -24,6 +24,8 @@ package struct LiveMac: Mac {
 
   package var hasAccessibility: Bool { Accessibility.isGranted }
 
+  package var hasFullAccess: Bool { Accessibility.hasFullAccess }
+
   package func requestAccessibility() {
     Accessibility.request()
   }

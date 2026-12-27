@@ -40,7 +40,7 @@ extension Atelier {
       version: Build.version, build: Build.number,
       core: Build.core.isEmpty ? nil : Build.core,
       path: runner.mac.appPath,
-      hasAccessibility: permissions.hasAccessibility,
+      hasAccessibility: permissions.hasFullAccess, permission: .current,
       login: AppReport.Login(
         status: login.kind.rawValue, needsAttention: login.needsAttention,
         summary: login.summary, advice: login.advice),

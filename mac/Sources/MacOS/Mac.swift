@@ -15,7 +15,10 @@ import Foundation
 package protocol Mac: Sendable {
   var hasAccessibility: Bool { get }
 
-  /// Asks macOS to list Atelier under Accessibility and opens that settings pane.
+  /// Access to every app, including the Dock for switching Desktops.
+  var hasFullAccess: Bool { get }
+
+  /// Asks for full access and opens its settings pane.
   func requestAccessibility()
 
   /// True when this app runs from an Applications folder, as an installed

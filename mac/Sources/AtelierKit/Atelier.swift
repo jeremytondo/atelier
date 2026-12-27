@@ -199,6 +199,6 @@ extension Atelier {
   /// missing, which nothing else would say at launch. An item the user took
   /// out of Login Items is their choice, and waits for Setup to be opened.
   public var needsSetupAtLaunch: Bool {
-    login.isFirstLaunch || !permissions.hasAccessibility || spaceOrder.status().rearrangesByUse
+    login.isFirstLaunch || !permissions.hasFullAccess || spaceOrder.status().rearrangesByUse
   }
 }

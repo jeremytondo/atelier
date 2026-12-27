@@ -14,7 +14,7 @@ atelier doctor
 
 Switch channels with `brew uninstall --cask atelier && brew install --cask jeremytondo/tap/atelier@dev` (reverse to switch back; `--zap` also clears window lists). For mise-managed installs, set `"brew-cask:jeremytondo/tap/atelier@dev" = "latest"` (omit `@dev` for stable) under `[bootstrap.packages]` — mise skips Homebrew's conflict checks, so keep only one entry.
 
-Allow the Login Item for the bundled server, then open **Setup…** to grant Accessibility and disable automatic Space rearrangement (Atelier uses Mission Control order). If an upgrade finished while running, use **Update Installed** in the menu or reopen a closed app.
+Allow the Login Item for the bundled server, then open **Setup…** to grant full access under **System & App Protection Override** (**Accessibility** before macOS 27.3) and disable automatic Space rearrangement (Atelier uses Mission Control order). If an upgrade finished while running, use **Update Installed** in the menu or reopen a closed app.
 
 ## Keys
 

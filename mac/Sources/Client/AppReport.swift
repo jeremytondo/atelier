@@ -92,7 +92,9 @@ public struct AppReport: Codable, Equatable, Sendable {
   public var core: String?
   /// Where the running app is on disk.
   public var path: String
+  /// Kept for older helpers. Older apps checked only for access to any app.
   public var hasAccessibility: Bool
+  public var permission: WorkspacePermission?
   public var login: Login
   /// Nil from a build that carries no server, or one from before this was
   /// reported.
@@ -107,8 +109,8 @@ public struct AppReport: Codable, Equatable, Sendable {
 
   public init(
     version: String, build: String, core: String? = nil, path: String, hasAccessibility: Bool,
-    login: Login, server: ServerAgent? = nil, spaceOrder: SpaceOrder? = nil,
-    configurationFile: String?,
+    permission: WorkspacePermission? = nil, login: Login, server: ServerAgent? = nil,
+    spaceOrder: SpaceOrder? = nil, configurationFile: String?,
     configurationProblems: [Problem], update: Update? = nil
   ) {
     self.version = version
@@ -116,6 +118,7 @@ public struct AppReport: Codable, Equatable, Sendable {
     self.core = core
     self.path = path
     self.hasAccessibility = hasAccessibility
+    self.permission = permission
     self.login = login
     self.server = server
     self.spaceOrder = spaceOrder

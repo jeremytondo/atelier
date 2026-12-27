@@ -68,9 +68,13 @@ public final class Setup: NSObject, NSWindowDelegate {
     return window
   }
 
+  func updateAccess(_ granted: Bool) {
+    model.hasFullAccess = granted
+  }
+
   private func refresh() async {
     let report = await atelier.config.show()
-    model.hasAccessibility = atelier.permissions.hasAccessibility
+    updateAccess(atelier.permissions.hasFullAccess)
     model.login = atelier.login.status()
     model.canAddLoginItem = atelier.login.isInstalled
     model.spaceOrder = atelier.spaceOrder.status()
@@ -88,7 +92,7 @@ public final class Setup: NSObject, NSWindowDelegate {
 
 @MainActor @Observable
 final class SetupModel {
-  var hasAccessibility = true
+  var hasFullAccess = true
   var login: LoginStatus?
   var canAddLoginItem = false
   var server: ServerAgentStatus?

@@ -12,6 +12,7 @@ import Synchronization
 final class FakeMac: Mac, Sendable {
   struct State: Sendable {
     var hasAccessibility = true
+    var hasFullAccess: Bool?
     var isInstalled = false
     var loginItemStatus = LoginItemStatus.notRegistered
     /// Why macOS refuses to add the login item; nil to add it.
@@ -206,6 +207,8 @@ final class FakeMac: Mac, Sendable {
   // MARK: - Mac
 
   var hasAccessibility: Bool { state.withLock(\.hasAccessibility) }
+
+  var hasFullAccess: Bool { state.withLock { $0.hasFullAccess ?? $0.hasAccessibility } }
 
   func requestAccessibility() {}
 
