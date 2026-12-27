@@ -23,9 +23,6 @@ import (
 const (
 	Topic    = "job.event"
 	LogTopic = "job.log"
-	// Older fleet followers republish job.event in shared inventory.
-	PrivateTopic    = "job.private.event"
-	PrivateLogTopic = "job.private.log"
 )
 
 // State is where a job is in its life.
@@ -135,10 +132,8 @@ func (s Snapshot) Done() bool { return s.State != Running }
 // Event is a job event's data, published on Topic, or on LogTopic for a
 // log line. Fields that don't apply to its kind are left out.
 type Event struct {
-	private bool
-	Scope   json.RawMessage `json:"-"`
-	JobID   string          `json:"job_id"`
-	Kind    EventKind       `json:"kind"`
+	JobID string    `json:"job_id"`
+	Kind  EventKind `json:"kind"`
 	// JobKind is the job's kind, such as os.update, so a follower can tell
 	// jobs apart without asking.
 	JobKind string `json:"job_kind"`
@@ -158,12 +153,6 @@ type Event struct {
 
 // Topic is the topic ev is published on.
 func (ev Event) Topic() string {
-	if ev.private {
-		if ev.Kind == EventLog {
-			return PrivateLogTopic
-		}
-		return PrivateTopic
-	}
 	if ev.Kind == EventLog {
 		return LogTopic
 	}
@@ -173,7 +162,6 @@ func (ev Event) Topic() string {
 // Engine runs jobs and remembers them. It's safe for concurrent use.
 type Engine struct {
 	recovery  map[string]Recovery
-	access    sync.Map // job kind -> Access, registered before accepting jobs
 	history   *history
 	verifiers map[string]Verifier
 	ctx       context.Context
@@ -378,11 +366,7 @@ func (o *Job) WaitForIdle(ctx context.Context) error {
 			return nil
 		}
 		e.mu.Unlock()
-		if e.Private(other.snap.Kind) {
-			o.Logf("Waiting for another job to finish.")
-		} else {
-			o.Logf("Waiting for job %s to finish.", other.ID())
-		}
+		o.Logf("Waiting for job %s to finish.", other.ID())
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -512,14 +496,9 @@ func (o *Job) finish(raw json.RawMessage, err error, canceled bool) {
 	o.cancel()
 }
 
-// publish runs under the job lock. Choose the private topic before
-// dispatch, even for a subscriber authorized to inspect this job.
+// publish runs under the job lock.
 func (o *Job) publish(ev Event) {
 	ev.JobID, ev.JobKind = o.snap.JobID, o.snap.Kind
-	ev.private = o.e.Private(ev.JobKind)
-	if ev.private {
-		ev.Scope = o.snap.Result
-	}
 	o.e.publish(ev)
 }
 
