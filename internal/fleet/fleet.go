@@ -1337,7 +1337,7 @@ func UnknownAcceptance(host, method, hostID string, err error) *rpc.Error {
 		// check validation readiness after an uncertain start.
 		hint = "Check job.list and mac_test.status on that Mac's local socket."
 	} else {
-		read := strings.Replace(check, " ", ".", 1)
+		read := strings.Replace(strings.TrimPrefix(check, "api call "), " ", ".", 1)
 		if method == "atelier.update" {
 			read = "atelier.version"
 		}

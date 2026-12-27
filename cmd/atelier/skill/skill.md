@@ -14,7 +14,9 @@ Use `--json` for structured output (stdout for results, stderr for errors). `--r
 
 ## Mac app testing
 
-For signed Mac app testing from Linux or macOS, run `atelier skill show mac-test` to select a host, run native commands and Peekaboo in a disposable guest and collect evidence. Operators preparing or refreshing a base should read `atelier skill show mac-test-setup`.
+To run your own builds, other software or a specific macOS version, use a throwaway VM you fully control. Run `atelier skill show mac-vm`. Prefer this path unless the task needs a stapled release build tested with verified signatures and owner-approved permissions.
+
+For that stricter signed Mac app testing from Linux or macOS, run `atelier skill show mac-test` to select a host, run native commands and Peekaboo in a disposable guest and collect evidence. Operators preparing or refreshing a base should read `atelier skill show mac-test-setup`.
 
 ## Jobs and recovery
 
