@@ -15,7 +15,10 @@ import Foundation
 package protocol Mac: Sendable {
   var hasAccessibility: Bool { get }
 
-  /// Asks macOS to list Atelier under Accessibility and opens that settings pane.
+  /// Access to every app, including the Dock for switching Desktops.
+  var hasFullAccess: Bool { get }
+
+  /// Asks for full access and opens its settings pane.
   func requestAccessibility()
 
   /// True when this app runs from an Applications folder, as an installed
@@ -102,32 +105,15 @@ package protocol Mac: Sendable {
   /// A Desktop has no entry; it goes by its number.
   func spaceNames() -> [UInt64: String]
 
-  /// Nil when Dock would not say.
-  func isMissionControlOpen() async -> Bool?
-
   /// Asks macOS to make `space` the current Space of `display`, the way the
   /// user would. The caller reads `spaces()` afterwards for the result.
   func switchSpace(to space: UInt64, on display: String, expecting: [DisplaySpaces]) async
     -> SpaceDispatch
 
-  /// Asks macOS for one new Desktop, which it adds after the display's last Space.
-  func createDesktop(expecting: [DisplaySpaces]) async -> DesktopCreation
-
   /// Moves a Space to a zero-based place among all the Spaces of its display.
   func moveSpace(
     _ id: UInt64, toIndex index: Int, onDisplay display: String, expecting: [DisplaySpaces]
   ) async -> SpaceDispatch
-
-  /// Removes a Space. macOS moves its windows to the Space being shown.
-  func destroySpace(_ id: UInt64, expecting: [DisplaySpaces]) async -> SpaceDispatch
-
-  /// Moves a window to a Space, leaving every other. The caller confirms
-  /// with `spaces(ofWindow:)`; a sent request proves nothing.
-  func moveWindow(_ id: UInt32, toSpace space: UInt64, expecting: [DisplaySpaces]) async
-    -> SpaceDispatch
-
-  /// The Spaces a window belongs to now; empty when WindowServer reports none.
-  func spaces(ofWindow id: UInt32) -> [UInt64]
 
   /// Shows a window of `app` if it is minimized or its app is hidden, and asks
   /// for it to come forward. The caller watches `focus()` for the result.
@@ -157,9 +143,6 @@ package protocol Mac: Sendable {
   /// The modifier keys held, whenever that changes.
   func modifierChanges() async -> AsyncStream<Chord.Modifiers>
 
-  /// An app on disk from a name, bundle identifier, or path. Nil when none.
-  func findApp(_ reference: String) -> AppReference?
-
   /// A running or installed app by its name alone, never a path. Nil when none.
   func findApp(named name: String) -> AppReference?
 
@@ -172,27 +155,6 @@ package protocol Mac: Sendable {
   /// Launches the app, or reopens it when running, without activating it.
   /// The process number once macOS reports it; nil when it would not launch.
   func launch(_ app: AppReference) async -> Int32?
-
-  /// Nil when there is no such process.
-  func isAppHidden(_ pid: Int32) -> Bool?
-
-  /// Asks macOS to hide or show every window of the app, without activating
-  /// it. False when there is no such process. Asking proves nothing: the
-  /// caller watches `isAppHidden`.
-  func setAppHidden(_ pid: Int32, _ hidden: Bool) -> Bool
-
-  /// The window's frame in Accessibility's coordinates: points from the
-  /// top-left of the primary display, y growing downwards. Nil when the app
-  /// does not answer or has no such window.
-  func frame(ofWindow id: UInt32, in app: Int32) async -> CGRect?
-
-  /// Asks the app for a frame; it may keep the window larger. False when the
-  /// window cannot be found. The caller reads the frame back for the result.
-  func setFrame(_ frame: CGRect, ofWindow id: UInt32, in app: Int32) async -> Bool
-
-  /// The display's area free of the menu bar and Dock, in Accessibility's
-  /// coordinates. Nil when the display is gone.
-  func usableFrame(ofDisplay id: String) async -> CGRect?
 }
 
 package struct Focus: Sendable, Equatable {
@@ -311,14 +273,6 @@ package enum SpaceDispatch: Sendable, Equatable {
   /// The action was blocked before dispatch.
   case refused(String)
   /// The request went out and failed part-way, so the outcome is unknown.
-  case uncertain(String)
-}
-
-package enum DesktopCreation: Sendable, Equatable {
-  case created(UInt64)
-  case changed
-  case unsupported(String)
-  case refused(String)
   case uncertain(String)
 }
 

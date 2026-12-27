@@ -44,6 +44,16 @@ import Testing
         == FullScreenWindow(id: 200, app: 43))
   }
 
+  @Test func splitViewResolvesTheOwnerFromTheMatchingTile() {
+    var raw = target(window: 200, tiles: [tile(window: 100), tile(window: 200, app: 43)])
+    raw["pid"] = [42, 43]
+    #expect(read(raw) == FullScreenWindow(id: 200, app: 43))
+    raw["pid"] = [43, 42]
+    #expect(read(raw) == FullScreenWindow(id: 200, app: 43))
+    raw["pid"] = [42, 44]
+    #expect(read(raw) == nil)
+  }
+
   @Test func rejectsAWindowThatIsNotInItsSpace() {
     #expect(read(target(tiles: [tile(window: 101)])) == nil)
     #expect(read(target(tiles: [tile(window: 100, app: 43)])) == nil)

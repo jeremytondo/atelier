@@ -17,15 +17,15 @@ struct SetupView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      Section(title: "Accessibility", isGood: model.hasAccessibility) {
+      Section(title: Permissions.pane.name, isGood: model.hasFullAccess) {
         Text(
-          model.hasAccessibility
-            ? "Atelier can see and arrange other apps' windows."
-            : "Atelier needs the Accessibility permission to see and arrange other apps' windows. Switch Atelier on in Accessibility settings, then come back here."
+          model.hasFullAccess
+            ? "Atelier can arrange windows and switch Desktops."
+            : Permissions.pane.instruction
         )
       } actions: {
-        if !model.hasAccessibility {
-          Button("Open Accessibility Settings…") { act(.openAccessibilitySettings) }
+        if !model.hasFullAccess {
+          Button("Open \(Permissions.pane.name) Settings…") { act(.openAccessibilitySettings) }
         }
       }
       if let login = model.login {

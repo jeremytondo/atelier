@@ -28,7 +28,8 @@ import Testing
   }
 
   @Test func privateReportDistinguishesMissingPermissionFromAnUnobservableOne() throws {
-    let stopped = SupportReport(diagnosis(.notRunning, installed: matching))
+    let stopped = SupportReport(
+      diagnosis(.notRunning, installed: matching), permission: .accessibility)
     #expect(stopped.versions.state == "not_running")
     #expect(
       stopped.checks.contains {
@@ -38,7 +39,8 @@ import Testing
       hasAccessibility: false, needsAttention: true,
       problems: [.init(location: "theme", message: "unknown")])
     live.spaceOrder = .init(rearrangesByUse: true, summary: "Automatic", advice: "Turn it off.")
-    let result = SupportReport(diagnosis(.running(live), installed: matching))
+    let result = SupportReport(
+      diagnosis(.running(live), installed: matching), permission: .accessibility)
     for name in ["Accessibility", "Login Items", "Configuration", "Space order"] {
       #expect(result.checks.contains { $0.name == name && !$0.ok })
     }
@@ -51,6 +53,30 @@ import Testing
     let waiting = SupportReport(diagnosis(.running(switching()), installed: matching))
     #expect(waiting.versions.update == "in_progress")
     #expect(waiting.checks.contains { $0.name == "Running app" && $0.ok })
+  }
+
+  @Test func onlyAnExplicitFullGrantPassesOnModernSystems() throws {
+    let pane = "System & App Protection Override"
+    func check(_ app: Diagnosis.App) throws -> SupportReport.Check {
+      let result = SupportReport(
+        diagnosis(app, installed: matching), permission: .protectionOverride)
+      return try #require(result.checks.first { $0.name == pane })
+    }
+
+    let unavailable = try check(.notRunning)
+    #expect(!unavailable.ok && unavailable.detail.contains("Unavailable"))
+    var live = report()
+    let legacy = try check(.running(live))
+    #expect(!legacy.ok && legacy.detail.contains("cannot verify"))
+    live.permission = .protectionOverride
+    let full = try check(.running(live))
+    #expect(full.ok && full.detail.contains("Granted"))
+    live.hasAccessibility = false
+    let missing = try check(.running(live))
+    #expect(!missing.ok)
+    #expect(missing.detail.contains("Privacy & Security → \(pane)"))
+    #expect(missing.detail.contains("all apps"))
+    #expect(missing.detail.contains("Desktops"))
   }
 
   private func switching(

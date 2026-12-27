@@ -24,24 +24,18 @@ public enum AtelierError: Error, Equatable, Sendable {
   case refused(String)
   /// A dependency failed, for example an app did not answer a query.
   case failed(String)
-  /// An earlier step took effect before the command had to stop.
-  case incomplete(String)
   /// A change was requested but its result could not be confirmed.
   case uncertain(String)
-  /// A Desktop was made, with this number from macOS, and then something
-  /// went wrong. Trying again would make another.
-  case desktopCreated(UInt64, then: String)
 
   public var message: String {
     switch self {
     case .accessibilityRequired:
-      "Atelier needs the Accessibility permission. Open Atelier in the menu bar to grant it."
+      "Open Setup in the Atelier menu to grant access under \(Permissions.pane.name)."
     case .unavailable: "macOS did not describe its windows and Spaces. Try again."
     case .busy: "Atelier is busy with another command."
     case .quitting: "Atelier is already quitting."
     case .unsupported(let reason), .targetChanged(let reason), .refused(let reason),
-      .failed(let reason), .incomplete(let reason),
-      .uncertain(let reason), .desktopCreated(_, let reason):
+      .failed(let reason), .uncertain(let reason):
       reason
     }
   }

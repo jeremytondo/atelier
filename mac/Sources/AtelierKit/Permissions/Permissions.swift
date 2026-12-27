@@ -1,13 +1,15 @@
+import Client
 import MacOS
 
 /// The `permissions` subject: what macOS must allow before Atelier can work.
 public struct Permissions: Sendable {
   let mac: any Mac
 
-  public var hasAccessibility: Bool { mac.hasAccessibility }
+  public var hasFullAccess: Bool { mac.hasFullAccess }
 
-  /// Starts the user on granting Accessibility; macOS finishes it in System
-  /// Settings, so ask `hasAccessibility` again afterwards.
+  package static var pane: WorkspacePermission { .current }
+
+  /// System Settings finishes the request. Check `hasFullAccess` again afterwards.
   public func requestAccessibility() {
     mac.requestAccessibility()
   }

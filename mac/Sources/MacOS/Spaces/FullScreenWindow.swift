@@ -14,24 +14,20 @@ struct FullScreenWindow: Sendable, Equatable {
       let spaces = screen["Spaces"] as? [[String: Any]],
       let target = spaces.first(where: { DisplaySpaces.id(of: $0) == space }),
       (target["type"] as? NSNumber)?.intValue == 4,
-      let window = owner(target),
+      let window = target["fs_wid"] as? NSNumber,
+      let id = UInt32(exactly: window.int64Value), id != 0,
       let layout = target["TileLayoutManager"] as? [String: Any],
       let tiles = layout["TileSpaces"] as? [[String: Any]],
-      tiles.contains(where: {
-        owner($0) == window
-          && ($0["ManagedSpaceID"] as? NSNumber)?.uint64Value == space
-          && ($0["TileWindowID"] as? NSNumber)?.uint64Value == UInt64(window.id)
-      })
+      let tile = tiles.first(where: { ($0["TileWindowID"] as? NSNumber) == window }),
+      (tile["ManagedSpaceID"] as? NSNumber)?.uint64Value == space,
+      (tile["fs_wid"] as? NSNumber) == window,
+      let pid = tile["pid"] as? NSNumber, let app = pid_t(exactly: pid.int64Value), app > 0
     else { return nil }
-    return window
-  }
 
-  private static func owner(_ raw: [String: Any]) -> FullScreenWindow? {
-    guard let id = raw["fs_wid"] as? NSNumber,
-      let window = UInt32(exactly: id.int64Value), window != 0,
-      let pid = raw["pid"] as? NSNumber,
-      let app = pid_t(exactly: pid.int64Value), app > 0
+    // Split View can report both apps at the Space level. Only the tile
+    // matching the representative window tells us which PID to activate.
+    guard target["pid"] as? NSNumber == pid || (target["pid"] as? [NSNumber])?.contains(pid) == true
     else { return nil }
-    return FullScreenWindow(id: window, app: app)
+    return FullScreenWindow(id: id, app: app)
   }
 }

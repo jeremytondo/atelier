@@ -59,12 +59,11 @@ func TestMacAppProvider(t *testing.T) {
 	want := []string{
 		"mac.app.open", "mac.config.check", "mac.config.init",
 		"mac.config.path", "mac.config.reload", "mac.config.show",
-		"mac.desktop.create", "mac.desktop.delete", "mac.notify",
-		"mac.quick_app.list", "mac.quick_app.toggle", "mac.space.focus",
-		"mac.space.list", "mac.space.move", "mac.space.next",
-		"mac.space.previous", "mac.space.shift", "mac.window.arrange",
-		"mac.window.cycle", "mac.window.focus", "mac.window.list",
-		"mac.window.move",
+		"mac.notify",
+		"mac.space.focus", "mac.space.list", "mac.space.move",
+		"mac.space.next", "mac.space.previous", "mac.space.shift",
+		"mac.window.arrange", "mac.window.cycle", "mac.window.focus",
+		"mac.window.list", "mac.window.move",
 	}
 	if !got.Registered || got.Namespace != "mac" || !slices.Equal(got.Methods, want) {
 		t.Fatalf("provider.register = %+v, want %v", got, want)
@@ -164,7 +163,6 @@ func TestMacAppProvider(t *testing.T) {
 			t.Fatal("no response to invalid call")
 		}
 	}
-	reject("mac.desktop.delete", "{}", "id")
 	reject("mac.window.focus", `{"slot":1,"id":4294967296}`, "id")
 	reject("mac.window.arrange", `{"arrangement":"unknown"}`, "arrangement")
 	reject("mac.config.path", `{"path":"/tmp/other"}`, "path")

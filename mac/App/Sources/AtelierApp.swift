@@ -28,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       Appearance.follow(atelier)
       let setup = Setup(atelier: atelier)
       self.setup = setup
-      menuBar = MenuBar(atelier: atelier, showSetup: setup.show)
+      menuBar = MenuBar(atelier: atelier, setup: setup)
       hud = HUD(atelier: atelier)
       // A missing requirement should not wait to be discovered, and the menu
       // cannot be opened to say so: at launch its item has no place yet.

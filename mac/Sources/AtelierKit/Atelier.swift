@@ -19,7 +19,6 @@ public struct Atelier: Sendable {
   /// Finishing an update installed under the running app.
   public let updates: Updates
   public let config: Config
-  public let quickApps: QuickApps
   public let leader: Leader
   public let notices: Notices
   /// The other Atelier servers on the tailnet, as the server on this Mac
@@ -58,11 +57,9 @@ public struct Atelier: Sendable {
     updates = Updates(
       mac: mac, core: core, team: team, jobs: jobs, isCommandRunning: { await workspace.isBusy },
       notices: notices)
-    quickApps = QuickApps(workspace: workspace, config: store)
     runner = CommandRunner(
       mac: mac, workspace: workspace, windows: windows, spaces: spaces, desktops: desktops,
-      config: config, notices: notices,
-      quickApps: quickApps)
+      config: config, notices: notices)
     leader = Leader(
       session: LeaderSession(mac: mac, workspace: workspace, store: store, runner: runner))
     Task { await workspace.watch() }
@@ -202,6 +199,6 @@ extension Atelier {
   /// missing, which nothing else would say at launch. An item the user took
   /// out of Login Items is their choice, and waits for Setup to be opened.
   public var needsSetupAtLaunch: Bool {
-    login.isFirstLaunch || !permissions.hasAccessibility || spaceOrder.status().rearrangesByUse
+    login.isFirstLaunch || !permissions.hasFullAccess || spaceOrder.status().rearrangesByUse
   }
 }

@@ -1,6 +1,6 @@
 import AppKit
 
-/// An app on disk, found from a name, a bundle identifier, or a path.
+/// An app on disk, found by name or bundle identifier.
 package struct AppReference: Equatable, Sendable {
   package let url: URL
   package let bundleID: String?
@@ -20,8 +20,7 @@ package struct AppReference: Equatable, Sendable {
   }
 }
 
-/// Finding, launching, hiding, and unhiding apps through AppKit and Launch
-/// Services. Nothing here activates an app: showing a window is a raise.
+/// Finds and launches apps through AppKit and Launch Services without activating them.
 enum Apps {
   /// The folders a name is looked for in, in order.
   static let folders = [
@@ -29,19 +28,6 @@ enum Apps {
     "/System/Applications/Utilities", "/System/Library/CoreServices/Applications",
     NSHomeDirectory() + "/Applications",
   ]
-
-  /// A path to an app, a bundle identifier Launch Services knows, or the
-  /// name of an app in the usual folders or already running. Nil when none.
-  static func find(_ reference: String) -> AppReference? {
-    let text = reference.trimmingCharacters(in: .whitespaces)
-    guard !text.isEmpty else { return nil }
-    if text.hasPrefix("/") || text.hasPrefix("~") {
-      let url = URL(filePath: (text as NSString).expandingTildeInPath)
-      return Bundle(url: url).map { describe(url, $0) }
-    }
-    if text.contains("."), let found = find(bundleID: text) { return found }
-    return search(text)
-  }
 
   /// A bundle identifier Launch Services knows. Nil when none.
   static func find(bundleID: String) -> AppReference? {
@@ -59,11 +45,7 @@ enum Apps {
     guard !text.isEmpty, !text.contains("/"), !text.hasPrefix("~"), !text.hasPrefix(".") else {
       return nil
     }
-    return search(text)
-  }
 
-  /// A running app with this name, else the first of the folders' with it.
-  private static func search(_ text: String) -> AppReference? {
     let running = NSWorkspace.shared.runningApplications.first {
       $0.localizedName?.caseInsensitiveCompare(text) == .orderedSame
     }

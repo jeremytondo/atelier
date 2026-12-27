@@ -22,8 +22,7 @@ import Testing
       ["windows.move", "by", "1"], ["windows.arrange", "left"],
       ["spaces.list"], ["spaces.next"], ["spaces.previous"], ["spaces.select", "2"],
       ["spaces.move", "1", "2"], ["spaces.move", "by", "1"], ["spaces.move", "to", "2"],
-      ["desktops.new"], ["desktops.select", "2"], ["desktops.delete"],
-      ["quick-apps.list"], ["quick-apps.toggle", "Notes"],
+      ["desktops.select", "2"],
       ["config.path"], ["config.show"], ["config.check"], ["config.init"], ["config.reload"],
       ["quit", "extra"], ["doctor", "extra"], ["restart"], ["mac.window.focus", "slot=2"],
     ] {
@@ -49,8 +48,8 @@ import Testing
     for words in [
       "windows select 2", "windows cycle previous", "windows move by -1", "windows move to 2",
       "windows arrange top-left", "spaces next", "spaces previous", "spaces select 2",
-      "spaces move 1 2", "spaces move by -1", "spaces move to 1", "desktops new",
-      "desktops select 1", "desktops delete", "quick-apps toggle Visual Studio Code",
+      "spaces move 1 2", "spaces move by -1", "spaces move to 1",
+      "desktops select 1",
       "config init", "config reload", "quit",
     ] {
       let binding = try #require(Command(words: words))

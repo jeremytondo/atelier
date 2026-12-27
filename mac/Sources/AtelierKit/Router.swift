@@ -40,7 +40,7 @@ extension Atelier {
       version: Build.version, build: Build.number,
       core: Build.core.isEmpty ? nil : Build.core,
       path: runner.mac.appPath,
-      hasAccessibility: permissions.hasAccessibility,
+      hasAccessibility: permissions.hasFullAccess, permission: .current,
       login: AppReport.Login(
         status: login.kind.rawValue, needsAttention: login.needsAttention,
         summary: login.summary, advice: login.advice),
@@ -112,7 +112,6 @@ struct CommandRunner: Sendable {
   let desktops: Desktops
   let config: Config
   let notices: Notices
-  let quickApps: QuickApps
 
   /// Takes the one command at a time for good, so that nothing starts once
   /// Atelier is leaving. Busy, changing nothing, while a command runs.
@@ -144,10 +143,7 @@ struct CommandRunner: Sendable {
     case .spacesMove(let from, let to): return try await spaces.move(from: from, to: to)
     case .spacesMoveBy(let offset): return try await spaces.move(by: offset)
     case .spacesMoveTo(let position): return try await spaces.move(to: position)
-    case .desktopsNew: return try await desktops.new()
     case .desktopsSelect(let number): return try await desktops.select(number: number)
-    case .desktopsDelete: return try await desktops.delete()
-    case .quickAppsToggle(let app): return try await quickApps.toggle(app)
     case .configInit: return try await config.initialize()
     case .configReload:
       // From a key there is no reply to read, so problems become a notice.
@@ -158,8 +154,7 @@ struct CommandRunner: Sendable {
         )
       }
       return result.outcome
-    case .windowsList, .spacesList, .quickAppsList, .configShow, .configCheck, .configPath,
-      .doctor:
+    case .windowsList, .spacesList, .configShow, .configCheck, .configPath, .doctor:
       return .unchanged
     }
   }

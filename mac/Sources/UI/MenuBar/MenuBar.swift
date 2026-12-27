@@ -11,17 +11,18 @@ public final class MenuBar: NSObject, NSMenuDelegate {
   private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private let menu = NSMenu()
   private let atelier: Atelier
-  private let showSetup: @MainActor () -> Void
+  private let setup: Setup
   private var config: ConfigModel!
+  private var renderedAccess: Bool?
   /// Between `menuWillOpen` and `menuDidClose`.
   private var isOpen = false
   /// The one Fleet item, changed in place, so its submenus stay open as the
   /// fleet changes.
   private let fleetItem = NSMenuItem(title: "Fleet", action: nil, keyEquivalent: "")
 
-  public init(atelier: Atelier, showSetup: @escaping @MainActor () -> Void) {
+  public init(atelier: Atelier, setup: Setup) {
     self.atelier = atelier
-    self.showSetup = showSetup
+    self.setup = setup
     super.init()
     config = ConfigModel(atelier: atelier) { [unowned self] in render() }
     menu.delegate = self
@@ -29,6 +30,21 @@ public final class MenuBar: NSObject, NSMenuDelegate {
     // Made before the first render, so no change after it is missed.
     let changes = atelier.fleet.changes()
     render()
+    // Keep the status icon and any visible Setup window current while
+    // the user changes access. Stop polling when they leave Settings.
+    Task { [weak self] in
+      let workspace = NSWorkspace.shared
+      let activations = workspace.notificationCenter.notifications(
+        named: NSWorkspace.didActivateApplicationNotification)
+      let events = activations.makeAsyncIterator()
+      repeat {
+        while workspace.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences" {
+          do { try await Task.sleep(for: .seconds(1)) } catch { return }
+          guard let self else { return }
+          if atelier.permissions.hasFullAccess != renderedAccess { render() }
+        }
+      } while await events.next() != nil
+    }
     // The fleet changes only by the server's events, so an open menu
     // follows them as they come, its Fleet submenus too; a closed one
     // renders on opening.
@@ -54,12 +70,15 @@ public final class MenuBar: NSObject, NSMenuDelegate {
   }
 
   private func render() {
-    let missing = !atelier.permissions.hasAccessibility
+    let granted = atelier.permissions.hasFullAccess
+    renderedAccess = granted
+    setup.updateAccess(granted)
+    let missing = !granted
     let troubled = missing || !config.problems.isEmpty
     item.button?.image = NSImage(
       systemSymbolName: troubled ? "exclamationmark.triangle" : "macwindow.on.rectangle",
       accessibilityDescription: missing
-        ? "Atelier needs Accessibility permission"
+        ? "Atelier needs \(Permissions.pane.name)"
         : troubled ? "Atelier has configuration problems" : "Atelier")
     var items: [NSMenuItem] = missing ? accessibilityItems + [.separator()] : []
     // The app's own restart first: the new app reloads the server.
@@ -91,11 +110,11 @@ public final class MenuBar: NSObject, NSMenuDelegate {
 
   private var accessibilityItems: [NSMenuItem] {
     let open = NSMenuItem(
-      title: "Open Accessibility Settings…", action: #selector(requestAccessibility),
+      title: "Open \(Permissions.pane.name) Settings…", action: #selector(requestAccessibility),
       keyEquivalent: "")
     open.target = self
-    open.subtitle = "Atelier reads other apps' windows through Accessibility."
-    return [.sectionHeader(title: "Accessibility Permission Needed"), open]
+    open.subtitle = Permissions.pane.instruction
+    return [.sectionHeader(title: "Full Access Needed"), open]
   }
 
   private var setupItem: NSMenuItem {
@@ -127,7 +146,7 @@ public final class MenuBar: NSObject, NSMenuDelegate {
   }
 
   @objc private func openSetup() {
-    showSetup()
+    setup.show()
   }
 
   @objc private func requestAccessibility() {

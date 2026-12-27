@@ -138,13 +138,6 @@ import Testing
           $0.installed = [safari]
           $0.windowMenus[1] = [.fill: ArrangementItem(isEnabled: true)]
         }
-        if name == "mac.quick_app.toggle" {
-          try "[[quick-apps]]\napp = \"Safari\"\n".write(to: file, atomically: true, encoding: .utf8)
-          mac.change {
-            $0.apps[2] = (safari, false)
-            $0.frames[2] = CGRect(x: 0, y: 0, width: 500, height: 400)
-          }
-        }
         let provider = MacProvider(atelier: Atelier(mac, configFile: file), notifier: FakeNotifier())
         let answer = try await provider.answer(name, example["params"]).get()
         checkResult(answer, for: name)
@@ -277,7 +270,7 @@ import Testing
     mac.change { $0.installed.append(downloaded) }
     #expect(code(await call("mac.app.open", ["bundle_id": "com.example.Evil"])) == .notFound)
     #expect(mac.state.withLock(\.launches) == ["Notes", "Notes"])
-    mac.change { $0.apps[90] = (downloaded, false) }
+    mac.change { $0.apps[90] = downloaded }
     let evil = try await call("mac.app.open", ["bundle_id": "com.example.Evil"]).get()
     #expect(evil["opened"] == true)
     mac.change { $0.refusesLaunch = true }
@@ -393,7 +386,7 @@ import Testing
     #expect(registered["params_schema"]?["properties"]?["arrangement"]?["enum"] == .array(choices))
   }
 
-  @Test func mixedSpacePositionsAndGuardedDeletion() async throws {
+  @Test func mixedSpacePositionsAndReordering() async throws {
     let mac = FakeMac.oneDisplay(spaces: 1...4, notDesktops: [2, 3], windows: [window(1)])
     mac.change { $0.spaceNames = [2: "Notes", 3: "Notes & Safari"] }
     let provider = MacProvider(atelier: Atelier(mac), notifier: notifier)
@@ -405,29 +398,16 @@ import Testing
     #expect(spaces.map { $0["desktop_number"] } == [1, nil, nil, 2])
     #expect(spaces.map { $0["position"] } == [1, 2, 3, 4])
     #expect(spaces[2]["name"] == "Notes & Safari")
-    let delete = "mac.desktop.delete"
-    #expect(code(await provider.answer(delete, [:])) == .badRequest)
-    #expect(code(await provider.answer(delete, ["id": 4])) == .refused)
-    #expect(mac.requests.isEmpty)
     _ = try await provider.answer("mac.space.next", nil).get()
     #expect(mac.currentSpace == 2)
-    #expect(code(await provider.answer(delete, ["id": 2])) == .refused)
-    #expect(mac.requests == ["switch to 2"])
     _ = try await provider.answer("mac.space.previous", nil).get()
-    let result = try await provider.answer(delete, ["id": 1]).get()
-    #expect(result == ["id": 1, "destination_id": 4])
-    #expect(mac.currentSpace == 4)
-    #expect(mac.spaceOrder == [2, 3, 4])
-    #expect(try await provider.atelier.slots() == [1])
-    let before = mac.requests
-    #expect(code(await provider.answer(delete, ["id": 4])) == .refused)
-    #expect(mac.requests == before)
-    _ = try await provider.answer("mac.space.shift", ["offset": -1]).get()
-    #expect(mac.spaceOrder == [2, 4, 3])
+    #expect(mac.currentSpace == 1)
+    _ = try await provider.answer("mac.space.shift", ["offset": 1]).get()
+    #expect(mac.spaceOrder == [2, 1, 3, 4])
     _ = try await provider.answer("mac.space.shift", ["position": 1]).get()
-    #expect(mac.spaceOrder == [4, 2, 3])
+    #expect(mac.spaceOrder == [1, 2, 3, 4])
     _ = try await provider.answer("mac.space.move", ["from": 2, "to": 3]).get()
-    #expect(mac.spaceOrder == [4, 3, 2])
+    #expect(mac.spaceOrder == [1, 3, 2, 4])
   }
 
   @Test func missingAnswersBeforeAndAfterDispatchAreDifferent() async throws {
@@ -450,29 +430,6 @@ import Testing
     #expect(mac.focusedWindow == 1)
   }
 
-  @Test func desktopGuardsOnlyPromiseNoChangeBeforeSwitching() async {
-    let mac = FakeMac.oneDisplay()
-    let provider = MacProvider(atelier: Atelier(mac), notifier: notifier)
-    mac.change { $0.isMissionControlOpen = true }
-    #expect(code(await provider.answer("mac.desktop.create", nil)) == .refused)
-    mac.change { $0.isMissionControlOpen = nil }
-    #expect(code(await provider.answer("mac.desktop.create", nil)) == .unavailable)
-    #expect(mac.requests.isEmpty)
-
-    mac.change { state in
-      state.afterSwitch = { $0.replaceSpaces { [$0[1], $0[0], $0[2]] } }
-    }
-    guard case .failure(let error) = await provider.answer("mac.desktop.delete", ["id": 1]) else {
-      Issue.record("Reported deletion after the guard stopped it")
-      return
-    }
-    #expect(error.code == .internal)
-    #expect(error.message.contains("Switched to Desktop ID 2"))
-    #expect(mac.currentSpace == 2)
-    #expect(mac.requests == ["switch to 2"])
-    #expect(mac.spaceOrder == [2, 1, 3])
-  }
-
   @Test func spaceDispatchUsesTypedReasons() async {
     let mac = FakeMac.oneDisplay()
     let provider = MacProvider(atelier: Atelier(mac), notifier: notifier)
@@ -487,30 +444,6 @@ import Testing
     }
     #expect(mac.currentSpace == 1)
     #expect(mac.requests == Array(repeating: "switch to 2", count: 5))
-  }
-
-  @Test func partialAndUncertainCreationAreNeverRepeated() async throws {
-    let mac = FakeMac.oneDisplay()
-    let provider = MacProvider(atelier: Atelier(mac), notifier: notifier)
-    mac.change { $0.switchResult = .refused("Cannot switch.") }
-    let partial = try await provider.answer("mac.desktop.create", nil).get()
-    checkResult(partial, for: "mac.desktop.create")
-    #expect(partial["id"] == 100)
-    #expect(partial["switched"] == false)
-    #expect(partial["reason"] != nil)
-    #expect(mac.requests == ["create", "switch to 100"])
-    mac.change { $0.creation = .uncertain("No reply.") }
-    guard case .failure(let error) = await provider.answer("mac.desktop.create", nil) else {
-      Issue.record("reported success after an uncertain creation")
-      return
-    }
-    #expect(error.code == .internal)
-    #expect(error.message.contains("uncertain"))
-    #expect(mac.requests == ["create", "switch to 100", "create"])
-    mac.change { $0.creation = .refused("The operation was blocked.") }
-    #expect(code(await provider.answer("mac.desktop.create", nil)) == .refused)
-    mac.change { $0.creation = .unsupported("Unsupported on this macOS.") }
-    #expect(code(await provider.answer("mac.desktop.create", nil)) == .notSupported)
   }
 
   @Test func configUsesAppOverrideAndRetainsGoodSettings() async throws {
@@ -567,45 +500,6 @@ import Testing
     #expect(report.contains("not shown in the menu"))
   }
 
-  @Test func quickAppSelectorsOnlyResolveConfiguredApps() async throws {
-    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let file = folder.appending(path: "config.toml")
-    let notes = AppReference(
-      url: URL(filePath: "/Applications/Notes.app"), bundleID: "com.apple.Notes", name: "Notes")
-    let mac = FakeMac.oneDisplay(focusedWindow: 1, windows: [window(1), window(2)])
-    mac.change {
-      $0.installed = [notes]
-      $0.apps[2] = (notes, false)
-      $0.frames[2] = CGRect(x: 0, y: 0, width: 500, height: 400)
-    }
-    let config = "[[quick-apps]]\napp = \"com.apple.Notes\"\n"
-    try config.write(to: file, atomically: true, encoding: .utf8)
-    let provider = MacProvider(atelier: Atelier(mac, configFile: file), notifier: notifier)
-    let toggle = "mac.quick_app.toggle"
-    for (selector, shown) in [("Notes", true), (notes.url.path, false), ("com.apple.Notes", true)] {
-      let result = try await provider.answer(toggle, ["app": .string(selector)]).get()
-      #expect(result == ["app": "com.apple.Notes", "shown": .bool(shown)])
-      let list = try await provider.answer("mac.quick_app.list", nil).get()
-      checkResult(list, for: "mac.quick_app.list")
-      #expect(list == ["apps": [["app": "com.apple.Notes", "name": "Notes", "shown": .bool(shown)]]])
-    }
-    // The hide was requested but its effect could not be confirmed.
-    mac.change { $0.ignoresHiding = true }
-    let count = mac.requests.count
-    #expect(code(await provider.answer(toggle, ["app": "Notes"])) == .internal)
-    #expect(Array(mac.requests.dropFirst(count)) == ["hide 2"])
-    let duplicate = config + "[[quick-apps]]\napp = \"/Applications/Notes.app\"\n"
-    try duplicate.write(to: file, atomically: true, encoding: .utf8)
-    _ = try await provider.answer("mac.config.reload", nil).get()
-    let before = mac.requests
-    #expect(code(await provider.answer(toggle, ["app": "Notes"])) == .badRequest)
-    #expect(code(await provider.answer(toggle, ["app": "/tmp/unconfigured.app"])) == .notFound)
-    #expect(mac.requests == before)
-    #expect(mac.state.withLock(\.launches).isEmpty)
-  }
-
   @Test func withoutAccessibilityCallsAreRefused() async {
     let provider = MacProvider(
       atelier: Atelier(FakeMac(hasAccessibility: false)), notifier: notifier)
@@ -618,8 +512,7 @@ import Testing
     (.unavailable, .unavailable), (.busy, .unavailable), (.quitting, .unavailable),
     (.unsupported("x"), .notSupported),
     (.targetChanged("x"), .refused), (.refused("x"), .refused), (.failed("x"), .unavailable),
-    (.incomplete("x"), .internal),
-    (.uncertain("x"), .internal), (.desktopCreated(1, then: "x"), .internal),
+    (.uncertain("x"), .internal),
   ])
   func atelierErrorsBecomeTheServersCodes(error: AtelierError, code: RPCError.Code) {
     let converted = MacProvider.rpcError(error)

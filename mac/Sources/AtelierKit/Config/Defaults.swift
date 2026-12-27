@@ -21,10 +21,8 @@ enum Defaults {
       ("cmd+option+]", "windows cycle next"),
       ("cmd+option+shift+[", "windows move by -1"),
       ("cmd+option+shift+]", "windows move by 1"),
-      ("option+`", "desktops new"),
       ("ctrl+option+left", "spaces move by -1"),
       ("ctrl+option+right", "spaces move by 1"),
-      ("ctrl+option+delete", "desktops delete"),
     ]
     + (1...10).flatMap { number in
       let key = number % 10
@@ -50,8 +48,6 @@ enum Defaults {
   static let leaderMenu: [MenuDefault] =
     [
       ("s", .menu("Spaces")),
-      ("s n", .command("desktops new")),
-      ("s d", .command("desktops delete")),
     ]
     + directions("s shift+", h: "spaces move by -1", l: "spaces move by 1")
     + [
@@ -75,7 +71,6 @@ enum Defaults {
       k: "windows arrange top-quarters", l: "windows arrange right-quarters")
     + [
       ("w a q", .command("windows arrange quarters")),
-      ("a", .menu("Quick Apps")),
       ("c", .menu("Configuration")),
       ("c r", .command("config reload")),
     ]
@@ -121,12 +116,7 @@ enum Defaults {
     #
     # [keymap.leader]
     # "x" = { menu = "Extras" }
-    # "x n" = "desktops new"
-    #
-    # [[quick-apps]]
-    # app = "1Password"
-    # leader = "a p"
-    # shortcut = "ctrl+option+p"
+    # "x n" = "spaces next"
 
     """
 }

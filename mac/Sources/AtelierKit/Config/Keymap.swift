@@ -11,11 +11,11 @@ enum Keymap {
     let leader = resolver.leader(overrides)
     let windowList = resolver.windowListModifiers(overrides)
     let spaceList = resolver.spaceList(overrides)
-    var (global, quickApps) = resolver.global(overrides, leader: leader.chord)
-    let menu = resolver.menu(overrides, quickApps: &quickApps)
+    let global = resolver.global(overrides, leader: leader.chord)
+    let menu = resolver.menu(overrides)
     return Configuration(
       theme: theme, leader: leader, windowListModifiers: windowList, spaceList: spaceList,
-      global: global, menu: menu, quickApps: quickApps, problems: resolver.problems)
+      global: global, menu: menu, problems: resolver.problems)
   }
 
   private struct Resolver {
@@ -107,9 +107,7 @@ enum Keymap {
       }
     }
 
-    mutating func global(_ overrides: Overrides, leader: Chord?) -> (
-      [Chord: Command], [QuickAppSettings]
-    ) {
+    mutating func global(_ overrides: Overrides, leader: Chord?) -> [Chord: Command] {
       var global = Dictionary(
         uniqueKeysWithValues: Defaults.global.map {
           (try! KeyGrammar.chord($0.key), Command(words: $0.command)!)
@@ -117,38 +115,36 @@ enum Keymap {
       )
       var owners: [Chord: String] = [:]
 
-      /// Binds the chord to the command, or to nothing, when everything
-      /// about it is right, and says which chord.
-      func claim(_ text: String, _ command: Command?, at location: String) -> Chord? {
+      /// Binds a valid chord to a command, or unbinds it when the command is nil.
+      func claim(_ text: String, _ command: Command?, at location: String) {
         let chord: Chord
         do { chord = try KeyGrammar.chord(text) } catch {
           report(location, error.message)
-          return nil
+          return
         }
         if chord.modifiers.contains(.function) {
           report(location, "shortcuts with fn are not supported")
-          return nil
+          return
         }
         if let owner = owners[chord] {
           report(location, "is the same key as \(owner)")
-          return nil
+          return
         }
         owners[chord] = location
         if chord == leader {
           report(location, "is the leader key")
-          return nil
+          return
         }
         global[chord] = command
-        return chord
       }
 
       for entry in overrides.global {
         if entry.target == "unbind" {
-          _ = claim(entry.key, nil, at: entry.location)
+          claim(entry.key, nil, at: entry.location)
         } else if let command = Command(words: entry.target), command.isQuery {
           report(entry.location, "\"\(entry.target)\" is a query, which a key has nowhere to show")
         } else if let command = Command(words: entry.target) {
-          _ = claim(entry.key, command, at: entry.location)
+          claim(entry.key, command, at: entry.location)
         } else {
           report(
             entry.location,
@@ -156,22 +152,8 @@ enum Keymap {
           )
         }
       }
-      var quickApps: [QuickAppSettings] = []
-      var seen: Set<String> = []
-      for app in overrides.quickApps {
-        guard seen.insert(app.app).inserted else {
-          report(app.location, "is listed twice")
-          continue
-        }
-        var settings = QuickAppSettings(app: app.app, size: app.size)
-        if let shortcut = app.shortcut {
-          settings.shortcut = claim(
-            shortcut, .quickAppsToggle(app.app), at: "\(app.location) shortcut")
-        }
-        quickApps.append(settings)
-      }
       if let leader { global[leader] = nil }
-      return (global, quickApps)
+      return global
     }
 
     private struct Mapping {
@@ -220,32 +202,31 @@ enum Keymap {
     /// laid into one tree in order, a default binding nothing where a user
     /// entry replaced or unbound it; then places with nothing bound under
     /// them are left out.
-    mutating func menu(_ overrides: Overrides, quickApps: inout [QuickAppSettings]) -> Menu {
+    mutating func menu(_ overrides: Overrides) -> Menu {
       var users: [Mapping] = []
       var claimed: [[Chord]: String] = [:]
-      func claim(_ text: String, _ target: Mapping.Target, at location: String) -> [Chord]? {
+      func claim(_ text: String, _ target: Mapping.Target, at location: String) {
         let chords: [Chord]
         do { chords = try KeyGrammar.sequence(text) } catch {
           report(location, error.message)
-          return nil
+          return
         }
         if let owner = claimed[chords] {
           report(location, "is the same sequence as \(owner)")
-          return nil
+          return
         }
         claimed[chords] = location
         users.append(Mapping(chords: chords, target: target, isUser: true, location: location))
-        return chords
       }
       for entry in overrides.leader {
         switch entry.target {
-        case .unbind: _ = claim(entry.key, .unbind, at: entry.location)
-        case .menu(let label): _ = claim(entry.key, .menu(label), at: entry.location)
+        case .unbind: claim(entry.key, .unbind, at: entry.location)
+        case .menu(let label): claim(entry.key, .menu(label), at: entry.location)
         case .command(let words):
           guard let command = Command(words: words) else {
             report(
               entry.location,
-              "\"\(words)\" is not a command. Use a binding such as \"desktops new\""
+              "\"\(words)\" is not a command. Use a binding such as \"spaces next\""
             )
             continue
           }
@@ -253,16 +234,8 @@ enum Keymap {
             report(entry.location, "\"\(words)\" is a query, which a key has nowhere to show")
             continue
           }
-          _ = claim(entry.key, .command(command), at: entry.location)
+          claim(entry.key, .command(command), at: entry.location)
         }
-      }
-      for index in quickApps.indices {
-        guard
-          let text = overrides.quickApps.first(where: { $0.app == quickApps[index].app })?.leader
-        else { continue }
-        quickApps[index].leader = claim(
-          text, .command(.quickAppsToggle(quickApps[index].app)),
-          at: "quick-apps \"\(quickApps[index].app)\" leader")
       }
 
       // A user entry at a sequence replaces the default there. Every default

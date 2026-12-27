@@ -118,10 +118,6 @@ enum KeyGrammar {
     pieces(modifiers).joined()
   }
 
-  static func describe(_ sequence: [Chord]) -> String {
-    sequence.map(describe).joined(separator: " ")
-  }
-
   /// The chord as the configuration writes it: `ctrl+option+w`.
   static func text(_ chord: Chord) -> String {
     chord.modifiers.isEmpty ? chord.key : text(chord.modifiers) + "+" + chord.key

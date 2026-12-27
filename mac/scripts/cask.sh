@@ -52,7 +52,7 @@ cask "$token" do
 
   url "https://github.com/jeremytondo/atelier/releases/download/$tag/Atelier-#{version.csv.first}-#{version.csv.second}.zip"
   name "Atelier"
-  desc "Keyboard-driven workspace: Desktops, numbered windows, Quick Apps, leader menu"
+  desc "Keyboard-driven workspace: Desktops, numbered windows, leader menu"
   homepage "https://github.com/jeremytondo/atelier/tree/main/mac"
 
   conflicts_with cask: "jeremytondo/tap/$other"

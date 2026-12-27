@@ -11,7 +11,7 @@ import Testing
     #expect(Helper.Invocation(["support", "restart"]) == .support(.restart))
     for words in [
       [], ["--help"], ["doctor"], ["quit"], ["restart", "--json"], ["windows", "list"],
-      ["spaces", "next"], ["desktops", "new"], ["quick-apps", "list"], ["config", "init"],
+      ["spaces", "next"], ["desktops", "new"], ["config", "init"],
       ["support", "config.reload"], ["support", "restart", "extra"],
     ] {
       #expect(Helper.Invocation(words) == nil)

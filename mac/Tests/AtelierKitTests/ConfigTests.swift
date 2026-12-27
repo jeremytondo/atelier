@@ -78,19 +78,22 @@ import Testing
   }
 
   @Test func aShortcutThatFailsIsANotice() async {
-    let mac = FakeMac.oneDisplay(spaces: 1...1)
+    let mac = FakeMac.oneDisplay()
+    mac.change { $0.moveResult = .refused("Move blocked.") }
     let atelier = await start(mac)
     let notices = atelier.notices.changes()
-    mac.press(chord("ctrl+option+delete"))
+    mac.press(chord("ctrl+option+right"))
     var iterator = notices.makeAsyncIterator()
-    #expect(await iterator.next() == Notice(text: "The only Desktop cannot be deleted."))
+    #expect(await iterator.next() == Notice(text: "Move blocked."))
   }
 
   @Test func anAttemptThatFailsIsANotice() async {
-    let atelier = await start(FakeMac.oneDisplay(spaces: 1...1))
+    let mac = FakeMac.oneDisplay()
+    mac.change { $0.moveResult = .refused("Move blocked.") }
+    let atelier = await start(mac)
     var iterator = atelier.notices.changes().makeAsyncIterator()
-    await atelier.attempt(.desktopsDelete)
-    #expect(await iterator.next() == Notice(text: "The only Desktop cannot be deleted."))
+    await atelier.attempt(.spacesMoveBy(1))
+    #expect(await iterator.next() == Notice(text: "Move blocked."))
   }
 
   @Test func theFileAppliesAtStartupAndThenOnlyOnReload() async throws {
@@ -246,14 +249,12 @@ import Testing
   @Test func checkReadsTheFileWithoutApplyingIt() async throws {
     let mac = FakeMac()
     let atelier = await start(mac)
-    try write("[keymap.global]\n\"cmd+option+1\" = \"unbind\"\n\"bad\" = \"desktops new\"\n")
+    try write("[keymap.global]\n\"cmd+option+1\" = \"unbind\"\n\"bad\" = \"spaces next\"\n")
     let report = await atelier.config.check()
     #expect(report.problems.map(\.location) == ["keymap.global \"bad\""])
     #expect(!report.text.contains("⌥⌘1 "))
     #expect(mac.hotKeys.contains(chord("cmd+option+1")))
     #expect(await atelier.config.problems().isEmpty)
-    try write("[[quick-apps]]\napp = 1\n")
-    #expect(await atelier.config.check().problems.map(\.location) == ["quick-apps #1"])
     try write("nope")
     #expect(await atelier.config.check().rejection?.location == "line 1")
   }

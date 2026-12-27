@@ -145,8 +145,6 @@ import Testing
         "Desktop 1", "Desktop 2", "Desktop 3",
       ])
     #expect(spaces?.entries.first { $0.label == "Desktop 2" }?.hintPieces == ["⌥", "2"])
-    #expect(spaces?.entries.first { $0.label == "New Desktop" }?.hint == "⌥`")
-    #expect(spaces?.entries.first { $0.label == "New Desktop" }?.hintPieces == ["⌥", "`"])
     // A key with a modifier is a piece for each, and so is the hint beside it.
     let left = spaces?.entries.first { $0.key == "⇧h" }
     #expect(left?.keyPieces == ["⇧", "h"])
@@ -247,7 +245,7 @@ import Testing
       "w a": ["h", "j", "k", "l", "⇧h", "⇧j", "⇧k", "⇧l", "q"],
       "w t": ["h", "l"],
       "w b": ["h", "l"],
-      "s": ["n", "d", "⇧h", "⇧l", "1", "2", "3"],
+      "s": ["⇧h", "⇧l", "1", "2", "3"],
     ]
     for (path, keys) in shown {
       let mac = arrangingMac()
@@ -317,7 +315,7 @@ import Testing
     let mac = mac()
     let atelier = try await start(
       mac,
-      config: "[keymap.leader]\n\"x n\" = \"desktops new\"\n\"x shift+y n\" = \"desktops new\"\n")
+      config: "[keymap.leader]\n\"x n\" = \"spaces next\"\n\"x shift+y n\" = \"spaces next\"\n")
     _ = try await atelier.leader.open()
     let top = await atelier.leader.state()
     #expect(top?.path == [LeaderState.Place(label: "Atelier", isKey: false)])
@@ -347,7 +345,7 @@ import Testing
 
         [keymap.leader]
         "x" = { menu = "Extras" }
-        "x n" = "desktops new"
+        "x n" = "spaces next"
         "c" = "unbind"
         """)
     #expect(mac.hotKeys.contains(chord("ctrl+space")))
@@ -364,7 +362,7 @@ import Testing
 
   @Test func reloadingFromTheMenuOrElsewhereClosesIt() async throws {
     let mac = mac()
-    let atelier = try await start(mac, config: "[keymap.global]\n\"bad\" = \"desktops new\"\n")
+    let atelier = try await start(mac, config: "[keymap.global]\n\"bad\" = \"spaces next\"\n")
     let notices = atelier.notices.changes()
     var iterator = notices.makeAsyncIterator()
     _ = try await atelier.leader.open()

@@ -12,6 +12,7 @@ import Synchronization
 final class FakeMac: Mac, Sendable {
   struct State: Sendable {
     var hasAccessibility = true
+    var hasFullAccess: Bool?
     var isInstalled = false
     var loginItemStatus = LoginItemStatus.notRegistered
     /// Why macOS refuses to add the login item; nil to add it.
@@ -70,23 +71,16 @@ final class FakeMac: Mac, Sendable {
     var frozenApps: Set<Int32> = []
     var ignoresRaise = false
     var losesMenuPressReply = false
-    var isMissionControlOpen: Bool? = false
     /// Says it switched Spaces and stays where it is.
     var ignoresSwitches = false
     var switchResult = SpaceDispatch.sent
-    var creation: DesktopCreation?
-    var createsUnseenDesktop = false
     var moveResult = SpaceDispatch.sent
-    var destroyResult = SpaceDispatch.sent
     var ignoresSpaceChanges = false
     /// Runs once, just after the next census is taken: a change on the Mac
     /// that the census missed.
     var afterSnapshot: (@Sendable (inout State) -> Void)?
-    /// Runs once, just after the next switch of Spaces.
-    var afterSwitch: (@Sendable (inout State) -> Void)?
     /// Runs once, just after the next move of a Space.
     var afterMove: (@Sendable (inout State) -> Void)?
-    var nextSpace: UInt64 = 100
     /// Everything asked of the Mac that could change it, in order.
     var requests: [String] = []
     /// The global shortcuts registered now.
@@ -101,22 +95,11 @@ final class FakeMac: Mac, Sendable {
     var listening: [String] = []
     /// Apps on disk, by the references that find them.
     var installed: [AppReference] = []
-    /// Running apps by process number: hidden or not.
-    var apps: [Int32: (app: AppReference, hidden: Bool)] = [:]
+    /// Running apps by process number.
+    var apps: [Int32: AppReference] = [:]
     var launches: [String] = []
-    /// Runs when an app launches, given its process number, to give it windows.
-    var onLaunch: (@Sendable (inout State, Int32) -> Void)?
     var nextPid: Int32 = 50
     var refusesLaunch = false
-    var refusesHiding = false
-    var ignoresHiding = false
-    var frames: [UInt32: CGRect] = [:]
-    /// The smallest size an app allows its window.
-    var minimumSizes: [UInt32: CGSize] = [:]
-    var usableFrames: [String: CGRect] = [
-      "only": CGRect(x: 0, y: 25, width: 1440, height: 875),
-      "first": CGRect(x: 0, y: 25, width: 1440, height: 875),
-    ]
   }
 
   /// A key listener the test drives.
@@ -224,6 +207,8 @@ final class FakeMac: Mac, Sendable {
   // MARK: - Mac
 
   var hasAccessibility: Bool { state.withLock(\.hasAccessibility) }
+
+  var hasFullAccess: Bool { state.withLock { $0.hasFullAccess ?? $0.hasAccessibility } }
 
   func requestAccessibility() {}
 
@@ -342,7 +327,6 @@ final class FakeMac: Mac, Sendable {
 
   func spaceNames() -> [UInt64: String] { state.withLock(\.spaceNames) }
 
-  func isMissionControlOpen() async -> Bool? { state.withLock(\.isMissionControlOpen) }
 
   func switchSpace(to space: UInt64, on display: String, expecting: [DisplaySpaces]) async
     -> SpaceDispatch
@@ -352,24 +336,7 @@ final class FakeMac: Mac, Sendable {
       state.requests.append("switch to \(space)")
       guard state.switchResult == .sent, !state.ignoresSwitches else { return state.switchResult }
       state.show(space)
-      let afterSwitch = state.afterSwitch
-      state.afterSwitch = nil
-      afterSwitch?(&state)
       return .sent
-    }
-  }
-
-  func createDesktop(expecting: [DisplaySpaces]) async -> DesktopCreation {
-    state.withLock { state in
-      guard state.displays == expecting else { return .changed }
-      state.requests.append("create")
-      if let creation = state.creation { return creation }
-      let id = state.nextSpace
-      state.nextSpace += 1
-      if !state.createsUnseenDesktop {
-        state.replaceSpaces { $0 + [Space(id: id, isDesktop: true)] }
-      }
-      return .created(id)
     }
   }
 
@@ -391,37 +358,6 @@ final class FakeMac: Mac, Sendable {
       afterMove?(&state)
       return .sent
     }
-  }
-
-  func destroySpace(_ id: UInt64, expecting: [DisplaySpaces]) async -> SpaceDispatch {
-    state.withLock { state in
-      guard state.displays == expecting else { return .changed }
-      state.requests.append("destroy \(id)")
-      guard state.destroyResult == .sent, !state.ignoresSpaceChanges else {
-        return state.destroyResult
-      }
-      let shown = state.displays[0].currentSpace
-      state.replaceSpaces { $0.filter { $0.id != id } }
-      // macOS moves the windows of a deleted Desktop to the one being shown.
-      state.windows = state.windows.map { $0.spaces == [id] ? $0.with(spaces: [shown]) : $0 }
-      return .sent
-    }
-  }
-
-  func moveWindow(_ id: UInt32, toSpace space: UInt64, expecting: [DisplaySpaces]) async
-    -> SpaceDispatch
-  {
-    state.withLock { state in
-      guard state.displays == expecting else { return .changed }
-      state.requests.append("move window \(id) to \(space)")
-      guard state.moveResult == .sent, !state.ignoresSpaceChanges else { return state.moveResult }
-      state.windows = state.windows.map { $0.id == id ? $0.with(spaces: [space]) : $0 }
-      return .sent
-    }
-  }
-
-  func spaces(ofWindow id: UInt32) -> [UInt64] {
-    state.withLock { $0.windows.first { $0.id == id }?.spaces ?? [] }
   }
 
   func raise(window: UInt32, of app: Int32) async -> RaiseResult {
@@ -485,7 +421,6 @@ extension Patience {
     patience.transition = .milliseconds(30)
     patience.confirmation = .milliseconds(30)
     patience.focus = .milliseconds(30)
-    patience.launch = .milliseconds(60)
     return patience
   }
 }
@@ -533,14 +468,6 @@ extension FakeMac {
 
   func hotKeyPresses() -> AsyncStream<Chord> { hotKeyPressed.stream }
 
-  func findApp(_ reference: String) -> AppReference? {
-    state.withLock { state in
-      state.installed.first {
-        $0.name == reference || $0.bundleID == reference || $0.url.path == reference
-      }
-    }
-  }
-
   func findApp(named name: String) -> AppReference? {
     state.withLock { state in state.installed.first { $0.name == name } }
   }
@@ -550,7 +477,7 @@ extension FakeMac {
   }
 
   func runningApp(_ app: AppReference) -> Int32? {
-    state.withLock { $0.apps.first { $0.value.app == app }?.key }
+    state.withLock { $0.apps.first { $0.value == app }?.key }
   }
 
   func launch(_ app: AppReference) async -> Int32? {
@@ -558,66 +485,14 @@ extension FakeMac {
     return state.withLock { state in
       state.launches.append(app.name)
       guard !state.refusesLaunch else { return nil }
-      if let pid = state.apps.first(where: { $0.value.app == app })?.key {
-        state.onLaunch?(&state, pid)
+      if let pid = state.apps.first(where: { $0.value == app })?.key {
         return pid
       }
       let pid = state.nextPid
       state.nextPid += 1
-      state.apps[pid] = (app, false)
-      state.onLaunch?(&state, pid)
+      state.apps[pid] = app
       return pid
     }
-  }
-
-  func isAppHidden(_ pid: Int32) -> Bool? {
-    state.withLock { $0.apps[pid]?.hidden }
-  }
-
-  func setAppHidden(_ pid: Int32, _ hidden: Bool) -> Bool {
-    state.withLock { state in
-      guard state.apps[pid] != nil, !state.refusesHiding else { return false }
-      state.requests.append(hidden ? "hide \(pid)" : "unhide \(pid)")
-      guard !state.ignoresHiding else { return true }
-      state.apps[pid]?.hidden = hidden
-      state.windows = state.windows.map { $0.app == pid ? $0.with(isOnScreen: !hidden) : $0 }
-      if hidden,
-        state.focusedApp == pid
-          || state.windows.contains(where: { $0.id == state.focusedWindow && $0.app == pid })
-      {
-        state.focusedWindow = nil
-        state.focusedApp = nil
-      }
-      return true
-    }
-  }
-
-  func frame(ofWindow id: UInt32, in app: Int32) async -> CGRect? {
-    state.withLock { state in
-      guard !state.frozenApps.contains(app),
-        state.windows.contains(where: { $0.id == id && $0.app == app })
-      else { return nil }
-      return state.frames[id]
-    }
-  }
-
-  func setFrame(_ frame: CGRect, ofWindow id: UInt32, in app: Int32) async -> Bool {
-    state.withLock { state in
-      guard state.frames[id] != nil, !state.frozenApps.contains(app),
-        state.windows.contains(where: { $0.id == id && $0.app == app })
-      else { return false }
-      let minimum = state.minimumSizes[id] ?? .zero
-      state.frames[id] = CGRect(
-        origin: frame.origin,
-        size: CGSize(
-          width: max(frame.width, minimum.width), height: max(frame.height, minimum.height)))
-      state.requests.append("frame \(id)")
-      return true
-    }
-  }
-
-  func usableFrame(ofDisplay id: String) async -> CGRect? {
-    state.withLock { $0.usableFrames[id] }
   }
 
   func listenToKeys(_ decide: @escaping @Sendable (KeyEvent) -> KeyDecision) async

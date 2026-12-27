@@ -34,19 +34,6 @@ struct SpaceListSettings: Equatable, Sendable {
   var isEnabled: Bool
 }
 
-public struct QuickAppSettings: Equatable, Sendable {
-  public struct Size: Equatable, Sendable {
-    public let width: Int
-    public let height: Int
-  }
-
-  /// The app as written: a name, bundle identifier, or path.
-  public let app: String
-  var leader: [Chord]?
-  var shortcut: Chord?
-  public var size: Size?
-}
-
 /// The leader menu: each key opens a submenu or runs a command.
 struct Menu: Equatable, Sendable {
   var label: String
@@ -83,6 +70,5 @@ struct Configuration: Equatable, Sendable {
   /// Every global shortcut and its command; an unbound key is simply absent.
   var global: [Chord: Command]
   var menu: Menu
-  var quickApps: [QuickAppSettings]
   var problems: [Problem]
 }
