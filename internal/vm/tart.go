@@ -87,13 +87,13 @@ func (m *manager) logPath(name string) string { return filepath.Join(m.home, "lo
 
 // launch starts Tart in a session of its own, so the guest outlives both the
 // call and this server. A later server finds it again through Tart.
-func (m *manager) launch(v VM) (exited <-chan struct{}, err error) {
+func (m *manager) launch(v VM) (process *os.Process, exited <-chan struct{}, err error) {
 	if err := os.MkdirAll(filepath.Dir(m.logPath(v.Name)), 0o700); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	log, err := os.OpenFile(m.logPath(v.Name), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer log.Close()
 	args := []string{"run", "--no-graphics", "--no-audio", "--no-clipboard"}
@@ -106,19 +106,22 @@ func (m *manager) launch(v VM) (exited <-chan struct{}, err error) {
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); cmd.Wait() }()
-	return done, nil
+	return cmd.Process, done, nil
 }
 
 // boot starts v and waits for its SSH server and its desktop.
 func (m *manager) boot(ctx context.Context, j *job.Job, v VM) (_ VM, err error) {
 	ctx, cancel := context.WithTimeout(ctx, m.bootLimit)
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return v, err
+	}
 	j.Progress("booting", nil)
-	exited, err := m.launch(v)
+	process, exited, err := m.launch(v)
 	if err != nil {
 		return v, err
 	}
@@ -127,6 +130,9 @@ func (m *manager) boot(ctx context.Context, j *job.Job, v VM) (_ VM, err error) 
 			clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 			defer cancel()
 			m.run(clean, "stop", v.Name, "--timeout", "5")
+			// Tart can't stop a VM that it hasn't registered yet.
+			process.Kill()
+			<-exited
 		}
 	}()
 	step := func(what string, probe func() bool) error {

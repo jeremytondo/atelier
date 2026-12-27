@@ -24,6 +24,7 @@ A new macOS version downloads about 31 GB first. A Mac runs two macOS VMs at mos
 - Open apps on the desktop with `vm.exec` and `/usr/bin/open`.
 - `vm.screenshot` returns a JPEG. Save it with `jq -r .jpeg | base64 -d > screen.jpg` and look at it.
 - `vm.input` clicks and types at screenshot coordinates. It works on permission prompts and System Settings. The password is `admin`. Take a screenshot after each step that changes the screen.
+- Typing runs at about 20 characters a second, so set `--request-timeout` for more than a few words or for long waits. Paste long text instead: send it to `pbcopy` with `vm.exec`, then press `cmd+v`.
 - Screenshots and input use the VM's own Screen Sharing, so leave it on. If Atelier restarts, the VM shows a notice that takes the keyboard focus. Click the window again before typing.
 
 ## Compare or repeat

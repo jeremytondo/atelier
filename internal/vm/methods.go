@@ -132,7 +132,7 @@ func Register(s *server.Server) {
 
 func (m *manager) register(s *server.Server) {
 	m.log = s.Logger()
-	m.busy, m.booting, m.screens = map[string]string{}, map[string]VM{}, map[string]*screen{}
+	m.busy, m.sources, m.booting, m.screens = map[string]string{}, map[string]int{}, map[string]VM{}, map[string]*screen{}
 	s.AddCapability(capability, func(context.Context) bool { return m.supported })
 	reg, jobs := s.Registry(), s.Jobs()
 

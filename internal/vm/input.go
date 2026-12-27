@@ -199,11 +199,13 @@ func encode(img image.Image) (*screenshot, error) {
 		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
 			return nil, err
 		}
-		if buf.Len() <= maxScreenshot || quality <= 20 {
-			break
+		if buf.Len() <= maxScreenshot {
+			return &screenshot{JPEG: buf.Bytes(), Width: img.Bounds().Dx(), Height: img.Bounds().Dy()}, nil
+		}
+		if quality <= 20 {
+			return nil, rpc.NewError(rpc.CodeUnavailable, "any input was sent, but the screenshot is too large to return. Lower the VM's display resolution")
 		}
 	}
-	return &screenshot{JPEG: buf.Bytes(), Width: img.Bounds().Dx(), Height: img.Bounds().Dy()}, nil
 }
 
 // screen is a VM's one connection to its Screen Sharing. The guest announces
@@ -212,6 +214,7 @@ func encode(img image.Image) (*screenshot, error) {
 type screen struct {
 	mu   sync.Mutex // Two callers at once would interleave their clicks.
 	conn *rfbConn
+	gone bool // Dropped, so a connection opened now would never be closed.
 }
 
 func (m *manager) screen(name string) *screen {
@@ -253,13 +256,22 @@ func (s *screen) ready(ctx context.Context, dial dialer, ip string) error {
 	return nil
 }
 
-// dropScreen closes the connection to a VM that is going away. A call that is
-// using it isn't waited for, and finds out by itself.
+// dropScreen closes the connection to a VM that is going away, once any call
+// that is using it ends. The caller doesn't wait for that.
 func (m *manager) dropScreen(name string) {
-	if s := m.screen(name); s.mu.TryLock() {
-		defer s.mu.Unlock()
-		s.hangUp()
+	m.mu.Lock()
+	s := m.screens[name]
+	delete(m.screens, name)
+	m.mu.Unlock()
+	if s == nil {
+		return
 	}
+	go func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.gone = true
+		s.hangUp()
+	}()
 }
 
 // use drives a running VM's screen.
@@ -276,6 +288,9 @@ func (m *manager) use(ctx context.Context, name string, events []event, capture 
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if s.gone {
+		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s is stopping. No input was sent", name).WithField("vm")
 	}
 	if err := s.ready(ctx, m.dial, ip); err != nil {
 		return nil, rpc.Errorf(rpc.CodeUnavailable, "could not open the VM's screen, and no input was sent. Screen Sharing must stay on in the guest: %v", err)

@@ -278,6 +278,26 @@ func TestScreen(t *testing.T) {
 	}
 }
 
+func TestDropScreenInUse(t *testing.T) {
+	dial, input := screenSharing(t, guestPassword)
+	m := &manager{screens: map[string]*screen{}}
+	s := m.screen("one")
+	s.mu.Lock()
+	if err := s.ready(t.Context(), dial, "guest"); err != nil {
+		t.Fatal(err)
+	}
+	m.dropScreen("one")
+	if m.screen("one") == s {
+		t.Fatal("a restarted VM would share the old connection")
+	}
+	s.mu.Unlock()
+	select {
+	case <-input: // The guest saw the connection close.
+	case <-time.After(5 * time.Second):
+		t.Fatal("the connection stayed open")
+	}
+}
+
 func TestActions(t *testing.T) {
 	keys := func(a action) (out []uint32) {
 		t.Helper()

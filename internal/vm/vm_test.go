@@ -238,6 +238,40 @@ func TestCancelledCreateLeavesNothing(t *testing.T) {
 	}
 }
 
+func TestCreateKeepsUnrecordedVM(t *testing.T) {
+	f := setup(t)
+	f.must("vm.create", createParams{Name: "one", MacOS: "27.3"})
+	if err := os.Remove(f.recordPath("one")); err != nil {
+		t.Fatal(err)
+	}
+	f.refuse("vm.create", createParams{Name: "one", MacOS: "27.3"}, rpc.CodeRefused, "exists")
+	if data, err := os.ReadFile(filepath.Join(f.home, "fake/local/one")); err != nil || string(data) != "running" {
+		t.Fatalf("the existing VM was touched: %q %v", data, err)
+	}
+}
+
+func TestFailedBootEndsTart(t *testing.T) {
+	f := setup(t)
+	f.must("vm.create", createParams{Name: "one", MacOS: "27.3"})
+	f.must("vm.stop", nameParams{"one"})
+	f.connect = func(string) guest { return deafGuest{} }
+	// As when Tart hasn't registered the VM yet.
+	if err := os.WriteFile(filepath.Join(f.home, "fail-stop"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.bootLimit = 300 * time.Millisecond
+	// The job only ends once the process has.
+	if s := f.finish("vm.start", nameParams{"one"}); s.State != job.Failed {
+		t.Fatalf("job %s", s.State)
+	}
+	runs := f.calls("run")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := f.boot(ctx, nil, VM{Name: "one"}); !errors.Is(err, context.Canceled) || f.calls("run") != runs {
+		t.Fatalf("a cancelled boot started Tart: %v", err)
+	}
+}
+
 type deafGuest struct{}
 
 func (deafGuest) run(context.Context, command) (output, error) { return output{}, errors.New("no") }
@@ -333,13 +367,19 @@ func TestPrune(t *testing.T) {
 		t.Fatalf("pruned too early: %v", images())
 	}
 	at(15)
-	release, err := f.claim("three", "creating")
+	release, err := f.hold("image-unused")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.prune(t.Context()) || len(images()) != 4 {
-		t.Fatal("pruned while an image could be in use")
+	f.refuse("vm.delete_image", imageParams{Image: "unused"}, rpc.CodeUnavailable, "being created from unused")
+	if !f.prune(t.Context()) || !slices.Contains(images(), "unused") {
+		t.Fatal("deleted an image that a VM is being created from")
 	}
+	release()
+	if release, err = f.claim("image-used", "deleting"); err != nil {
+		t.Fatal(err)
+	}
+	f.refuse("vm.create", createParams{Name: "three", Image: "used"}, rpc.CodeUnavailable, "deleting")
 	release()
 	if !f.prune(t.Context()) || !slices.Equal(images(), []string{"26.6", "used"}) {
 		t.Fatalf("after 15 days: %v", images())
@@ -357,7 +397,7 @@ func TestPrune(t *testing.T) {
 func TestRestartFindsRunningVM(t *testing.T) {
 	f := setup(t)
 	f.must("vm.create", createParams{Name: "one", MacOS: "27.3"})
-	next := &manager{home: f.home, tart: f.tart, supported: true, now: time.Now, log: f.log, busy: map[string]string{}, booting: map[string]VM{}, screens: map[string]*screen{}}
+	next := &manager{home: f.home, tart: f.tart, supported: true, now: time.Now, log: f.log, busy: map[string]string{}, sources: map[string]int{}, booting: map[string]VM{}, screens: map[string]*screen{}}
 	next.sweep(t.Context())
 	v, err := next.get(t.Context(), "one")
 	if err != nil || v.State != running {

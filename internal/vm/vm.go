@@ -125,6 +125,8 @@ type manager struct {
 
 	mu   sync.Mutex
 	busy map[string]string
+	// How many creates need each image, so that none is deleted under them.
+	sources map[string]int
 	// Reservations for VMs that are booting. Tart doesn't list them yet.
 	booting map[string]VM
 	screens map[string]*screen
@@ -274,11 +276,30 @@ func (m *manager) claim(name, op string) (release func(), err error) {
 	if current := m.busy[name]; current != "" {
 		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s is busy (%s). Wait for that job first", strings.TrimPrefix(name, imagePrefix), current)
 	}
+	if m.sources[name] > 0 {
+		return nil, rpc.Errorf(rpc.CodeUnavailable, "a VM is being created from %s. Wait for that job first", strings.TrimPrefix(name, imagePrefix))
+	}
 	m.busy[name] = op
 	return func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		delete(m.busy, name)
+	}, nil
+}
+
+// hold keeps an image from being deleted until release. Any number of creates
+// can share it.
+func (m *manager) hold(source string) (release func(), err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if current := m.busy[source]; current != "" {
+		return nil, rpc.Errorf(rpc.CodeUnavailable, "%s is busy (%s). Try again shortly", strings.TrimPrefix(source, imagePrefix), current)
+	}
+	m.sources[source]++
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.sources[source]--
 	}, nil
 }
 
@@ -347,11 +368,24 @@ func (m *manager) startCreate(ctx context.Context, jobs *job.Engine, p createPar
 	if err != nil {
 		return job.Snapshot{}, err
 	}
-	release, err := m.claim(v.Name, "creating")
+	unclaim, err := m.claim(v.Name, "creating")
 	if err != nil {
 		return job.Snapshot{}, err
 	}
-	if _, err := os.Lstat(m.recordPath(v.Name)); err == nil {
+	letGo, err := m.hold(source)
+	if err != nil {
+		unclaim()
+		return job.Snapshot{}, err
+	}
+	release := func() { letGo(); unclaim() }
+	// Tart is asked too, because a failed create deletes what has its name.
+	local, err := m.tartList(ctx)
+	if err != nil {
+		release()
+		return job.Snapshot{}, err
+	}
+	_, err = os.Lstat(m.recordPath(v.Name))
+	if err == nil || slices.ContainsFunc(local, func(t tartVM) bool { return t.Source == "local" && t.Name == v.Name }) {
 		release()
 		return job.Snapshot{}, rpc.Errorf(rpc.CodeRefused, "a VM named %q exists", v.Name).WithField("name")
 	}
@@ -667,16 +701,14 @@ func (m *manager) deleteImage(ctx context.Context, p imageParams) error {
 	if (p.Image == "") == (p.MacOS == "") {
 		return rpc.NewError(rpc.CodeBadRequest, "supply either image or macos").WithField("image")
 	}
+	name := imagePrefix + p.Image
 	if p.MacOS != "" {
 		ref, ok := publicImage(p.MacOS)
 		if !ok {
 			return rpc.NewError(rpc.CodeBadRequest, "use a downloaded version from vm.list").WithField("macos")
 		}
-		_, err := m.run(ctx, "delete", ref)
-		return err
-	}
-	name := imagePrefix + p.Image
-	if !validName.MatchString(p.Image) {
+		name = ref
+	} else if !validName.MatchString(p.Image) {
 		return rpc.NewError(rpc.CodeBadRequest, "not an image name. See vm.list").WithField("image")
 	}
 	release, err := m.claim(name, "deleting")
@@ -684,6 +716,10 @@ func (m *manager) deleteImage(ctx context.Context, p imageParams) error {
 		return err
 	}
 	defer release()
+	if p.MacOS != "" {
+		_, err := m.run(ctx, "delete", name)
+		return err
+	}
 	if _, err := os.Lstat(m.recordPath(name)); err != nil {
 		return rpc.Errorf(rpc.CodeNotFound, "no saved image named %q. See vm.list", p.Image).WithField("image")
 	}
@@ -765,31 +801,36 @@ func (m *manager) used(source string) error {
 // prune deletes images that no VM has been created from for maxUnused. It
 // reports whether it ran.
 func (m *manager) prune(ctx context.Context) bool {
-	m.mu.Lock()
-	busy := len(m.busy) > 0
-	m.mu.Unlock()
-	if busy {
-		return false // An image could be about to be cloned.
-	}
 	l, err := m.list(ctx)
 	if err != nil {
 		m.log.Warn("listing images", "err", err)
 		return false
 	}
 	for _, i := range l.Images {
-		p, source := imageParams{Image: i.Name, MacOS: i.MacOS}, imagePrefix+i.Name
+		source := imagePrefix + i.Name
 		if i.MacOS != "" {
 			source, _ = publicImage(i.MacOS)
 		}
+		release, err := m.claim(source, "deleting")
+		if err != nil {
+			continue // In use.
+		}
+		// Read under the claim, so no create can start using it meanwhile.
 		st, err := os.Stat(m.usedPath(cmp.Or(i.MacOS, source)))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			err = m.used(source) // Its time starts now.
 		case err == nil && m.now().Sub(st.ModTime()) > maxUnused:
-			if err = m.deleteImage(ctx, p); err == nil {
+			if i.MacOS != "" {
+				_, err = m.run(ctx, "delete", source)
+			} else {
+				err = m.remove(ctx, source)
+			}
+			if err == nil {
 				m.log.Info("deleted an unused image", "image", i.Name+i.MacOS)
 			}
 		}
+		release()
 		if err != nil && ctx.Err() == nil {
 			m.log.Warn("checking for an unused image", "image", i.Name+i.MacOS, "err", err)
 		}

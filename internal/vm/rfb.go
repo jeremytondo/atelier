@@ -250,6 +250,8 @@ func (c *rfbConn) send(e event) error {
 	default:
 		return nil
 	}
+	// A guest that stops reading would otherwise block this for good.
+	defer time.AfterFunc(5*time.Second, func() { c.Close() }).Stop()
 	_, err := c.Write(msg)
 	return err
 }
