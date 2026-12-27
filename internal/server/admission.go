@@ -272,8 +272,8 @@ func (s *Server) checkTailnetRequest(r *http.Request, local net.Addr) (int, *rpc
 }
 
 // New connections and HTTP dispatch never queue. WebSocket dispatch
-// gets a short wait. Protected deliveries and live console rechecks
-// retain the full lookup deadline.
+// gets a short wait. Protected deliveries retain the full lookup
+// deadline.
 func (s *Server) acquireIdentitySlot(ctx context.Context, delivering bool) bool {
 	if !delivering {
 		select {
@@ -366,21 +366,4 @@ func (s *Server) identify(ctx context.Context, local, remote net.Addr, deliverin
 		Name:      who.UserProfile.DisplayName,
 		Node:      strings.TrimSuffix(node.Name, "."),
 	}}
-}
-
-// PersonalNode returns the authenticated personal node, never a reported
-// hostname, relay parameter, notify peer or tagged management identity.
-func PersonalNode(ctx context.Context) string {
-	call, ok := CallFromContext(ctx)
-	if !ok {
-		return ""
-	}
-	if call.Caller.Admission == PeerCredentials && isLocal(ctx) {
-		return "@self"
-	}
-	who, ok := ctx.Value(connWhoKey{}).(*connWho)
-	if ok && call.Caller.Admission == TailscaleOwner && who.verdict.caller.Admission == TailscaleOwner && who.verdict.err == nil {
-		return who.verdict.binding.peer
-	}
-	return ""
 }

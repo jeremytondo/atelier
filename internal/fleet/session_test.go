@@ -7,17 +7,7 @@ import (
 	"testing"
 
 	"github.com/jeremytondo/atelier/internal/job"
-	"github.com/jeremytondo/atelier/internal/rpc"
 )
-
-func TestSessionEventDoesNotEnterSharedInventory(t *testing.T) {
-	for _, kind := range []string{"mac_test.run", "mac_test.start"} {
-		var s Snapshot
-		if eventChange(rpc.Event{Topic: job.Topic, Data: json.RawMessage(`{"job_kind":"` + kind + `","result":{"private":true}}`)}, nil)(&s) || s.LastEvent != nil {
-			t.Fatal("private job escaped into fleet snapshot")
-		}
-	}
-}
 
 func TestToolsRecoveryRedactsSession(t *testing.T) {
 	e := job.NewEngine(t.Context(), nil)

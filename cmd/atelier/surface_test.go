@@ -39,23 +39,13 @@ func TestSurfaceAccess(t *testing.T) {
 		access     string
 		transports []string
 	}{
-		"events.subscribe":            {access: "admitted", transports: []string{"websocket"}},
-		"events.unsubscribe":          {access: "admitted", transports: []string{"websocket"}},
-		"mac_test.preflight":          {access: "local_only", transports: []string{"post", "websocket"}},
-		"mac_test.inventory":          {access: "admitted", transports: []string{"post", "websocket"}},
-		"mac_test.console":            {access: "admitted", transports: []string{"post", "websocket"}},
-		"mac_test.prepare":            {access: "admitted", transports: []string{"post", "websocket"}},
-		"mac_test.cancel_preparation": {access: "admitted", transports: []string{"post", "websocket"}},
-		"mac_test.attend":             {access: "local_only", transports: []string{"post", "websocket"}},
-		"mac_test.remove_image":       {access: "local_only", transports: []string{"post", "websocket"}},
-		"mac_test.status":             {access: "local_only", transports: []string{"post", "websocket"}},
-		"mac_test.pull":               {access: "local_only", transports: []string{"post", "websocket"}},
-		"mac_test.validate":           {access: "local_only", transports: []string{"post", "websocket"}},
-		"transfer.start":              {access: "local_only", transports: []string{"post", "websocket"}},
-		"host.call":                   {access: "local_only", transports: []string{"post", "websocket"}},
-		"provider.register":           {access: "local_only", transports: []string{"websocket"}},
-		"provider.unregister":         {access: "local_only", transports: []string{"websocket"}},
-		"server.status":               {access: "admitted", transports: []string{"post", "websocket"}},
+		"events.subscribe":    {access: "admitted", transports: []string{"websocket"}},
+		"events.unsubscribe":  {access: "admitted", transports: []string{"websocket"}},
+		"transfer.start":      {access: "local_only", transports: []string{"post", "websocket"}},
+		"host.call":           {access: "local_only", transports: []string{"post", "websocket"}},
+		"provider.register":   {access: "local_only", transports: []string{"websocket"}},
+		"provider.unregister": {access: "local_only", transports: []string{"websocket"}},
+		"server.status":       {access: "admitted", transports: []string{"post", "websocket"}},
 	} {
 		m, ok := methods[name]
 		if !ok {
@@ -179,7 +169,7 @@ func TestSurfaceInvariants(t *testing.T) {
 			t.Errorf("%s: job acceptance and registration disagree", m.Name)
 		}
 		// Interactive actions mutate an existing guest without starting a job.
-		guestAction := (strings.HasPrefix(m.Name, "mac_test.") || strings.HasPrefix(m.Name, "vm.")) && m.Safety == rpc.Mutating && !starts
+		guestAction := strings.HasPrefix(m.Name, "vm.") && m.Safety == rpc.Mutating && !starts
 		if guestAction && !rpc.ChangesState(m.Name) {
 			t.Errorf("%s: missing mutation checks", m.Name)
 		}
@@ -193,7 +183,7 @@ func TestSurfaceInvariants(t *testing.T) {
 				}
 			}
 			// RPC-only validation returns immediately through api call.
-			if !strings.HasPrefix(m.Name, "vm.") && m.Name != "mac_test.validate" && m.Name != "mac_test.attend" && m.Name != "mac_test.pull" && m.Name != "mac_test.start" {
+			if !strings.HasPrefix(m.Name, "vm.") {
 				needNoWait[m.Name] = true
 			}
 		}

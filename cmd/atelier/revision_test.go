@@ -222,7 +222,7 @@ func TestChangeRevisionOldServer(t *testing.T) {
 func TestGuestChangeRevision(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	local, peer := fleetServer(t)
-	methods := []string{"mac_test.console", "mac_test.inventory", "mac_test.preflight", "mac_test.prepare", "mac_test.cancel_preparation", "mac_test.remove_image", "mac_test.attend", "mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop", "vm.create", "vm.exec", "vm.input", "vm.delete"}
+	methods := []string{"vm.create", "vm.exec", "vm.input", "vm.delete"}
 	var dispatched atomic.Int32
 	for _, ts := range []*testserver.Server{local, peer} {
 		for _, name := range methods {
@@ -255,7 +255,7 @@ func TestGuestChangeRevision(t *testing.T) {
 				t.Fatalf("relay catalog: %v", all.Error)
 			}
 			if !slices.ContainsFunc(catalog.Methods, func(doc rpc.MethodDoc) bool {
-				return doc.Name == "mac_test.exec" && doc.Available == (version >= 12)
+				return doc.Name == "vm.exec" && doc.Available == (version >= 15)
 			}) {
 				t.Fatalf("wrong guest availability in relay catalog for %v", revision)
 			}
@@ -288,7 +288,7 @@ func TestGuestChangeRevision(t *testing.T) {
 			}
 		}
 	}
-	checkAvailable(t, target, "mac_test.exec")
+	checkAvailable(t, target, "vm.exec")
 	for _, name := range methods {
 		before := dispatched.Load()
 		out, detail, code := cli(t, "", "--endpoint", target, "api", "call", "host.call", fmt.Sprintf(`{"hosts":["ws1"],"method":%q}`, name))
@@ -323,8 +323,7 @@ func checkAvailable(t *testing.T, target, method string) {
 	}
 }
 
-// Model deployed revision 10 and offline-only revision 11 destinations
-// during discovery. Reject guest writes at the CLI or relay before sending them.
+// Model deployed destinations that predate vm.* during discovery. Reject guest writes at the CLI or relay before sending them.
 func TestOlderGuestPeer(t *testing.T) {
 	for _, revision := range []string{"10", "11"} {
 		t.Run(revision, func(t *testing.T) { checkOlderGuestPeer(t, revision) })
@@ -352,7 +351,7 @@ func checkOlderGuestPeer(t *testing.T, revision string) {
 				return
 			}
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"api_revision":%s,"api_min_revision":10,"host_id":%q,"instance_id":%q}}`, req.ID, revision, peer.HostID(), peer.InstanceID())
-		case "mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop", "host.call":
+		case "vm.create", "vm.exec", "vm.input", "vm.delete", "host.call":
 			sent.Add(1)
 			http.Error(w, "unexpected dispatch", 500)
 		default:
@@ -365,7 +364,7 @@ func checkOlderGuestPeer(t *testing.T, revision string) {
 	testutil.WaitFor(t, 5*time.Second, func() bool {
 		return strings.Contains(string(peerPOST(t, relay, "host.list", `{"hosts":["ws1"]}`).Result), `"status":"online"`)
 	})
-	for _, name := range []string{"mac_test.start", "mac_test.exec", "mac_test.capture", "mac_test.stop"} {
+	for _, name := range []string{"vm.create", "vm.exec", "vm.input", "vm.delete"} {
 		inner := fmt.Sprintf(`{"hosts":["ws1"],"method":%q}`, name)
 		for _, args := range [][]string{{old.host, name, "{}"}, {old.host, "host.call", inner}, {relay, "host.call", inner}} {
 			out, detail, code := cli(t, "", "--endpoint", args[0], "api", "call", args[1], args[2])

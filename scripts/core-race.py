@@ -2,7 +2,6 @@
 
 import json
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
 
 
 def race(args):
@@ -41,15 +40,4 @@ def report(result):
     return result.returncode or malformed
 
 
-# Session fixtures set process-wide environment variables. Split the longest
-# test from the rest of its package in separate processes. Both halves use the
-# same expression so a new or renamed test always runs in exactly one of them.
-packages = subprocess.check_output(["go", "list", "-race", "./..."], text=True).splitlines()
-sessions = "github.com/jeremytondo/atelier/internal/mactest"
-packages.remove(sessions)
-pattern = "^TestAppSession$"
-with ThreadPoolExecutor(max_workers=3) as pool:
-    results = pool.map(race, [["-run", pattern, sessions], ["-skip", pattern, sessions], packages])
-    # Print each invocation together, even if an earlier group failed.
-    failures = [report(result) for result in results]
-raise SystemExit(any(failures))
+raise SystemExit(report(race(["./..."])))

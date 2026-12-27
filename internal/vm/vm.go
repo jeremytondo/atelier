@@ -2,7 +2,6 @@
 //
 // These guests hold no personal accounts or data, so there is no approval
 // step: a caller may run anything and grant any permission inside one.
-// mac_test remains the strict path for testing an app that isn't trusted.
 package vm
 
 import (

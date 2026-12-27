@@ -91,21 +91,19 @@ type Config struct {
 
 // Server is the Atelier daemon.
 type Server struct {
-	reg            *rpc.Registry
-	host           *host.Host
-	log            *slog.Logger
-	uid            int
-	instanceID     string
-	pid            int
-	startedAt      time.Time
-	listeners      []Listener
-	bus            *bus
-	jobs           *job.Engine
-	transferAccess func(context.Context, string, string, bool, bool) bool
-	historyPath    string
-	policyPath     string
-	transferHome   string
-	console        http.Handler
+	reg          *rpc.Registry
+	host         *host.Host
+	log          *slog.Logger
+	uid          int
+	instanceID   string
+	pid          int
+	startedAt    time.Time
+	listeners    []Listener
+	bus          *bus
+	jobs         *job.Engine
+	historyPath  string
+	policyPath   string
+	transferHome string
 
 	tailnet      tailnetListener
 	tailnetAddrs func(ctx context.Context) ([]netip.Addr, error)
@@ -380,7 +378,7 @@ func (s *Server) Start() error {
 			})
 			s.log.Info("listening", "endpoint", l.Endpoint(), "admission", l.Admission)
 		case TailscaleOwner:
-			hs.Handler = s.withConsole(l, s.admitOwner(l, routes))
+			hs.Handler = s.admitOwner(l, routes)
 			hs.ConnContext = tailnetConnContext
 			s.startTailnet(l, hs)
 		}

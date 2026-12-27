@@ -904,16 +904,6 @@ func (f *manager) event(p *peer, ev rpc.Event, hs *host.Status) {
 // the last event, and it brings host.status, hs, if that was fetched after
 // it, and the services' versions, if it's service.versions.
 func eventChange(ev rpc.Event, hs *host.Status) func(s *Snapshot) bool {
-	// Session events are scoped to the initiating node. Do not relay
-	// them inside unrestricted host.list snapshots or events.
-	if ev.Topic == job.Topic {
-		var meta struct {
-			Kind string `json:"job_kind"`
-		}
-		if json.Unmarshal(ev.Data, &meta) == nil && (meta.Kind == "mac_test.attend" || meta.Kind == "mac_test.run" || meta.Kind == "mac_test.start") {
-			return func(*Snapshot) bool { return false }
-		}
-	}
 	data := ev.Data
 	if len(data) > maxEventData {
 		data = fmt.Appendf(nil, `{"truncated":true,"bytes":%d}`, len(data))
@@ -1225,7 +1215,7 @@ func (f *manager) snapshots() ([]Snapshot, bool) {
 func (f *manager) call(ctx context.Context, host, method string, params json.RawMessage) (json.RawMessage, error) {
 	change := job.StartsChange(method)
 	// Never lend this relay's revision to an older caller, including
-	// reads introduced with a higher minimum (such as a console link).
+	// reads introduced with a higher minimum.
 	verify := change || rpc.ChangesState(method) || rpc.MinRevision(method) > rpc.APIMinRevision
 	if verify {
 		if err := rpc.CheckRevision(ctx, method); err != nil {
@@ -1329,20 +1319,11 @@ func relayIdentity(ctx context.Context, call caller, snap Snapshot, method strin
 func UnknownAcceptance(host, method, hostID string, err error) *rpc.Error {
 	cause := rpc.AsError(err)
 	check := job.StateCheck(method)
-	var hint string
-	if method == "mac_test.run" || method == "mac_test.start" {
-		hint = fmt.Sprintf(`On the same relay, use host.call with "hosts":[%q] to inspect job.list. Do not replay or switch Macs.`, host)
-	} else if method == "mac_test.validate" || method == "mac_test.pull" || method == "mac_test.attend" {
-		// A local caller can relay to itself. Only the local socket can
-		// check validation readiness after an uncertain start.
-		hint = "Check job.list and mac_test.status on that Mac's local socket."
-	} else {
-		read := strings.Replace(strings.TrimPrefix(check, "api call "), " ", ".", 1)
-		if method == "atelier.update" {
-			read = "atelier.version"
-		}
-		hint = fmt.Sprintf(`On the same relay, use host.call with "hosts":[%q] to check job.list and %s.`, host, read)
+	read := strings.Replace(strings.TrimPrefix(check, "api call "), " ", ".", 1)
+	if method == "atelier.update" {
+		read = "atelier.version"
 	}
+	hint := fmt.Sprintf(`On the same relay, use host.call with "hosts":[%q] to check job.list and %s.`, host, read)
 	report := rpc.Errorf(cause.Data.Code, "%s acceptance unknown on %s. The change may have started. %s Similar jobs or missing history cannot establish whether this request ran. Do not repeat it automatically. %s", method, host, hint, cause.Message)
 	report.Data.Acceptance, report.Data.Target, report.Data.HostID, report.Data.StateCheck = "unknown", host, hostID, check
 	return report
