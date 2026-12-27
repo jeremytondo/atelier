@@ -192,16 +192,8 @@ func Register(reg *rpc.Registry, e *Engine) {
 		Safety:     rpc.Mutating,
 		Capability: Capability,
 	}, func(ctx context.Context, p CancelParams) (Snapshot, error) {
-		snap, err := e.authorized(ctx, p.JobID, false)
-		if err != nil {
+		if _, err := e.authorized(ctx, p.JobID, false); err != nil {
 			return Snapshot{}, err
-		}
-		// A peer can observe sanitized job events but cannot control a
-		// local Mac test job through the generic cancellation method.
-		if snap.Kind == "mac_test.validate" || snap.Kind == "mac_test.pull" || snap.Kind == "mac_test.attend" {
-			if doc, ok := reg.Describe(ctx, snap.Kind); !ok || doc.UnavailableReason == "local_only" {
-				return Snapshot{}, rpc.NewError(rpc.CodeRefused, "only a local caller can cancel a Mac test job")
-			}
 		}
 		return e.Cancel(ctx, p.JobID, cancelGrace)
 	})
@@ -228,7 +220,7 @@ func (p WaitParams) Duration() (time.Duration, error) {
 // changed in revision 8, including when called through a generic relay.
 func StartsChange(method string) bool {
 	switch method {
-	case "atelier.update", "service.restart", "service.repair", "os.update", "os.switch", "os.rollback", "os.reboot", "tools.update", "tools.confirm", "transfer.start", "mac_test.validate", "mac_test.pull", "mac_test.attend", "mac_test.run", "mac_test.start", "vm.create", "vm.start", "vm.stop", "vm.save":
+	case "atelier.update", "service.restart", "service.repair", "os.update", "os.switch", "os.rollback", "os.reboot", "tools.update", "tools.confirm", "transfer.start", "vm.create", "vm.start", "vm.stop", "vm.save":
 		return true
 	}
 	return false
@@ -241,10 +233,6 @@ func StateCheck(method string) string {
 		return "os status"
 	case method == "atelier.update":
 		return "version"
-	case method == "mac_test.run" || method == "mac_test.start":
-		return "job list"
-	case method == "mac_test.validate" || method == "mac_test.pull" || method == "mac_test.attend":
-		return "api call mac_test.status"
 	case strings.HasPrefix(method, "vm."):
 		return "api call vm.list"
 	case method == "tools.confirm":

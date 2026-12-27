@@ -1,7 +1,7 @@
 package main
 
 import (
-	"embed"
+	_ "embed"
 	"fmt"
 	"io"
 	"os"
@@ -19,8 +19,8 @@ import (
 //go:embed skill/skill.md
 var agentGuide string
 
-//go:embed skill/mac-vm.md skill/mac-test.md skill/mac-test-setup.md skill/mac-test-accessibility.sh skill/mac-test-installer.sh
-var topicGuides embed.FS
+//go:embed skill/mac-vm.md
+var macVMGuide string
 
 // guide is the agent guide skill show prints, for this binary's version and
 // exit codes.
@@ -53,7 +53,7 @@ const skillMarker = "<!-- Installed by `atelier skill setup`; `atelier skill rem
 // show, so the guide agents read is always the installed binary's.
 const skillFile = `---
 name: atelier
-description: Inspect and operate Atelier machines (Linux workstations, VMs and Macs) with the atelier CLI and its self-describing JSON-RPC API, using --host to select machines or --endpoint for an exact address. Use it for throwaway Mac VMs, disposable Mac app testing, host identity, server status, API discovery, live events and Atelier API calls.
+description: Inspect and operate Atelier machines (Linux workstations, VMs and Macs) with the atelier CLI and its self-describing JSON-RPC API, using --host to select machines or --endpoint for an exact address. Use it for testing Mac apps in throwaway Mac VMs, host identity, server status, API discovery, live events and Atelier API calls.
 ---
 
 ` + skillMarker + `
@@ -84,35 +84,20 @@ status shows where it's installed, and remove deletes what setup installed.`,
 
 func newSkillShowCmd(g *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:       "show [mac-vm|mac-test|mac-test-setup|mac-test-accessibility|mac-test-installer]",
-		Short:     "Print an agent guide or a Mac test script",
-		Long:      "Print the agent guide, mac-vm for throwaway Mac VMs, mac-test for signed release tests or mac-test-setup for operators. mac-test-accessibility prints the guest shell probe. mac-test-installer prints its offline guest installer.",
-		ValidArgs: []string{"mac-vm", "mac-test", "mac-test-setup", "mac-test-accessibility", "mac-test-installer"},
+		Use:       "show [mac-vm]",
+		Short:     "Print an agent guide",
+		Long:      "Print the agent guide, or mac-vm for testing in throwaway Mac VMs.",
+		ValidArgs: []string{"mac-vm"},
 		Args:      cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := g.refuseJSON(cmd, "prints plain text"); err != nil {
 				return err
 			}
+			text := guide()
 			if len(args) == 1 {
-				ext := ".md"
-				if args[0] == "mac-test-accessibility" || args[0] == "mac-test-installer" {
-					ext = ".sh"
-				}
-				data, err := topicGuides.ReadFile("skill/" + args[0] + ext)
-				if err != nil {
-					return err
-				}
-				if args[0] == "mac-test-installer" {
-					probe, err := topicGuides.ReadFile("skill/mac-test-accessibility.sh")
-					if err != nil {
-						return err
-					}
-					data = []byte(strings.Replace(string(data), "# INSERT_PROBE\n", string(probe), 1))
-				}
-				_, err = cmd.OutOrStdout().Write(data)
-				return err
+				text = macVMGuide
 			}
-			_, err := io.WriteString(cmd.OutOrStdout(), guide())
+			_, err := io.WriteString(cmd.OutOrStdout(), text)
 			return err
 		},
 	}

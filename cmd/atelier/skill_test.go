@@ -1,21 +1,16 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"io/fs"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/jeremytondo/atelier/internal/macapp"
-	"github.com/jeremytondo/atelier/internal/rpc"
-	"github.com/jeremytondo/atelier/internal/serviceapi"
 	"github.com/jeremytondo/atelier/internal/version"
 )
 
@@ -36,8 +31,6 @@ func TestSkillShow(t *testing.T) {
 		"--endpoint",
 		"atelier api describe",
 		"atelier skill show mac-vm`",
-		"atelier skill show mac-test`",
-		"atelier skill show mac-test-setup`",
 		"atelier events --json",
 		"| 2 | `bad_request` |",
 		"| 7 | `unavailable` |",
@@ -58,32 +51,11 @@ func TestSkillShow(t *testing.T) {
 	}
 }
 
-func TestSkillShowMacTest(t *testing.T) {
-	// Guides must work offline, including on a Linux source machine.
+func TestSkillShowMacVM(t *testing.T) {
+	// The guide must work offline, including on a Linux source machine.
 	t.Setenv("ATELIER_SOCKET", filepath.Join(skillHome(t), "missing.sock"))
 	for topic, want := range map[string][]string{
-		"mac-test-installer":     {"#!/bin/bash", "/usr/bin/jq", "accessibility-ok", "\nPROBE\n", "/usr/local/libexec/atelier-test-accessibility"},
-		"mac-test-accessibility": {"#!/bin/bash", ".mac.running.build", "api call atelier.version", "api call mac.window.list", "accessibility-ok"},
-		"mac-vm":                 {"# Use a throwaway Mac VM", "vm.create", "vm.input", "vm.save", "vm.delete", "without asking", `"network":"offline"`},
-		"mac-test": {
-			"# Test a signed Mac app", "mac test-requirements", "mac_test.preflight", "mac_test.prepare", "mac_test.inventory", "mac_test.console", "Jump Desktop", "jump.attempt", "expires_at", "Take over on this device", "console.jump", "revision 12", "allow_standard_network", "Tailscale node", "owner access", "preapproved", "clean", "offline", "standard", "app_accessibility", "result.app_checks", "result.approval", "netstat",
-			"mac_test.select", "mac_test.ready", "mac_test.start @start.json", "mac_test.exec @command.json", "mac_test.capture @action.json", "mac_test.read", "mac_test.stop @action.json",
-			"next_sequence", "Never replay", "guest-01.png", "Copy Configuration Path", "pbcopy", "second seed", "parent directory", "mac config init", "Accessibility",
-			"atelier cp -r", "received-JOB_ID", "job cancel", "directly on Linux", "running_build",
-			"atelier api call mac_test.status", "host_id", "ready_to_validate", "busy",
-			"atelier api call mac_test.validate @validation.json", "atelier job wait",
-			"result.clean", "result.verified_artifact", "not_tested", "atelier skill show mac-test-setup",
-		},
-		"mac-test-setup": {
-			"# Prepare a Mac test host", "mac/Guest/approval-bridge.c", "atelier-jump-seed", "bridge_sha256", "Start preparation", "Take over on this device", "console.jump", "tailscale status --json", "revision 13 policy",
-			"mac_test.attend", "mac_test.remove_image", "owner_node_ids", "helper_sha256", "installer_sha256", "mac-test-accessibility", "atelier-test-NAME", "approvals", `"checks":["screen-recording","microphone"]`, "preapproved", "team_id", "bundle_id", "offline", "standard",
-			"session_image", "allow_standard_network", "Tailscale node", "owner access", "peer_node_id", "manifest", "interrupted job",
-			"~/.config/atelier/mac-test.json", "ScreenCaptureKit", "App Store & Known Developers",
-			"spctl --status --verbose", "read:packages", "atelier skill show mac-test`",
-			"--run-rpc", "libswiftCompatibilitySpan.dylib", "read-only", "atelier-pull-residue", "/usr/bin/sandbox-exec",
-			"atelier api call mac_test.pull @validation.json", "result.installed_base", "ghcr.io/jeremytondo/atelier-macos-27@sha256:",
-			"YYYY.MM.DD.N", "UTC build date", "Never overwrite a published tag", "by approved digest only",
-		},
+		"mac-vm": {"# Use a throwaway Mac VM", "vm.create", "vm.input", "vm.save", "vm.delete", "without asking", `"network":"offline"`},
 	} {
 		stdout, stderr, code := cli(t, "", "skill", "show", topic)
 		if code != 0 || stderr != "" || !strings.HasPrefix(stdout, want[0]) {
@@ -95,7 +67,7 @@ func TestSkillShowMacTest(t *testing.T) {
 			}
 		}
 	}
-	for _, args := range [][]string{{"unknown"}, {"../skill/skill"}, {"mac-test", "mac-test-setup"}, {"mac-test", "--json"}} {
+	for _, args := range [][]string{{"unknown"}, {"../skill/skill"}, {"mac-vm", "mac-vm"}, {"mac-vm", "--json"}} {
 		stdout, stderr, code := cli(t, "", append([]string{"skill", "show"}, args...)...)
 		if code != 2 || stdout != "" || stderr == "" {
 			t.Errorf("skill show %v: exit %d: %q %q", args, code, stdout, stderr)
@@ -151,7 +123,7 @@ func TestSkillLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(string(data), "---\nname: atelier\ndescription: ") ||
-		!strings.Contains(string(data), "Mac app testing") || !strings.Contains(string(data), "atelier skill show") {
+		!strings.Contains(string(data), "testing Mac apps") || !strings.Contains(string(data), "atelier skill show") {
 		t.Errorf("SKILL.md:\n%s", data)
 	}
 	if diff := cmp.Diff(map[string]string{"antigravity": skillMissing, "claude": skillInstalled, "codex": skillMissing}, skillStates(t)); diff != "" {
@@ -331,81 +303,5 @@ func TestSkillSetupRemoveJSON(t *testing.T) {
 		if len(installs) != 1 || installs[0].Agent != "claude" || installs[0].State != step.state {
 			t.Errorf("skill %s --json = %s, want claude %s", step.cmd, stdout, step.state)
 		}
-	}
-}
-
-// Feed actual CLI output to the shipped probe. The human-facing version
-// command wraps its results in hosts, unlike the raw atelier.version RPC.
-func TestMacTestAccessibilityProbe(t *testing.T) {
-	home := skillHome(t)
-	ts := startServer(t)
-	t.Setenv("ATELIER_SOCKET", ts.Socket)
-	build := &macapp.Build{Version: "1.2.3", Build: "466"}
-	rpc.Register(ts.Registry(), rpc.Spec{Name: "atelier.version", Summary: "Version", Safety: rpc.ReadOnly}, func(context.Context, struct{}) (serviceapi.AtelierVersion, error) {
-		return serviceapi.AtelierVersion{Mac: &macapp.Versions{State: "running", Installed: build, Running: build}}, nil
-	})
-	type windows struct {
-		OnDesktop bool     `json:"on_desktop"`
-		Windows   []string `json:"windows"`
-	}
-	rpc.Register(ts.Registry(), rpc.Spec{Name: "mac.window.list", Summary: "Windows", Safety: rpc.ReadOnly}, func(context.Context, struct{}) (windows, error) {
-		return windows{true, []string{}}, nil
-	})
-	probe, stderr, code := cli(t, "", "skill", "show", "mac-test-accessibility")
-	if code != 0 {
-		t.Fatal(stderr)
-	}
-	read := func(method string) string {
-		t.Helper()
-		args := "--request-timeout 3s api call " + method + " --json"
-		out, stderr, code := cli(t, "", strings.Fields(args)...)
-		if code != 0 || !strings.Contains(probe, `"$cli" `+args) {
-			t.Fatalf("probe call %s: %d %s", args, code, stderr)
-		}
-		return out
-	}
-	version, validWindows := read("atelier.version"), read("mac.window.list")
-	jq, err := exec.LookPath("jq")
-	if _, e := os.Stat("/usr/bin/jq"); e == nil {
-		jq = "/usr/bin/jq"
-	} else if err != nil {
-		t.Skip("executing the probe requires jq")
-	}
-	// Replace guest-only paths and plist lookup, keeping the filters intact.
-	probe = strings.NewReplacer(`cli="$app/Contents/Helpers/atelier"`, `replay() { if grep -q refused "$app/$5"; then cat "$app/$5" >&2; return 5; fi; cat "$app/$5"; }
-cli=replay`, "/usr/local/share/atelier-test/jq", `"$JQ"`, "/usr/bin/plutil", "echo_version", "sleep 1", "exit 1").Replace(probe)
-	for _, tc := range []struct {
-		name, version, windows string
-		wantOK                 bool
-	}{
-		{"success", version, validWindows, true},
-		{"wrong running build", `{"mac":{"state":"running","running":{"build":"405","version":"1.2.3"},"installed":{"build":"466"}}}`, validWindows, false},
-		{"wrong installed build", `{"mac":{"state":"running","running":{"build":"466","version":"1.2.3"},"installed":{"build":"405"}}}`, validWindows, false},
-		{"denied", version, `{"error":{"data":{"code":"refused"},"message":"Atelier needs the Accessibility permission. Open Atelier in the menu bar to grant it."}}`, false},
-		{"refused", version, `{"error":{"data":{"code":"refused"}}}`, false},
-		{"malformed", version, `{"on_desktop":true,"windows":null}`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := os.WriteFile(filepath.Join(home, "atelier.version"), []byte(tc.version), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(home, "mac.window.list"), []byte(tc.windows), 0600); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", "echo_version() { echo 1.2.3; }\n"+probe, "probe", home, "123", build.Build)
-			cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "JQ=" + jq}
-			out, err := cmd.CombinedOutput()
-			if tc.name == "denied" {
-				if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 77 || string(out) != "accessibility-denied\n" {
-					t.Fatalf("missing denial signal: %v %s", err, out)
-				}
-			} else if tc.wantOK {
-				if err != nil || string(out) != "accessibility-ok\n" {
-					t.Fatalf("probe: %v %s", err, out)
-				}
-			} else if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || len(out) != 0 {
-				t.Fatalf("expected silent refusal, got %v %s", err, out)
-			}
-		})
 	}
 }
