@@ -82,7 +82,10 @@ func (s *svc) update(_ context.Context, p UpdateParams) (job.Snapshot, error) {
 // Run only fixed commands from the user's home. Never persist package
 // manager output, which may contain unrelated packages or credentials.
 func (s *svc) updateMise(ctx context.Context, path string, args ...string) ([]byte, error) {
-	out, err := s.miseCommand(ctx, path, args...).Output()
+	cmd := s.miseCommand(ctx, path, args...)
+	// mise reuses release lists for an hour, which hides a new release.
+	cmd.Env = append(cmd.Env, "MISE_FETCH_REMOTE_VERSIONS_CACHE=0s")
+	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

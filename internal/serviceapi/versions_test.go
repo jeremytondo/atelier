@@ -116,6 +116,7 @@ func fakeMise(t *testing.T, home string) (calls string) {
 	writeFile(t, filepath.Join(home, ".local", "bin", "mise"), `#!/bin/sh
 echo "$*" >> '`+calls+`'
 [ "$MISE_USE_VERSIONS_HOST" = 0 ] || { echo "asked the versions host" >&2; exit 1; }
+[ -z "${MISE_FETCH_REMOTE_VERSIONS_CACHE:-}" ] || { echo "skipped the cache in the background" >&2; exit 1; }
 for a; do last=$a; done
 case "$last" in
 http:rex) echo '{"http:rex":{"name":"http:rex","requested":"latest","current":"1.0.2.3099+3f2a1c9","latest":"1.0.2.3120+9b0e4d2"}}' ;;
