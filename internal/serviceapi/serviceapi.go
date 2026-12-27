@@ -654,9 +654,6 @@ func (s *svc) canRestart(ctx context.Context, m managed, force bool) error {
 	}
 	var running []string
 	for _, snap := range jobs {
-		if s.jobs.Private(snap.Kind) {
-			return rpc.NewError(rpc.CodeUnavailable, "another job is running. Wait for it to finish before restarting atelier")
-		}
 		if snap.Kind != "service.logs" {
 			running = append(running, snap.JobID+" ("+snap.Kind+")")
 		}

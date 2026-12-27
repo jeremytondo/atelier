@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -84,7 +83,7 @@ type CancelParams struct {
 
 // eventNote documents job.event and job.log, which job.get and job.wait point
 // at.
-var eventNote = fmt.Sprintf(`Live progress: subscribe to job.event with events.subscribe over GET /ws (or run atelier events --topic job.event --json), and to job.log as well for the jobs' log lines. Caller-restricted jobs use job.private.event and job.private.log on a direct subscription by their owner. Each is an "event" notification whose data is {"job_id", "kind", ...}. `+
+var eventNote = fmt.Sprintf(`Live progress: subscribe to job.event with events.subscribe over GET /ws (or run atelier events --topic job.event --json), and to job.log as well for the jobs' log lines. Each is an "event" notification whose data is {"job_id", "kind", ...}. `+
 	`On job.event, kind progress adds "message" and "percent" (0 to 100, when known), and kind done, always a job's last event, adds "state" and, as they apply, "result" and "error" with "code", "message" and optional "field". `+
 	`On job.log, kind log adds "line_no", "stream" (stdout, stderr or info) and "line" (left out when empty); after a burst of %d, a job logs at most %d lines a second, and a program that writes faster is slowed to that pace.`, logBurst, time.Second/logEvery)
 
@@ -126,7 +125,6 @@ func Register(reg *rpc.Registry, e *Engine) {
 		if jobs == nil {
 			return List{}, UnavailableHistory()
 		}
-		jobs = slices.DeleteFunc(jobs, func(s Snapshot) bool { return !e.Visible(ctx, s.Kind, s.Result) })
 		return List{Jobs: jobs}, nil
 	})
 
@@ -142,7 +140,7 @@ func Register(reg *rpc.Registry, e *Engine) {
 		Safety:     rpc.ReadOnly,
 		Capability: Capability,
 	}, func(ctx context.Context, p GetParams) (Snapshot, error) {
-		return e.authorized(ctx, p.JobID, p.IncludeLogs)
+		return e.Get(p.JobID, p.IncludeLogs)
 	})
 
 	rpc.Register(reg, rpc.Spec{
@@ -166,7 +164,7 @@ func Register(reg *rpc.Registry, e *Engine) {
 		if err != nil {
 			return Waited{}, err
 		}
-		s, err := e.authorized(ctx, p.JobID, false)
+		s, err := e.Get(p.JobID, false)
 		if err != nil {
 			return Waited{}, err
 		}
@@ -192,9 +190,6 @@ func Register(reg *rpc.Registry, e *Engine) {
 		Safety:     rpc.Mutating,
 		Capability: Capability,
 	}, func(ctx context.Context, p CancelParams) (Snapshot, error) {
-		if _, err := e.authorized(ctx, p.JobID, false); err != nil {
-			return Snapshot{}, err
-		}
 		return e.Cancel(ctx, p.JobID, cancelGrace)
 	})
 }
@@ -268,31 +263,4 @@ func (accepted[R]) JSONSchema() *rpc.Schema {
 	s := rpc.SchemaFor[Snapshot]()
 	s.Properties["result"] = rpc.SchemaFor[R]()
 	return s
-}
-
-// Access checks an immutable ownership binding in the initial and final
-// result. It runs during event publication too and must not block.
-type Access func(context.Context, json.RawMessage) bool
-
-func (e *Engine) Restrict(kind string, allowed Access) { e.access.Store(kind, allowed) }
-
-// Private marks jobs whose identity and events must stay out of public reports.
-func (e *Engine) Private(kind string) bool {
-	_, ok := e.access.Load(kind)
-	return ok
-}
-
-func (e *Engine) Visible(ctx context.Context, kind string, result json.RawMessage) bool {
-	f, ok := e.access.Load(kind)
-	return !ok || f.(Access)(ctx, result)
-}
-
-func privateJob() error { return rpc.NewError(rpc.CodeRefused, "job belongs to another caller") }
-
-func (e *Engine) authorized(ctx context.Context, id string, logs bool) (Snapshot, error) {
-	s, err := e.Get(id, logs)
-	if err == nil && !e.Visible(ctx, s.Kind, s.Result) {
-		return Snapshot{}, privateJob()
-	}
-	return s, err
 }
