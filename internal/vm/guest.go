@@ -42,9 +42,11 @@ type guest interface {
 
 var errUnknown = rpc.NewError(rpc.CodeTimeout, "the command started but its outcome is unknown, and it may still be running. Check the guest before repeating it")
 
+type dialer func(ctx context.Context, addr string) (net.Conn, error)
+
 type sshGuest struct {
 	addr string
-	dial func(ctx context.Context, addr string) (net.Conn, error)
+	dial dialer
 }
 
 func overSSH(ip string) guest { return sshGuest{net.JoinHostPort(ip, "22"), netcat} }

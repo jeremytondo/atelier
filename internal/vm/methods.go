@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/job"
@@ -108,14 +107,18 @@ func Register(s *server.Server) {
 		tart:      tartPath(home),
 		supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && filepath.IsAbs(home),
 		memory:    hostMemoryMB, space: freeSpace,
-		connect: overSSH, hold: holdScreen, now: time.Now, bootLimit: 6 * time.Minute, poll: time.Second,
+		connect: overSSH, dial: netcat, now: time.Now, bootLimit: 6 * time.Minute, poll: time.Second,
 	}
 	m.register(s)
 	if m.supported {
 		s.Go(func(ctx context.Context) {
+			var pruned time.Time
 			for {
 				if m.ready() == nil {
 					m.sweep(ctx)
+					if time.Since(pruned) >= 24*time.Hour && m.prune(ctx) {
+						pruned = time.Now()
+					}
 				}
 				select {
 				case <-ctx.Done():
@@ -129,7 +132,7 @@ func Register(s *server.Server) {
 
 func (m *manager) register(s *server.Server) {
 	m.log = s.Logger()
-	m.busy, m.booting, m.screens = map[string]string{}, map[string]VM{}, map[string]*sync.Mutex{}
+	m.busy, m.booting, m.screens = map[string]string{}, map[string]VM{}, map[string]*screen{}
 	s.AddCapability(capability, func(context.Context) bool { return m.supported })
 	reg, jobs := s.Registry(), s.Jobs()
 
@@ -174,7 +177,7 @@ func (m *manager) register(s *server.Server) {
 	), func(ctx context.Context, p nameParams) (job.Snapshot, error) { return m.startStop(ctx, jobs, p.VM) })
 
 	job.RegisterStart[Image](reg, with(change("vm.save", "Save a VM's disk as an image for vm.create."),
-		"Shuts the VM down for a consistent disk, then boots it again if it was running. Images don't expire. "+follow,
+		"Shuts the VM down for a consistent disk, then boots it again if it was running. An image that goes unused for 14 days is deleted. "+follow,
 		rpc.Example{Title: "Keep a prepared VM", Params: saveParams{"try-273", "app-installed"}, Result: job.ExampleStart("vm.save")},
 	), func(ctx context.Context, p saveParams) (job.Snapshot, error) { return m.startSave(ctx, jobs, p) })
 
@@ -268,7 +271,7 @@ func (m *manager) register(s *server.Server) {
 
 	x, y := 720, 450
 	rpc.Register(reg, with(change("vm.input", "Click and type in a VM, including in permission prompts and System Settings."),
-		"Input comes from the virtual display and keyboard, so it needs no permission in the guest. Scroll with page_down or by dragging a scroll bar.",
+		"Input arrives as if from a person at the VM, so it needs no permission in the guest. Scroll with page_down or by dragging a scroll bar.",
 		rpc.Example{Title: "Click, then look", Params: inputParams{VM: "try-273", Actions: []action{{Kind: click, X: &x, Y: &y}, {Kind: wait, Seconds: 1}}, Screenshot: true}},
 		rpc.Example{Title: "Open an app", Params: inputParams{VM: "try-273", Actions: []action{{Kind: pressKey, Key: "cmd+space"}, {Kind: wait, Seconds: 1}, {Kind: typeText, Text: "Terminal\n"}}}, Result: inputResult{}},
 	), func(ctx context.Context, p inputParams) (inputResult, error) {

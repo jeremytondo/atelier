@@ -6,6 +6,7 @@
 package vm
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -39,6 +40,8 @@ const (
 	// blocks, so it only needs room for what the guest writes.
 	pullSpace  = 45 << 30
 	cloneSpace = 12 << 30
+
+	maxUnused = 14 * 24 * time.Hour
 
 	cleanupTimeout = 40 * time.Second
 )
@@ -116,7 +119,7 @@ type manager struct {
 	memory    func() int               // Physical memory in MiB.
 	space     func(path string) uint64 // Free bytes.
 	connect   func(ip string) guest    // Reaches a booted guest.
-	hold      func(url string) error   // Keeps its screen usable.
+	dial      dialer                   // Reaches its screen.
 	bootLimit time.Duration
 	poll      time.Duration
 
@@ -124,7 +127,7 @@ type manager struct {
 	busy map[string]string
 	// Reservations for VMs that are booting. Tart doesn't list them yet.
 	booting map[string]VM
-	screens map[string]*sync.Mutex // One caller at a time per screen.
+	screens map[string]*screen
 }
 
 func (m *manager) ready() *rpc.Error {
@@ -358,7 +361,7 @@ func (m *manager) startCreate(ctx context.Context, jobs *job.Engine, p createPar
 		return job.Snapshot{}, err
 	}
 	// The record precedes the VM, so an interrupted create is always found.
-	if err := m.save(v.Name, v); err != nil {
+	if err := errors.Join(m.used(source), m.save(v.Name, v)); err != nil {
 		free()
 		release()
 		return job.Snapshot{}, err
@@ -610,7 +613,7 @@ func (m *manager) snapshot(ctx context.Context, j *job.Job, v VM, saved Image) e
 		_, err = m.run(ctx, "clone", v.Name, image)
 	}
 	if err == nil {
-		err = m.save(image, saved)
+		err = errors.Join(m.used(image), m.save(image, saved))
 	}
 	if err != nil {
 		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
@@ -705,6 +708,7 @@ func (m *manager) remove(ctx context.Context, name string) error {
 			return err
 		}
 	}
+	m.dropScreen(name)
 	os.Remove(m.logPath(name))
 	if err := os.Remove(m.recordPath(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -738,4 +742,57 @@ func (m *manager) sweep(ctx context.Context) {
 		}
 		release()
 	}
+}
+
+func (m *manager) usedPath(image string) string { return filepath.Join(m.home, "used", image) }
+
+// used notes that an image, named as Tart's source, was needed just now. Tart
+// keeps such dates too, but merely listing downloaded images resets them.
+func (m *manager) used(source string) error {
+	if version, public := publicVersion(source); public {
+		source = version
+	}
+	path := m.usedPath(source)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		return err
+	}
+	return os.Chtimes(path, m.now(), m.now())
+}
+
+// prune deletes images that no VM has been created from for maxUnused. It
+// reports whether it ran.
+func (m *manager) prune(ctx context.Context) bool {
+	m.mu.Lock()
+	busy := len(m.busy) > 0
+	m.mu.Unlock()
+	if busy {
+		return false // An image could be about to be cloned.
+	}
+	l, err := m.list(ctx)
+	if err != nil {
+		m.log.Warn("listing images", "err", err)
+		return false
+	}
+	for _, i := range l.Images {
+		p, source := imageParams{Image: i.Name, MacOS: i.MacOS}, imagePrefix+i.Name
+		if i.MacOS != "" {
+			source, _ = publicImage(i.MacOS)
+		}
+		st, err := os.Stat(m.usedPath(cmp.Or(i.MacOS, source)))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			err = m.used(source) // Its time starts now.
+		case err == nil && m.now().Sub(st.ModTime()) > maxUnused:
+			if err = m.deleteImage(ctx, p); err == nil {
+				m.log.Info("deleted an unused image", "image", i.Name+i.MacOS)
+			}
+		}
+		if err != nil && ctx.Err() == nil {
+			m.log.Warn("checking for an unused image", "image", i.Name+i.MacOS, "err", err)
+		}
+	}
+	return true
 }

@@ -206,27 +206,90 @@ func encode(img image.Image) (*screenshot, error) {
 	return &screenshot{JPEG: buf.Bytes(), Width: img.Bounds().Dx(), Height: img.Bounds().Dy()}, nil
 }
 
-// use drives a running VM's screen. Two callers at once would interleave
-// their clicks, so they take turns.
+// screen is a VM's one connection to its Screen Sharing. The guest announces
+// every connect and disconnect with a notice that takes the keyboard focus and
+// closes open menus, so the connection stays open between calls.
+type screen struct {
+	mu   sync.Mutex // Two callers at once would interleave their clicks.
+	conn *rfbConn
+}
+
+func (m *manager) screen(name string) *screen {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.screens[name]
+	if s == nil {
+		s = new(screen)
+		m.screens[name] = s
+	}
+	return s
+}
+
+func (s *screen) hangUp() {
+	if s.conn != nil {
+		s.conn.Close()
+		s.conn = nil
+	}
+}
+
+// ready makes sure a connection works, replacing one that has died.
+func (s *screen) ready(ctx context.Context, dial dialer, ip string) error {
+	if s.conn != nil {
+		if _, err := s.conn.frame(ctx); err == nil {
+			return nil
+		}
+		s.hangUp()
+	}
+	conn, err := connect(ctx, dial, ip)
+	if err != nil {
+		return err
+	}
+	s.conn = conn
+	// Input that arrives before the first frame can be lost.
+	if _, err := conn.frame(ctx); err != nil {
+		s.hangUp()
+		return err
+	}
+	return nil
+}
+
+// dropScreen closes the connection to a VM that is going away. A call that is
+// using it isn't waited for, and finds out by itself.
+func (m *manager) dropScreen(name string) {
+	if s := m.screen(name); s.mu.TryLock() {
+		defer s.mu.Unlock()
+		s.hangUp()
+	}
+}
+
+// use drives a running VM's screen.
 func (m *manager) use(ctx context.Context, name string, events []event, capture bool) (*screenshot, error) {
 	if err := m.awake(ctx, name); err != nil {
 		return nil, err
 	}
-	m.mu.Lock()
-	lock := m.screens[name]
-	if lock == nil {
-		lock = new(sync.Mutex)
-		m.screens[name] = lock
+	ip, err := m.run(ctx, "ip", name)
+	if err != nil {
+		return nil, err
 	}
-	m.mu.Unlock()
-	lock.Lock()
-	defer lock.Unlock()
+	s := m.screen(name)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	img, err := drive(ctx, m.screenURL(name), events, capture)
-	if err != nil || img == nil {
+	if err := s.ready(ctx, m.dial, ip); err != nil {
+		return nil, rpc.Errorf(rpc.CodeUnavailable, "could not open the VM's screen, and no input was sent. Screen Sharing must stay on in the guest: %v", err)
+	}
+	if err := s.conn.contains(events); err != nil {
 		return nil, err
+	}
+	img, err := s.conn.drive(ctx, events, capture)
+	if err != nil {
+		s.hangUp()
+		return nil, err
+	}
+	if img == nil {
+		return nil, nil
 	}
 	return encode(img)
 }

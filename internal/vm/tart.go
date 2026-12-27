@@ -6,11 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -87,14 +85,6 @@ func (m *manager) tartList(ctx context.Context) ([]tartVM, error) {
 
 func (m *manager) logPath(name string) string { return filepath.Join(m.home, "logs", name+".log") }
 
-// The guest's virtual screen. Tart prints its one-time password at boot.
-var screenURL = regexp.MustCompile(`vnc://:[^@\s]+@127\.0\.0\.1:\d+`)
-
-func (m *manager) screenURL(name string) string {
-	data, _ := os.ReadFile(m.logPath(name))
-	return screenURL.FindString(string(data))
-}
-
 // launch starts Tart in a session of its own, so the guest outlives both the
 // call and this server. A later server finds it again through Tart.
 func (m *manager) launch(v VM) (exited <-chan struct{}, err error) {
@@ -106,7 +96,7 @@ func (m *manager) launch(v VM) (exited <-chan struct{}, err error) {
 		return nil, err
 	}
 	defer log.Close()
-	args := []string{"run", "--no-graphics", "--vnc-experimental", "--no-audio", "--no-clipboard"}
+	args := []string{"run", "--no-graphics", "--no-audio", "--no-clipboard"}
 	if v.Network == offline {
 		// The Mac still reaches the guest. The guest reaches only the Mac.
 		args = append(args, "--net-host")
@@ -123,25 +113,7 @@ func (m *manager) launch(v VM) (exited <-chan struct{}, err error) {
 	return done, nil
 }
 
-// holdScreen keeps one idle client on a VM's screen until the VM exits. About
-// a minute after the last client leaves, macOS's screen server reaches a state
-// in which the next client crashes the whole VM. Like Tart, the holder outlives
-// this server, so a long outage or an update doesn't cost any VMs.
-func holdScreen(address string) error {
-	u, err := url.Parse(address)
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command("/usr/bin/nc", "-d", u.Hostname(), u.Port())
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go cmd.Wait()
-	return nil
-}
-
-// boot starts v and waits for its screen, its SSH server and its desktop.
+// boot starts v and waits for its SSH server and its desktop.
 func (m *manager) boot(ctx context.Context, j *job.Job, v VM) (_ VM, err error) {
 	ctx, cancel := context.WithTimeout(ctx, m.bootLimit)
 	defer cancel()
@@ -162,7 +134,7 @@ func (m *manager) boot(ctx context.Context, j *job.Job, v VM) (_ VM, err error) 
 			select {
 			case <-exited:
 				log, _ := os.ReadFile(m.logPath(v.Name))
-				return rpc.Errorf(rpc.CodeUnavailable, "the VM exited before %s. If other guests are running on this Mac, macOS allows two in total. %s", what, tail(screenURL.ReplaceAllString(string(log), "")))
+				return rpc.Errorf(rpc.CodeUnavailable, "the VM exited before %s. If other guests are running on this Mac, macOS allows two in total. %s", what, tail(string(log)))
 			case <-ctx.Done():
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 					return rpc.Errorf(rpc.CodeTimeout, "the VM booted but %s took longer than %s", what, m.bootLimit)
@@ -172,12 +144,6 @@ func (m *manager) boot(ctx context.Context, j *job.Job, v VM) (_ VM, err error) 
 			}
 		}
 		return nil
-	}
-	if err := step("its screen was ready", func() bool { return m.screenURL(v.Name) != "" }); err != nil {
-		return v, err
-	}
-	if err := m.hold(m.screenURL(v.Name)); err != nil {
-		return v, err
 	}
 	var g guest
 	j.Progress("waiting for SSH", nil)
@@ -200,6 +166,18 @@ func (m *manager) boot(ctx context.Context, j *job.Job, v VM) (_ VM, err error) 
 	}); err != nil {
 		return v, err
 	}
+	// Get the guest's notice about this out of the way before anyone works in
+	// it. Screen Sharing may be off in a saved image, which only vm.input and
+	// vm.screenshot need.
+	if ip, err := m.run(ctx, "ip", v.Name); err == nil {
+		s := m.screen(v.Name)
+		s.mu.Lock()
+		err = s.ready(ctx, m.dial, ip)
+		s.mu.Unlock()
+		if err != nil {
+			j.Logf("could not open the screen: %v", err)
+		}
+	}
 	v.State, v.Busy = running, ""
 	// The lifetime can't change while this operation holds the claim.
 	return v, m.save(v.Name, v)
@@ -208,6 +186,7 @@ func (m *manager) boot(ctx context.Context, j *job.Job, v VM) (_ VM, err error) 
 // shutdown lets the guest flush its disk, then falls back to Tart.
 func (m *manager) shutdown(ctx context.Context, j *job.Job, v VM) error {
 	j.Progress("shutting down", nil)
+	m.dropScreen(v.Name)
 	if ip, err := m.run(ctx, "ip", v.Name); err == nil {
 		// The connection usually drops before a reply.
 		short, cancel := context.WithTimeout(ctx, 10*time.Second)

@@ -24,9 +24,23 @@ A new macOS version downloads about 31 GB first. A Mac runs two macOS VMs at mos
 - Open apps on the desktop with `vm.exec` and `/usr/bin/open`.
 - `vm.screenshot` returns a JPEG. Save it with `jq -r .jpeg | base64 -d > screen.jpg` and look at it.
 - `vm.input` clicks and types at screenshot coordinates. It works on permission prompts and System Settings. The password is `admin`. Take a screenshot after each step that changes the screen.
+- Screenshots and input use the VM's own Screen Sharing, so leave it on. If Atelier restarts, the VM shows a notice that takes the keyboard focus. Click the window again before typing.
 
 ## Compare or repeat
 
-Create one VM per macOS version, side by side. To reuse a prepared VM, `vm.save` it as an image and pass `image` to `vm.create`. Installed apps and the permissions you granted come along.
+Create one VM per macOS version, side by side.
 
-`vm.delete` it when finished. Otherwise it expires after 24 hours. `vm.extend` changes that. A restart of Atelier leaves running VMs alone.
+When an app needs the same setup for every test, reuse a saved image that already has it. Keep the setup steps in the app's repository, so any agent can rebuild the image:
+
+- `vm/setup.sh` installs what the app needs, run with `vm.exec`. Leave out the build under test.
+- `vm/README.md` names the current image, such as `example-27.3-v1`, and lists the permissions to grant on screen and how to check them.
+
+1. If `vm.list` has the image the README names, pass it as `image` to `vm.create`.
+2. Otherwise create a VM from `macos`, follow `vm/`, then `vm.save` it under that name. Installed apps and the permissions you granted come along.
+3. Install the build under test in the new VM, and `vm.delete` the VM when finished.
+
+When the setup changes, change the name in the README to `v2` instead of replacing the image.
+
+## Cleaning up
+
+A VM expires after 24 hours unless `vm.extend` changes that. Atelier deletes downloaded and saved images that go unused for 14 days, so never keep the only copy of anything in one. A restart of Atelier leaves running VMs alone.

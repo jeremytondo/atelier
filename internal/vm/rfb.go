@@ -2,16 +2,18 @@ package vm
 
 import (
 	"bufio"
+	"bytes"
 	"context"
-	"crypto/des"
+	"crypto/aes"
+	"crypto/md5"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
 	"io"
-	"math/bits"
+	"math/big"
 	"net"
-	"net/url"
 	"time"
 
 	"github.com/jeremytondo/atelier/internal/rpc"
@@ -36,30 +38,18 @@ const (
 )
 
 const (
-	encodingRaw = 0
-	// macOS's screen server kills the whole VM when a client doesn't
-	// declare DesktopSize. Never leave it out of SetEncodings.
+	appleAuth = 30
+
+	encodingRaw         = 0
 	encodingDesktopSize = -223
 
 	maxDimension = 8192
 )
 
-// drive sends events to a VM's screen in order, then returns the screen if
-// capture is set. It needs nothing in the guest, so it works on permission
-// prompts and System Settings too. See holdScreen before changing how often it
-// connects.
-func drive(ctx context.Context, url string, events []event, capture bool) (image.Image, error) {
-	c, err := connect(ctx, url)
-	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeUnavailable, "could not open the VM's screen, and no input was sent: %v. If vm.list shows the VM stopped, its disk is kept, so use vm.start", err)
-	}
-	defer c.Close()
-	defer context.AfterFunc(ctx, func() { c.SetDeadline(time.Now().Add(time.Second)) })()
-	for _, e := range events {
-		if e.kind == pointer && (e.x >= c.width || e.y >= c.height) {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "%d,%d is outside the %dx%d screen. No input was sent", e.x, e.y, c.width, c.height).WithField("actions")
-		}
-	}
+// drive sends events in order, then returns the screen if capture is set. Its
+// input counts as a person's, so it works on permission prompts and System
+// Settings too. After an error the connection is no longer usable.
+func (c *rfbConn) drive(ctx context.Context, events []event, capture bool) (image.Image, error) {
 	for i, e := range events {
 		if err := c.send(e); err != nil {
 			return nil, partial(i, len(events), err)
@@ -72,33 +62,37 @@ func drive(ctx context.Context, url string, events []event, capture bool) (image
 		case <-time.After(e.after):
 		}
 	}
-	// Without a capture, a frame still shows that the server took the input,
-	// which closing the connection early could discard.
-	c.SetReadDeadline(time.Now().Add(20 * time.Second))
-	img, err := c.frame()
-	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeUnavailable, "any input was sent, but reading the screen failed: %v", err)
-	}
 	if !capture {
 		return nil, nil
+	}
+	img, err := c.frame(ctx)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeUnavailable, "any input was sent, but reading the screen failed: %v", err)
 	}
 	return img, nil
 }
 
-func connect(ctx context.Context, address string) (*rfbConn, error) {
-	u, err := url.Parse(address)
-	if err != nil || u.User == nil {
-		return nil, errors.New("its address is missing")
+func (c *rfbConn) contains(events []event) error {
+	for _, e := range events {
+		if e.kind == pointer && (e.x >= c.width || e.y >= c.height) {
+			return rpc.Errorf(rpc.CodeBadRequest, "%d,%d is outside the %dx%d screen. No input was sent", e.x, e.y, c.width, c.height).WithField("actions")
+		}
 	}
-	password, _ := u.User.Password()
+	return nil
+}
+
+// connect opens the guest's own Screen Sharing, which every public image has
+// on. Tart can serve the screen too, but does so to the Mac's whole network
+// behind a weak password, and that server can crash the VM.
+func connect(ctx context.Context, dial dialer, ip string) (*rfbConn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", u.Host)
+	conn, err := dial(ctx, net.JoinHostPort(ip, "5900"))
 	if err != nil {
 		return nil, err
 	}
 	inTime := context.AfterFunc(ctx, func() { conn.Close() })
-	c, err := handshake(conn, password)
+	c, err := handshake(conn)
 	if !inTime() && err == nil {
 		err = ctx.Err()
 	}
@@ -121,7 +115,7 @@ type rfbConn struct {
 	covered       int // Pixels received since the last request.
 }
 
-func handshake(conn net.Conn, password string) (*rfbConn, error) {
+func handshake(conn net.Conn) (*rfbConn, error) {
 	c := &rfbConn{Conn: conn, r: bufio.NewReaderSize(conn, 64<<10)}
 	banner := make([]byte, 12)
 	if _, err := io.ReadFull(c.r, banner); err != nil {
@@ -141,34 +135,13 @@ func handshake(conn net.Conn, password string) (*rfbConn, error) {
 	if _, err := io.ReadFull(c.r, types); err != nil {
 		return nil, err
 	}
-	const vncAuth = 2
-	found := false
-	for _, t := range types {
-		found = found || t == vncAuth
+	if !bytes.Contains(types, []byte{appleAuth}) {
+		return nil, fmt.Errorf("no account login among %v", types)
 	}
-	if !found {
-		return nil, fmt.Errorf("no password authentication among %v", types)
-	}
-	if _, err := c.Write([]byte{vncAuth}); err != nil {
+	if _, err := c.Write([]byte{appleAuth}); err != nil {
 		return nil, err
 	}
-	challenge := make([]byte, 16)
-	if _, err := io.ReadFull(c.r, challenge); err != nil {
-		return nil, err
-	}
-	// VNC keys DES with the password's first 8 bytes, each bit-reversed.
-	key := make([]byte, 8)
-	copy(key, password)
-	for i := range key {
-		key[i] = bits.Reverse8(key[i])
-	}
-	block, err := des.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	block.Encrypt(challenge[:8], challenge[:8])
-	block.Encrypt(challenge[8:], challenge[8:])
-	if _, err := c.Write(challenge); err != nil {
+	if err := c.login(); err != nil {
 		return nil, err
 	}
 	result, err := c.u32()
@@ -176,7 +149,7 @@ func handshake(conn net.Conn, password string) (*rfbConn, error) {
 		return nil, err
 	}
 	if result != 0 {
-		return nil, errors.New("the screen password was refused")
+		return nil, errors.New("the guest refused the login")
 	}
 	if _, err := c.Write([]byte{1}); err != nil { // Shared.
 		return nil, err
@@ -199,6 +172,46 @@ func handshake(conn net.Conn, password string) (*rfbConn, error) {
 	setup = binary.BigEndian.AppendUint32(setup, uint32(desktopSize))
 	_, err = c.Write(setup)
 	return c, err
+}
+
+// login sends the guest's account under a key agreed by Diffie-Hellman, as
+// Apple's Screen Sharing expects.
+func (c *rfbConn) login() error {
+	head := make([]byte, 4)
+	if _, err := io.ReadFull(c.r, head); err != nil {
+		return err
+	}
+	size := int(binary.BigEndian.Uint16(head[2:]))
+	if size < 64 || size > 1024 {
+		return fmt.Errorf("unusable key size %d", size)
+	}
+	params := make([]byte, 2*size)
+	if _, err := io.ReadFull(c.r, params); err != nil {
+		return err
+	}
+	generator := new(big.Int).SetBytes(head[:2])
+	prime, theirs := new(big.Int).SetBytes(params[:size]), new(big.Int).SetBytes(params[size:])
+	if prime.Sign() == 0 {
+		return errors.New("unusable key")
+	}
+	private, err := rand.Int(rand.Reader, prime)
+	if err != nil {
+		return err
+	}
+	key := md5.Sum(new(big.Int).Exp(theirs, private, prime).FillBytes(make([]byte, size)))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return err
+	}
+	account := make([]byte, 128)
+	rand.Read(account)
+	copy(account, guestUser+"\x00")
+	copy(account[64:], guestPassword+"\x00")
+	for i := 0; i < len(account); i += aes.BlockSize {
+		block.Encrypt(account[i:], account[i:])
+	}
+	_, err = c.Write(append(account, new(big.Int).Exp(generator, private, prime).FillBytes(make([]byte, size))...))
+	return err
 }
 
 func (c *rfbConn) resize(w, h uint16) error {
@@ -273,7 +286,10 @@ func (c *rfbConn) request() error {
 }
 
 // frame reads one complete screen, which can span several updates.
-func (c *rfbConn) frame() (image.Image, error) {
+func (c *rfbConn) frame(ctx context.Context) (image.Image, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	defer context.AfterFunc(ctx, func() { c.Close() })()
 	if err := c.request(); err != nil {
 		return nil, err
 	}

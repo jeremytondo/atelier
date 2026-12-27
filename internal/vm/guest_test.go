@@ -3,14 +3,15 @@ package vm
 import (
 	"bytes"
 	"context"
-	"crypto/des"
+	"crypto/aes"
 	"crypto/ed25519"
+	"crypto/md5"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"image/color"
 	"io"
-	"math/bits"
+	"math/big"
 	"net"
 	"os/exec"
 	"path/filepath"
@@ -139,9 +140,9 @@ func TestGuestFiles(t *testing.T) {
 	}
 }
 
-// vncServer speaks like macOS's: it refuses a client without DesktopSize,
-// resizes before the first frame and splits that frame in two.
-func vncServer(t *testing.T, password string) (url string, input <-chan []byte) {
+// screenSharing speaks like a guest's: it wants an account, resizes before the
+// first frame and splits that frame in two.
+func screenSharing(t *testing.T, password string) (dial dialer, input <-chan []byte) {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -157,22 +158,28 @@ func vncServer(t *testing.T, password string) (url string, input <-chan []byte) 
 		defer conn.Close()
 		read := func(n int) []byte { b := make([]byte, n); io.ReadFull(conn, b); return b }
 		be := binary.BigEndian
-		io.WriteString(conn, "RFB 003.008\n")
+		io.WriteString(conn, "RFB 003.889\n")
 		read(12)
-		conn.Write([]byte{2, 30, 2})
-		read(1)
-		challenge := []byte("0123456789abcdef")
-		conn.Write(challenge)
-		key := make([]byte, 8)
-		copy(key, password)
-		for i := range key {
-			key[i] = bits.Reverse8(key[i])
+		conn.Write([]byte{2, 33, appleAuth})
+		if read(1)[0] != appleAuth {
+			t.Error("chose another login")
+			return
 		}
-		block, _ := des.NewCipher(key)
-		answer := read(16)
-		block.Decrypt(answer[:8], answer[:8])
-		block.Decrypt(answer[8:], answer[8:])
-		if !bytes.Equal(answer, challenge) {
+		// A 512-bit Diffie-Hellman exchange with a private key of 3.
+		const size = 64
+		prime, _ := rand.Prime(rand.Reader, 8*size)
+		params := be.AppendUint16(be.AppendUint16(nil, 2), size)
+		params = append(params, prime.FillBytes(make([]byte, size))...)
+		conn.Write(append(params, big.NewInt(8).FillBytes(make([]byte, size))...))
+		account, theirs := read(128), new(big.Int).SetBytes(read(size))
+		key := md5.Sum(new(big.Int).Exp(theirs, big.NewInt(3), prime).FillBytes(make([]byte, size)))
+		block, _ := aes.NewCipher(key[:])
+		for i := 0; i < len(account); i += aes.BlockSize {
+			block.Decrypt(account[i:], account[i:])
+		}
+		user, _, _ := bytes.Cut(account[:64], []byte{0})
+		pass, _, _ := bytes.Cut(account[64:], []byte{0})
+		if string(user) != guestUser || string(pass) != password {
 			conn.Write([]byte{0, 0, 0, 1})
 			return
 		}
@@ -183,7 +190,7 @@ func vncServer(t *testing.T, password string) (url string, input <-chan []byte) 
 		conn.Write(append(be.AppendUint32(init, 2), "vm"...))
 		read(20)
 		if setup := read(12); int32(be.Uint32(setup[8:])) != encodingDesktopSize {
-			t.Error("client did not declare DesktopSize, which kills a real VM")
+			t.Error("client did not declare DesktopSize")
 			return
 		}
 		rect := func(x, y, w, h uint16, encoding int32, pixels ...byte) []byte {
@@ -219,32 +226,55 @@ func vncServer(t *testing.T, password string) (url string, input <-chan []byte) 
 			}
 		}
 	}()
-	return "vnc://:" + password + "@" + l.Addr().String(), got
+	return func(ctx context.Context, addr string) (net.Conn, error) {
+		if addr != "guest:5900" {
+			t.Errorf("dialed %s", addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, "tcp", l.Addr().String())
+	}, got
 }
 
 func TestScreen(t *testing.T) {
-	url, input := vncServer(t, "longer-than-eight")
-	img, err := drive(t.Context(), url, []event{{kind: pointer, x: 1, y: 1, mask: 1}, {kind: keyDown, key: keyShift}}, true)
+	dial, input := screenSharing(t, guestPassword)
+	var s screen
+	if err := s.ready(t.Context(), dial, "guest"); err != nil {
+		t.Fatal(err)
+	}
+	conn := s.conn
+	if err := s.conn.contains([]event{{kind: keyDown, key: 'a'}, {kind: pointer, x: 9}}); err == nil || !strings.Contains(err.Error(), "outside the 3x2") {
+		t.Fatalf("out of bounds: %v", err)
+	}
+	img, err := conn.drive(t.Context(), []event{{kind: pointer, x: 1, y: 1, mask: 1}, {kind: keyDown, key: keyShift}}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if b := img.Bounds(); b.Dx() != 3 || b.Dy() != 2 || img.At(2, 0) != (color.RGBA{3, 2, 1, 255}) || img.At(0, 1) != (color.RGBA{6, 5, 4, 255}) {
 		t.Fatalf("wrong image %v %v %v", b, img.At(2, 0), img.At(0, 1))
 	}
-	if want, got := []byte{5, 1, 0, 1, 0, 1, 4, 1, 0, 0, 0, 0, 0xff, 0xe1}, <-input; !bytes.Equal(got, want) {
+	if err := s.ready(t.Context(), dial, "guest"); err != nil || s.conn != conn {
+		t.Fatalf("a working connection must be kept: %v", err)
+	}
+
+	// A cancelled call lets go of what it held.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := conn.drive(ctx, []event{{kind: keyDown, key: 'a', after: time.Hour}}, true); err == nil || !strings.Contains(err.Error(), "1 of 1") {
+		t.Fatalf("cancelled: %v", err)
+	}
+	s.conn.Close()
+	want := []byte{5, 1, 0, 1, 0, 1, 4, 1, 0, 0, 0, 0, 0xff, 0xe1, 4, 1, 0, 0, 0, 0, 0, 'a', 4, 0, 0, 0, 0, 0, 0, 'a'}
+	if got := <-input; !bytes.Equal(got, want) {
 		t.Fatalf("sent %v", got)
 	}
-	url, _ = vncServer(t, "right")
-	wrong := strings.Replace(url, "right", "wrong", 1)
-	if _, err := drive(t.Context(), wrong, nil, true); err == nil || !strings.Contains(err.Error(), "refused") {
+
+	again, _ := screenSharing(t, guestPassword)
+	if err := s.ready(t.Context(), again, "guest"); err != nil || s.conn == conn {
+		t.Fatalf("a dead connection must be replaced: %v", err)
+	}
+	s.hangUp()
+	wrong, _ := screenSharing(t, "changed")
+	if err := s.ready(t.Context(), wrong, "guest"); err == nil || !strings.Contains(err.Error(), "refused") || s.conn != nil {
 		t.Fatalf("wrong password: %v", err)
-	}
-	url, input = vncServer(t, "right")
-	if _, err := drive(t.Context(), url, []event{{kind: keyDown, key: 'a'}, {kind: pointer, x: 9}}, false); err == nil || !strings.Contains(err.Error(), "outside") {
-		t.Fatalf("out of bounds: %v", err)
-	}
-	if got := <-input; len(got) != 0 {
-		t.Fatalf("sent %v before checking bounds", got)
 	}
 }
 

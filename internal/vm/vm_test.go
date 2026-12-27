@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,10 +41,9 @@ clone)
 set) ;;
 run)
   for name; do :; done
-  echo "VNC server is running at vnc://:secret-words@127.0.0.1:5901..."
   printf running > "$s/local/$name"
   while [ "$(cat "$s/local/$name" 2>/dev/null)" = running ]; do sleep 0.02; done ;;
-ip) echo "$TART_HOME/fake/local" ;;
+ip) [ "$(cat "$s/local/$2")" = running ]; echo "$TART_HOME/fake/local" ;;
 stop) printf stopped > "$s/local/$2" ;;
 delete) case "$2" in ghcr.io/*) rm "$s/oci/${2##*:}" ;; *) rm "$s/local/$2" ;; esac ;;
 esac
@@ -76,8 +76,8 @@ func setup(t *testing.T) fixture {
 	m := &manager{home: t.TempDir(), supported: true, now: time.Now, bootLimit: 20 * time.Second, poll: 20 * time.Millisecond,
 		memory: func() int { return 16384 }, space: func(string) uint64 { return 100 << 30 }}
 	m.tart = filepath.Join(t.TempDir(), "tart")
-	m.hold = func(string) error { return nil }
 	m.connect = func(string) guest { return fakeGuest{m} }
+	m.dial = func(context.Context, string) (net.Conn, error) { return nil, errors.New("no screen") }
 	if err := os.WriteFile(m.tart, []byte(fakeTart), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestLifecycle(t *testing.T) {
 	if len(l.VMs) != 1 || l.VMs[0].State != running || l.VMs[0].MacOS != "27.3" || l.Slots != 1 || len(l.Images) != 1 || l.Images[0].MacOS != "27.3" {
 		t.Fatalf("after create: %+v", l)
 	}
-	if f.calls("run --no-graphics --vnc-experimental --no-audio --no-clipboard --net-host one") != 1 {
+	if f.calls("run --no-graphics --no-audio --no-clipboard --net-host one") != 1 {
 		t.Fatal("offline VM did not get a host-only network")
 	}
 	f.refuse("vm.create", createParams{Name: "one", MacOS: "27.3"}, rpc.CodeRefused, "exists")
@@ -308,14 +308,59 @@ func TestSweep(t *testing.T) {
 	}
 }
 
+func TestPrune(t *testing.T) {
+	f := setup(t)
+	start := time.Now()
+	at := func(days int) { f.now = func() time.Time { return start.AddDate(0, 0, days) } }
+	images := func() (names []string) {
+		t.Helper()
+		for _, i := range f.listed().Images {
+			names = append(names, i.Name+i.MacOS)
+		}
+		slices.Sort(names)
+		return names
+	}
+	f.must("vm.create", createParams{Name: "one", MacOS: "27.3"})
+	f.must("vm.save", saveParams{"one", "used"})
+	f.must("vm.save", saveParams{"one", "unused"})
+	// One that Atelier has never seen used, as after its notes are lost.
+	if err := os.WriteFile(filepath.Join(f.home, "fake/oci/26.6"), []byte("ghcr.io/cirruslabs/macos-tahoe-vanilla:26.6"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at(10)
+	f.must("vm.create", createParams{Name: "two", Image: "used"})
+	if !f.prune(t.Context()) || len(images()) != 4 {
+		t.Fatalf("pruned too early: %v", images())
+	}
+	at(15)
+	release, err := f.claim("three", "creating")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.prune(t.Context()) || len(images()) != 4 {
+		t.Fatal("pruned while an image could be in use")
+	}
+	release()
+	if !f.prune(t.Context()) || !slices.Equal(images(), []string{"26.6", "used"}) {
+		t.Fatalf("after 15 days: %v", images())
+	}
+	if l := f.listed(); len(l.VMs) != 2 || l.VMs[0].State != running {
+		t.Fatalf("VMs must outlive their image: %+v", l)
+	}
+	at(25)
+	if !f.prune(t.Context()) || len(images()) != 0 {
+		t.Fatalf("after 25 days: %v", images())
+	}
+}
+
 // A second manager stands in for a restarted server.
 func TestRestartFindsRunningVM(t *testing.T) {
 	f := setup(t)
 	f.must("vm.create", createParams{Name: "one", MacOS: "27.3"})
-	next := &manager{home: f.home, tart: f.tart, supported: true, now: time.Now, log: f.log, busy: map[string]string{}, booting: map[string]VM{}}
+	next := &manager{home: f.home, tart: f.tart, supported: true, now: time.Now, log: f.log, busy: map[string]string{}, booting: map[string]VM{}, screens: map[string]*screen{}}
 	next.sweep(t.Context())
 	v, err := next.get(t.Context(), "one")
-	if err != nil || v.State != running || next.screenURL("one") != "vnc://:secret-words@127.0.0.1:5901" {
+	if err != nil || v.State != running {
 		t.Fatalf("%+v %v", v, err)
 	}
 	if err := next.delete(t.Context(), "one"); err != nil || slices.ContainsFunc(f.listed().VMs, func(v VM) bool { return v.Name == "one" }) {
