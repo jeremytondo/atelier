@@ -128,9 +128,11 @@ case "$*" in
 "ls --global --json")
     printf '{"github:jeremytondo/atelier":[{"requested_version":"latest","installed":true,"active":true,"version":"%s"}]}\n' "$(readlink "$link")" ;;
 "--yes upgrade --global -- github:jeremytondo/atelier")
+    test "$MISE_FETCH_REMOTE_VERSIONS_CACHE" = 0s || exit 42
     echo "$*" >> upgrade
     if test "`+tc+`" != "no effect"; then ln -sfn `+next+` "$link"; fi ;;
 "outdated --json --global -- github:jeremytondo/atelier")
+    test "$MISE_FETCH_REMOTE_VERSIONS_CACHE" = 0s || exit 42
     if test "`+tc+`" = unchanged; then echo '{}'; else
         echo '{"github:jeremytondo/atelier":{"requested":"latest","current":"0.5.0","latest":"`+next+`"}}'
     fi ;;
