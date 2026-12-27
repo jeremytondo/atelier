@@ -5,6 +5,7 @@ import (
 	"context"
 	"image"
 	"image/jpeg"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -53,13 +54,15 @@ type action struct {
 }
 
 const (
-	keyShift  = 0xffe1
-	keyReturn = 0xff0d
-	keyTab    = 0xff09
+	keyShift   = 0xffe1
+	keyOption  = 0xffe7
+	keyCommand = 0xffe9
+	keyReturn  = 0xff0d
+	keyTab     = 0xff09
 )
 
 // The screen server takes Alt as Command and Meta as Option, and ignores Super.
-var modifiers = map[string]uint32{"shift": keyShift, "ctrl": 0xffe3, "control": 0xffe3, "option": 0xffe7, "alt": 0xffe7, "cmd": 0xffe9, "command": 0xffe9}
+var modifiers = map[string]uint32{"shift": keyShift, "ctrl": 0xffe3, "control": 0xffe3, "option": keyOption, "alt": keyOption, "cmd": keyCommand, "command": keyCommand}
 
 var namedKeys = map[string]uint32{
 	"return": keyReturn, "enter": keyReturn, "tab": keyTab, "escape": 0xff1b, "esc": 0xff1b, "space": ' ', "plus": '+',
@@ -72,6 +75,36 @@ var namedKeys = map[string]uint32{
 
 // The screen server expects Shift itself, as well as the shifted character.
 const shifted = `~!@#$%^&*()_+{}|:"<>?ABCDEFGHIJKLMNOPQRSTUVWXYZ`
+
+// Unless Command is held, the screen server drops Shift or Option from a key
+// that doesn't come as the character they type on a US keyboard. A space marks
+// what it can't press: dead keys, and characters it finds on another key.
+const (
+	usKeys            = "`1234567890-=qwertyuiop[]\\asdfghjkl;'zxcvbnm,./"
+	usShift           = "~!@#$%^&*()_+QWERTYUIOP{}|ASDFGHJKL:\"ZXCVBNM<>?"
+	usOption          = " ¡™£¢∞ ¶•ªº–≠œ∑ ®†¥  øπ“‘«åß∂ƒ©˙∆˚¬…æΩ≈ç√∫ µ≤≥÷"
+	usShiftWithOption = " ⁄€‹›ﬁﬂ‡°·‚— Œ„´‰ˇÁ¨ˆØ∏”’»ÅÍÎÏ˝ÓÔ\uf8ffÒÚÆ¸˛Ç◊ı˜Â¯˘¿"
+)
+
+// typed returns the key symbol of the character key types with those modifiers.
+func typed(key byte, shift, option bool) (uint32, bool) {
+	layout := usShift
+	switch {
+	case shift && option:
+		layout = usShiftWithOption
+	case option:
+		layout = usOption
+	}
+	i := strings.IndexByte(usKeys, key)
+	if i < 0 {
+		return uint32(key), true // Already a shifted character.
+	}
+	r := []rune(layout)[i]
+	if r > 0xff {
+		return 0x01000000 | uint32(r), true
+	}
+	return uint32(r), r != ' '
+}
 
 // events turns actions into input, checking all of them before any is sent.
 func events(actions []action) ([]event, error) {
@@ -175,6 +208,12 @@ func (a action) events() (out []event, problem string) {
 				return nil, "unknown key " + last + ". Use one character or a name such as return, escape, tab, delete, left, page_down or f5"
 			}
 			key = uint32(last[0])
+			shift, option := slices.Contains(held, keyShift), slices.Contains(held, keyOption)
+			if (shift || option) && !slices.Contains(held, keyCommand) {
+				if key, ok = typed(last[0], shift, option); !ok {
+					return nil, "Screen Sharing can't press " + a.Key
+				}
+			}
 		}
 		press(key, held...)
 	case wait:

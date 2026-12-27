@@ -318,8 +318,16 @@ func TestActions(t *testing.T) {
 	if got := keys(action{Kind: pressKey, Key: "Cmd+Shift+g"}); !slices.Equal(got, []uint32{0xffe9, keyShift, 'g'}) {
 		t.Errorf("pressed %x", got)
 	}
+	for key, want := range map[string][]uint32{
+		"option+2": {keyOption, 0x01002122}, "shift+2": {keyShift, '@'}, "shift+option+2": {keyShift, keyOption, 0x010020ac},
+		"option+left": {keyOption, 0xff51}, "cmd+option+2": {keyCommand, keyOption, '2'}, "ctrl+option+1": {0xffe3, keyOption, 0xa1},
+	} {
+		if got := keys(action{Kind: pressKey, Key: key}); !slices.Equal(got, want) {
+			t.Errorf("%s sent %#x, want %#x", key, got, want)
+		}
+	}
 	n := 5
-	for _, a := range []action{{Kind: click, X: &n}, {Kind: drag, X: &n, Y: &n}, {Kind: typeText, Text: "é"}, {Kind: pressKey, Key: "hyper+a"}, {Kind: pressKey}, {Kind: wait, Seconds: 31}} {
+	for _, a := range []action{{Kind: click, X: &n}, {Kind: drag, X: &n, Y: &n}, {Kind: typeText, Text: "é"}, {Kind: pressKey, Key: "hyper+a"}, {Kind: pressKey, Key: "option+e"}, {Kind: pressKey}, {Kind: wait, Seconds: 31}} {
 		if _, err := events([]action{{Kind: pressKey, Key: "a"}, a}); err == nil || !strings.Contains(err.Error(), "action 2") {
 			t.Errorf("%+v: %v", a, err)
 		}
