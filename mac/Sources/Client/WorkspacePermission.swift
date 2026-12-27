@@ -18,7 +18,7 @@ public enum WorkspacePermission: String, Codable, Sendable {
     switch self {
     case .accessibility: "Turn on Accessibility for Atelier."
     case .protectionOverride:
-      "Allow Atelier to control all apps. Switching Desktops requires the full override."
+      "Choose “Override System Protections” for Atelier. Switching Desktops requires access to all apps."
     }
   }
 }

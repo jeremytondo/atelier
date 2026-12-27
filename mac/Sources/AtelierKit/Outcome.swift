@@ -30,7 +30,7 @@ public enum AtelierError: Error, Equatable, Sendable {
   public var message: String {
     switch self {
     case .accessibilityRequired:
-      "Atelier needs the Accessibility permission. Open Atelier in the menu bar to grant it."
+      "Open Setup in the Atelier menu to grant access under \(Permissions.pane.name)."
     case .unavailable: "macOS did not describe its windows and Spaces. Try again."
     case .busy: "Atelier is busy with another command."
     case .quitting: "Atelier is already quitting."

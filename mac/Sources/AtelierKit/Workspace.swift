@@ -8,7 +8,7 @@ package struct Patience: Sendable {
   package var interval = Duration.milliseconds(10)
   /// For a Space to become the current one, animation included.
   package var transition = Duration.seconds(3)
-  /// For a created, moved, or deleted Desktop to show in the list of Spaces.
+  /// For a moved Space to appear in its new position.
   package var confirmation = Duration.seconds(1)
   /// For a raised window to take the keyboard.
   package var focus = Duration.seconds(1)

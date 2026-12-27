@@ -26,8 +26,8 @@ struct FullScreenWindow: Sendable, Equatable {
 
     // Split View can report both apps at the Space level. Only the tile
     // matching the representative window tells us which PID to activate.
-    let owners = (target["pid"] as? [NSNumber]) ?? [target["pid"] as? NSNumber].compactMap { $0 }
-    guard owners.contains(pid) else { return nil }
+    guard target["pid"] as? NSNumber == pid || (target["pid"] as? [NSNumber])?.contains(pid) == true
+    else { return nil }
     return FullScreenWindow(id: id, app: app)
   }
 }

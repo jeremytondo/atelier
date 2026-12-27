@@ -21,7 +21,7 @@ public struct SpaceList: Equatable, Sendable {
 
 /// The `spaces` subject: moving between Spaces of every kind. Desktops,
 /// full-screen windows, and Split View pairs are one sequence here, in
-/// Mission Control order. Managing Desktops is the `desktops` subject.
+/// Mission Control order. Desktop numbers skip full-screen and Split View Spaces.
 public struct Spaces: Sendable {
   let workspace: Workspace
 
@@ -168,14 +168,9 @@ extension Workspace {
     let moved = spaces.remove(at: from)
     spaces.insert(moved, at: to)
     let expected = DisplaySpaces(id: display.id, currentSpace: display.currentSpace, spaces: spaces)
-    switch await mac.moveSpace(moved.id, toIndex: to, onDisplay: display.id, expecting: [display]) {
-    case .sent: break
-    case .changed: throw .targetChanged("The Spaces changed just before, so nothing was moved.")
-    case .unsupported(let reason): throw .unsupported(reason)
-    case .unavailable(let reason): throw .failed(reason)
-    case .refused(let reason): throw .refused(reason)
-    case .uncertain(let reason): throw .uncertain(reason)
-    }
+    try check(
+      await mac.moveSpace(moved.id, toIndex: to, onDisplay: display.id, expecting: [display]),
+      changed: "The Spaces changed just before, so nothing was moved.")
     guard await wait(patience.confirmation, until: { mac.spaces() == [expected] }) else {
       throw .uncertain("macOS did not confirm the move. Check Mission Control.")
     }
@@ -187,17 +182,23 @@ extension Workspace {
   func go(to target: UInt64, on displayID: String, in displays: [DisplaySpaces])
     async throws(AtelierError)
   {
-    switch await mac.switchSpace(to: target, on: displayID, expecting: displays) {
+    try check(
+      await mac.switchSpace(to: target, on: displayID, expecting: displays),
+      changed: "The Spaces changed before Atelier could switch.")
+    let arrived = await wait(patience.transition) {
+      mac.spaces().first { $0.id == displayID }?.currentSpace == target
+    }
+    guard arrived else { throw .uncertain("macOS did not switch to the Space Atelier asked for.") }
+  }
+
+  private func check(_ dispatch: SpaceDispatch, changed message: String) throws(AtelierError) {
+    switch dispatch {
     case .sent: break
-    case .changed: throw .targetChanged("The Spaces changed before Atelier could switch.")
+    case .changed: throw .targetChanged(message)
     case .unsupported(let reason): throw .unsupported(reason)
     case .unavailable(let reason): throw .failed(reason)
     case .refused(let reason): throw .refused(reason)
     case .uncertain(let reason): throw .uncertain(reason)
     }
-    let arrived = await wait(patience.transition) {
-      mac.spaces().first { $0.id == displayID }?.currentSpace == target
-    }
-    guard arrived else { throw .uncertain("macOS did not switch to the Space Atelier asked for.") }
   }
 }

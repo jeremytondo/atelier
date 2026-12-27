@@ -208,7 +208,7 @@
       "description": "Give exactly one of position, counting every Space as mac.space.list does, and desktop, counting Desktops only. changed is false when it was already showing.",
       "notes": [
         "A position or Desktop number with no Space is not_found.",
-        "Atelier needs the Accessibility permission; without it calls are refused."
+        "Check Atelier Setup for the required window control permissions."
       ],
       "access": "admitted",
       "safety": "mutating",
@@ -354,7 +354,7 @@
       "description": "Shows the window if it's minimized or hidden, brings exactly that window forward, and confirms it has the keyboard.",
       "notes": [
         "With id, a changed or missing slot is refused before focus changes. Without id, a missing slot or a Space off a Desktop is not_found.",
-        "Atelier needs the Accessibility permission; without it calls are refused."
+        "Check Atelier Setup for the required window control permissions."
       ],
       "access": "admitted",
       "safety": "mutating",

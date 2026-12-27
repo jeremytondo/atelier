@@ -246,7 +246,7 @@ actor LeaderSession {
     let decide = Self.decider(keys: keys, acts: continuation)
     guard let listener = await mac.listenToKeys(decide) else {
       throw .failed(
-        "Atelier could not listen to the keyboard. Check its Accessibility permission.")
+        "Atelier could not listen to the keyboard. Check \(Permissions.pane.name) in System Settings.")
     }
     guard self.generation == generation else {
       listener.stop()
