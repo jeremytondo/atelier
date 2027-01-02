@@ -59,7 +59,7 @@ func TestMacAppProvider(t *testing.T) {
 	want := []string{
 		"mac.app.open", "mac.config.check", "mac.config.init",
 		"mac.config.path", "mac.config.reload", "mac.config.show",
-		"mac.notify",
+		"mac.notify", "mac.setup",
 		"mac.space.focus", "mac.space.list", "mac.space.move",
 		"mac.space.next", "mac.space.previous", "mac.space.shift",
 		"mac.window.arrange", "mac.window.cycle", "mac.window.focus",
@@ -89,7 +89,7 @@ func TestMacAppProvider(t *testing.T) {
 	checkForward := func(method, params, reply string) {
 		t.Helper()
 		client := ts.serve
-		if method == "mac.config.init" || method == "mac.config.reload" {
+		if method == "mac.setup" || method == "mac.config.init" || method == "mac.config.reload" {
 			if doc := docs[method]; doc.Available || doc.UnavailableReason != "local_only" {
 				t.Fatalf("peer discovery: %+v", doc)
 			}

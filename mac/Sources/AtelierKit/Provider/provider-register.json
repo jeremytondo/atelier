@@ -2,6 +2,54 @@
   "namespace": "mac",
   "methods": [
     {
+      "name": "mac.setup",
+      "summary": "Prepare named Desktops and open configured apps in the background.",
+      "description": "Creates missing Desktops in order and applies app assignments before launching closed apps from setup.apps. Reports individual failures without stopping other apps.",
+      "access": "local_only",
+      "safety": "mutating",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "location": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "location",
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "changed",
+          "problems"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "changed": false,
+            "problems": []
+          }
+        }
+      ]
+    },
+    {
       "name": "mac.notify",
       "summary": "Show a macOS notification from Atelier.",
       "description": "Posts to Notification Center at once. Atelier asks macOS whether it may notify when it starts, or on a call before it has; until that's allowed, and while notifications for Atelier are off in System Settings, nothing is shown and the result says why at once, without waiting for an answer.",

@@ -63,6 +63,7 @@ public enum Theme: String, Sendable {
 /// What Atelier goes by: the built-in defaults with the user's file applied
 /// over them, and the problems found on the way.
 struct Configuration: Equatable, Sendable {
+  var navigation = NavigationSettings()
   var theme: Theme
   var leader: LeaderSettings
   var windowListModifiers: Chord.Modifiers

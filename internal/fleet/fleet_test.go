@@ -921,7 +921,7 @@ func TestCallReachesProvider(t *testing.T) {
 	if m := read(); m["error"] != nil {
 		t.Fatalf("provider.register = %s", m["error"])
 	}
-	for _, method := range []string{"mac.config.init", "mac.config.reload"} {
+	for _, method := range []string{"mac.config.init", "mac.config.reload", "mac.setup"} {
 		doc, err := h.call("host.call", fleet.CallParams{Hosts: []string{"ws1"}, Method: "help.method", Params: json.RawMessage(`{"method":"` + method + `"}`)})
 		var live rpc.MethodDoc
 		if err != nil || json.Unmarshal(doc, &live) != nil || live.Available || live.UnavailableReason != "local_only" {

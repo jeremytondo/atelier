@@ -141,7 +141,7 @@ struct WindowCensus: Sendable {
 }
 
 extension AXUIElement {
-  fileprivate var isOrdinary: Bool {
+  var isOrdinary: Bool {
     guard let values = attributes([kAXRoleAttribute, "AXFullScreen"]) else { return false }
     return WindowCensus.isOrdinary(role: values[0], isFullScreen: values[1], window: self)
   }

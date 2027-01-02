@@ -56,6 +56,7 @@ func addMacLiveCommands(parent *cobra.Command, g *globalFlags) {
 			},
 		}.command(g))
 	}
+	add(parent, "setup", "mac setup")
 	add(parent, "notify", `mac notify "Build complete" --body "42 tests passed"`)
 	add(app, "app.open", "--host mini mac app open --bundle-id com.apple.Safari")
 	add(window, "window.list", "mac window list")
@@ -171,8 +172,13 @@ func printMacResult(w io.Writer, method string, raw json.RawMessage, asJSON bool
 		for _, line := range strings.Split(r.Report, "\n") {
 			fmt.Fprintln(&out, escapeControls(line))
 		}
-	case "config.check", "config.reload":
-		if method == "config.reload" {
+	case "setup", "config.check", "config.reload":
+		if method == "setup" {
+			change("Workspace updated.", "Workspace unchanged.")
+			if len(r.Problems) > 0 {
+				status = exitError{1}
+			}
+		} else if method == "config.reload" {
 			change("Reloaded configuration.", "Reloaded configuration. No changes.")
 		} else if r.Valid {
 			out.WriteString("Configuration valid.\n")

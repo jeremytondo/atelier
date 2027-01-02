@@ -127,6 +127,8 @@ package protocol Mac: Sendable {
   /// the keyboard there. macOS does the arranging.
   func arrange(_ arrangement: Arrangement, in app: Int32, window: UInt32) async -> ArrangeResult
 
+  func fillOnLaunch(in app: Int32, window: UInt32) async -> ArrangeResult
+
   /// Makes exactly these chords Atelier's global keyboard shortcuts, releasing
   /// any registered before. Returns why each refused chord was refused.
   func registerHotKeys(_ chords: [Chord]) async -> [Chord: String]

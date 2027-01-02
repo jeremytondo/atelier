@@ -97,6 +97,7 @@ func TestMacCommands(t *testing.T) {
 	}
 	local := []macCall{
 		{[]string{"config", "init"}, "mac.config.init", "{}", `{"changed":false}`, "Existing configuration preserved"},
+		{[]string{"setup"}, "mac.setup", "{}", `{"changed":true,"problems":[]}`, "Workspace updated"},
 		{[]string{"config", "reload"}, "mac.config.reload", "{}", `{"changed":true,"problems":[]}`, "Reloaded configuration"},
 	}
 	for _, target := range []string{"local", peer} {

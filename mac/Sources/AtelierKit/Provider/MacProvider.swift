@@ -40,6 +40,12 @@ final class MacProvider: Sendable {
 
   private func run(_ method: String, _ params: JSONValue?) async throws(RPCError) -> JSONValue {
     switch method {
+    case "mac.setup":
+      let result = try await kit { () async throws(AtelierError) in
+        try await atelier.runner.setup()
+      }
+      return ["changed": .bool(result.changed), "problems": Self.problems(result.problems)]
+
     case "mac.notify":
       let p = try Params(params)
       let title = try p.string("title")

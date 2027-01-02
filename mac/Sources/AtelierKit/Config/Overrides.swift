@@ -17,6 +17,7 @@ struct Overrides: Equatable, Sendable {
     var location: String
   }
 
+  var navigation = NavigationSettings()
   var theme: String?
   var leaderKey: String?
   var leaderDelay: Double?
@@ -40,6 +41,8 @@ struct Overrides: Equatable, Sendable {
     var overrides = Overrides()
     for key in root.keys {
       switch key {
+      case "desktops", "apps", "setup":
+        overrides.navigation.read(root, key: key, problems: &overrides.problems)
       case "theme": overrides.theme = overrides.string(root, key, at: key)
       case "leader": overrides.readLeader(root, key)
       case "window-list": overrides.readWindowList(root, key)
