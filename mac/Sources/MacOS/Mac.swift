@@ -102,8 +102,11 @@ package protocol Mac: Sendable {
 
   /// A name for each full-screen and Split View Space, by the Space's id: its
   /// app's, or both apps' for a Split View. Read without waiting on any app.
-  /// A Desktop has no entry; it goes by its number.
+  /// Atelier supplies Desktop names separately.
   func spaceNames() -> [UInt64: String]
+
+  /// Confirmed additions in press order and how the batch ended.
+  func createDesktops(_ count: Int, expecting: DisplaySpaces) async -> DesktopCreation
 
   /// Asks macOS to make `space` the current Space of `display`, the way the
   /// user would. The caller reads `spaces()` afterwards for the result.
@@ -143,6 +146,14 @@ package protocol Mac: Sendable {
   /// The modifier keys held, whenever that changes.
   func modifierChanges() async -> AsyncStream<Chord.Modifiers>
 
+  var supportsAppPlacement: Bool { get }
+
+  /// Saved Dock assignments. Nil if the domain or map is unreadable.
+  func dockAppBindings() -> [String: String]?
+
+  /// Submits a login-session map only while the saved map still matches.
+  func submitAppBindings(_ bindings: [String: String], expecting saved: [String: String]) -> Bool
+
   /// A running or installed app by its name alone, never a path. Nil when none.
   func findApp(named name: String) -> AppReference?
 
@@ -152,9 +163,11 @@ package protocol Mac: Sendable {
   /// The process number of the app when it is running.
   func runningApp(_ app: AppReference) -> Int32?
 
-  /// Launches the app, or reopens it when running, without activating it.
-  /// The process number once macOS reports it; nil when it would not launch.
-  func launch(_ app: AppReference) async -> Int32?
+  /// Launches or reopens the app. Nil when it would not launch.
+  func launch(_ app: AppReference, activating: Bool) async -> Int32?
+
+  /// Unhides and activates an existing process without sending a reopen event.
+  func activate(_ pid: Int32) async -> Bool
 }
 
 package struct Focus: Sendable, Equatable {
@@ -255,7 +268,11 @@ package struct Space: Sendable, Equatable {
   /// under one type.
   package let isDesktop: Bool
 
-  package init(id: UInt64, isDesktop: Bool) {
+  /// The original Desktop reports an empty string. A missing field is unknown.
+  package let uuid: String?
+
+  package init(id: UInt64, isDesktop: Bool, uuid: String? = nil) {
+    self.uuid = uuid
     self.id = id
     self.isDesktop = isDesktop
   }

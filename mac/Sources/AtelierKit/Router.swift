@@ -83,6 +83,8 @@ extension Atelier {
     serverAgent.stop()
     serverLink?.stop()
     await runner.workspace.waitUntilIdle()
+    await config.ready()
+    await config.store.removeAssignments()
     await runner.workspace.letQuitAskersHear()
   }
 
@@ -144,6 +146,18 @@ struct CommandRunner: Sendable {
     case .spacesMoveBy(let offset): return try await spaces.move(by: offset)
     case .spacesMoveTo(let position): return try await spaces.move(to: position)
     case .desktopsSelect(let number): return try await desktops.select(number: number)
+    case .appFocus(let app, _):
+      guard let target = NavigationSettings.resolve(app, mac: mac) else {
+        throw .failed("Could not find \(app). Check its name or bundle ID.")
+      }
+      _ = try await workspace.focusApp(target)
+      return .changed
+    case .setup:
+      let result = try await runSetup()
+      if !result.problems.isEmpty {
+        notices.post(result.problems.map(\.text).joined(separator: "\n"))
+      }
+      return result.changed ? .changed : .unchanged
     case .configInit: return try await config.initialize()
     case .configReload:
       // From a key there is no reply to read, so problems become a notice.

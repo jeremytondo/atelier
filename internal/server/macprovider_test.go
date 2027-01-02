@@ -57,9 +57,9 @@ func TestMacAppProvider(t *testing.T) {
 	params := compactJSON(t, macFile(t, "Sources", "AtelierKit", "Provider", "provider-register.json"))
 	got := result[Registered](t, p.register(string(params)))
 	want := []string{
-		"mac.app.open", "mac.config.check", "mac.config.init",
+		"mac.app.focus", "mac.app.open", "mac.config.check", "mac.config.init",
 		"mac.config.path", "mac.config.reload", "mac.config.show",
-		"mac.notify",
+		"mac.desktop.create", "mac.desktop.name", "mac.notify", "mac.setup",
 		"mac.space.focus", "mac.space.list", "mac.space.move",
 		"mac.space.next", "mac.space.previous", "mac.space.shift",
 		"mac.window.arrange", "mac.window.cycle", "mac.window.focus",
@@ -89,7 +89,7 @@ func TestMacAppProvider(t *testing.T) {
 	checkForward := func(method, params, reply string) {
 		t.Helper()
 		client := ts.serve
-		if method == "mac.config.init" || method == "mac.config.reload" {
+		if method == "mac.setup" || method == "mac.config.init" || method == "mac.config.reload" {
 			if doc := docs[method]; doc.Available || doc.UnavailableReason != "local_only" {
 				t.Fatalf("peer discovery: %+v", doc)
 			}
@@ -163,6 +163,8 @@ func TestMacAppProvider(t *testing.T) {
 			t.Fatal("no response to invalid call")
 		}
 	}
+	reject("mac.desktop.create", `{"name":null}`, "name")
+	reject("mac.desktop.name", `{"name":"Dev","desktop":0}`, "desktop")
 	reject("mac.window.focus", `{"slot":1,"id":4294967296}`, "id")
 	reject("mac.window.arrange", `{"arrangement":"unknown"}`, "arrangement")
 	reject("mac.config.path", `{"path":"/tmp/other"}`, "path")
@@ -172,6 +174,7 @@ func TestMacAppProvider(t *testing.T) {
 	}
 
 	for method, values := range map[string]map[string]string{
+		"mac.app.focus":   {"bundle_id": `"com.apple.Safari"`, "name": `"Safari"`},
 		"mac.app.open":    {"bundle_id": `"com.apple.Safari"`, "name": `"Safari"`},
 		"mac.space.focus": {"position": "2", "desktop": "2"},
 		"mac.space.shift": {"offset": "-1", "position": "1"},
@@ -207,6 +210,7 @@ func TestMacAppProvider(t *testing.T) {
 
 	for method, params := range map[string]string{
 		"mac.notify":       `{"title":"x","sound":true}`,
+		"mac.app.focus":    `{"path":"/Applications/Safari.app"}`,
 		"mac.app.open":     `{"path":"/Applications/Safari.app"}`,
 		"mac.space.focus":  `{"position":"2"}`,
 		"mac.window.focus": `{}`,

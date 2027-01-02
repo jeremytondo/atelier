@@ -78,6 +78,8 @@ func TestMacCommands(t *testing.T) {
 		{[]string{"notify", "Build = OK"}, "mac.notify", `{"title":"Build = OK"}`, `{"delivered":true}`, "Notification"},
 		{[]string{"notify", "https://example.test/?x=1"}, "mac.notify", `{"title":"https://example.test/?x=1"}`, `{"delivered":true}`, "Notification"},
 		{[]string{"notify", "001", "--body=a=b c"}, "mac.notify", `{"title":"001","body":"a=b c"}`, `{"delivered":false,"reason":"notifications off"}`, "notifications off"},
+		{[]string{"app", "focus", "--name=T3 Code"}, "mac.app.focus", `{"name":"T3 Code"}`, `{"focused":true,"name":"T3 Code"}`, "Focused T3 Code"},
+		{[]string{"app", "focus", "--bundle-id=com.apple.Safari"}, "mac.app.focus", `{"bundle_id":"com.apple.Safari"}`, `{"focused":true,"name":"Safari","bundle_id":"com.apple.Safari"}`, "Focused Safari"},
 		{[]string{"app", "open", "--bundle-id=com.apple.Safari"}, "mac.app.open", `{"bundle_id":"com.apple.Safari"}`, `{"opened":true,"name":"Safari"}`, "Opened Safari"},
 		{[]string{"window", "list"}, "mac.window.list", "{}", `{"on_desktop":true,"windows":[{"id":42,"slot":2,"title":"Document","app":"Text","visible":true,"focused":true}]}`, "slot=2 id=42"},
 		{[]string{"window", "focus", "--slot=2"}, "mac.window.focus", `{"slot":2}`, `{"focused":true,"changed":true}`, "Window focused"},
@@ -97,6 +99,7 @@ func TestMacCommands(t *testing.T) {
 	}
 	local := []macCall{
 		{[]string{"config", "init"}, "mac.config.init", "{}", `{"changed":false}`, "Existing configuration preserved"},
+		{[]string{"setup"}, "mac.setup", "{}", `{"changed":true,"problems":[]}`, "Workspace updated"},
 		{[]string{"config", "reload"}, "mac.config.reload", "{}", `{"changed":true,"problems":[]}`, "Reloaded configuration"},
 	}
 	for _, target := range []string{"local", peer} {

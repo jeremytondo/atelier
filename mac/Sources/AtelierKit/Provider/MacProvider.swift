@@ -40,6 +40,12 @@ final class MacProvider: Sendable {
 
   private func run(_ method: String, _ params: JSONValue?) async throws(RPCError) -> JSONValue {
     switch method {
+    case "mac.setup":
+      let result = try await kit { () async throws(AtelierError) in
+        try await atelier.runner.runSetup()
+      }
+      return ["changed": .bool(result.changed), "problems": Self.problems(result.problems)]
+
     case "mac.notify":
       let p = try Params(params)
       let title = try p.string("title")
@@ -60,7 +66,7 @@ final class MacProvider: Sendable {
       case .notDelivered(let reason): return ["delivered": false, "reason": .string(reason)]
       }
 
-    case "mac.app.open":
+    case "mac.app.open", "mac.app.focus":
       let p = try Params(params)
       let (field, reference) = try p.exactlyOne("bundle_id", "name", p.string)
       let mac = atelier.runner.mac
@@ -81,13 +87,43 @@ final class MacProvider: Sendable {
       guard let app = found else {
         throw RPCError(.notFound, "No app \(reference) was found on this Mac.", field: field)
       }
-      let pid = try await command { await mac.launch(app) }
-      guard pid != nil else {
-        throw RPCError(.unavailable, "macOS would not launch \(app.name).")
+      var result: [String: JSONValue] = ["name": .string(app.name)]
+      if method == "mac.app.focus" {
+        _ = try await kit { () async throws(AtelierError) in
+          try await atelier.runner.workspace.focusApp(app)
+        }
+        result["focused"] = true
+      } else {
+        guard try await command({ await mac.launch(app, activating: false) }) != nil else {
+          throw RPCError(.unavailable, "macOS would not launch \(app.name).")
+        }
+        result["opened"] = true
       }
-      var result: [String: JSONValue] = ["opened": true, "name": .string(app.name)]
       if let bundleID = app.bundleID { result["bundle_id"] = .string(bundleID) }
       return .object(result)
+
+    case "mac.desktop.create", "mac.desktop.name":
+      let p = try Params(params)
+      guard let name = try p.string("name"), DesktopNames.valid(name) else {
+        throw RPCError(
+          .badRequest, "Give a nonempty, single-line name without surrounding whitespace.",
+          field: "name")
+      }
+      let workspace = atelier.desktops.workspace
+      let outcome: Outcome
+      if method == "mac.desktop.name" {
+        let number = try p.positive("desktop")
+        outcome = try await kit { () async throws(AtelierError) in
+          try await workspace.nameDesktop(number, name: name)
+        }
+      } else {
+        outcome = try await kit { () async throws(AtelierError) in
+          try await workspace.createDesktop(name)
+        }
+      }
+      await atelier.config.ready()
+      _ = await atelier.config.store.refreshPlacement()
+      return ["changed": .bool(outcome == .changed)]
 
     case "mac.space.list":
       let list = try await kit { () async throws(AtelierError) in try await atelier.spaces.list() }

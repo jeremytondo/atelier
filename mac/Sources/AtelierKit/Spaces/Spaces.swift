@@ -5,7 +5,7 @@ public struct SpaceInfo: Equatable, Sendable {
   public let id: UInt64
   /// One-based, counting Desktops only; nil for a full-screen or Split View Space.
   public let desktopNumber: Int?
-  /// "Desktop" and its number as Mission Control counts them, or the app of
+  /// The saved name or Desktop number, or the app of
   /// a full-screen Space, or both apps of a Split View. Whoever shows it
   /// decides how much fits.
   public let name: String
@@ -27,8 +27,8 @@ public struct Spaces: Sendable {
 
   /// `spaces.list`
   public func list() async throws(AtelierError) -> SpaceList {
-    let display = try await workspace.observe().display
-    return SpaceList(display, names: workspace.mac.spaceNames())
+    let observation = try await workspace.observe()
+    return await workspace.spaceList(observation.display, in: observation.snapshot.displays)
   }
 
   /// `spaces.next`: the Space after the current one, or the first after the last.
@@ -90,8 +90,7 @@ public struct Spaces: Sendable {
 }
 
 extension SpaceList {
-  /// `names` are those of full-screen and Split View Spaces. One without is
-  /// called what Dock calls such a Space.
+  /// Fall back to the labels Mission Control uses for unnamed Spaces.
   init(_ display: DisplaySpaces, names: [UInt64: String]) {
     var desktops = 0
     self.init(
@@ -100,7 +99,7 @@ extension SpaceList {
         if space.isDesktop { desktops += 1 }
         return SpaceInfo(
           id: space.id, desktopNumber: space.isDesktop ? desktops : nil,
-          name: space.isDesktop ? "Desktop \(desktops)" : names[space.id] ?? "Fullscreen",
+          name: names[space.id] ?? (space.isDesktop ? "Desktop \(desktops)" : "Fullscreen"),
           isCurrent: space.id == display.currentSpace)
       })
   }
@@ -191,7 +190,7 @@ extension Workspace {
     guard arrived else { throw .uncertain("macOS did not switch to the Space Atelier asked for.") }
   }
 
-  private func check(_ dispatch: SpaceDispatch, changed message: String) throws(AtelierError) {
+  func check(_ dispatch: SpaceDispatch, changed message: String) throws(AtelierError) {
     switch dispatch {
     case .sent: break
     case .changed: throw .targetChanged(message)

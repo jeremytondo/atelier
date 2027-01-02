@@ -42,7 +42,7 @@ public struct Atelier: Sendable {
     self.serverLink = serverLink
     fleet = Fleet(link: serverLink)
     let workspace = Workspace(mac: mac, stateFolder: stateFolder, patience: patience)
-    let store = ConfigStore(mac: mac, file: configFile)
+    let store = ConfigStore(mac: mac, file: configFile, workspace: workspace)
     windows = Windows(workspace: workspace)
     spaces = Spaces(workspace: workspace)
     holds = Holds(mac: mac, config: store)

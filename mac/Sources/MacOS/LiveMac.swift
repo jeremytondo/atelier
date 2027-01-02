@@ -105,6 +105,12 @@ package struct LiveMac: Mac {
     }
   }
 
+  package func createDesktops(_ count: Int, expecting: DisplaySpaces) async -> DesktopCreation {
+    await Background.run {
+      MissionControl.create(count, expecting: expecting, displays: spaces)
+    }
+  }
+
   package func switchSpace(to space: UInt64, on display: String, expecting: [DisplaySpaces]) async
     -> SpaceDispatch
   {
@@ -158,6 +164,22 @@ package struct LiveMac: Mac {
     await MainActor.run { ModifierWatcher.changes() }
   }
 
+  package var supportsAppPlacement: Bool { skyLight.supportsAppPlacement }
+
+  package func dockAppBindings() -> [String: String]? {
+    guard let domain = UserDefaults.standard.persistentDomain(forName: "com.apple.spaces") else {
+      return nil
+    }
+    return (domain["app-bindings"] ?? [String: String]()) as? [String: String]
+  }
+
+  package func submitAppBindings(_ bindings: [String: String], expecting saved: [String: String])
+    -> Bool
+  {
+    guard dockAppBindings() == saved else { return false }
+    return skyLight.submitAppBindings(bindings)
+  }
+
   package func findApp(named name: String) -> AppReference? {
     Apps.find(named: name)
   }
@@ -170,7 +192,13 @@ package struct LiveMac: Mac {
     Apps.running(app)?.processIdentifier
   }
 
-  package func launch(_ app: AppReference) async -> Int32? {
-    await Apps.launch(app)
+  package func launch(_ app: AppReference, activating: Bool) async -> Int32? {
+    await Apps.launch(app, activating: activating)
+  }
+
+  @MainActor package func activate(_ pid: Int32) async -> Bool {
+    guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
+    if app.isHidden { app.unhide() }
+    return app.isActive || app.activate(options: [])
   }
 }

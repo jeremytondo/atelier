@@ -176,6 +176,7 @@ import Testing
       url: URL(filePath: "/Applications/Safari.app"), bundleID: "com.apple.Safari", name: "Safari")
     mac.change { $0.installed = [safari] }
     let choices: [(String, String, JSONValue, String, JSONValue)] = [
+      ("mac.app.focus", "bundle_id", "com.apple.Safari", "name", "Safari"),
       ("mac.app.open", "bundle_id", "com.apple.Safari", "name", "Safari"),
       ("mac.space.focus", "position", 2, "desktop", 2),
     ]
@@ -199,6 +200,26 @@ import Testing
     #expect(mac.state.withLock(\.launches).isEmpty)
     #expect(mac.currentSpace == 1)
     #expect(mac.focusedWindow == 1)
+  }
+
+  @Test func namedDesktopsCanBeCreatedReusedAndRenamed() async throws {
+    let mac = FakeMac.oneDisplay(notDesktops: [2])
+    let provider = MacProvider(atelier: Atelier(mac), notifier: notifier)
+    let create = "mac.desktop.create"
+    let rename = "mac.desktop.name"
+    for name: JSONValue in ["", " ", "Dev\nOps", " Dev", .null, 2] {
+      #expect(code(await provider.answer(create, ["name": name])) == .badRequest)
+    }
+    #expect(code(await provider.answer(rename, ["name": "Mail", "desktop": 0])) == .badRequest)
+    #expect(try await provider.answer(create, ["name": "Dev"]).get() == ["changed": true])
+    #expect(try await provider.answer(create, ["name": "Dev"]).get() == ["changed": false])
+    #expect(code(await provider.answer(rename, ["name": "Dev", "desktop": 2])) == .refused)
+    #expect(try await provider.answer(rename, ["name": "Mail", "desktop": 3]).get() == ["changed": true])
+    #expect(try await provider.answer(rename, ["name": "Dev", "desktop": 2]).get() == ["changed": true])
+    let list = try await provider.answer("mac.space.list", nil).get()
+    guard case .array(let spaces) = list["spaces"] else { Issue.record("Missing Spaces"); return }
+    #expect(spaces.map { $0["name"] } == ["Desktop 1", "Fullscreen", "Dev", "Mail"])
+    #expect(mac.requests == ["create 1"])
   }
 
   @Test func notificationsPastABurstWaitForTheBucketToRefill() async {
@@ -245,6 +266,85 @@ import Testing
     #expect(code(await call("mac.reboot")) == .notFound)
   }
 
+  @Test func focusLaunchesOnceAndReturnsToTheExistingWindow() async throws {
+    let notes = AppReference(
+      url: URL(filePath: "/System/Applications/Notes.app"), bundleID: "com.apple.Notes",
+      name: "Notes")
+    mac.change {
+      $0.installed = [notes]
+      $0.hasAccessibility = false
+    }
+    let focused: JSONValue = ["focused": true, "name": "Notes", "bundle_id": "com.apple.Notes"]
+    #expect(try await call("mac.app.focus", ["name": "Notes"]).get() == focused)
+    let pid = try #require(mac.runningApp(notes))
+    #expect(await mac.focus().app == pid)
+
+    mac.change {
+      $0.focusedWindow = 1
+      $0.windows.append(window(10, on: [2], onScreen: false).with(app: pid))
+    }
+    for _ in 0..<2 {
+      #expect(try await call("mac.app.focus", ["bundle_id": "com.apple.Notes"]).get() == focused)
+      #expect(mac.focusedWindow == 10)
+      #expect(mac.currentSpace == 2)
+    }
+    #expect(mac.state.withLock(\.launches) == ["Notes"])
+    #expect(mac.requests == ["activate \(pid)", "activate \(pid)"])
+  }
+
+  @Test func activationWithoutAWindowRaisesTheExistingMinimizedWindowOnlyOnce() async throws {
+    let app = AppReference(
+      url: URL(filePath: "/Applications/Notes.app"), bundleID: nil, name: "Notes")
+    mac.change {
+      $0.installed = [app]
+      $0.apps[90] = app
+      $0.focusedApp = 90
+      $0.focusedWindow = nil
+      $0.windows = [window(90, onScreen: false)]
+      $0.ignoresActivation = true
+    }
+    let result = try await call("mac.app.focus", ["name": "Notes"]).get()
+    #expect(result == ["name": "Notes", "focused": true])
+    #expect(mac.focusedWindow == 90)
+    #expect(mac.requests == ["activate 90", "raise 90"])
+    #expect(mac.state.withLock(\.launches).isEmpty)
+  }
+
+  @Test func aWindowOnAnUnshownDesktopDoesNotConfirmFocus() async {
+    let app = AppReference(
+      url: URL(filePath: "/Applications/Notes.app"), bundleID: nil, name: "Notes")
+    mac.change {
+      $0.installed = [app]
+      $0.apps[90] = app
+      $0.focusedWindow = 90
+      $0.windows = [window(90, on: [2], onScreen: false)]
+      $0.ignoresActivation = true
+    }
+    #expect(code(await call("mac.app.focus", ["name": "Notes"])) == .internal)
+    #expect(mac.state.withLock(\.launches).isEmpty)
+  }
+
+  @Test func failedFocusNeverRetriesByReopening() async {
+    let notes = AppReference(
+      url: URL(filePath: "/Applications/Notes.app"), bundleID: nil, name: "Notes")
+    mac.change {
+      $0.installed = [notes]
+      $0.refusesLaunch = true
+    }
+    #expect(code(await call("mac.app.focus", ["name": "Notes"])) == .unavailable)
+    mac.change {
+      $0.apps[90] = notes
+      $0.refusesActivation = true
+    }
+    #expect(code(await call("mac.app.focus", ["name": "Notes"])) == .unavailable)
+    mac.change {
+      $0.refusesActivation = false
+      $0.ignoresActivation = true
+    }
+    #expect(code(await call("mac.app.focus", ["name": "Notes"])) == .internal)
+    #expect(mac.state.withLock(\.launches) == ["Notes"])
+  }
+
   @Test func appsOpenByNameOrBundleIdentifier() async throws {
     let notes = AppReference(
       url: URL(filePath: "/System/Applications/Notes.app"), bundleID: "com.apple.Notes",
@@ -254,6 +354,8 @@ import Testing
     #expect(try await call("mac.app.open", ["name": "Notes"]).get() == opened)
     #expect(try await call("mac.app.open", ["bundle_id": "com.apple.Notes"]).get() == opened)
     #expect(mac.state.withLock(\.launches) == ["Notes", "Notes"])
+
+    #expect(mac.focusedWindow == 1)
 
     // A name given as a bundle identifier is not that app's.
     #expect(code(await call("mac.app.open", ["bundle_id": "Notes"])) == .notFound)
@@ -270,6 +372,7 @@ import Testing
     mac.change { $0.installed.append(downloaded) }
     #expect(code(await call("mac.app.open", ["bundle_id": "com.example.Evil"])) == .notFound)
     #expect(mac.state.withLock(\.launches) == ["Notes", "Notes"])
+    #expect(code(await call("mac.app.focus", ["bundle_id": "com.example.Evil"])) == .notFound)
     mac.change { $0.apps[90] = downloaded }
     let evil = try await call("mac.app.open", ["bundle_id": "com.example.Evil"]).get()
     #expect(evil["opened"] == true)
@@ -286,6 +389,7 @@ import Testing
       url: URL(filePath: "/System/Applications/Notes.app"), bundleID: "com.apple.Notes",
       name: "Notes")
     mac.change { $0.installed = [notes] }
+    #expect(code(await call("mac.app.focus", ["name": .string(name)])) == .badRequest)
     #expect(code(await call("mac.app.open", ["name": .string(name)])) == .badRequest)
     #expect(mac.state.withLock(\.launches).isEmpty)
   }

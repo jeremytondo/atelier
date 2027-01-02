@@ -7,6 +7,7 @@ import TOMLDecoder
 struct Overrides: Equatable, Sendable {
   enum LeaderTarget: Equatable, Sendable {
     case command(String)
+    case app(String, label: String?)
     case menu(String)
     case unbind
   }
@@ -17,6 +18,7 @@ struct Overrides: Equatable, Sendable {
     var location: String
   }
 
+  var navigation = NavigationSettings()
   var theme: String?
   var leaderKey: String?
   var leaderDelay: Double?
@@ -40,6 +42,8 @@ struct Overrides: Equatable, Sendable {
     var overrides = Overrides()
     for key in root.keys {
       switch key {
+      case "desktops", "apps", "setup":
+        overrides.navigation.read(root, key: key, problems: &overrides.problems)
       case "theme": overrides.theme = overrides.string(root, key, at: key)
       case "leader": overrides.readLeader(root, key)
       case "window-list": overrides.readWindowList(root, key)
@@ -134,19 +138,48 @@ struct Overrides: Equatable, Sendable {
               Entry(
                 key: sequence, target: value == "unbind" ? .unbind : .command(value),
                 location: location))
-          } else if let menu = try? table.table(forKey: sequence),
-            menu.keys == ["menu"], let label = try? menu.string(forKey: "menu")
-          {
-            leader.append(Entry(key: sequence, target: .menu(label), location: location))
+          } else if let binding = try? table.table(forKey: sequence) {
+            guard let target = leaderTarget(binding, at: location) else { continue }
+            leader.append(Entry(key: sequence, target: target, location: location))
           } else {
             report(
               location,
-              "must be a command such as \"spaces next\", \"unbind\", or { menu = \"Name\" }")
+              "use a command, \"unbind\", { menu = \"Name\" }, or { app = \"Mail\" }")
           }
         }
       default: report("keymap.\(name)", "is not a keymap; the keymaps are global and leader")
       }
     }
+  }
+
+  private mutating func leaderTarget(_ binding: TOMLTable, at location: String) -> LeaderTarget? {
+    func text(_ field: String) -> String? {
+      guard let raw = try? binding.string(forKey: field) else { return nil }
+      let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !value.isEmpty, !value.contains(where: \.isNewline) else { return nil }
+      return value
+    }
+    if binding.keys == ["menu"] {
+      guard let label = text("menu") else {
+        report(location, "menu must be a nonempty name in quotes")
+        return nil
+      }
+      return .menu(label)
+    }
+    guard binding.keys.allSatisfy({ $0 == "app" || $0 == "label" }) else {
+      report(location, "use either menu alone or app with an optional label")
+      return nil
+    }
+    guard let app = text("app"), MacProvider.isPlainAppName(app) else {
+      report(location, "app must be a nonempty app name or bundle ID in quotes")
+      return nil
+    }
+    let label = text("label")
+    if binding.keys.contains("label"), label == nil {
+      report(location, "label must be nonempty text in quotes")
+      return nil
+    }
+    return .app(app, label: label)
   }
 
   private mutating func table(_ parent: TOMLTable, _ key: String, in path: String? = nil)

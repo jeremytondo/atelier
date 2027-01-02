@@ -44,6 +44,7 @@ actor Workspace {
   let mac: any Mac
   let patience: Patience
   private(set) var lists = WindowLists()
+  var desktopNames: DesktopNames
   private var file: WindowListFile?
   private var hasRestored = false
   /// Only workspace commands take their own census when they finish.
@@ -70,6 +71,7 @@ actor Workspace {
   init(mac: any Mac, stateFolder: URL?, patience: Patience) {
     self.mac = mac
     self.patience = patience
+    desktopNames = DesktopNames(folder: stateFolder)
     file = stateFolder.map(WindowListFile.init)
   }
 

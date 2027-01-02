@@ -19,6 +19,7 @@ struct SkyLight: Sendable {
     ) -> CGError
   private typealias IsSymbolicHotKeyEnabled = @convention(c) (UInt32) -> Bool
   private typealias SetSymbolicHotKeyEnabled = @convention(c) (UInt32, Bool) -> CGError
+  private typealias SetAppBindings = @convention(c) (Int32, CFDictionary) -> Void
   private typealias MoveSpace = @convention(c) (Int32, UInt64, CFString, UInt32) -> Void
 
   private let connection: Int32
@@ -29,6 +30,7 @@ struct SkyLight: Sendable {
   private let getSymbolicHotKeyValue: GetSymbolicHotKeyValue
   private let hotKeyIsEnabled: IsSymbolicHotKeyEnabled
   private let enableHotKey: SetSymbolicHotKeyEnabled
+  private let setAppBindings: SetAppBindings?
   private let moveSpace: MoveSpace?
   let windowActivation: WindowActivation?
 
@@ -57,6 +59,9 @@ struct SkyLight: Sendable {
     getSymbolicHotKeyValue = unsafeBitCast(hotKeyValue, to: GetSymbolicHotKeyValue.self)
     hotKeyIsEnabled = unsafeBitCast(hotKeyEnabled, to: IsSymbolicHotKeyEnabled.self)
     self.enableHotKey = unsafeBitCast(enableHotKey, to: SetSymbolicHotKeyEnabled.self)
+    setAppBindings = dlsym(skyLight, "SLSSessionSetCurrentSessionWorkspaceApplicationBindings").map {
+      unsafeBitCast($0, to: SetAppBindings.self)
+    }
     moveSpace = dlsym(skyLight, "SLSMoveManagedSpaceToDisplayIndex").map {
       unsafeBitCast($0, to: MoveSpace.self)
     }
@@ -64,6 +69,16 @@ struct SkyLight: Sendable {
     // make us fall back to a route through some other Space.
     windowActivation = WindowActivation(
       skyLight: skyLight, hiServices: hiServices, connection: connection)
+  }
+
+  var supportsAppPlacement: Bool { setAppBindings != nil }
+
+  /// Replaces the entire login session map. There is no acknowledgement
+  /// or readback of session-only bindings made by other tools.
+  func submitAppBindings(_ bindings: [String: String]) -> Bool {
+    guard let setAppBindings else { return false }
+    setAppBindings(connection, bindings as CFDictionary)
+    return true
   }
 
   /// The undocumented per-display dictionaries behind `DisplaySpaces.decode`.

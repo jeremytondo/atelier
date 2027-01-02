@@ -11,6 +11,17 @@ import Testing
     ]
   }
 
+  @Test func distinguishesOriginalDesktopFromMissingUUID() {
+    let list = DisplaySpaces.decode([
+      display(current: 1, spaces: [
+        ["id64": 1, "type": 0, "uuid": ""],
+        ["id64": 2, "type": 0, "uuid": "stable"],
+        ["id64": 3, "type": 0],
+      ])
+    ])
+    #expect(list.first?.spaces.map(\.uuid) == ["", "stable", nil])
+  }
+
   @Test func tellsDesktopsFromFullScreenAndSplitViewSpaces() {
     let decoded = DisplaySpaces.decode([
       display(

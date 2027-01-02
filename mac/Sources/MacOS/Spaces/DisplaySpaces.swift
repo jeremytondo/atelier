@@ -19,7 +19,10 @@ extension DisplaySpaces {
       for rawSpace in rawSpaces {
         guard let id = id(of: rawSpace), let type = (rawSpace["type"] as? NSNumber)?.intValue
         else { return [] }
-        spaces.append(Space(id: id, isDesktop: type == 0 && rawSpace["TileLayoutManager"] == nil))
+        spaces.append(
+          Space(
+            id: id, isDesktop: type == 0 && rawSpace["TileLayoutManager"] == nil,
+            uuid: rawSpace["uuid"] as? String))
       }
       guard spaces.contains(where: { $0.id == currentSpace }) else { return [] }
       displays.append(DisplaySpaces(id: display, currentSpace: currentSpace, spaces: spaces))

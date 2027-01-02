@@ -6,6 +6,7 @@ import Testing
 @Suite struct KeyGrammarTests {
   @Test(arguments: [
     ("ctrl+option+w", Chord([.control, .option], "w")),
+    ("Command+C", Chord([.command], "c")),
     ("Command+Alt+1", Chord([.command, .option], "1")),
     ("option+space", Chord([.option], "space")),
     ("cmd+shift+left-bracket", Chord([.command, .shift], "[")),
@@ -43,7 +44,7 @@ import Testing
     #expect(KeyGrammar.describe(try KeyGrammar.chord("option+space")) == "⌥Space")
     #expect(KeyGrammar.describe(try KeyGrammar.chord("cmd+f5")) == "⌘F5")
     // A letter stays lowercase, so Shift shows only as its own symbol.
-    #expect(KeyGrammar.describe(try KeyGrammar.chord("H", bare: true)) == "h")
+    #expect(KeyGrammar.describe(try KeyGrammar.chord("H", bare: true)) == "⇧h")
     #expect(KeyGrammar.describe(try KeyGrammar.chord("shift+h", bare: true)) == "⇧h")
     #expect(KeyGrammar.describe(try KeyGrammar.chord("cmd+delete")) == "⌘⌫")
   }
@@ -73,7 +74,7 @@ import Testing
 
   @Test func writesChordsBackInOneForm() throws {
     #expect(KeyGrammar.text(try KeyGrammar.chord("alt+command+1")) == "option+cmd+1")
-    #expect(KeyGrammar.text(try KeyGrammar.sequence("W Shift+Left")) == "w shift+left")
+    #expect(KeyGrammar.text(try KeyGrammar.sequence("W Shift+Left")) == "shift+w shift+left")
     #expect(try KeyGrammar.modifiers("cmd+option") == [.command, .option])
     #expect(throws: KeyGrammar.Invalid.self) { try KeyGrammar.modifiers("cmd+w") }
   }

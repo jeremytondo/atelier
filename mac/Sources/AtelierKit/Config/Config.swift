@@ -99,7 +99,13 @@ actor ConfigStore {
   private(set) var revision = 0
   private var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
 
-  init(mac: any Mac, file: URL?) {
+  private let workspace: Workspace
+  private let placement: AppPlacement
+  private var placementProblems: [Problem] = []
+
+  init(mac: any Mac, file: URL?, workspace: Workspace) {
+    self.workspace = workspace
+    placement = AppPlacement(mac: mac)
     self.mac = mac
     self.file = file
     current = Keymap.resolve(Overrides())
@@ -136,7 +142,12 @@ actor ConfigStore {
   }
 
   func check() async -> ConfigReport {
-    let loaded = await load()
+    var loaded = await load()
+    let settings = loaded.configuration.navigation
+    let live = await workspace.namedSpaces()
+    loaded.configuration.problems += placement.check(settings.rules) {
+      live[$0]?.compactMap(\.uuid) ?? []
+    }
     return ConfigReport(
       file: file, configuration: loaded.configuration, rejection: loaded.rejection)
   }
@@ -198,7 +209,18 @@ actor ConfigStore {
     }
     switch Overrides.parse(text) {
     case .success(let overrides):
-      return Loaded(configuration: Keymap.resolve(overrides))
+      var configuration = Keymap.resolve(overrides)
+      let settings = configuration.navigation
+      let unchecked = settings.apps.filter { $0.desktop == nil }.map(\.name) + settings.launches
+      let assigned = Set(settings.rules.map(\.app))
+      for name in Set(unchecked).subtracting(assigned).sorted()
+      where NavigationSettings.resolve(name, mac: mac) == nil {
+        configuration.problems.append(
+          Problem(
+            location: "app \(name)",
+            message: "App not found. Check the name or bundle ID and reload."))
+      }
+      return Loaded(configuration: configuration)
     case .failure(let problem):
       return Loaded(configuration: defaults, rejection: problem)
     }
@@ -212,6 +234,8 @@ actor ConfigStore {
     isApplying = true
     defer { isApplying = false }
     current = configuration
+    placementProblems = []
+    _ = await refreshPlacement()
     let chords = Array(configuration.global.keys) + (configuration.leader.chord.map { [$0] } ?? [])
     let refused = await mac.registerHotKeys(chords)
     for (chord, reason) in refused.sorted(by: { KeyGrammar.text($0.key) < KeyGrammar.text($1.key) })
@@ -231,6 +255,22 @@ actor ConfigStore {
   /// The configuration in effect and the revision it belongs to, read together.
   func currentRevision() -> (configuration: Configuration, revision: Int) {
     (current, revision)
+  }
+
+  func removeAssignments() {
+    _ = placement.apply([]) { _ in [] }
+  }
+
+  func refreshPlacement() async -> (live: [String: [Space]], problems: [Problem]) {
+    let live = await workspace.namedSpaces()
+    let problems = placement.apply(current.navigation.rules) { live[$0]?.compactMap(\.uuid) ?? [] }
+    if problems != placementProblems {
+      current.problems.removeAll { placementProblems.contains($0) }
+      current.problems += problems
+      placementProblems = problems
+      if !isApplying { announce() }
+    }
+    return (live, problems)
   }
 
   private func announce() {
