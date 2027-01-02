@@ -23,6 +23,38 @@ Allow the Login Item for the bundled server, then open **Setup…** to grant ful
 - **Spaces:** Hold `Option` + number (`0` = Space 10) to select; add `Shift` to move. Use `Control+Option+N` in password fields when Secure Input blocks `Option+N`.
 - **Config:** Run `atelier mac config init` for a commented starter (`~/.config/atelier/config-next.toml`, override with `ATELIER_CONFIG`), check with `atelier mac config check`, and reload with `Control+Option+Cmd+R`.
 
+### Named Desktops and workspace setup
+
+Give the first Desktop a name with `atelier api call mac.desktop.name '{"desktop":1,"name":"Development"}'`. Hold Option to see names. Names stay on this Mac and follow Desktops when you reorder them.
+
+```toml
+[[desktops]]
+name = "Development"
+fill = true
+
+[[desktops]]
+name = "Communication"
+
+[[apps]]
+name = "Terminal"
+desktop = "Development"
+fill = false
+
+[[apps]]
+name = "TextEdit"
+desktop = "Communication"
+fill = true
+
+[setup]
+apps = ["Terminal", "TextEdit"]
+```
+
+Reload to apply assignments. If the Dock disagrees, choose **Options → Assign To → None** there and reload. Quit and relaunch the app for changed assignments to take effect. Session assignments can replace temporary bindings set by other tools.
+
+Run `atelier mac setup` to add missing Desktops in order and open closed apps. Omit `setup.apps` for Desktops alone. Creation briefly shows Mission Control and requires one display and full Accessibility access.
+
+Only setup requests **Window → Fill**. App settings override the Desktop default. If macOS can’t apply Fill in the background, setup reports it and leaves the window alone, even when you switch to it later.
+
 ### Leader shortcuts
 
 Add these bindings to `[keymap.leader]` and reload. Press `⌥ Space → c` to see **Communications**, then `e` for Email or `c` for Calendar. You can also type straight through.

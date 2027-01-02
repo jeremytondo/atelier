@@ -194,3 +194,16 @@ extension Workspace {
     return results
   }
 }
+
+extension Workspace {
+  func namedSpaces() -> [String: [Space]] {
+    let displays = mac.spaces()
+    var live: [String: [Space]] = [:]
+    for space in displays.flatMap(\.desktops) {
+      if let label = desktopNames.label(for: space, in: displays) {
+        live[label, default: []].append(space)
+      }
+    }
+    return live
+  }
+}

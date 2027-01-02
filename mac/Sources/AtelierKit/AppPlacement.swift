@@ -36,7 +36,7 @@ final class AppPlacement: Sendable {
       problems.append(Problem(location: "apps \"\(name)\".desktop", message: message))
     }
 
-    let ids = rules.map { mac.findApp(named: $0.app)?.bundleID?.lowercased() }
+    let ids = rules.map { NavigationSettings.resolve($0.app, mac: mac)?.bundleID?.lowercased() }
     let byID = Dictionary(grouping: ids.compactMap { $0 }, by: { $0 })
     var requested: [String] = []
     for (rule, id) in zip(rules, ids) {

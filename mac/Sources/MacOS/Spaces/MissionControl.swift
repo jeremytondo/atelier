@@ -121,8 +121,10 @@ struct MissionControl {
       displays: displays, visible: { groups().map { !$0.isEmpty } },
       toggle: {
         let process = Process()
-        process.executableURL = URL(
-          filePath: "/System/Applications/Mission Control.app/Contents/MacOS/Mission Control")
+        // Launch Services toggles Mission Control. Running the bundle's
+        // executable directly can exit successfully without opening it.
+        process.executableURL = URL(filePath: "/usr/bin/open")
+        process.arguments = ["/System/Applications/Mission Control.app"]
         do {
           try process.run()
           return true

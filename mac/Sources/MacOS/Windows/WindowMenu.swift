@@ -123,7 +123,9 @@ struct WindowMenu: Sendable {
   }
 
   /// Presses the item, provided `window` still has the keyboard in `app`.
-  func perform(_ arrangement: Arrangement, app pid: pid_t, window: UInt32, onLaunch: Bool = false) -> ArrangeResult {
+  func perform(_ arrangement: Arrangement, app pid: pid_t, window: UInt32, onLaunch: Bool = false)
+    -> ArrangeResult
+  {
     guard let items = scan(app: pid) else { return .unanswered }
     guard let item = items[arrangement] else { return .missing }
     guard item.attribute(kAXEnabledAttribute) as? Bool == true else { return .disabled }

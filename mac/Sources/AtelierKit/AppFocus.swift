@@ -9,8 +9,6 @@ extension Workspace {
 }
 
 enum AppFocus {
-  /// Setup already owns the command slot. It can use the returned process
-  /// number to identify the launched app even before its first window exists.
   static func focus(_ app: AppReference, mac: any Mac, patience: Patience)
     async throws(AtelierError) -> Int32
   {

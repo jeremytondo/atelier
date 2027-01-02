@@ -14,7 +14,8 @@ enum Keymap {
     let global = resolver.global(overrides, leader: leader.chord)
     let menu = resolver.menu(overrides)
     return Configuration(
-      navigation: overrides.navigation, theme: theme, leader: leader, windowListModifiers: windowList, spaceList: spaceList,
+      navigation: overrides.navigation, theme: theme, leader: leader,
+      windowListModifiers: windowList, spaceList: spaceList,
       global: global, menu: menu, problems: resolver.problems)
   }
 

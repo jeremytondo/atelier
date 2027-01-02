@@ -68,13 +68,13 @@ import Testing
     _ = await atelier.config.check()
     _ = try await atelier.config.reload()
     #expect(mac.state.withLock(\.launches).isEmpty)
-    #expect(try await atelier.runner.setup().changed)
-    #expect(try await !atelier.runner.setup().changed)
+    #expect(try await atelier.runner.runSetup().changed)
+    #expect(try await !atelier.runner.runSetup().changed)
     #expect(mac.state.withLock(\.launches) == ["Terminal"])
     mac.change { $0.apps = [:] }
     _ = try await atelier.config.reload()
     #expect(mac.state.withLock(\.launches) == ["Terminal"])
-    #expect(try await atelier.runner.setup().changed)
+    #expect(try await atelier.runner.runSetup().changed)
     #expect(mac.state.withLock(\.launches) == ["Terminal", "Terminal"])
   }
 
@@ -114,5 +114,50 @@ import Testing
       #expect(mac.requests == (override == false ? [] : ["fill 50 50"]))
       #expect(result.problems.isEmpty)
     }
+  }
+}
+
+extension WorkspaceSetupTests {
+  @Test func setupCreatesOnlyMissingDesktopsAndReconcilesPlacement() async throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    try """
+    [[desktops]]
+    name = "Development"
+    [[desktops]]
+    name = "Communication"
+    [[apps]]
+    name = "Terminal"
+    desktop = "Development"
+    [[apps]]
+    name = "TextEdit"
+    desktop = "Communication"
+    [setup]
+    apps = ["Terminal", "TextEdit"]
+    """.write(to: file, atomically: true, encoding: .utf8)
+    let mac = FakeMac.oneDisplay(spaces: 1...1)
+    mac.change { $0.installed = [terminal, editor] }
+    let atelier = Atelier(mac, configFile: file)
+    await atelier.config.ready()
+    #expect(await atelier.config.problems().count == 2)
+    #expect(mac.state.withLock(\.submittedBindings).isEmpty)
+    _ = try await atelier.runner.workspace.nameDesktop(1, name: "Development")
+    #expect(await atelier.config.check().problems.count == 1)
+    #expect(mac.state.withLock(\.submittedBindings).isEmpty)
+    let first = try await atelier.runner.runSetup()
+    #expect(first.problems.isEmpty)
+    #expect(first.changed)
+    #expect(
+      mac.state.withLock(\.submittedBindings).last == [
+        "com.apple.terminal": "", "com.apple.textedit": "space-2",
+      ])
+    #expect(await atelier.config.problems().isEmpty)
+    #expect(try await !atelier.runner.runSetup().changed)
+    #expect(mac.spaceOrder == [1, 2])
+    #expect(mac.state.withLock(\.launches) == ["Terminal", "TextEdit"])
+    #expect(mac.currentSpace == 1)
+    try "".write(to: file, atomically: true, encoding: .utf8)
+    _ = try await atelier.config.reload()
+    #expect(mac.state.withLock(\.submittedBindings).last == [:])
   }
 }

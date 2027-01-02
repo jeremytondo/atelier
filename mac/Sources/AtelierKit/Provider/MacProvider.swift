@@ -42,7 +42,7 @@ final class MacProvider: Sendable {
     switch method {
     case "mac.setup":
       let result = try await kit { () async throws(AtelierError) in
-        try await atelier.runner.setup()
+        try await atelier.runner.runSetup()
       }
       return ["changed": .bool(result.changed), "problems": Self.problems(result.problems)]
 
@@ -121,6 +121,8 @@ final class MacProvider: Sendable {
           try await workspace.createDesktop(name)
         }
       }
+      await atelier.config.ready()
+      _ = await atelier.config.store.refreshPlacement()
       return ["changed": .bool(outcome == .changed)]
 
     case "mac.space.list":

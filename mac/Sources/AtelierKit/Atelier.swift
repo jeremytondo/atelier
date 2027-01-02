@@ -37,14 +37,12 @@ public struct Atelier: Sendable {
   package init(
     mac: any Mac, stateFolder: URL? = nil, configFile: URL? = nil, patience: Patience = Patience(),
     serverLink: ServerLink? = nil, core: String = Build.core, team: String = Build.team,
-    serverJobs: ServerJobs? = nil,
-    focusApp: (@Sendable (String) async throws(AtelierError) -> Outcome)? = nil,
-    setup: (@Sendable () async throws(AtelierError) -> Outcome)? = nil
+    serverJobs: ServerJobs? = nil
   ) {
     self.serverLink = serverLink
     fleet = Fleet(link: serverLink)
     let workspace = Workspace(mac: mac, stateFolder: stateFolder, patience: patience)
-    let store = ConfigStore(mac: mac, file: configFile)
+    let store = ConfigStore(mac: mac, file: configFile, workspace: workspace)
     windows = Windows(workspace: workspace)
     spaces = Spaces(workspace: workspace)
     holds = Holds(mac: mac, config: store)
@@ -61,7 +59,7 @@ public struct Atelier: Sendable {
       notices: notices)
     runner = CommandRunner(
       mac: mac, workspace: workspace, windows: windows, spaces: spaces, desktops: desktops,
-      config: config, notices: notices, focusApp: focusApp, setup: setup)
+      config: config, notices: notices)
     leader = Leader(
       session: LeaderSession(mac: mac, workspace: workspace, store: store, runner: runner))
     Task { await workspace.watch() }

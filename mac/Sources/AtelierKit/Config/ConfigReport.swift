@@ -61,6 +61,18 @@ public struct ConfigReport: Sendable {
         ? "Space list: hold \(KeyGrammar.describe(spaceList.modifiers)); "
           + Self.appears(after: spaceList.delay)
         : "Space list: off")
+    let navigation = configuration.navigation
+    for desktop in navigation.desktops {
+      lines.append("Desktop: \(desktop.name)" + (desktop.fill ? " (Fill)" : ""))
+    }
+    for app in navigation.apps {
+      let target = app.desktop.map { " → \($0)" } ?? ""
+      let fill = app.fill.map { $0 ? " (Fill)" : " (no Fill)" } ?? ""
+      lines.append("App: \(app.name)\(target)\(fill)")
+    }
+    if !navigation.launches.isEmpty {
+      lines.append("Setup: " + navigation.launches.joined(separator: ", "))
+    }
     lines.append("Shortcuts:")
     lines += configuration.global.map { (KeyGrammar.describe($0.key), $0.value.words) }
       .sorted { $0.0 < $1.0 }.map { "  \(Self.column($0.0, 8))  \($0.1)" }

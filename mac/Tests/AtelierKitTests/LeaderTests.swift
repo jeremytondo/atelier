@@ -31,16 +31,14 @@ import Testing
       file = folder.appending(path: "config.toml")
       try config.write(to: file!, atomically: true, encoding: .utf8)
     }
-    let atelier = Atelier(
-      mac: mac, configFile: file, patience: .short,
-      focusApp: { app in
-        mac.change { $0.requests.append("focus \(app)") }
-        return .changed
-      },
-      setup: {
-        mac.change { $0.requests.append("setup") }
-        return .changed
-      })
+    mac.change { state in
+      state.installed = ["Mail", "Calendar", "Terminal"].map {
+        AppReference(
+          url: URL(filePath: "/Applications/\($0).app"),
+          bundleID: "com.apple.\($0.lowercased())", name: $0)
+      }
+    }
+    let atelier = Atelier(mac, configFile: file)
     await atelier.config.ready()
     return atelier
   }
@@ -100,6 +98,8 @@ import Testing
         "d" = { menu = "Development" }
         "d t" = { app = "Terminal" }
         "a s" = "setup"
+        [setup]
+        apps = ["Terminal"]
         """)
     #expect(await atelier.config.check().problems.isEmpty)
     _ = try await atelier.config.reload()
@@ -110,13 +110,13 @@ import Testing
     #expect(mac.requests.isEmpty)
     mac.type("e")
     #expect(await eventually { await atelier.leader.state() == nil })
-    #expect(mac.requests == ["focus Mail"])
+    #expect(mac.state.withLock(\.launches) == ["Mail"])
 
     _ = try await atelier.leader.open()
     mac.type("c")
     mac.type("e")
     #expect(await eventually { await atelier.leader.state() == nil })
-    #expect(mac.requests == ["focus Mail", "focus Mail"])
+    #expect(mac.requests == ["activate 50"])
 
     _ = try await atelier.leader.open()
     mac.type("a")
@@ -124,7 +124,7 @@ import Testing
     #expect(actions?.entries.map(\.label) == ["Reload Configuration", "Set Up Workspace"])
     mac.type("s")
     #expect(await eventually { await atelier.leader.state() == nil })
-    #expect(mac.requests == ["focus Mail", "focus Mail", "setup"])
+    #expect(mac.state.withLock(\.launches) == ["Mail", "Terminal"])
   }
 
   @Test func reloadReplacesTheOpenMenuAndItsAppTargetsTogether() async throws {
@@ -160,7 +160,7 @@ import Testing
     _ = try await atelier.leader.open()
     mac.type("c")
     #expect(await eventually { await atelier.leader.state() == nil })
-    #expect(mac.requests == ["focus com.apple.mail", "focus Calendar"])
+    #expect(mac.state.withLock(\.launches) == ["Mail", "Calendar"])
   }
 
   @Test func unknownKeysAndUnavailableCommandsKeepTheMenuOpenWithAWord() async throws {

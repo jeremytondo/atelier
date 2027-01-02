@@ -24,7 +24,8 @@ struct NavigationSettings: Equatable, Sendable {
       problems.append(Problem(location: at, message: message))
     }
     func clean(_ value: String?) -> String? {
-      guard let name = value?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty
+      guard let name = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+        DesktopNames.valid(name)
       else { return nil }
       return name
     }
@@ -61,7 +62,7 @@ struct NavigationSettings: Equatable, Sendable {
       }
       let location = "\(key) \(name)"
       let isApp = key == "apps"
-      let identity = name.lowercased()
+      let identity = isApp ? name.lowercased() : name
       let before = problems.count
       if !seen.insert(identity).inserted { report(location, "remove the duplicate name") }
       for field in table.keys
@@ -83,6 +84,6 @@ struct NavigationSettings: Equatable, Sendable {
       }
     }
     apps.removeAll { invalidApps.contains($0.name.lowercased()) }
-    desktops.removeAll { invalidDesktops.contains($0.name.lowercased()) }
+    desktops.removeAll { invalidDesktops.contains($0.name) }
   }
 }
