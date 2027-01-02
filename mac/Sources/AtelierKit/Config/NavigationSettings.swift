@@ -2,18 +2,12 @@ import Foundation
 import TOMLDecoder
 
 struct NavigationSettings: Equatable, Sendable {
-  struct Desktop: Equatable, Sendable {
-    let name: String
-    let fill: Bool
-  }
-
   struct App: Equatable, Sendable {
     let name: String
     let desktop: String?
-    let fill: Bool?
   }
 
-  var desktops: [Desktop] = []
+  var desktops: [String] = []
   var apps: [App] = []
   var launches: [String] = []
   var invalidApps: Set<String> = []
@@ -66,24 +60,22 @@ struct NavigationSettings: Equatable, Sendable {
       let before = problems.count
       if !seen.insert(identity).inserted { report(location, "remove the duplicate name") }
       for field in table.keys
-      where field != "name" && field != "fill" && !(isApp && field == "desktop") {
+      where field != "name" && !(isApp && field == "desktop") {
         report("\(location).\(field)", "unknown setting")
       }
-      let fill = try? table.bool(forKey: "fill")
-      if table.keys.contains("fill"), fill == nil { report(location, "fill must be true or false") }
       let desktop = clean(try? table.string(forKey: "desktop"))
       if isApp, table.keys.contains("desktop"), desktop == nil {
         report(location, "desktop must be a nonempty Desktop name")
       }
       if isApp {
         if problems.count > before { invalidApps.insert(identity) }
-        apps.append(App(name: name, desktop: desktop, fill: fill))
+        apps.append(App(name: name, desktop: desktop))
       } else {
         if problems.count > before { invalidDesktops.insert(identity) }
-        desktops.append(Desktop(name: name, fill: fill ?? false))
+        desktops.append(name)
       }
     }
     apps.removeAll { invalidApps.contains($0.name.lowercased()) }
-    desktops.removeAll { invalidDesktops.contains($0.name) }
+    desktops.removeAll { invalidDesktops.contains($0) }
   }
 }

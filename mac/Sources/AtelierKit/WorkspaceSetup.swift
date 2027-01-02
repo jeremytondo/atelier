@@ -12,7 +12,7 @@ extension CommandRunner {
     return try await workspace.runCommand { () async throws(AtelierError) in
       let settings = await config.store.current.navigation
       var result = SetupResult()
-      let names = settings.desktops.map(\.name)
+      let names = settings.desktops
       let before = await workspace.namedSpaces()
       var failed = Set<String>()
       let ensured = await workspace.ensureDesktops(names)
@@ -51,11 +51,6 @@ extension NavigationSettings {
   }
 
   func openApps(mac: any Mac, desktops live: [String: [UInt64]], result: inout SetupResult) async {
-    let defaults = Set(
-      desktops.filter(\.fill).compactMap { desktop -> UInt64? in
-        guard let ids = live[desktop.name], ids.count == 1 else { return nil }
-        return ids.first
-      })
     var visited = Set<URL>()
     for name in launches {
       func skip(_ reason: String) -> Problem {
@@ -74,8 +69,7 @@ extension NavigationSettings {
         result.problems.append(skip("fix invalid or duplicate app settings before running setup"))
         continue
       }
-      let rule = rules.first
-      if let target = rule?.desktop {
+      if let target = rules.first?.desktop {
         guard !invalidDesktops.contains(target), live[target]?.count == 1 else {
           result.problems.append(
             skip(
@@ -83,58 +77,11 @@ extension NavigationSettings {
           continue
         }
       }
-      let mayFill = rule?.fill ?? !defaults.isEmpty
-      let baseline = mayFill ? await mac.snapshot() : nil
-      guard mac.runningApp(app) == nil else { continue }
-      guard let pid = await mac.launch(app, activating: false) else {
+      guard await mac.launch(app, activating: false) != nil else {
         result.problems.append(skip("macOS could not open the app"))
         continue
       }
       result.changed = true
-      if mayFill {
-        guard let baseline else {
-          result.problems.append(skip("could not identify existing windows safely for Fill"))
-          continue
-        }
-        if let reason = await fillNewWindows(
-          mac: mac, pid: pid, baseline: baseline,
-          override: rule?.fill, defaults: defaults)
-        {
-          result.problems.append(skip(reason))
-        }
-      }
     }
-  }
-
-  // Observe only the initial window batch of a process this run started. Never
-  // register a focus observer or wait for another window after the batch.
-  private func fillNewWindows(
-    mac: any Mac, pid: Int32, baseline: Snapshot,
-    override: Bool?, defaults: Set<UInt64>
-  ) async -> String? {
-    let deadline = ContinuousClock.now + .seconds(2)
-    let existing = Set(baseline.windows.map(\.id))
-    repeat {
-      if let snapshot = await mac.snapshot() {
-        let batch = snapshot.windows.filter { $0.app == pid && !existing.contains($0.id) }
-        if batch.contains(where: { $0.report == .ordinary || $0.report == .other }) {
-          var failure: String?
-          for window in batch where window.report == .ordinary {
-            guard override ?? (window.spaces.count == 1 && defaults.contains(window.spaces[0]))
-            else { continue }
-            // Pressing a background menu item can activate the app and
-            // switch Spaces. The normal arrangement guard rechecks focus.
-            if !window.isOnScreen {
-              failure = "Window → Fill requires a visible launch window"
-            } else if await mac.arrange(.fill, in: pid, window: window.id) != .pressed {
-              failure = "Window → Fill was unavailable without changing focus"
-            }
-          }
-          return failure
-        }
-      }
-      do { try await Task.sleep(for: .milliseconds(80)) } catch { break }
-    } while ContinuousClock.now < deadline
-    return "no standard launch window was available for Fill"
   }
 }

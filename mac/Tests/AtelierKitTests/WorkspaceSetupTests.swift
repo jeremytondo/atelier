@@ -17,25 +17,20 @@ import Testing
       """
       [[desktops]]
       name = "Development"
-      fill = true
       [[desktops]]
       name = "Communication"
       [[apps]]
       name = "Terminal"
       desktop = "Development"
-      fill = false
       [[apps]]
       name = "TextEdit"
-      fill = true
       [setup]
       apps = ["Terminal", "TextEdit"]
       """
     ).get()
     let settings = Keymap.resolve(input).navigation
     #expect(input.problems.isEmpty)
-    #expect(settings.desktops.map(\.name) == ["Development", "Communication"])
-    #expect(settings.desktops.map(\.fill) == [true, false])
-    #expect(settings.apps.map(\.fill) == [false, true])
+    #expect(settings.desktops == ["Development", "Communication"])
     #expect(settings.apps.map(\.desktop) == ["Development", nil])
     #expect(settings.launches == ["Terminal", "TextEdit"])
     let invalid = try Overrides.parse(
@@ -46,7 +41,7 @@ import Testing
       name = "mail"
       [[apps]]
       name = "Safari"
-      fill = "yes"
+      desktop = 1
       [setup]
       apps = [1, "Terminal"]
       """
@@ -84,8 +79,8 @@ import Testing
       mac.change { $0.installed = [terminal, editor] }
       let settings = NavigationSettings(
         apps: [
-          .init(name: "TextEdit", desktop: "Communication", fill: true),
-          .init(name: "Terminal", desktop: "Development", fill: false),
+          .init(name: "TextEdit", desktop: "Communication"),
+          .init(name: "Terminal", desktop: "Development"),
         ], launches: ["TextEdit", "Terminal"])
       var result = SetupResult()
       await settings.openApps(
@@ -94,49 +89,6 @@ import Testing
       #expect(result.problems.first?.text.contains("Communication") == true)
       #expect(result.problems.first?.text.contains("TextEdit") == true)
     }
-  }
-
-  @Test func fillOnlyTouchesNewOrdinaryWindowsOfThisLaunch() async {
-    for override: Bool? in [true, nil, false] {
-      let mac = FakeMac(focusedWindow: 1, windows: [window(1)])
-      mac.change {
-        $0.installed = [editor]
-        $0.windowMenus[50] = [.fill: ArrangementItem(isEnabled: true)]
-        $0.afterSnapshot = { state in
-          state.windows.append(window(50, on: [2]))
-          state.focusedWindow = 50
-        }
-      }
-      let settings = NavigationSettings(
-        desktops: [.init(name: "Communication", fill: override != true)],
-        apps: [.init(name: "TextEdit", desktop: nil, fill: override)], launches: ["TextEdit"])
-      var result = SetupResult()
-      for _ in 1...2 {
-        await settings.openApps(mac: mac, desktops: ["Communication": [2]], result: &result)
-      }
-      #expect(mac.requests == (override == false ? [] : ["arrange fill"]))
-      #expect(result.problems.isEmpty)
-    }
-  }
-}
-
-extension WorkspaceSetupTests {
-  @Test func backgroundFillNeverTakesFocusOrRetriesOnTheNextRun() async {
-    let mac = FakeMac(focusedWindow: 1, windows: [window(1)])
-    mac.change {
-      $0.installed = [editor]
-      $0.windowMenus[50] = [.fill: ArrangementItem(isEnabled: true)]
-      $0.afterSnapshot = { state in state.windows.append(window(50)) }
-    }
-    let settings = NavigationSettings(
-      apps: [.init(name: "TextEdit", desktop: nil, fill: true)], launches: ["TextEdit"])
-    var result = SetupResult()
-    await settings.openApps(mac: mac, desktops: [:], result: &result)
-    #expect(result.problems.count == 1)
-    #expect(mac.focusedWindow == 1)
-    mac.change { $0.focusedWindow = 50 }
-    await settings.openApps(mac: mac, desktops: [:], result: &result)
-    #expect(mac.requests.isEmpty)
   }
 
   @Test func setupCreatesOnlyMissingDesktopsAndReconcilesPlacement() async throws {

@@ -30,7 +30,6 @@ Give the first Desktop a name with `atelier api call mac.desktop.name '{"desktop
 ```toml
 [[desktops]]
 name = "Development"
-fill = true
 
 [[desktops]]
 name = "Communication"
@@ -38,12 +37,10 @@ name = "Communication"
 [[apps]]
 name = "Terminal"
 desktop = "Development"
-fill = false
 
 [[apps]]
 name = "TextEdit"
 desktop = "Communication"
-fill = true
 
 [setup]
 apps = ["Terminal", "TextEdit"]
@@ -52,8 +49,6 @@ apps = ["Terminal", "TextEdit"]
 Reload to apply assignments. If the Dock disagrees, choose **Options → Assign To → None** there and reload. Quit and relaunch the app for changed assignments to take effect. Session assignments can replace temporary bindings set by other tools.
 
 Run `atelier mac setup` to add missing Desktops in order and open closed apps. Omit `setup.apps` for Desktops alone. Creation briefly shows Mission Control and requires one display and full Accessibility access.
-
-Only setup requests **Window → Fill**. App settings override the Desktop default. If macOS can’t apply Fill in the background, setup reports it and leaves the window alone, even when you switch to it later.
 
 ### Leader shortcuts
 

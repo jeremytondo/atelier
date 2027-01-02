@@ -63,12 +63,11 @@ public struct ConfigReport: Sendable {
         : "Space list: off")
     let navigation = configuration.navigation
     for desktop in navigation.desktops {
-      lines.append("Desktop: \(desktop.name)" + (desktop.fill ? " (Fill)" : ""))
+      lines.append("Desktop: \(desktop)")
     }
     for app in navigation.apps {
       let target = app.desktop.map { " → \($0)" } ?? ""
-      let fill = app.fill.map { $0 ? " (Fill)" : " (no Fill)" } ?? ""
-      lines.append("App: \(app.name)\(target)\(fill)")
+      lines.append("App: \(app.name)\(target)")
     }
     if !navigation.launches.isEmpty {
       lines.append("Setup: " + navigation.launches.joined(separator: ", "))
