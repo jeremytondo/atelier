@@ -3,8 +3,8 @@ import MacOS
 
 /// How keys are written in the configuration and shown on screen. A chord is
 /// modifiers and one key joined by `+`, such as `ctrl+option+w`; a sequence is
-/// chords separated by spaces, such as `w shift+left`. Names are not case
-/// sensitive, and `cmd+option+1` and `option+command+1` are one chord.
+/// chords separated by spaces, such as `w shift+left`. Only a single letter
+/// in a leader sequence is case sensitive. There, C means shift+c.
 enum KeyGrammar {
   struct Invalid: Error, Equatable {
     let message: String
@@ -41,7 +41,7 @@ enum KeyGrammar {
 
   /// `bare` allows a key with no modifier, as leader sequences do.
   static func chord(_ text: String, bare: Bool = false) throws(Invalid) -> Chord {
-    let parts = text.trimmingCharacters(in: .whitespaces).lowercased()
+    let parts = text.trimmingCharacters(in: .whitespaces)
       .split(separator: "+", omittingEmptySubsequences: false).map(String.init)
     guard let last = parts.last, !last.isEmpty else {
       throw Invalid(
@@ -50,7 +50,7 @@ enum KeyGrammar {
     }
     var modifiers: Chord.Modifiers = []
     for part in parts.dropLast() {
-      guard let modifier = modifierNames[part] else {
+      guard let modifier = modifierNames[part.lowercased()] else {
         throw Invalid(
           message:
             "\"\(part)\" in \"\(text)\" is not a modifier; use cmd, option, ctrl, shift, or fn")
@@ -60,7 +60,11 @@ enum KeyGrammar {
       }
       modifiers.insert(modifier)
     }
-    let key = keyNames[last] ?? last
+    if bare, last.count == 1, last.first?.isUppercase == true {
+      modifiers.insert(.shift)
+    }
+    let name = last.lowercased()
+    let key = keyNames[name] ?? name
     guard Key.names.contains(key) || (key.count == 1 && characters.contains(key.first!)) else {
       throw Invalid(message: "\"\(last)\" in \"\(text)\" is not a key Atelier knows")
     }

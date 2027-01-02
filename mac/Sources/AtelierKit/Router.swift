@@ -112,6 +112,8 @@ struct CommandRunner: Sendable {
   let desktops: Desktops
   let config: Config
   let notices: Notices
+  let focusApp: (@Sendable (String) async throws(AtelierError) -> Outcome)?
+  let setup: (@Sendable () async throws(AtelierError) -> Outcome)?
 
   /// Takes the one command at a time for good, so that nothing starts once
   /// Atelier is leaving. Busy, changing nothing, while a command runs.
@@ -144,6 +146,12 @@ struct CommandRunner: Sendable {
     case .spacesMoveBy(let offset): return try await spaces.move(by: offset)
     case .spacesMoveTo(let position): return try await spaces.move(to: position)
     case .desktopsSelect(let number): return try await desktops.select(number: number)
+    case .appFocus(let app, _):
+      guard let focusApp else { throw .unsupported("App focus is unavailable.") }
+      return try await focusApp(app)
+    case .setup:
+      guard let setup else { throw .unsupported("Workspace setup is unavailable.") }
+      return try await setup()
     case .configInit: return try await config.initialize()
     case .configReload:
       // From a key there is no reply to read, so problems become a notice.

@@ -71,8 +71,8 @@ enum Defaults {
       k: "windows arrange top-quarters", l: "windows arrange right-quarters")
     + [
       ("w a q", .command("windows arrange quarters")),
-      ("c", .menu("Configuration")),
-      ("c r", .command("config reload")),
+      ("a", .menu("Atelier")),
+      ("a r", .command("config reload")),
     ]
     + (1...10).map { number in ("s \(number % 10)", .command("spaces select \(number)")) }
 
@@ -115,8 +115,10 @@ enum Defaults {
     # "cmd+option+1" = "unbind"
     #
     # [keymap.leader]
-    # "x" = { menu = "Extras" }
-    # "x n" = "spaces next"
+    # "c" = { menu = "Communications" }
+    # "c e" = { app = "Mail", label = "Email" }
+    # "c c" = { app = "Calendar" }
+    # "a s" = "setup"
 
     """
 }

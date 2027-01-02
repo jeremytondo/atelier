@@ -188,6 +188,8 @@ actor LeaderSession {
   // MARK: - Opening and closing
 
   func open() async throws(AtelierError) -> Outcome {
+    // A press can arrive before the reload announcement reaches us.
+    if opening != nil { await closeForReload() }
     if opening != nil {
       opening?.keys.withLock { $0.path = [] }
       restartTimeout()
@@ -373,7 +375,8 @@ actor LeaderSession {
   /// This runs in the reader of the listener's acts, which ends after it;
   /// the command is never cancelled from here.
   private func run(_ command: Command, generation: Int) async {
-    guard var opening else { return }
+    await closeForReload()
+    guard var opening, opening.generation == generation else { return }
     opening.listener?.stop()
     opening.listener = nil
     opening.acts?.finish()

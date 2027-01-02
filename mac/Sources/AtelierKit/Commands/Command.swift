@@ -17,6 +17,8 @@ package enum Command: Hashable, Sendable {
   case spacesMoveBy(Int)
   case spacesMoveTo(Int)
   case desktopsSelect(Int)
+  case appFocus(String, label: String?)
+  case setup
   case configShow
   case configCheck
   case configPath
@@ -29,7 +31,8 @@ package enum Command: Hashable, Sendable {
     let parts = words.split(whereSeparator: \.isWhitespace).map(String.init)
     guard !parts.isEmpty else { return nil }
     // A no-argument binding could also be written as one dotted word.
-    let name = parts.count == 1
+    let name =
+      parts.count == 1
       ? parts[0].replacingOccurrences(of: ".", with: " ")
       : parts.prefix(2).joined(separator: " ")
     let arguments = Array(parts.dropFirst(2))
@@ -69,6 +72,7 @@ package enum Command: Hashable, Sendable {
     case ("desktops select", _, 1):
       guard let number else { return nil }
       self = .desktopsSelect(number)
+    case ("setup", nil, _): self = .setup
     case ("config show", nil, _): self = .configShow
     case ("config check", nil, _): self = .configCheck
     case ("config path", nil, _): self = .configPath
@@ -98,6 +102,10 @@ package enum Command: Hashable, Sendable {
     case .spacesMoveBy(let offset): "spaces move by \(offset)"
     case .spacesMoveTo(let position): "spaces move to \(position)"
     case .desktopsSelect(let number): "desktops select \(number)"
+    case .appFocus(let app, let label):
+      "{ app = \(String(reflecting: app))"
+        + (label.map { ", label = \(String(reflecting: $0))" } ?? "") + " }"
+    case .setup: "setup"
     case .configShow: "config show"
     case .configCheck: "config check"
     case .configPath: "config path"
@@ -141,6 +149,8 @@ package enum Command: Hashable, Sendable {
       offset > 0 ? "Move Space \(offset) Later" : "Move Space \(offset.magnitude) Earlier"
     case .spacesMoveTo(let position): "Move Space to \(position)"
     case .desktopsSelect(let number): "Desktop \(number)"
+    case .appFocus(let app, let label): label ?? app
+    case .setup: "Set Up Workspace"
     case .configShow: "Show Configuration"
     case .configCheck: "Check Configuration"
     case .configPath: "Configuration Path"

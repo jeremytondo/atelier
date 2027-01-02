@@ -23,6 +23,24 @@ Allow the Login Item for the bundled server, then open **Setup…** to grant ful
 - **Spaces:** Hold `Option` + number (`0` = Space 10) to select; add `Shift` to move. Use `Control+Option+N` in password fields when Secure Input blocks `Option+N`.
 - **Config:** Run `atelier mac config init` for a commented starter (`~/.config/atelier/config-next.toml`, override with `ATELIER_CONFIG`), check with `atelier mac config check`, and reload with `Control+Option+Cmd+R`.
 
+### Leader shortcuts
+
+Add these bindings to `[keymap.leader]` and reload. Press `⌥ Space → c` to see **Communications**, then `e` for Email or `c` for Calendar. You can also type straight through.
+
+```toml
+[keymap.leader]
+"c" = { menu = "Communications" }
+"c e" = { app = "Mail", label = "Email" }
+"c c" = { app = "Calendar" }
+"d" = { menu = "Development" }
+"d t" = { app = "Terminal" }
+"a s" = "setup"
+```
+
+Use an app name or bundle ID such as `com.apple.mail`. The shortcut focuses or launches the app even without setup or an assigned Desktop. To nest a group, add another key, for example `"c w" = { menu = "Work" }`, then bind `"c w n" = "spaces next"`. Only an explicit setup action like `a s` runs workspace setup.
+
+The default reload shortcut moved from `c r` to `a r` under **Atelier**. Add `"c r" = "config reload"` to keep the old shortcut. Uppercase letters in leader sequences now imply Shift. Change older `"C"` bindings to `"c"` for an unshifted press. Use either `"C"` or `"shift+c"` for Shift+C, since they bind the same key.
+
 ## Diagnostics and development
 
 - Inspect app↔server connection logs: `log stream --predicate 'subsystem == "com.elevenideas.Atelier" && category == "server-link"'`

@@ -92,7 +92,7 @@ import Testing
     #expect(
       configuration.spaceList
         == SpaceListSettings(modifiers: [.option], delay: .milliseconds(200), isEnabled: true))
-    #expect(keys(of: configuration.menu) == ["s", "w", "c"])
+    #expect(keys(of: configuration.menu) == ["s", "w", "a"])
     let windows = submenu(configuration.menu, "w")
     #expect(windows?.label == "Windows")
     #expect(
@@ -105,11 +105,10 @@ import Testing
     #expect(command(spaces, "shift+right") == .spacesMoveBy(1))
     #expect(command(spaces, "2") == .spacesSelect(2))
     #expect(command(spaces, "0") == .spacesSelect(10))
-    // Configuration offers reloading only: Atelier opens no editor.
-    let configurationMenu = submenu(configuration.menu, "c")
-    #expect(configurationMenu?.label == "Configuration")
-    #expect(configurationMenu.map(keys) == ["r"])
-    #expect(command(configurationMenu!, "r") == .configReload)
+    let atelier = submenu(configuration.menu, "a")
+    #expect(atelier?.label == "Atelier")
+    #expect(atelier.map(keys) == ["r"])
+    #expect(command(atelier!, "r") == .configReload)
   }
 
   @Test(arguments: ConfigurationTests.directions.indices)
@@ -186,7 +185,7 @@ import Testing
     let configuration = resolve(
       """
       [keymap.leader]
-      "X n" = "spaces next"
+      "x n" = "spaces next"
       "shift+y n" = "spaces next"
       "z" = { menu = "Zed" }
       "z n" = "spaces next"
@@ -291,7 +290,7 @@ import Testing
       "option+command+w" = "windows select 2"
 
       [keymap.leader]
-      "x a" = "spaces next"
+      "shift+x shift+a" = "spaces next"
       "X A" = "spaces previous"
       """)
     #expect(configuration.problems.count == 2)
@@ -300,7 +299,45 @@ import Testing
       configuration.problems[0].message == "is the same key as keymap.global \"cmd+option+w\"")
     #expect(configuration.problems[1].location == "keymap.leader \"X A\"")
     #expect(configuration.global[chord("cmd+option+w")] == .windowsSelect(1))
-    #expect(command(submenu(configuration.menu, "x")!, "a") == .spacesNext)
+    #expect(command(submenu(configuration.menu, "shift+x")!, "shift+a") == .spacesNext)
+  }
+
+  @Test func invalidAppsAndConflictsLeaveOtherBindingsAlone() throws {
+    let configuration = resolve(
+      """
+      [keymap.leader]
+      "c" = { app = "Mail", label = "Email" }
+      "C" = { app = "com.apple.iCal" }
+      "shift+c" = { app = "Calendar" }
+      "c t" = { app = "Terminal" }
+      "e" = { app = "" }
+      "f" = { app = "/tmp/Thing.app" }
+      "g" = { app = 2 }
+      "h" = { app = "Mail", label = false }
+      "i" = { app = "Mail", label = "   " }
+      "j" = { app = "Mail", menu = "Mixed" }
+      "k" = { app = "Mail", lable = "Email" }
+      "l" = { label = "Email" }
+      "d" = { menu = "Development" }
+      "d t" = { app = "Terminal" }
+      "d n" = "spaces next"
+      """)
+    let problems = Dictionary(
+      uniqueKeysWithValues: configuration.problems.map { ($0.location, $0.message) })
+    #expect(problems.count == 10)
+    for key in ["e", "f", "g", "h", "i", "j", "k", "l"] {
+      #expect(problems["keymap.leader \"\(key)\""] != nil)
+      #expect(!keys(of: configuration.menu).contains(key))
+    }
+    #expect(problems["keymap.leader \"shift+c\""] == "is the same sequence as keymap.leader \"C\"")
+    #expect(problems["keymap.leader \"c t\""]?.contains("passes through \"c\"") == true)
+    #expect(command(configuration.menu, "c") == .appFocus("Mail", label: "Email"))
+    #expect(command(configuration.menu, "shift+c") == .appFocus("com.apple.iCal", label: nil))
+    let development = try #require(submenu(configuration.menu, "d"))
+    #expect(command(development, "t") == .appFocus("Terminal", label: nil))
+    #expect(command(development, "n") == .spacesNext)
+    let report = ConfigReport(file: nil, configuration: configuration, rejection: nil)
+    #expect(report.text.contains(#"{ app = "Mail", label = "Email" }"#))
   }
 
   @Test func theLeaderKeyIsItsOwnAndDisplacesADefault() {
@@ -435,7 +472,7 @@ import Testing
       "x" = { menu = "Extras" }
       "x n" = "spaces next"
       "w" = { menu = "Fenster" }
-      "c" = "unbind"
+      "a" = "unbind"
       "s" = "spaces previous"
       """)
     #expect(configuration.problems.isEmpty)

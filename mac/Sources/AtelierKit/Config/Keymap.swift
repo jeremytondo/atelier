@@ -222,6 +222,8 @@ enum Keymap {
         switch entry.target {
         case .unbind: claim(entry.key, .unbind, at: entry.location)
         case .menu(let label): claim(entry.key, .menu(label), at: entry.location)
+        case .app(let app, let label):
+          claim(entry.key, .command(.appFocus(app, label: label)), at: entry.location)
         case .command(let words):
           guard let command = Command(words: words) else {
             report(

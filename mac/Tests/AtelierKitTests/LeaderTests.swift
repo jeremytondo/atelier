@@ -31,7 +31,16 @@ import Testing
       file = folder.appending(path: "config.toml")
       try config.write(to: file!, atomically: true, encoding: .utf8)
     }
-    let atelier = Atelier(mac, configFile: file)
+    let atelier = Atelier(
+      mac: mac, configFile: file, patience: .short,
+      focusApp: { app in
+        mac.change { $0.requests.append("focus \(app)") }
+        return .changed
+      },
+      setup: {
+        mac.change { $0.requests.append("setup") }
+        return .changed
+      })
     await atelier.config.ready()
     return atelier
   }
@@ -55,12 +64,12 @@ import Testing
     #expect(top?.title == "Atelier")
     #expect(top?.isShown == true)
     #expect(top?.display == "only")
-    #expect(top?.entries.map(\.label) == ["Spaces", "Windows", "Configuration"])
+    #expect(top?.entries.map(\.label) == ["Spaces", "Windows", "Atelier"])
     #expect(top?.entries.map(\.isSubmenu) == [true, true, true])
     // A submenu's key comes in pieces for keycaps, as a command's does.
-    #expect(top?.entries.map(\.keyPieces) == [["s"], ["w"], ["c"]])
-    #expect(top?.entries.map(\.key) == ["s", "w", "c"])
-    #expect(top?.entries.map(\.id) == ["s", "w", "c"])
+    #expect(top?.entries.map(\.keyPieces) == [["s"], ["w"], ["a"]])
+    #expect(top?.entries.map(\.key) == ["s", "w", "a"])
+    #expect(top?.entries.map(\.id) == ["s", "w", "a"])
     #expect(top?.feedback == nil)
     // Consumed, so the app never sees the W.
     #expect(mac.type("w") == false)
@@ -77,6 +86,81 @@ import Testing
     #expect(await eventually { await atelier.leader.state() == nil })
     #expect(!mac.isListening)
     #expect(mac.listening == ["start", "stop"])
+  }
+
+  @Test func appShortcutsWorkWithOrWithoutPausingAndSetupIsExplicit() async throws {
+    let mac = mac()
+    let atelier = try await start(
+      mac,
+      config: """
+        [keymap.leader]
+        "c" = { menu = "Communications" }
+        "c e" = { app = "Mail", label = "Email" }
+        "c c" = { app = "Calendar" }
+        "d" = { menu = "Development" }
+        "d t" = { app = "Terminal" }
+        "a s" = "setup"
+        """)
+    #expect(await atelier.config.check().problems.isEmpty)
+    _ = try await atelier.config.reload()
+    let communications = try await descend(atelier, mac, "c")
+    #expect(communications?.title == "Communications")
+    #expect(communications?.entries.map(\.key) == ["e", "c"])
+    #expect(communications?.entries.map(\.label) == ["Email", "Calendar"])
+    #expect(mac.requests.isEmpty)
+    mac.type("e")
+    #expect(await eventually { await atelier.leader.state() == nil })
+    #expect(mac.requests == ["focus Mail"])
+
+    _ = try await atelier.leader.open()
+    mac.type("c")
+    mac.type("e")
+    #expect(await eventually { await atelier.leader.state() == nil })
+    #expect(mac.requests == ["focus Mail", "focus Mail"])
+
+    _ = try await atelier.leader.open()
+    mac.type("a")
+    let actions = await state(atelier) { $0?.entries.first?.key == "r" }
+    #expect(actions?.entries.map(\.label) == ["Reload Configuration", "Set Up Workspace"])
+    mac.type("s")
+    #expect(await eventually { await atelier.leader.state() == nil })
+    #expect(mac.requests == ["focus Mail", "focus Mail", "setup"])
+  }
+
+  @Test func reloadReplacesTheOpenMenuAndItsAppTargetsTogether() async throws {
+    let mac = mac()
+    let atelier = try await start(
+      mac,
+      config: """
+        [keymap.leader]
+        "c" = { menu = "Communications" }
+        "c m" = { menu = "Messages" }
+        "c m e" = { app = "Mail" }
+        "c m n" = "spaces next"
+        """)
+    let messages = try await descend(atelier, mac, "c m")
+    #expect(messages?.title == "Communications › Messages")
+    #expect(messages?.entries.first { $0.key == "e" }?.label == "Mail")
+    #expect(messages?.entries.first { $0.key == "n" }?.label == "Next Space")
+    let file = try #require(atelier.config.file)
+    try """
+    [keymap.leader]
+    "c" = { app = "Calendar" }
+    "C" = { app = "com.apple.mail", label = "Email" }
+    """.write(to: file, atomically: true, encoding: .utf8)
+    _ = try await atelier.config.reload()
+    #expect(await eventually { await atelier.leader.state() == nil })
+    #expect(mac.requests.isEmpty)
+    _ = try await atelier.leader.open()
+    let top = await atelier.leader.state()
+    #expect(top?.entries.suffix(2).map(\.key) == ["c", "⇧c"])
+    #expect(top?.entries.suffix(2).map(\.label) == ["Calendar", "Email"])
+    mac.type(.keyDown(Chord([.shift], "c")))
+    #expect(await eventually { await atelier.leader.state() == nil })
+    _ = try await atelier.leader.open()
+    mac.type("c")
+    #expect(await eventually { await atelier.leader.state() == nil })
+    #expect(mac.requests == ["focus com.apple.mail", "focus Calendar"])
   }
 
   @Test func unknownKeysAndUnavailableCommandsKeepTheMenuOpenWithAWord() async throws {
@@ -346,7 +430,7 @@ import Testing
         [keymap.leader]
         "x" = { menu = "Extras" }
         "x n" = "spaces next"
-        "c" = "unbind"
+        "a" = "unbind"
         """)
     #expect(mac.hotKeys.contains(chord("ctrl+space")))
     mac.press(chord("ctrl+space"))
@@ -366,8 +450,8 @@ import Testing
     let notices = atelier.notices.changes()
     var iterator = notices.makeAsyncIterator()
     _ = try await atelier.leader.open()
-    mac.type("c")
-    _ = await state(atelier) { $0?.title == "Configuration" }
+    mac.type("a")
+    _ = await state(atelier) { $0?.entries.first?.key == "r" }
     mac.type("r")
     #expect(await eventually { await atelier.leader.state() == nil })
     #expect(await iterator.next()?.text == "Reloaded with 1 problem; see atelier mac config show.")
