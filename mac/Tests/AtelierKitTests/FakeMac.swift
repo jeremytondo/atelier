@@ -477,11 +477,6 @@ extension FakeMac {
     }
   }
 
-  func fillOnLaunch(in app: Int32, window: UInt32) async -> ArrangeResult {
-    state.withLock { $0.requests.append("fill \(app) \(window)") }
-    return .pressed
-  }
-
   func arrange(_ arrangement: Arrangement, in app: Int32, window: UInt32) async -> ArrangeResult {
     state.withLock { state in
       guard !state.frozenApps.contains(app), let menu = state.windowMenus[app] else {

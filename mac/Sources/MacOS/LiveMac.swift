@@ -146,10 +146,6 @@ package struct LiveMac: Mac {
     await Background.run { windowMenu.perform(arrangement, app: app, window: window) }
   }
 
-  package func fillOnLaunch(in app: Int32, window: UInt32) async -> ArrangeResult {
-    await Background.run { windowMenu.perform(.fill, app: app, window: window, onLaunch: true) }
-  }
-
   package func registerHotKeys(_ chords: [Chord]) async -> [Chord: String] {
     await hotKeys.replace(chords)
   }

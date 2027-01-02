@@ -122,7 +122,11 @@ extension NavigationSettings {
           for window in batch where window.report == .ordinary {
             guard override ?? (window.spaces.count == 1 && defaults.contains(window.spaces[0]))
             else { continue }
-            if await mac.fillOnLaunch(in: pid, window: window.id) != .pressed {
+            // Pressing a background menu item can activate the app and
+            // switch Spaces. The normal arrangement guard rechecks focus.
+            if !window.isOnScreen {
+              failure = "Window → Fill requires a visible launch window"
+            } else if await mac.arrange(.fill, in: pid, window: window.id) != .pressed {
               failure = "Window → Fill was unavailable without changing focus"
             }
           }

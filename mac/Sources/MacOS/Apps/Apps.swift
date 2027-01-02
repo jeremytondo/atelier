@@ -78,13 +78,28 @@ enum Apps {
 
   /// Launches, or reopens when running. The process
   /// number once macOS reports it; nil when it would not launch.
-  static func launch(_ app: AppReference, activating: Bool) async -> Int32? {
+  @MainActor static func launch(_ app: AppReference, activating: Bool) async -> Int32? {
+    let previous = NSWorkspace.shared.frontmostApplication
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.activates = activating
     configuration.addsToRecentItems = false
     do {
       let launched = try await NSWorkspace.shared.openApplication(
         at: app.url, configuration: configuration)
+      // Some apps activate themselves during restoration even when launched
+      // in the background. Only return focus if this launch took it.
+      if !activating, let previous, previous != launched {
+        let deadline = ContinuousClock.now + .seconds(1)
+        repeat {
+          guard let front = NSWorkspace.shared.frontmostApplication else { break }
+          if front == launched {
+            _ = previous.activate(options: [])
+            break
+          }
+          guard front == previous, !launched.isFinishedLaunching else { break }
+          do { try await Task.sleep(for: .milliseconds(30)) } catch { break }
+        } while ContinuousClock.now < deadline
+      }
       return launched.processIdentifier
     } catch {
       return nil
