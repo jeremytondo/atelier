@@ -75,6 +75,7 @@ final class FakeMac: Mac, Sendable {
     var ignoresSwitches = false
     var switchResult = SpaceDispatch.sent
     var moveResult = SpaceDispatch.sent
+    var creationLimit = Int.max
     var ignoresSpaceChanges = false
     /// Runs once, just after the next census is taken: a change on the Mac
     /// that the census missed.
@@ -159,7 +160,9 @@ final class FakeMac: Mac, Sendable {
       displays: [
         DisplaySpaces(
           id: "only", currentSpace: current,
-          spaces: spaces.map { Space(id: $0, isDesktop: !notDesktops.contains($0)) })
+          spaces: spaces.map {
+            Space(id: $0, isDesktop: !notDesktops.contains($0), uuid: $0 == 1 ? "" : "space-\($0)")
+          })
       ], activeSpace: current, focusedWindow: focusedWindow, windows: windows)
   }
 
@@ -327,6 +330,20 @@ final class FakeMac: Mac, Sendable {
 
   func spaceNames() -> [UInt64: String] { state.withLock(\.spaceNames) }
 
+  func createDesktops(_ count: Int, expecting: DisplaySpaces) async -> DesktopCreation {
+    state.withLock { state in
+      guard state.displays == [expecting] else { return DesktopCreation([], .changed) }
+      state.requests.append("create \(count)")
+      var added: [Space] = []
+      for _ in 0..<min(count, state.creationLimit) {
+        let id = (state.displays[0].spaces.map(\.id).max() ?? 0) + 1
+        let new = Space(id: id, isDesktop: true, uuid: "space-\(id)")
+        state.replaceSpaces { $0 + [new] }
+        added.append(new)
+      }
+      return DesktopCreation(added, added.count == count ? .sent : .unavailable("Desktop limit"))
+    }
+  }
 
   func switchSpace(to space: UInt64, on display: String, expecting: [DisplaySpaces]) async
     -> SpaceDispatch

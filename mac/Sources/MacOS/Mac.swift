@@ -102,8 +102,11 @@ package protocol Mac: Sendable {
 
   /// A name for each full-screen and Split View Space, by the Space's id: its
   /// app's, or both apps' for a Split View. Read without waiting on any app.
-  /// A Desktop has no entry; it goes by its number.
+  /// Atelier supplies Desktop names separately.
   func spaceNames() -> [UInt64: String]
+
+  /// Confirmed additions in press order and how the batch ended.
+  func createDesktops(_ count: Int, expecting: DisplaySpaces) async -> DesktopCreation
 
   /// Asks macOS to make `space` the current Space of `display`, the way the
   /// user would. The caller reads `spaces()` afterwards for the result.
@@ -257,7 +260,11 @@ package struct Space: Sendable, Equatable {
   /// under one type.
   package let isDesktop: Bool
 
-  package init(id: UInt64, isDesktop: Bool) {
+  /// The original Desktop reports an empty string. A missing field is unknown.
+  package let uuid: String?
+
+  package init(id: UInt64, isDesktop: Bool, uuid: String? = nil) {
+    self.uuid = uuid
     self.id = id
     self.isDesktop = isDesktop
   }

@@ -176,6 +176,98 @@
       ]
     },
     {
+      "name": "mac.desktop.create",
+      "summary": "Create a named Desktop or reuse the existing one.",
+      "description": "Briefly opens Mission Control to add a missing Desktop without switching to it. Creation requires one display and full Accessibility access. Returns changed false when the name already exists.",
+      "access": "admitted",
+      "safety": "mutating",
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Unique, case-sensitive Desktop name, on one line without surrounding whitespace."
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "title": "Create Development",
+          "params": {
+            "name": "Development"
+          },
+          "result": {
+            "changed": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "mac.desktop.name",
+      "summary": "Name or rename an existing Desktop.",
+      "description": "Counts Desktops only. Names follow Desktops through reordering and restart. A name in use by another Desktop is refused. Returns changed false if already named this way.",
+      "access": "admitted",
+      "safety": "mutating",
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Unique, case-sensitive Desktop name, on one line without surrounding whitespace."
+          },
+          "desktop": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
+            "description": "The desktop_number from mac.space.list on the display with the keyboard."
+          }
+        },
+        "required": [
+          "name",
+          "desktop"
+        ]
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "title": "Name the first Desktop",
+          "params": {
+            "desktop": 1,
+            "name": "Development"
+          },
+          "result": {
+            "changed": true
+          }
+        }
+      ]
+    },
+    {
       "name": "mac.space.list",
       "summary": "List the Spaces of the display with the keyboard, in Mission Control order.",
       "description": "Desktops, full-screen windows and Split View pairs, numbered by position. Desktops also have a desktop_number, which skips the others.",

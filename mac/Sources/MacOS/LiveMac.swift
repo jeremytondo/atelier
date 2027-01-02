@@ -105,6 +105,12 @@ package struct LiveMac: Mac {
     }
   }
 
+  package func createDesktops(_ count: Int, expecting: DisplaySpaces) async -> DesktopCreation {
+    await Background.run {
+      MissionControl.create(count, expecting: expecting, displays: spaces)
+    }
+  }
+
   package func switchSpace(to space: UInt64, on display: String, expecting: [DisplaySpaces]) async
     -> SpaceDispatch
   {

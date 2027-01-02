@@ -461,8 +461,11 @@ actor LeaderSession {
       default: false
       }
     }
-    let display = numbersSpaces ? mac.spaces().first { $0.id == opening.display } : nil
-    let spaces = display.map { SpaceList($0, names: mac.spaceNames()).spaces } ?? []
+    let displays = numbersSpaces ? mac.spaces() : []
+    var spaces: [SpaceInfo] = []
+    if let display = displays.first(where: { $0.id == opening.display }) {
+      spaces = await workspace.spaceList(display, in: displays).spaces
+    }
     // A slow read must not overwrite the answer to a later one.
     guard self.opening?.generation == opening.generation, self.opening?.refreshes == refresh
     else { return }
@@ -502,7 +505,8 @@ actor LeaderSession {
           guard spaces.indices.contains(position - 1) else { return nil }
           label = spaces[position - 1].name
         case .desktopsSelect(let number):
-          guard number >= 1, number <= display?.desktops.count ?? 0 else { return nil }
+          guard let desktop = spaces.first(where: { $0.desktopNumber == number }) else { return nil }
+          label = desktop.name
         default: break
         }
         return LeaderEntry(

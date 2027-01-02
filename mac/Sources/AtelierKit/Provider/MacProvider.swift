@@ -95,6 +95,27 @@ final class MacProvider: Sendable {
       if let bundleID = app.bundleID { result["bundle_id"] = .string(bundleID) }
       return .object(result)
 
+    case "mac.desktop.create", "mac.desktop.name":
+      let p = try Params(params)
+      guard let name = try p.string("name"), DesktopNames.valid(name) else {
+        throw RPCError(
+          .badRequest, "Give a nonempty, single-line name without surrounding whitespace.",
+          field: "name")
+      }
+      let workspace = atelier.desktops.workspace
+      let outcome: Outcome
+      if method == "mac.desktop.name" {
+        let number = try p.positive("desktop")
+        outcome = try await kit { () async throws(AtelierError) in
+          try await workspace.nameDesktop(number, name: name)
+        }
+      } else {
+        outcome = try await kit { () async throws(AtelierError) in
+          try await workspace.createDesktop(name)
+        }
+      }
+      return ["changed": .bool(outcome == .changed)]
+
     case "mac.space.list":
       let list = try await kit { () async throws(AtelierError) in try await atelier.spaces.list() }
       guard list.spaces.allSatisfy({ Int(exactly: $0.id) != nil }) else {

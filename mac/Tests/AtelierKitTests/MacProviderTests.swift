@@ -201,6 +201,26 @@ import Testing
     #expect(mac.focusedWindow == 1)
   }
 
+  @Test func namedDesktopsCanBeCreatedReusedAndRenamed() async throws {
+    let mac = FakeMac.oneDisplay(notDesktops: [2])
+    let provider = MacProvider(atelier: Atelier(mac), notifier: notifier)
+    let create = "mac.desktop.create"
+    let rename = "mac.desktop.name"
+    for name: JSONValue in ["", " ", "Dev\nOps", " Dev", .null, 2] {
+      #expect(code(await provider.answer(create, ["name": name])) == .badRequest)
+    }
+    #expect(code(await provider.answer(rename, ["name": "Mail", "desktop": 0])) == .badRequest)
+    #expect(try await provider.answer(create, ["name": "Dev"]).get() == ["changed": true])
+    #expect(try await provider.answer(create, ["name": "Dev"]).get() == ["changed": false])
+    #expect(code(await provider.answer(rename, ["name": "Dev", "desktop": 2])) == .refused)
+    #expect(try await provider.answer(rename, ["name": "Mail", "desktop": 3]).get() == ["changed": true])
+    #expect(try await provider.answer(rename, ["name": "Dev", "desktop": 2]).get() == ["changed": true])
+    let list = try await provider.answer("mac.space.list", nil).get()
+    guard case .array(let spaces) = list["spaces"] else { Issue.record("Missing Spaces"); return }
+    #expect(spaces.map { $0["name"] } == ["Desktop 1", "Fullscreen", "Dev", "Mail"])
+    #expect(mac.requests == ["create 1"])
+  }
+
   @Test func notificationsPastABurstWaitForTheBucketToRefill() async {
     let seconds = Mutex(0.0)
     let provider = MacProvider(
