@@ -57,7 +57,7 @@ func TestMacAppProvider(t *testing.T) {
 	params := compactJSON(t, macFile(t, "Sources", "AtelierKit", "Provider", "provider-register.json"))
 	got := result[Registered](t, p.register(string(params)))
 	want := []string{
-		"mac.app.open", "mac.config.check", "mac.config.init",
+		"mac.app.focus", "mac.app.open", "mac.config.check", "mac.config.init",
 		"mac.config.path", "mac.config.reload", "mac.config.show",
 		"mac.desktop.create", "mac.desktop.name", "mac.notify", "mac.setup",
 		"mac.space.focus", "mac.space.list", "mac.space.move",
@@ -174,6 +174,7 @@ func TestMacAppProvider(t *testing.T) {
 	}
 
 	for method, values := range map[string]map[string]string{
+		"mac.app.focus":   {"bundle_id": `"com.apple.Safari"`, "name": `"Safari"`},
 		"mac.app.open":    {"bundle_id": `"com.apple.Safari"`, "name": `"Safari"`},
 		"mac.space.focus": {"position": "2", "desktop": "2"},
 		"mac.space.shift": {"offset": "-1", "position": "1"},
@@ -209,6 +210,7 @@ func TestMacAppProvider(t *testing.T) {
 
 	for method, params := range map[string]string{
 		"mac.notify":       `{"title":"x","sound":true}`,
+		"mac.app.focus":    `{"path":"/Applications/Safari.app"}`,
 		"mac.app.open":     `{"path":"/Applications/Safari.app"}`,
 		"mac.space.focus":  `{"position":"2"}`,
 		"mac.window.focus": `{}`,

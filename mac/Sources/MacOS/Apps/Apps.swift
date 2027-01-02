@@ -20,7 +20,7 @@ package struct AppReference: Equatable, Sendable {
   }
 }
 
-/// Finds and launches apps through AppKit and Launch Services without activating them.
+/// Finds and launches apps through AppKit and Launch Services.
 enum Apps {
   /// The folders a name is looked for in, in order.
   static let folders = [
@@ -76,11 +76,11 @@ enum Apps {
     return NSWorkspace.shared.runningApplications.first { $0.bundleURL == app.url }
   }
 
-  /// Launches, or reopens when running, without activating. The process
+  /// Launches, or reopens when running. The process
   /// number once macOS reports it; nil when it would not launch.
-  static func launch(_ app: AppReference) async -> Int32? {
+  static func launch(_ app: AppReference, activating: Bool) async -> Int32? {
     let configuration = NSWorkspace.OpenConfiguration()
-    configuration.activates = false
+    configuration.activates = activating
     configuration.addsToRecentItems = false
     do {
       let launched = try await NSWorkspace.shared.openApplication(

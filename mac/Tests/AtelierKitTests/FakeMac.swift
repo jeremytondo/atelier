@@ -96,11 +96,16 @@ final class FakeMac: Mac, Sendable {
     var listening: [String] = []
     /// Apps on disk, by the references that find them.
     var installed: [AppReference] = []
+    var supportsAppPlacement = true
+    var dockAppBindings: [String: String]? = [:]
+    var submittedBindings: [[String: String]] = []
     /// Running apps by process number.
     var apps: [Int32: AppReference] = [:]
     var launches: [String] = []
     var nextPid: Int32 = 50
     var refusesLaunch = false
+    var refusesActivation = false
+    var ignoresActivation = false
   }
 
   /// A key listener the test drives.
@@ -393,6 +398,17 @@ final class FakeMac: Mac, Sendable {
 }
 
 extension FakeMac.State {
+  mutating func activate(_ pid: Int32) {
+    guard !ignoresActivation else { return }
+    focusedApp = pid
+    focusedWindow = nil
+    if let i = windows.firstIndex(where: { $0.app == pid }) {
+      focusedWindow = windows[i].id
+      windows[i] = windows[i].with(isOnScreen: true)
+      if let space = windows[i].spaces.first { show(space) }
+    }
+  }
+
   mutating func show(_ space: UInt64) {
     displays = displays.map { display in
       display.spaces.contains { $0.id == space }
@@ -490,6 +506,18 @@ extension FakeMac {
 
   func hotKeyPresses() -> AsyncStream<Chord> { hotKeyPressed.stream }
 
+  var supportsAppPlacement: Bool { state.withLock(\.supportsAppPlacement) }
+
+  func dockAppBindings() -> [String: String]? { state.withLock(\.dockAppBindings) }
+
+  func submitAppBindings(_ bindings: [String: String], expecting saved: [String: String]) -> Bool {
+    state.withLock { state in
+      guard state.supportsAppPlacement, state.dockAppBindings == saved else { return false }
+      state.submittedBindings.append(bindings)
+      return true
+    }
+  }
+
   func findApp(named name: String) -> AppReference? {
     state.withLock { state in state.installed.first { $0.name == name } }
   }
@@ -502,7 +530,16 @@ extension FakeMac {
     state.withLock { $0.apps.first { $0.value == app }?.key }
   }
 
-  func launch(_ app: AppReference) async -> Int32? {
+  func activate(_ pid: Int32) async -> Bool {
+    state.withLock { state in
+      guard state.apps[pid] != nil, !state.refusesActivation else { return false }
+      state.requests.append("activate \(pid)")
+      state.activate(pid)
+      return true
+    }
+  }
+
+  func launch(_ app: AppReference, activating: Bool) async -> Int32? {
     await state.withLock(\.launchGate)?.pass()
     return state.withLock { state in
       state.launches.append(app.name)
@@ -513,6 +550,7 @@ extension FakeMac {
       let pid = state.nextPid
       state.nextPid += 1
       state.apps[pid] = app
+      if activating { state.activate(pid) }
       return pid
     }
   }

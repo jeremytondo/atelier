@@ -148,6 +148,14 @@ package protocol Mac: Sendable {
   /// The modifier keys held, whenever that changes.
   func modifierChanges() async -> AsyncStream<Chord.Modifiers>
 
+  var supportsAppPlacement: Bool { get }
+
+  /// Saved Dock assignments. Nil if the domain or map is unreadable.
+  func dockAppBindings() -> [String: String]?
+
+  /// Submits a login-session map only while the saved map still matches.
+  func submitAppBindings(_ bindings: [String: String], expecting saved: [String: String]) -> Bool
+
   /// A running or installed app by its name alone, never a path. Nil when none.
   func findApp(named name: String) -> AppReference?
 
@@ -157,9 +165,11 @@ package protocol Mac: Sendable {
   /// The process number of the app when it is running.
   func runningApp(_ app: AppReference) -> Int32?
 
-  /// Launches the app, or reopens it when running, without activating it.
-  /// The process number once macOS reports it; nil when it would not launch.
-  func launch(_ app: AppReference) async -> Int32?
+  /// Launches or reopens the app. Nil when it would not launch.
+  func launch(_ app: AppReference, activating: Bool) async -> Int32?
+
+  /// Unhides and activates an existing process without sending a reopen event.
+  func activate(_ pid: Int32) async -> Bool
 }
 
 package struct Focus: Sendable, Equatable {

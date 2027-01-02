@@ -176,6 +176,76 @@
       ]
     },
     {
+      "name": "mac.app.focus",
+      "summary": "Bring a Mac app to the front, launching it if necessary.",
+      "description": "Activates a running app without reopening or resizing its windows. Launches a closed app in front. Give exactly one of bundle_id and name.",
+      "notes": [
+        "A name is looked for among running apps and in /Applications, /System/Applications, their Utilities folders and ~/Applications.",
+        "Names containing a slash or .., or starting with ~ or ., return bad_request.",
+        "Missing apps return not_found. If macOS refuses to launch or activate an app, the method returns unavailable."
+      ],
+      "access": "admitted",
+      "safety": "mutating",
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "bundle_id": {
+            "type": "string",
+            "description": "The app's bundle identifier, such as com.apple.Safari."
+          },
+          "name": {
+            "type": "string",
+            "description": "The app's name, such as Safari."
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "bundle_id"
+            ]
+          },
+          {
+            "required": [
+              "name"
+            ]
+          }
+        ]
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "focused": {
+            "type": "boolean",
+            "description": "Always true."
+          },
+          "name": {
+            "type": "string"
+          },
+          "bundle_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "focused",
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "title": "Focus Safari",
+          "params": {
+            "bundle_id": "com.apple.Safari"
+          },
+          "result": {
+            "focused": true,
+            "name": "Safari",
+            "bundle_id": "com.apple.Safari"
+          }
+        }
+      ]
+    },
+    {
       "name": "mac.desktop.create",
       "summary": "Create a named Desktop or reuse the existing one.",
       "description": "Briefly opens Mission Control to add a missing Desktop without switching to it. Creation requires one display and full Accessibility access. Returns changed false when the name already exists.",

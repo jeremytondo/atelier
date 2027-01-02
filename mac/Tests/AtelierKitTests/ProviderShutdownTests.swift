@@ -19,7 +19,7 @@ import Testing
   private let notes = AppReference(
     url: URL(filePath: "/Applications/Notes.app"), bundleID: "com.apple.Notes", name: "Notes")
 
-  @Test(arguments: ["mac.notify", "mac.app.open", "mac.config.reload"])
+  @Test(arguments: ["mac.notify", "mac.app.open", "mac.app.focus", "mac.config.reload"])
   func pendingMutationBlocksQuitAndRestart(method: String) async throws {
     let mac = FakeMac(hasAccessibility: false)
     mac.change {
@@ -40,7 +40,7 @@ import Testing
     let provider = MacProvider(atelier: atelier, notifier: WaitingNotifier(gate: gate))
     let params: JSONValue? = switch method {
     case "mac.notify": ["title": "Test"]
-    case "mac.app.open": ["name": "Notes"]
+    case "mac.app.open", "mac.app.focus": ["name": "Notes"]
     default: nil
     }
     let pending = Task { await provider.answer(method, params) }
