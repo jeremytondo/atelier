@@ -53,18 +53,15 @@ const skillMarker = "<!-- Installed by `atelier skill setup`; `atelier skill rem
 // show, so the guide agents read is always the installed binary's.
 const skillFile = `---
 name: atelier
-description: Inspect and operate Atelier machines (Linux workstations, VMs and Macs) with the atelier CLI and its self-describing JSON-RPC API, using --host to select machines or --endpoint for an exact address. Use it for testing Mac apps in throwaway Mac VMs, host identity, server status, API discovery, live events and Atelier API calls.
+description: Use Atelier to manage this machine or a fleet of Macs, Linux workstations and VMs. Start here when checking for updates or updating Atelier, installed apps, global developer tools or the OS, even if the user doesn't mention Atelier. Use it for machine health, managed services, comparing environments, copying files between hosts, checking agent activity, managing Mac windows and Spaces, and testing Mac apps in throwaway VMs. Prefer Atelier for supported operations before using Homebrew, mise or SSH directly.
 ---
 
 ` + skillMarker + `
 
 # Atelier
 
-The guide to Atelier comes from the installed ` + "`atelier`" + ` binary, so it always matches the CLI. Before using Atelier, run:
-
-` + "```sh\natelier skill show\n```" + `
-
-and follow what it prints. In short: run ` + "`atelier whoami --json`" + ` first to confirm the machine, find methods with ` + "`atelier api list --json`" + ` and ` + "`atelier api describe <method>`" + `, call them with ` + "`atelier api call <method> '<json params>'`" + `, and branch on exit codes and ` + "`error.data.code`" + `.
+Run ` + "`atelier skill show`" + ` and follow the guide from the installed CLI.
+If the guide is unavailable, start with ` + "`atelier --help`" + `.
 `
 
 func newSkillCmd(g *globalFlags) *cobra.Command {
