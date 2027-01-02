@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -47,6 +48,27 @@ func TestSkillShow(t *testing.T) {
 	for _, c := range exitCodes {
 		if !strings.Contains(stdout, "`"+string(c.code)+"`") {
 			t.Errorf("guide doesn't document %s", c.code)
+		}
+	}
+}
+
+// Check the commands advertised to agents against Cobra without running them.
+func TestSkillCommands(t *testing.T) {
+	commands := regexp.MustCompile("`atelier ([^`]+)`")
+	for _, match := range commands.FindAllStringSubmatch(skillFile+agentGuide, -1) {
+		args := strings.Fields(match[1])
+		cmd, rest, err := newRootCmd(args).Find(args)
+		if err != nil {
+			t.Errorf("%s: %v", match[0], err)
+			continue
+		}
+		cmd.InitDefaultHelpFlag()
+		if err := cmd.ParseFlags(rest); err != nil {
+			t.Errorf("%s: %v", match[0], err)
+		} else if cmd.HasSubCommands() && (cmd.Flags().NArg() != 0 || !cmd.Flags().Changed("help")) {
+			t.Errorf("%s: incomplete or unknown command", match[0])
+		} else if err := cmd.ValidateArgs(cmd.Flags().Args()); err != nil {
+			t.Errorf("%s: %v", match[0], err)
 		}
 	}
 }
@@ -122,8 +144,11 @@ func TestSkillLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), "---\nname: atelier\ndescription: ") ||
-		!strings.Contains(string(data), "testing Mac apps") || !strings.Contains(string(data), "atelier skill show") {
+	description, body, ok := strings.Cut(string(data), "\n---\n")
+	if !ok || !strings.HasPrefix(description, "---\nname: atelier\ndescription: ") ||
+		!strings.Contains(description, "updating Atelier") || !strings.Contains(description, "installed apps") ||
+		!strings.Contains(description, "global developer tools") || !strings.Contains(description, "testing Mac apps") ||
+		!strings.Contains(body, "atelier skill show") {
 		t.Errorf("SKILL.md:\n%s", data)
 	}
 	if diff := cmp.Diff(map[string]string{"antigravity": skillMissing, "claude": skillInstalled, "codex": skillMissing}, skillStates(t)); diff != "" {
